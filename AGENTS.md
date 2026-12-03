@@ -51,7 +51,8 @@ code and plan disagree, raise it instead of silently picking one.
   hover near the bottom edge, and the inspector only on the ⓘ button.
 - Changing a picture's date is one of the maintainer's most frequent actions,
   often for a batch and with only a year known (old prints scanned or imported
-  years later). Make it quick on a selection, year-only included (#30).
+  years later). Make it quick on a selection (#30). Dates stay standard full
+  dates: no year-only or partial dates.
 - Around the picture, the viewer fills the empty space with a blur of the
   picture's adjacent colours. A setting turns it off for the plain theme
   background.
@@ -88,7 +89,7 @@ Privacy is a feature, like performance.
 - Two management modes, as in Sustain, chosen in Settings and said plainly in
   the UI:
   - "Don't touch my files" (default): files stay where they are; Glister never
-    moves or renames them. Metadata edits are still mirrored into the files.
+    moves or renames them.
   - "Keep my library organised": Glister arranges files into the Year/Month/Day
     structure under the library root, moving them with hard links (no copy,
     never overwriting), after a filesystem preflight; it refuses filesystems
@@ -96,12 +97,16 @@ Privacy is a feature, like performance.
   - In both modes, new imports (phone, SD card, folder) are copied into the
     library root in the Year/Month/Day structure.
 - SQLite is the source of truth for every value the library holds.
-- Metadata changes are mirrored into the file's EXIF/XMP: write to a temporary
-  file and atomically replace, never edit in place. Formats that cannot be
-  written safely stay database-only. Do not invent custom tags.
+- Originals stay untouched. Metadata changes go to an XMP sidecar next to the
+  file, with standard tags only (no custom tags); favourites stay
+  database-only.
+- "Flatten" (as in Ableton Live) writes a picture's edits into the file itself
+  and keeps only the flattened result, trading the original for space; the
+  maintainer will use it. Write to a temporary file and atomically replace,
+  never edit in place. Formats that cannot be written safely cannot be
+  flattened. Research: `docs/research/metadata-writer.md`.
 - Exception: People (face boxes, names, embeddings) stay database-only and are
   never written to files as XMP face regions.
-- Edits replace the file unless "Preserve originals" is on.
 - Preserve every embedded structure the app does not own, especially Pixel
   Ultra HDR gain maps and Motion Photo payloads. Round-trip tests on real files
   gate any writer.
@@ -109,6 +114,7 @@ Privacy is a feature, like performance.
   after 30 days) deletes the files for good.
 - Phone import copies new files only. Deleting from the phone is opt-in and
   happens only after the library copy has been read back and verified.
+- Pictures need the same manual re-encoding as videos (heavy TIFF scans).
 - Video re-encoding is manual only, started from the "Heavy videos" view. A
   result replaces the original only after it passes every quality gate in
   `docs/plan.html`.

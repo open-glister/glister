@@ -174,7 +174,7 @@ Nothing is implemented yet. It is a working document until the name is chosen (q
 <tr><td>Repository</td><td>Public, <code>open-glister/glister</code>: an organisation mirroring Sustain's <code>open-sustain</code>. App ID <code>io.github.open_glister.glister</code>. GPL-3.0-or-later.</td></tr>
 <tr><td>Look</td><td>Modern and picture-first, close to Apple's new "glass" style. The header is frosted and pictures slide under it, in the viewer too. The OS's native window buttons are kept, as in Sustain: the close button on the right.</td></tr>
 <tr><td>Files</td><td>Two modes, as in Sustain: “Don’t touch my files” (default) or “Keep my library organised” (Year/Month/Day). New imports always land in the library structure.</td></tr>
-<tr><td>Originals</td><td>Metadata is mirrored into the files (EXIF/XMP, safe replace). Edits replace the file unless "Preserve originals" is on (off by default).</td></tr>
+<tr><td>Originals</td><td>Untouched. Metadata changes go to an XMP sidecar next to the file. "Flatten" writes a picture's edits into the file and keeps only the result (safe replace).</td></tr>
 <tr><td>Shotwell</td><td>"Import from Shotwell" is an official feature that imports everything. Its 67 edits (adjustments, crop, straighten) are rendered with a port of Shotwell's own code (LGPL, compatible), with no manual export step.</td></tr>
 <tr><td>Folders</td><td>Year / Month / Day by default.</td></tr>
 <tr><td>Organisation</td><td>Timeline, albums and automatic events, as in the mockups.</td></tr>
@@ -182,6 +182,7 @@ Nothing is implemented yet. It is a working document until the name is chosen (q
 <tr><td>Phone</td><td>Copies new files only. Optionally deletes them from the phone, but only after the copy is verified (the setting is off by default).</td></tr>
 <tr><td>Editing</td><td>Basic: rotate, crop, straighten, exposure, contrast, colour, auto-enhance. Anything more goes out through "Open with…" (e.g. PhotoCraft).</td></tr>
 <tr><td>Videos</td><td>Instant playback. Re-encoding runs only when started from the "Heavy videos" view, never automatically. No video editing.</td></tr>
+<tr><td>Heavy pictures</td><td>The same manual re-encoding for pictures, for heavy TIFF scans. Target format and quality gates to be decided.</td></tr>
 <tr><td>Frosted glass</td><td>Real GPU blur at 90 fps or more. Optimise as needed; no fallback planned.</td></tr>
 <tr><td>Grid</td><td>Size slider plus three thumbnail styles: square crop, whole picture, and a space-filling mosaic (like Lychee).</td></tr>
 <tr><td>Capture date</td><td>A major pain point: hovering a thumbnail shows a frosted info card with the date and the photo's key facts. The year scrubber shows a date bubble.</td></tr>
@@ -308,8 +309,6 @@ With the option on, a file is deleted from the phone only after its library copy
     <div class="group"><h5>Library</h5>
       <div class="row2"><span>Folder structure<small>Applies to new imports; existing files can be re-filed with a journaled job</small></span><span class="dd">Year / Month / Day ▾</span></div>
       <div class="row2"><span>Example<small>Library/2026/11/28/PXL_20261128_141522.jpg</small></span></div>
-      <div class="row2"><span>Preserve originals<small>Keep an untouched copy of every edited photo, with "Revert to original"</small></span><span class="switch"></span></div>
-      <div class="row2"><span>Write metadata into files<small>Captions, tags, favourites and date fixes are mirrored into each file's EXIF/XMP</small></span><span class="switch on"></span></div>
     </div>
     <div class="group"><h5>Browsing</h5>
       <div class="row2"><span>Thumbnail style</span><span class="seg"><span>Square</span><span>Whole</span><span class="on">Mosaic</span></span></div>
@@ -342,9 +341,8 @@ With the option on, a file is deleted from the phone only after its library copy
 
 <h3>Decided (N2)</h3>
 <ul>
-  <li><b>Metadata:</b> SQLite stays the source of truth, as in Sustain. Every change is mirrored into the file's own EXIF/XMP, as Lightroom does for JPEG. Writes go to a temporary file that then replaces the original in one step, never edited in place. Formats that cannot be written safely stay database-only.</li>
-  <li><b>Edits with "Preserve originals" off (your setting):</b> rotation only changes the orientation flag (no loss). Crops are lossless when JPEG allows it. Anything else is rendered once and replaces the file.</li>
-  <li><b>With "Preserve originals" on:</b> the untouched file moves to a hidden originals folder inside the library, and "Revert to original" appears.</li>
+  <li><b>Metadata:</b> SQLite stays the source of truth, as in Sustain. Originals stay untouched: metadata changes go to an XMP sidecar next to the file, with standard tags only. Favourites stay database-only. Dates are standard full dates.</li>
+  <li><b>Flatten</b> (as in Ableton Live): writes a picture's edits into the file and keeps only the flattened result, trading the original for space. Writes go to a temporary file that then replaces the original in one step, never edited in place. Formats that cannot be written safely cannot be flattened. See <code>docs/research/metadata-writer.md</code>.</li>
 </ul>
 <p class="warn"><b>Pitfall:</b> Pixel JPEGs can carry an Ultra HDR gain map (a second image inside the file) and a Motion Photo video appended after the picture.
 A naive metadata write silently drops both. Before any file is written for real, round-trip tests on real Pixel files must pass.</p>
@@ -386,7 +384,7 @@ so a metadata write should re-store only a small part of a JPEG. Pixel edits and
 <tr><td>M0</td><td>Skeleton, schema, Shotwell migration, photo grid, glass prototype</td><td>The full library (49,718 photos, 1,877 videos), with events and tags, scrolls smoothly in all three thumbnail styles. The hover card works and cold start meets the budget. Shotwell's database is unchanged afterwards.</td></tr>
 <tr><td>M1</td><td>Import</td><td>Your Pixel imports new files without freezing the window. Copies are verified, and phone deletion is optional.</td></tr>
 <tr><td>M2</td><td>Viewer and organisation</td><td>Full-screen viewer with the hover filmstrip and inspector. Video playback, favourites, Trash, albums, tags, search.</td></tr>
-<tr><td>M3</td><td>Writing and editing</td><td>The metadata mirror, the basic editor, and "Preserve originals", all behind the round-trip tests.</td></tr>
+<tr><td>M3</td><td>Writing and editing</td><td>XMP sidecars, the basic editor, and Flatten, all behind the round-trip tests.</td></tr>
 <tr><td>M4</td><td>Videos</td><td>Background HEVC re-encoding with every quality gate.</td></tr>
 <tr><td>M5</td><td>Extras</td><td>Duplicate review, export and slideshow, Motion Photos and HDR, then local AI search, faces and perhaps a map.</td></tr>
 </table>

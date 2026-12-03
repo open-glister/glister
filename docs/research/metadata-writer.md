@@ -4,6 +4,13 @@ Status: research, 2026-12-03. Nothing here is implemented or decided. Plan conte
 (the mirror), #30 (date changes, including year-only dates), #22 (favourites only, decided
 2026-12-03), `docs/plan.html` M3 ("the metadata mirror … behind the round-trip tests").
 
+**Maintainer decisions after this study (2026-12-03), which override its recommendations:**
+originals stay untouched; metadata changes go to an XMP sidecar next to the file. A "Flatten"
+action writes a picture's edits into the file and keeps only the result; the in-file writer below
+serves Flatten. Dates are standard full dates: no year-only or partial dates (Q1 is moot).
+C2PA signatures are not a concern (Q2). Unwritable formats cannot be flattened (Q3). Favourites
+stay database-only (Q4).
+
 Evidence labels: **measured** (run here on public files, §8), **published** (cited source),
 **inference** (reasoned, not verified). All experiments ran on downloaded Wikimedia Commons and
 ExifTool test files in fresh `/tmp` directories, at `nice -n 19 ionice -c3`.
