@@ -959,8 +959,10 @@ dependencies = [
  "gstreamer-pbutils",
  "gstreamer-video",
  "imagesize",
+ "jpeg-decoder",
  "jpeg-encoder",
  "kamadak-exif",
+ "moxcms",
  "png",
  "roxmltree",
  "tempfile",
@@ -1724,6 +1726,12 @@ checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
 dependencies = [
  "jiff-tzdb",
 ]
+
+[[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
 
 [[package]]
 name = "jpeg-encoder"

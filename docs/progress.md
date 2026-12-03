@@ -99,11 +99,28 @@
   load 4.4–4.7). Under Xvfb the timeline read took 43.0 → 40.4 ms and grouping took
   0.68 → 0.71 ms (load 3.0).
 
+- 2026-12-03: fast cold thumbnails (#2, branch fast-decode): JPEG originals render in process
+  through `jpeg-decoder` (pure Rust, `forbid(unsafe_code)`, panics caught), decoded at 1/2 or 1/4
+  scale by a reduced inverse DCT, then ICC to sRGB with moxcms and EXIF orientation as glycin does;
+  every other format, and any JPEG it declines, still goes through glycin. Why glycin was slow
+  (scratch benchmark, under load): orienting and colour-converting the full frame on our side cost
+  a third of its time, and one loader process per decode instead of a shared one barely helped
+  (26 → 29/s at 8 threads). Matches glycin on 399
+  synthetic and 6 public photos within half a level of colour shift and 34.5 dB PSNR or better
+  (the cache's own q75 encoding costs 31–36 dB). Measured on AC, balanced, load average 2.0–2.5
+  before each run, 2,000 sampled items: cold 28 → 343 thumbnails/s at 8 renderers, 51 → 481/s at
+  16, CPU per thumbnail 124 → 33 ms; a 52k first import renders in about 2.5 min instead of 31.
+  Cold first screen 1.60–1.74 s → 307–330 ms. Scrolling while rendering, default window:
+  51–105 fps (median 74) → 85–103 fps (median 98), the same as with a warm cache (84–105), so
+  renderers stay at normal priority. Faces (#50) gain nothing yet: full-size decodes stay with
+  glycin, because this decoder has no SIMD and is slower at full size (100–180 ms against
+  60–140 ms on the 10–21 MP NASA photos).
+
 ## Next (M0)
-1. Scrolling misses 90 fps when maximised and at scale 2, and while thumbnails render (idle
-   figures above, on battery): re-measure on AC, then profile the frame drops.
-2. Thumbnail rendering throughput (about 30/s cold with 8 renderers) dominates the cold first
-   screen: #2.
+1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
+   has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
+2. Face scan decode (#50): detect on a fast 1/2 or 1/4 scaled decode (YuNet needs 1,024 px), and
+   decode full size through glycin only for photos with faces, to align from.
 
 ## Known limits (declined at review, M0 scope)
 - A thumbnail that failed once (file missing, drive unmounted) stays blank until restart.

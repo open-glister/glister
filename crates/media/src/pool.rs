@@ -11,7 +11,8 @@
 //!
 //! - readers check the cache (stat of the source, one ~50 KB read, a
 //!   sub-millisecond decode) and answer hits;
-//! - renderers decode originals (glycin, GStreamer: tens of milliseconds),
+//! - renderers decode originals (JPEG in process, other photos in glycin,
+//!   videos in GStreamer: milliseconds to tens of milliseconds),
 //!   store the thumbnail, and answer.
 //!
 //! Cancellation is by ownership: dropping the ticket (the tile scrolled out
@@ -63,12 +64,12 @@ impl Default for PoolConfig {
     /// the UI and the sandboxed loader processes. Queues: a 4K screen of the
     /// smallest tiles is about 1,300 items; 4,096 leaves room for prefetch.
     ///
-    /// Measured 2026-12-03 on a 16-core, 32-thread laptop, synthetic library
-    /// (mostly 12 MP JPEGs), cold cache: 1 renderer 11 thumbnails/s, 4 give
-    /// 20/s, 8 give 34/s, 16 give 47/s. A render costs about 94 ms alone
-    /// (45 ms of it in glycin) but scales poorly: at 16 renderers a quarter
-    /// of the CPU time is system time and 40 % of the CPU stays idle. Warm
-    /// reads with 2 readers: about 8,000 thumbnails/s.
+    /// Measured 2026-12-03 on a 16-core, 32-thread laptop (on AC, balanced),
+    /// synthetic library (4 to 10 MP JPEGs, 4 % videos), cold cache: 8
+    /// renderers give 343 thumbnails/s, 16 give 481/s, at about 33 ms of
+    /// CPU per thumbnail. With every photo through glycin it was 28/s and
+    /// 51/s, at 124 ms of CPU (`jpeg` module). Warm reads with 2 readers:
+    /// about 4,500 thumbnails/s.
     fn default() -> Self {
         let threads = std::thread::available_parallelism().map_or(4, usize::from);
         Self {

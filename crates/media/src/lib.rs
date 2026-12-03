@@ -7,13 +7,14 @@
 //!   modes of one photo, without decoding pixels.
 //! - [`read_video_metadata`]: a video's duration, size and rotation.
 //! - [`ThumbnailPool`]: bounded, cancellable background thumbnailing of
-//!   photos (glycin, sandboxed) and video poster frames (GStreamer), backed
-//!   by the on-disk [`ThumbnailCache`].
+//!   photos (JPEG in process, the rest in glycin's sandbox) and video
+//!   poster frames (GStreamer), backed by the on-disk [`ThumbnailCache`].
 //!
 //! Nothing here touches GTK: thumbnails are RGB8 buffers the UI turns into
 //! textures.
 
 mod cache;
+mod jpeg;
 pub mod metadata;
 mod pool;
 mod thumbnail;

@@ -28,10 +28,17 @@ gstreamer-pbutils = "0.25"
 gstreamer-video = "0.25"
 # Container header dimensions, including HEIF/AVIF `ispe`.
 imagesize = { version = "0.15", default-features = false, features = ["bmp", "gif", "heif", "jpeg", "jxl", "png", "tiff", "webp"] }
+# Fast path for JPEG originals, in process (`jpeg` module): pure Rust and,
+# with `platform_independent`, `forbid(unsafe_code)`. Decodes at 1/2, 1/4
+# or 1/8 scale. Without `rayon`, no thread pool: large frames run each colour
+# component's inverse DCT on a short-lived thread of their own.
+jpeg-decoder = { version = "0.3.2", default-features = false, features = ["platform_independent"] }
 # Encodes cached thumbnails (pure Rust, SIMD).
 jpeg-encoder = { version = "0.7", features = ["simd"] }
 # EXIF reader for JPEG, PNG, TIFF, HEIF/AVIF and WebP (pure Rust).
 kamadak-exif = "0.6.2"
+# ICC to sRGB for the JPEG fast path, as glycin-core does (same crate).
+moxcms = "0.8"
 # Namespace-aware XMP parsing (pure Rust).
 roxmltree = "0.21"
 tempfile = "3.27"

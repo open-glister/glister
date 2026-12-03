@@ -45,6 +45,7 @@
 //! would exhaust a small iGPU heap).
 
 use std::borrow::Cow;
+use std::io::Read;
 use std::path::Path;
 
 use fast_image_resize as resize;
@@ -53,6 +54,8 @@ use glycin::{Loader, MainContextSelector, MemoryFormat, MemoryFormatSelection};
 use jpeg_encoder::{ColorType, Encoder};
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
+
+use crate::jpeg;
 
 /// Short edge of every cached thumbnail, in pixels.
 pub const THUMBNAIL_SHORT_EDGE: u32 = 448;
@@ -108,37 +111,82 @@ pub fn fit(width: u32, height: u32, short_edge: u32) -> (u32, u32) {
     (scaled(width), scaled(height))
 }
 
-/// Decodes an untrusted original in a glycin sandbox, applies its
-/// orientation, and downscales it to the cached thumbnail size.
+/// Decodes an original, oriented and in sRGB, at the cached thumbnail size.
 pub(crate) fn render_photo(
     path: &Path,
     cancellable: &gio::Cancellable,
 ) -> Result<Thumbnail, ThumbnailError> {
-    let frame = decode_frame(path, cancellable, Some(THUMBNAIL_SHORT_EDGE))?;
-    let (width, height) = (frame.width(), frame.height());
-    let rgb = packed_rgb(&frame)?;
-    let (target_width, target_height) = fit(width, height, THUMBNAIL_SHORT_EDGE);
-    Ok(resample(&rgb, width, height, target_width, target_height))
+    decode_original(path, cancellable, Some(THUMBNAIL_SHORT_EDGE))
 }
 
-/// Decodes an untrusted original in a glycin sandbox at full size and
-/// applies its orientation. The result uses the thumbnails' packed RGB8
-/// buffer; transparent pixels are flattened onto the same neutral grey.
+/// Decodes an untrusted original at full size, applies its orientation and
+/// converts it to sRGB. The result uses the thumbnails' packed RGB8 buffer;
+/// transparent pixels are flattened onto the same neutral grey.
 pub fn decode_photo(
     path: &Path,
     cancellable: &gio::Cancellable,
 ) -> Result<Thumbnail, ThumbnailError> {
-    let frame = decode_frame(path, cancellable, None)?;
-    let pixels = packed_rgb(&frame)?.into_owned();
-    Ok(Thumbnail {
-        width: frame.width(),
-        height: frame.height(),
-        pixels,
+    decode_original(path, cancellable, None)
+}
+
+/// An original's displayed pixels, resampled to [`fit`] `short_edge` when
+/// given, else at full size. Resampled JPEGs decode in process when the
+/// [`jpeg`] fast path accepts them; everything else in a glycin sandbox.
+fn decode_original(
+    path: &Path,
+    cancellable: &gio::Cancellable,
+    short_edge: Option<u32>,
+) -> Result<Thumbnail, ThumbnailError> {
+    if cancellable.is_cancelled() {
+        return Err(ThumbnailError::Cancelled);
+    }
+    if let Some(short_edge) = short_edge
+        && let Some(bytes) = read_if_jpeg(path)?
+        && let Some(image) = jpeg::decode(&bytes, short_edge)
+    {
+        return Ok(image);
+    }
+    decode_in_sandbox(path, cancellable, short_edge)
+}
+
+/// [`decode_original`] through glycin only: the reference for the fast path.
+pub(crate) fn decode_in_sandbox(
+    path: &Path,
+    cancellable: &gio::Cancellable,
+    short_edge: Option<u32>,
+) -> Result<Thumbnail, ThumbnailError> {
+    let frame = decode_frame(path, cancellable, short_edge)?;
+    let (width, height) = (frame.width(), frame.height());
+    let rgb = packed_rgb(&frame)?;
+    Ok(match short_edge {
+        Some(short_edge) => {
+            let (target_width, target_height) = fit(width, height, short_edge);
+            resample(&rgb, width, height, target_width, target_height)
+        }
+        None => Thumbnail {
+            width,
+            height,
+            pixels: rgb.into_owned(),
+        },
     })
 }
 
-/// Oriented frame of an untrusted original. `short_edge` is a size hint
-/// some loaders honour (SVG, some HEIF); most decode full size anyway.
+/// The whole file when it starts like a JPEG; `None` after reading only
+/// its first bytes otherwise.
+fn read_if_jpeg(path: &Path) -> Result<Option<Vec<u8>>, ThumbnailError> {
+    let mut file = std::fs::File::open(path)?;
+    let mut head = [0; 3];
+    if file.read_exact(&mut head).is_err() || !jpeg::is_jpeg(&head) {
+        return Ok(None);
+    }
+    let mut bytes = head.to_vec();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
+/// Oriented sRGB frame of an untrusted original, decoded in a glycin
+/// sandbox. `short_edge` is a size hint some loaders honour (SVG, some
+/// HEIF); most decode full size anyway.
 fn decode_frame(
     path: &Path,
     cancellable: &gio::Cancellable,
@@ -218,7 +266,7 @@ pub(crate) fn downscale(image: &Thumbnail, width: u32, height: u32) -> Thumbnail
 }
 
 /// Lanczos 3 resampling of packed RGB8 rows.
-fn resample(
+pub(crate) fn resample(
     pixels: &[u8],
     width: u32,
     height: u32,

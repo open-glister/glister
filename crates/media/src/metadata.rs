@@ -347,6 +347,19 @@ fn image_format(image_type: imagesize::ImageType) -> Option<ImageFormat> {
     })
 }
 
+/// The orientation an EXIF block (a TIFF structure) states: `Normal` when
+/// it states none or cannot be read.
+pub(crate) fn exif_orientation(tiff: Vec<u8>) -> Orientation {
+    parse_exif(tiff).map_or(Orientation::Normal, |exif| orientation(&exif))
+}
+
+fn orientation(exif: &Exif) -> Orientation {
+    exif.get_field(Tag::Orientation, In::PRIMARY)
+        .and_then(|field| field.value.get_uint(0))
+        .and_then(Orientation::from_exif)
+        .unwrap_or_default()
+}
+
 fn parse_exif(tiff: Vec<u8>) -> Option<Exif> {
     exif::Reader::new()
         .continue_on_error(true)
@@ -367,10 +380,7 @@ fn tiff_xmp(exif: &Exif) -> Option<Vec<u8>> {
 fn apply_exif(metadata: &mut PhotoMetadata, exif: &Exif) {
     let field = |tag| exif.get_field(tag, In::PRIMARY).map(|field| &field.value);
 
-    metadata.orientation = field(Tag::Orientation)
-        .and_then(|value| value.get_uint(0))
-        .and_then(Orientation::from_exif)
-        .unwrap_or_default();
+    metadata.orientation = orientation(exif);
     metadata.captured = capture_time(
         exif,
         Tag::DateTimeOriginal,
