@@ -16,7 +16,8 @@
 //!   keeps running until the changes made are stored, even once its last
 //!   window is closed.
 //! - **The scanner** runs in the background while the window is open and
-//!   scans again when People is turned on or a face is drawn.
+//!   scans again when People is turned on, a face is drawn, or a Shotwell
+//!   import adds items.
 //!
 //! Every message about people, the scan and the changes reaches the
 //! interface through [`PeopleSource::changed`].
@@ -25,7 +26,7 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
@@ -124,6 +125,11 @@ impl StorePeople {
             events,
             scanner,
         }
+    }
+
+    /// The face scanner, if it started, without keeping it running.
+    pub(crate) fn scanner(&self) -> Weak<Scanner> {
+        self.scanner.as_ref().map_or_else(Weak::new, Rc::downgrade)
     }
 
     fn path(&self, item: ItemId) -> Option<PathBuf> {

@@ -11,11 +11,12 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
     time::{Duration, Instant},
 };
 
 use glister_domain::{MediaItemId, MediaKind};
+use glister_face_scanner::Scanner;
 use glister_media::{
     PaddedThumbnail, PoolConfig, Thumbnail, ThumbnailCache, ThumbnailError, ThumbnailPool,
     ThumbnailTicket,
@@ -67,6 +68,9 @@ pub struct StoreSource {
     /// The first timeline, read from the moment the library opens, until
     /// the interface asks for it.
     first_timeline: RefCell<Option<async_channel::Receiver<TimelineRead>>>,
+    /// People's face scanner, once [`StoreSource::people`] started it: an
+    /// import that adds items asks it to look for work.
+    scanner: RefCell<Weak<Scanner>>,
 }
 
 /// The timeline, with what each item's thumbnail is made from.
@@ -104,6 +108,7 @@ impl StoreSource {
             indexer: Indexer::default(),
             shotwell: shotwell.into(),
             first_timeline: RefCell::new(Some(first_timeline)),
+            scanner: RefCell::default(),
         }
     }
 
@@ -111,12 +116,14 @@ impl StoreSource {
     /// showing the timeline's files; the face scanner uses the models in
     /// `models`.
     pub fn people(&self, database: &std::path::Path, models: Option<PathBuf>) -> StorePeople {
-        StorePeople::new(
+        let people = StorePeople::new(
             self.library.clone(),
             Rc::clone(&self.files),
             database,
             models,
-        )
+        );
+        self.scanner.replace(people.scanner());
+        people
     }
 }
 
@@ -424,10 +431,11 @@ impl LibrarySource for StoreSource {
                 let _ = steps.send_blocking(step);
             })
         });
-        let (library, changed, indexer) = (
+        let (library, changed, indexer, scanner) = (
             self.library.clone(),
             self.changed.clone(),
             self.indexer.clone(),
+            self.scanner.borrow().clone(),
         );
         Box::pin(async move {
             while let Ok(next) = started.recv().await {
@@ -440,6 +448,12 @@ impl LibrarySource for StoreSource {
             // The timeline reads the new items, and the indexer their files.
             let _ = changed.try_send(());
             indexer.request(&library, &changed);
+            // The scanner does nothing while People is off.
+            if report.added > 0
+                && let Some(scanner) = scanner.upgrade()
+            {
+                scanner.rescan();
+            }
             Ok(report)
         })
     }
