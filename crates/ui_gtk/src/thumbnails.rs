@@ -58,6 +58,12 @@ impl ThumbnailCache {
         self.entries.get(&(id, edge)).cloned()
     }
 
+    /// Whether the thumbnail of `id` at `edge` is kept, without marking it
+    /// as used.
+    pub fn contains(&self, id: ItemId, edge: u32) -> bool {
+        self.entries.contains_key(&(id, edge))
+    }
+
     /// Keep `texture`, dropping the least recently used thumbnails beyond
     /// the budget.
     pub fn insert(&mut self, id: ItemId, edge: u32, texture: gdk::Texture) {

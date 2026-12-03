@@ -2,8 +2,8 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! What the user interface needs from a library: the timeline rows, the
-//! facts the hover card shows, and thumbnails. The library store and the
-//! thumbnail cache implement [`LibrarySource`] once they exist; until then
+//! facts the hover card shows, and thumbnails. The application implements
+//! [`LibrarySource`] over the library store and the thumbnail cache;
 //! `glister --demo` runs the interface over a synthetic library.
 //!
 //! Every method returns a future the GTK main loop polls. An
@@ -159,8 +159,8 @@ pub struct ItemDetails {
     /// Focal length in millimetres, as its 35 mm film equivalent.
     pub focal_length_35mm: Option<u32>,
     pub place: Option<String>,
-    /// Width and height in pixels, as displayed.
-    pub pixel_size: (u32, u32),
+    /// Width and height in pixels, as displayed, when known.
+    pub pixel_size: Option<(u32, u32)>,
     /// File size in bytes.
     pub file_size: u64,
     /// The file format's short name, such as "JPEG".
@@ -169,7 +169,10 @@ pub struct ItemDetails {
 
 /// The library as the user interface sees it.
 pub trait LibrarySource {
-    /// Every item on the timeline, newest first.
+    /// Every item on the timeline, newest first. The first call completes
+    /// once the library is read; each later one once the timeline has
+    /// changed since the previous call's items (newly read file facts can
+    /// move or reshape items), and never if it does not change.
     fn timeline(&self) -> LocalFuture<Vec<TimelineItem>>;
 
     /// The hover card's facts about `id`, or `None` if it is gone.

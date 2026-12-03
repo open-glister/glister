@@ -12,6 +12,7 @@
 //! they paint what is on screen now, not what was on it a second ago.
 
 use std::{
+    cell::Cell,
     f32::consts::TAU,
     sync::{Arc, Condvar, Mutex, OnceLock},
     thread,
@@ -235,7 +236,7 @@ pub fn details_for(item: &TimelineItem) -> ItemDetails {
         iso: Some(*random.pick(&[50, 100, 200, 400, 800, 1600])),
         focal_length_35mm: Some(*random.pick(&[13, 24, 24, 24, 35, 50, 113])),
         place: (random.below(10) < 7).then(|| (*random.pick(&PLACES)).to_owned()),
-        pixel_size: (width, height),
+        pixel_size: Some((width, height)),
         file_size,
         format: format.to_owned(),
     }
@@ -411,6 +412,8 @@ fn paint(job: &Job) -> gdk::Texture {
 /// The synthetic library behind `glister --demo`.
 pub struct DemoSource {
     items: Arc<OnceLock<Vec<TimelineItem>>>,
+    /// Whether the timeline was handed out: it never changes after.
+    delivered: Cell<bool>,
     /// Closes once `items` is set.
     generated: async_channel::Receiver<()>,
     queue: Arc<PaintQueue>,
@@ -443,6 +446,7 @@ impl DemoSource {
         }
         Self {
             items,
+            delivered: Cell::new(false),
             generated,
             queue,
         }
@@ -470,6 +474,9 @@ impl Drop for DemoSource {
 
 impl LibrarySource for DemoSource {
     fn timeline(&self) -> LocalFuture<Vec<TimelineItem>> {
+        if self.delivered.replace(true) {
+            return Box::pin(std::future::pending());
+        }
         let items = self.items.clone();
         let generated = self.generated.clone();
         Box::pin(async move {
@@ -552,7 +559,7 @@ mod tests {
         for item in &items {
             let details = details_for(item);
             assert_eq!(details.captured_at, item.captured_at);
-            let (width, height) = details.pixel_size;
+            let (width, height) = details.pixel_size.expect("size");
             let ratio = width as f32 / height as f32;
             assert!((ratio - item.aspect_ratio).abs() < 0.01);
             if matches!(item.kind, MediaKind::Video { .. }) {

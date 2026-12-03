@@ -6,7 +6,7 @@
 //! desktop. This is the crate's only GTK test: GTK belongs to the one
 //! thread that initialises it.
 
-use std::{rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gtk::{gdk, glib, prelude::*};
 
@@ -18,15 +18,36 @@ use crate::{
     timeline_view::TimelineView,
 };
 
-struct SmallLibrary(Vec<TimelineItem>);
+/// A library whose timeline arrives at once and never changes.
+struct SmallLibrary {
+    items: Vec<TimelineItem>,
+    delivered: Cell<bool>,
+}
+
+impl SmallLibrary {
+    fn new(items: Vec<TimelineItem>) -> Self {
+        Self {
+            items,
+            delivered: Cell::new(false),
+        }
+    }
+}
 
 impl LibrarySource for SmallLibrary {
     fn timeline(&self) -> LocalFuture<Vec<TimelineItem>> {
-        Box::pin(std::future::ready(self.0.clone()))
+        if self.delivered.replace(true) {
+            Box::pin(std::future::pending())
+        } else {
+            Box::pin(std::future::ready(self.items.clone()))
+        }
     }
 
     fn details(&self, id: ItemId) -> LocalFuture<Option<ItemDetails>> {
-        let details = self.0.iter().find(|item| item.id == id).map(details_for);
+        let details = self
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .map(details_for);
         Box::pin(std::future::ready(details))
     }
 
@@ -72,7 +93,7 @@ fn the_window_shows_a_recycled_window_of_tiles_in_every_style() {
     app.register(None::<&gtk::gio::Cancellable>)
         .expect("register the test application");
     let items = generate_items(5000, 7);
-    let window = crate::main_window::build(&app, Rc::new(SmallLibrary(items)), None);
+    let window = crate::main_window::build(&app, Rc::new(SmallLibrary::new(items)), None);
     window.set_default_size(1000, 700);
     window.present();
     run_for(Duration::from_millis(300));

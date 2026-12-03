@@ -91,17 +91,19 @@ pub fn build(
     });
 
     // The timeline arrives from the source's own threads; the window is
-    // up meanwhile.
+    // up meanwhile. It arrives again whenever it changes.
     glib::spawn_future_local(async move {
-        let items = source.timeline().await;
-        let videos = items
-            .iter()
-            .filter(|item| matches!(item.kind, MediaKind::Video { .. }))
-            .count();
-        sidebar.set_counts(items.len() - videos, videos);
-        let count = items.len();
-        view.set_items(items);
-        glister_profiler::profile_mark!(origin, "timeline: {count} items received");
+        loop {
+            let items = source.timeline().await;
+            let videos = items
+                .iter()
+                .filter(|item| matches!(item.kind, MediaKind::Video { .. }))
+                .count();
+            sidebar.set_counts(items.len() - videos, videos);
+            let count = items.len();
+            view.set_items(items);
+            glister_profiler::profile_mark!(origin, "timeline: {count} items received");
+        }
     });
     window
 }

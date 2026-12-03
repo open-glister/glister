@@ -279,13 +279,13 @@ impl HoverCard {
         self.place_row.set_visible(details.place.is_some());
         self.place
             .set_label(details.place.as_deref().unwrap_or_default());
-        let (width, height) = details.pixel_size;
-        self.footer.set_label(&format!(
-            "{} · {} · {}",
-            format::pixel_size(width, height),
-            format::file_size(details.file_size),
-            details.format
-        ));
+        let footer: Vec<String> = details
+            .pixel_size
+            .map(|(width, height)| format::pixel_size(width, height))
+            .into_iter()
+            .chain([format::file_size(details.file_size), details.format.clone()])
+            .collect();
+        self.footer.set_label(&footer.join(" · "));
 
         if let Some(root) = self.popover.parent().and_then(|parent| parent.root()) {
             self.popover.set_backdrop(&root);

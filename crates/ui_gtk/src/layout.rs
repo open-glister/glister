@@ -156,6 +156,31 @@ pub struct Anchor {
     into: f32,
 }
 
+impl Anchor {
+    /// The item that names the anchor's row: its first item, or for a month
+    /// header, the month's first item.
+    pub fn item_index(&self, sections: &[Section]) -> u32 {
+        self.item.unwrap_or_else(|| {
+            sections
+                .get(self.section as usize)
+                .map_or(0, |section| section.first)
+        })
+    }
+
+    /// The same position, once the item that names its row is at `index`
+    /// of new items grouped as `sections`.
+    pub fn moved_to(self, index: u32, sections: &[Section]) -> Self {
+        let section = sections
+            .partition_point(|section| section.first <= index)
+            .saturating_sub(1) as u32;
+        Self {
+            section,
+            item: self.item.map(|_| index),
+            into: self.into,
+        }
+    }
+}
+
 /// Where the rows of a timeline go.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
@@ -629,6 +654,45 @@ mod tests {
         // The gap between tiles, and the header, hold no tile.
         assert_eq!(layout.item_at(101.5, tile_top + 10.0, &aspects), None);
         assert_eq!(layout.item_at(10.0, 60.0, &aspects), None);
+    }
+
+    #[test]
+    fn an_anchor_follows_its_item_to_a_new_index() {
+        let old_items: Vec<_> = (0..20)
+            .map(|index| item(2026, if index < 10 { 12 } else { 11 }, 1, 1.0, false))
+            .collect();
+        let old_sections = group_by_month(&old_items);
+        let aspects = vec![1.0; 25];
+        let old = Layout::new(
+            &old_sections,
+            &aspects[..20],
+            params(412.0, 100.0, TileStyle::Square),
+        );
+        // Item 12, November's third, starts the row below the header.
+        let row = *old
+            .rows()
+            .iter()
+            .find(|row| row.kind == RowKind::Tiles && row.first == 10)
+            .expect("November's first row");
+        let anchor = old.anchor_at(row.y + row.height / 4.0).expect("anchor");
+        assert_eq!(anchor.item_index(&old_sections), 10);
+
+        // Five newer December items move it to index 15.
+        let new_items: Vec<_> = (0..25)
+            .map(|index| item(2026, if index < 15 { 12 } else { 11 }, 1, 1.0, false))
+            .collect();
+        let new_sections = group_by_month(&new_items);
+        let new = Layout::new(
+            &new_sections,
+            &aspects,
+            params(412.0, 100.0, TileStyle::Square),
+        );
+        let moved = anchor.moved_to(15, &new_sections);
+        let offset = new.offset_of(moved);
+        let found = new.rows()[new.row_index_at(offset).expect("row")];
+
+        assert_eq!((found.section, found.first), (1, 15));
+        assert!((offset - (found.y + found.height / 4.0)).abs() < 1e-3);
     }
 
     #[test]

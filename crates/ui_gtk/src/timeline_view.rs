@@ -14,21 +14,23 @@
 
 use std::{
     cell::{OnceCell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
     sync::OnceLock,
     time::Instant,
 };
 
 use gtk::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
+use hashlink::LinkedHashMap;
 
 use crate::{
     format,
     hover_card::HoverCard,
     layout::{
-        Layout, LayoutParams, Rect, RowKind, Section, TILE_GAP, TileStyle, YearMark, group_by_month,
+        Anchor, Layout, LayoutParams, Rect, RowKind, Section, TILE_GAP, TileStyle, YearMark,
+        group_by_month,
     },
-    source::{LibrarySource, TimelineItem},
+    source::{ItemId, LibrarySource, TimelineItem},
     thumbnails::{self, ThumbnailCache},
     tile::Tile,
 };
@@ -41,7 +43,8 @@ const SIDE_PADDING: f32 = TILE_GAP;
 const BOTTOM_INSET: f32 = 24.0;
 
 /// How far beyond the visible area tiles are made, so their thumbnails
-/// load just before they scroll in.
+/// load just before they scroll in. Thumbnails are also fetched, without
+/// tiles, one screen further in the direction of scrolling.
 const OVERSCAN: f32 = 320.0;
 
 /// A layout taking at least this long is reported under --profile.
@@ -87,6 +90,13 @@ impl SectionHeader {
     }
 }
 
+/// A thumbnail being fetched.
+struct Request {
+    /// The index of its item, to find the tile waiting for it.
+    index: u32,
+    task: glib::JoinHandle<()>,
+}
+
 /// What the view shows, and the widgets showing it.
 #[derive(Default)]
 struct State {
@@ -104,13 +114,23 @@ struct State {
     spare_headers: Vec<SectionHeader>,
     /// The item under the pointer.
     hovered: Option<u32>,
+    /// The thumbnails being fetched, by item and size: those of the tiles
+    /// in view, then the next screenful's.
+    requests: HashMap<(ItemId, u32), Request>,
+    /// Items the source has no thumbnail for, not to ask again.
+    no_thumbnail: HashSet<ItemId>,
+    /// Where the next layout puts the content's top, when new items
+    /// replaced the ones the current layout was made for.
+    pending_anchor: Option<Anchor>,
+    /// The scroll offset last placed, and whether it last moved up.
+    last_offset: f32,
+    scrolling_up: bool,
 }
 
 impl State {
     /// Stop showing every tile and header, keeping their widgets.
     fn release_all(&mut self) {
         for (_, tile) in self.tiles.drain() {
-            tile.cancel_request();
             tile.set_child_visible(false);
             self.spare_tiles.push(tile);
         }
@@ -263,7 +283,12 @@ mod imp {
             if let Some(card) = self.hover_card.get() {
                 card.unparent();
             }
-            self.state.borrow_mut().release_all();
+            let mut state = self.state.borrow_mut();
+            state.release_all();
+            for (_, request) in state.requests.drain() {
+                request.task.abort();
+            }
+            drop(state);
             while let Some(child) = self.obj().first_child() {
                 child.unparent();
             }
@@ -331,13 +356,27 @@ impl TimelineView {
         view
     }
 
-    /// Show `items`, newest first.
+    /// Show `items`, newest first. When they replace others, the item at
+    /// the top of the content stays there.
     pub fn set_items(&self, items: Vec<TimelineItem>) {
         let started = Instant::now();
-        let mut state = self.imp().state.borrow_mut();
+        let imp = self.imp();
+        let top = self.vadjustment_value() + imp.top_inset.get();
+        let mut guard = imp.state.borrow_mut();
+        let state = &mut *guard;
+        // The anchor's item, to find it among the new items.
+        let anchored = state.layout.as_ref().and_then(|layout| {
+            let anchor = layout.anchor_at(top)?;
+            let index = anchor.item_index(&state.sections);
+            Some((anchor, state.items.get(index as usize)?.id))
+        });
         state.release_all();
         state.aspects = items.iter().map(|item| item.aspect_ratio).collect();
         state.sections = group_by_month(&items);
+        state.pending_anchor = anchored.and_then(|(anchor, id)| {
+            let index = items.iter().position(|item| item.id == id)?;
+            Some(anchor.moved_to(index as u32, &state.sections))
+        });
         state.items = items;
         state.layout = None;
         state.hovered = None;
@@ -347,7 +386,7 @@ impl TimelineView {
             state.sections.len(),
             started.elapsed().as_secs_f64() * 1000.0
         );
-        drop(state);
+        drop(guard);
         self.queue_allocate();
     }
 
@@ -429,10 +468,12 @@ impl TimelineView {
         let value = vadjustment
             .as_ref()
             .map_or(0.0, |adjustment| adjustment.value() as f32);
-        let anchor = state
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.anchor_at(value + top_inset));
+        let anchor = state.pending_anchor.take().or_else(|| {
+            state
+                .layout
+                .as_ref()
+                .and_then(|layout| layout.anchor_at(value + top_inset))
+        });
         let started = Instant::now();
         let first = state.layout.is_none();
         let layout = Layout::new(&state.sections, &state.aspects, params);
@@ -467,6 +508,15 @@ impl TimelineView {
             state.layout = Some(layout);
         }
         true
+    }
+
+    /// The scroll offset.
+    fn vadjustment_value(&self) -> f32 {
+        self.imp()
+            .vadjustment
+            .borrow()
+            .as_ref()
+            .map_or(0.0, |adjustment| adjustment.value() as f32)
     }
 
     /// Run `f` without the view's own reaction to scroll changes: the
@@ -520,6 +570,10 @@ impl TimelineView {
         );
         let mut state = imp.state.borrow_mut();
         let state = &mut *state;
+        if offset != state.last_offset {
+            state.scrolling_up = offset < state.last_offset;
+            state.last_offset = offset;
+        }
         let Some(layout) = state.layout.as_ref() else {
             state.release_all();
             return;
@@ -544,7 +598,6 @@ impl TimelineView {
         state.tiles.retain(|index, tile| {
             let keep = items.contains(index);
             if !keep {
-                tile.cancel_request();
                 tile.set_child_visible(false);
                 spare_tiles.push(tile.clone());
             }
@@ -561,6 +614,10 @@ impl TimelineView {
         });
 
         let style = state.style;
+        // The thumbnails wanted, in the order to ask for them: the tiles in
+        // view first.
+        let mut wanted = LinkedHashMap::new();
+        let mut cache = imp.thumbnails.borrow_mut();
         for row in rows {
             match row.kind {
                 RowKind::Header => {
@@ -600,43 +657,90 @@ impl TimelineView {
                         allocate_rect(tile, &rect, offset);
                         let edge = thumbnail_edge(&rect, item.aspect_ratio, style, scale);
                         if tile.edge() != edge {
-                            self.request_thumbnail(tile, item, edge);
+                            tile.want(edge);
+                            if let Some(texture) = cache.get(item.id, edge) {
+                                tile.show_thumbnail(Some(texture));
+                            } else if state.no_thumbnail.contains(&item.id) {
+                                tile.show_thumbnail(None);
+                            }
+                        }
+                        if !tile.is_ready() {
+                            wanted.insert((item.id, edge), index);
                         }
                     }
                 }
             }
         }
-    }
-
-    /// Show `item`'s thumbnail at `edge` on `tile`: from the cache, or once
-    /// the source has made it. The tile keeps showing the thumbnail it has
-    /// meanwhile.
-    fn request_thumbnail(&self, tile: &Tile, item: &TimelineItem, edge: u32) {
-        let imp = self.imp();
-        let id = item.id;
-        let cached = imp.thumbnails.borrow_mut().get(id, edge);
-        if let Some(texture) = cached {
-            tile.show_thumbnail(edge, texture);
-            return;
+        // Prefetch: the next screenful in the direction of scrolling.
+        let ahead = if state.scrolling_up {
+            layout.rows_between(offset - OVERSCAN - height, offset - OVERSCAN)
+        } else {
+            layout.rows_between(offset + height + OVERSCAN, offset + 2.0 * height + OVERSCAN)
+        };
+        for row in &layout.rows()[ahead] {
+            for (index, rect) in layout.tiles(row, &state.aspects) {
+                let item = &state.items[index as usize];
+                let edge = thumbnail_edge(&rect, item.aspect_ratio, style, scale);
+                if !cache.contains(item.id, edge) && !state.no_thumbnail.contains(&item.id) {
+                    wanted.entry((item.id, edge)).or_insert(index);
+                }
+            }
         }
+        drop(cache);
+        // Cancel what is no longer wanted, then ask for what is new.
+        state.requests.retain(|key, request| match wanted.get(key) {
+            Some(&index) => {
+                request.index = index;
+                true
+            }
+            None => {
+                request.task.abort();
+                false
+            }
+        });
         let Some(source) = imp.source.borrow().clone() else {
             return;
         };
-        let thumbnail = source.thumbnail(id, edge);
-        let cache = imp.thumbnails.clone();
-        let tile_weak = tile.downgrade();
-        let request = glib::spawn_future_local(async move {
-            let Some(texture) = thumbnail.await else {
-                return;
-            };
-            cache.borrow_mut().insert(id, edge, texture.clone());
-            if let Some(tile) = tile_weak.upgrade()
-                && tile.id() == Some(id)
+        for ((id, edge), index) in wanted {
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                state.requests.entry((id, edge))
             {
-                tile.set_texture(Some(texture));
+                let thumbnail = source.thumbnail(id, edge);
+                let view = self.downgrade();
+                let task = glib::spawn_future_local(async move {
+                    let texture = thumbnail.await;
+                    if let Some(view) = view.upgrade() {
+                        view.thumbnail_arrived(id, edge, texture);
+                    }
+                });
+                entry.insert(Request { index, task });
             }
-        });
-        tile.set_request(edge, request);
+        }
+    }
+
+    /// Keep the thumbnail of `id` at `edge`, and show it on its tile if
+    /// that still wants it.
+    fn thumbnail_arrived(&self, id: ItemId, edge: u32, texture: Option<gdk::Texture>) {
+        let imp = self.imp();
+        let mut state = imp.state.borrow_mut();
+        match &texture {
+            Some(texture) => imp
+                .thumbnails
+                .borrow_mut()
+                .insert(id, edge, texture.clone()),
+            None => {
+                state.no_thumbnail.insert(id);
+            }
+        }
+        let Some(request) = state.requests.remove(&(id, edge)) else {
+            return;
+        };
+        if let Some(tile) = state.tiles.get(&request.index)
+            && tile.id() == Some(id)
+            && tile.edge() == edge
+        {
+            tile.show_thumbnail(texture);
+        }
     }
 
     /// The pointer is at (`x`, `y`): schedule the card of the item under

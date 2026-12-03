@@ -30,10 +30,10 @@ mod imp {
         pub(super) aspect_ratio: Cell<f32>,
         pub(super) style: Cell<TileStyle>,
         pub(super) texture: RefCell<Option<gdk::Texture>>,
-        /// The thumbnail size last asked for, in device pixels.
+        /// The thumbnail size the tile wants, in device pixels.
         pub(super) edge: Cell<u32>,
-        /// The thumbnail request under way.
-        pub(super) request: RefCell<Option<glib::JoinHandle<()>>>,
+        /// Whether the texture shown is that size.
+        pub(super) ready: Cell<bool>,
         pub(super) badge: OnceCell<gtk::Label>,
     }
 
@@ -59,7 +59,6 @@ mod imp {
         }
 
         fn dispose(&self) {
-            self.obj().cancel_request();
             if let Some(badge) = self.badge.get() {
                 badge.unparent();
             }
@@ -138,12 +137,12 @@ impl Tile {
     /// Show `item` in `style`, without a thumbnail until one is set.
     pub fn bind(&self, item: &TimelineItem, style: TileStyle) {
         let imp = self.imp();
-        self.cancel_request();
         imp.id.set(Some(item.id));
         imp.aspect_ratio.set(item.aspect_ratio);
         imp.style.set(style);
         imp.texture.replace(None);
         imp.edge.set(0);
+        imp.ready.set(false);
         if let Some(badge) = imp.badge.get() {
             match item.kind {
                 MediaKind::Video { duration } => {
@@ -167,39 +166,32 @@ impl Tile {
         }
     }
 
-    pub fn set_texture(&self, texture: Option<gdk::Texture>) {
-        self.imp().texture.replace(texture);
-        self.queue_draw();
-    }
-
-    pub fn has_texture(&self) -> bool {
-        self.imp().texture.borrow().is_some()
-    }
-
-    /// The thumbnail size last asked for.
+    /// The thumbnail size the tile wants.
     pub fn edge(&self) -> u32 {
         self.imp().edge.get()
     }
 
-    /// Show `texture`, a thumbnail `edge` device pixels large.
-    pub fn show_thumbnail(&self, edge: u32, texture: gdk::Texture) {
-        self.cancel_request();
-        self.imp().edge.set(edge);
-        self.set_texture(Some(texture));
+    /// Whether the tile shows its thumbnail at the size it wants, or knows
+    /// there is none.
+    pub fn is_ready(&self) -> bool {
+        self.imp().ready.get()
     }
 
-    /// Keep `request`, which fetches a thumbnail `edge` device pixels
-    /// large, cancelling the one under way.
-    pub fn set_request(&self, edge: u32, request: glib::JoinHandle<()>) {
-        self.cancel_request();
+    /// Want a thumbnail `edge` device pixels large, showing the current one
+    /// meanwhile.
+    pub fn want(&self, edge: u32) {
         self.imp().edge.set(edge);
-        self.imp().request.replace(Some(request));
+        self.imp().ready.set(false);
     }
 
-    /// Stop fetching the thumbnail: the tile no longer needs it.
-    pub fn cancel_request(&self) {
-        if let Some(request) = self.imp().request.take() {
-            request.abort();
+    /// Show `texture`, the thumbnail the tile wants; `None` when there is
+    /// none to show.
+    pub fn show_thumbnail(&self, texture: Option<gdk::Texture>) {
+        let imp = self.imp();
+        imp.ready.set(true);
+        if texture.is_some() {
+            imp.texture.replace(texture);
+            self.queue_draw();
         }
     }
 
