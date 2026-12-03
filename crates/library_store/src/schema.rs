@@ -62,6 +62,8 @@ CREATE TABLE events (
     key_item_id INTEGER REFERENCES media_items (id) ON DELETE SET NULL
 );
 
+CREATE INDEX events_key_item ON events (key_item_id);
+
 CREATE TABLE albums (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL
@@ -93,7 +95,8 @@ CREATE INDEX item_tags_item ON item_tags (item_id);
 -- item is deleted from Glister, and a new import then leaves it deleted.
 -- `flags`, `rating` and `transformations` are Shotwell's values verbatim:
 -- the hidden, offline and rating states Glister has no equivalent for,
--- and the edits a later milestone renders.
+-- and the edits a later milestone renders. `editable_path` holds the raw
+-- bytes of the absolute path of Shotwell's externally edited copy.
 CREATE TABLE shotwell_items (
     -- 0 PhotoTable, 1 VideoTable.
     shotwell_kind INTEGER NOT NULL CHECK (shotwell_kind IN (0, 1)),
@@ -102,6 +105,7 @@ CREATE TABLE shotwell_items (
     flags INTEGER NOT NULL,
     rating INTEGER NOT NULL,
     transformations TEXT,
+    editable_path BLOB,
     PRIMARY KEY (shotwell_kind, shotwell_id)
 ) WITHOUT ROWID;
 

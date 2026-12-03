@@ -43,7 +43,9 @@ impl LibraryStore {
     }
 
     /// Move `items` into `event`, or out of any event with `None`. An item
-    /// belongs to at most one event, so this takes it out of its previous one.
+    /// belongs to at most one event, so this takes it out of its previous
+    /// one; if it was that event's key item, the event's earliest remaining
+    /// item becomes its key (none if it has no item left).
     pub fn set_items_event(
         &mut self,
         event: Option<EventId>,
@@ -51,10 +53,18 @@ impl LibraryStore {
     ) -> StoreResult<()> {
         let transaction = self.connection.transaction()?;
         {
-            let mut statement =
+            let mut move_item =
                 transaction.prepare_cached("UPDATE media_items SET event_id = ?1 WHERE id = ?2")?;
+            let mut replace_key = transaction.prepare_cached(
+                "UPDATE events SET key_item_id = ( \
+                     SELECT m.id FROM media_items AS m WHERE m.event_id = events.id \
+                     ORDER BY COALESCE(m.captured_local, m.imported_at_unix), m.id LIMIT 1) \
+                 WHERE key_item_id = ?1 AND id IS NOT ?2",
+            )?;
             for item in items {
-                statement.execute(params![event.map(EventId::get), item.get()])?;
+                let event = event.map(EventId::get);
+                move_item.execute(params![event, item.get()])?;
+                replace_key.execute(params![item.get(), event])?;
             }
         }
         transaction.commit()?;

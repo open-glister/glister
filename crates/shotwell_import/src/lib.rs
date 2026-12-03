@@ -22,7 +22,9 @@
 //! - Hidden (deprecated flag, or a rejected rating) and offline: Glister has
 //!   no such states. The items are imported as usual and counted; Shotwell's
 //!   raw flags and rating are kept with the mapping.
-//! - Edits: the `transformations` text is kept verbatim, not interpreted.
+//! - Edits: the `transformations` text, and the path of the copy an external
+//!   editor wrote, are kept verbatim, not interpreted. The original file is
+//!   the one imported.
 
 #![forbid(unsafe_code)]
 
@@ -302,6 +304,7 @@ fn convert(
         flags,
         rating: source.rating,
         transformations: source.transformations,
+        editable_path: source.editable_path,
     }
 }
 

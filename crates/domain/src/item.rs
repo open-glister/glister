@@ -20,17 +20,23 @@ pub enum MediaKind {
 }
 
 /// A path relative to the library root: not empty, and made only of plain
-/// names (no root, no `.` or `..`), so it can never point outside the root.
+/// names (no root, no `..`), so it can never point outside the root. It is
+/// kept normalized, without `.` components or a trailing `/`, so one file
+/// has one key: `album/./p.jpg` and `album/p.jpg` are the same path.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct RelativePath(PathBuf);
 
 impl RelativePath {
     pub fn new(path: impl Into<PathBuf>) -> Option<Self> {
-        let path = path.into();
-        let mut components = path.components().peekable();
-        let plain = components.peek().is_some()
-            && components.all(|component| matches!(component, Component::Normal(_)));
-        plain.then_some(Self(path))
+        let mut normalized = PathBuf::new();
+        for component in path.into().components() {
+            match component {
+                Component::Normal(name) => normalized.push(name),
+                Component::CurDir => {}
+                Component::RootDir | Component::Prefix(_) | Component::ParentDir => return None,
+            }
+        }
+        (!normalized.as_os_str().is_empty()).then_some(Self(normalized))
     }
 
     pub fn as_path(&self) -> &Path {
@@ -285,7 +291,16 @@ mod tests {
         assert!(RelativePath::new("").is_none());
         assert!(RelativePath::new("/2026/a.jpg").is_none());
         assert!(RelativePath::new("2026/../../a.jpg").is_none());
-        assert!(RelativePath::new("./a.jpg").is_none());
+        assert!(RelativePath::new(".").is_none());
+    }
+
+    #[test]
+    fn relative_paths_are_normalized() {
+        let plain = RelativePath::new("album/p.jpg").expect("plain");
+
+        assert_eq!(RelativePath::new("album/./p.jpg"), Some(plain.clone()));
+        assert_eq!(RelativePath::new("./album/p.jpg/"), Some(plain.clone()));
+        assert_eq!(plain.as_path(), Path::new("album/p.jpg"));
     }
 
     #[test]

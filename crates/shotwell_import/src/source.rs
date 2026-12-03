@@ -13,7 +13,7 @@ use std::{
 
 use glister_domain::MediaKind;
 use glister_library_store::ShotwellSourceId;
-use rusqlite::{Connection, OpenFlags, Row};
+use rusqlite::{Connection, OpenFlags, Row, types::ValueRef};
 
 /// A `PhotoTable` or `VideoTable` row, with the columns the import uses.
 /// Columns one table lacks are `None`.
@@ -40,6 +40,8 @@ pub(crate) struct SourceItem {
     /// Only when `has_gps` is 1.
     pub gps: Option<(f64, f64)>,
     pub clip_duration: Option<Duration>,
+    /// The absolute path of the externally edited copy, verbatim.
+    pub editable_path: Option<PathBuf>,
 }
 
 pub(crate) struct SourceEvent {
@@ -74,17 +76,20 @@ pub(crate) fn read(path: &Path) -> rusqlite::Result<ShotwellLibrary> {
     let mut items = read_items(
         &transaction,
         MediaKind::Photo,
-        "SELECT id, filename, width, height, filesize, exposure_time, orientation, event_id, \
-                transformations, time_created, flags, rating, file_format, title, comment, \
-                has_gps, gps_lat, gps_lon, NULL \
-         FROM PhotoTable",
+        // `editable_id` names the copy an external editor wrote
+        // (BackingPhotoTable); -1, matching no row, when there is none.
+        "SELECT p.id, p.filename, p.width, p.height, p.filesize, p.exposure_time, \
+                p.orientation, p.event_id, p.transformations, p.time_created, p.flags, \
+                p.rating, p.file_format, p.title, p.comment, p.has_gps, p.gps_lat, p.gps_lon, \
+                NULL, b.filepath \
+         FROM PhotoTable AS p LEFT JOIN BackingPhotoTable AS b ON b.id = p.editable_id",
     )?;
     items.extend(read_items(
         &transaction,
         MediaKind::Video,
         "SELECT id, filename, width, height, filesize, exposure_time, NULL, event_id, \
                 NULL, time_created, flags, rating, NULL, title, comment, \
-                NULL, NULL, NULL, clip_duration \
+                NULL, NULL, NULL, clip_duration, NULL \
          FROM VideoTable",
     )?);
     let events = transaction
@@ -140,6 +145,10 @@ fn item_from_row(row: &Row<'_>, kind: MediaKind) -> rusqlite::Result<SourceItem>
     let latitude: Option<f64> = row.get(16)?;
     let longitude: Option<f64> = row.get(17)?;
     let clip_duration: Option<f64> = row.get(18)?;
+    let editable_path = match row.get_ref(19)? {
+        ValueRef::Null => None,
+        value => Some(PathBuf::from(OsStr::from_bytes(value.as_bytes()?))),
+    };
     Ok(SourceItem {
         source: ShotwellSourceId {
             kind,
@@ -165,6 +174,7 @@ fn item_from_row(row: &Row<'_>, kind: MediaKind) -> rusqlite::Result<SourceItem>
         clip_duration: clip_duration
             .filter(|seconds| *seconds > 0.0)
             .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok()),
+        editable_path,
     })
 }
 

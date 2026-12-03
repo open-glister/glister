@@ -63,6 +63,20 @@ const SHOTWELL_DDL: &[&str] = &[
      comment TEXT\
      )",
     "CREATE INDEX IF NOT EXISTS PhotoEventIDIndex ON PhotoTable (event_id)",
+    // PhotoTable.vala, BackingPhotoTable
+    "CREATE TABLE IF NOT EXISTS \
+     BackingPhotoTable \
+     (\
+     id INTEGER PRIMARY KEY, \
+     filepath TEXT UNIQUE NOT NULL, \
+     timestamp INTEGER, \
+     filesize INTEGER, \
+     width INTEGER, \
+     height INTEGER, \
+     original_orientation INTEGER, \
+     file_format INTEGER, \
+     time_created INTEGER \
+     )",
     // VideoTable.vala
     "CREATE TABLE IF NOT EXISTS VideoTable (\
      id INTEGER PRIMARY KEY, \
@@ -137,6 +151,9 @@ pub struct SyntheticPhoto {
     pub title: Option<String>,
     pub comment: Option<String>,
     pub gps: Option<(f64, f64)>,
+    /// Absolute path of the copy an external editor wrote, recorded in
+    /// `BackingPhotoTable` and referenced by `editable_id`.
+    pub editable: Option<String>,
 }
 
 impl SyntheticPhoto {
@@ -161,6 +178,7 @@ impl SyntheticPhoto {
             title: None,
             comment: None,
             gps: None,
+            editable: None,
         }
     }
 }
@@ -256,11 +274,31 @@ pub fn write_synthetic_shotwell_db(
             "INSERT INTO PhotoTable (id, filename, width, height, filesize, timestamp, \
                 exposure_time, orientation, original_orientation, import_id, event_id, \
                 transformations, time_created, flags, rating, file_format, title, has_gps, \
-                gps_lat, gps_lon, comment) \
+                gps_lat, gps_lon, comment, editable_id) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-                ?17, ?18, ?19, ?20, ?21)",
+                ?17, ?18, ?19, ?20, ?21, ?22)",
+        )?;
+        let mut insert_backing = transaction.prepare(
+            "INSERT INTO BackingPhotoTable (filepath, timestamp, filesize, width, height, \
+                original_orientation, file_format, time_created) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?2)",
         )?;
         for photo in &library.photos {
+            let editable_id = match &photo.editable {
+                Some(filepath) => {
+                    insert_backing.execute(params![
+                        filepath,
+                        photo.time_created,
+                        photo.filesize,
+                        photo.width,
+                        photo.height,
+                        photo.original_orientation,
+                        photo.file_format,
+                    ])?;
+                    transaction.last_insert_rowid()
+                }
+                None => -1,
+            };
             insert.execute(params![
                 photo.id,
                 photo.filename,
@@ -283,6 +321,7 @@ pub fn write_synthetic_shotwell_db(
                 photo.gps.map(|(latitude, _)| latitude),
                 photo.gps.map(|(_, longitude)| longitude),
                 photo.comment,
+                editable_id,
             ])?;
         }
         let mut insert = transaction.prepare(

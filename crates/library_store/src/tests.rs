@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use glister_domain::{
-    CaptureFacts, CaptureModes, CaptureTime, Event, GeoPoint, LocalDateTime, MediaItem,
+    CaptureFacts, CaptureModes, CaptureTime, Event, EventId, GeoPoint, LocalDateTime, MediaItem,
     MediaItemId, MediaKind, Orientation, PixelSize, RelativePath, Tag, UtcOffset,
 };
 
@@ -327,6 +327,52 @@ fn events_list_their_counts_key_and_span() {
 }
 
 #[test]
+fn moving_an_event_key_item_out_hands_the_key_on() {
+    let items = [
+        photo("a.jpg", Some(NOV_28_2026)),
+        photo("b.jpg", Some(NOV_28_2026 + 60)),
+        photo("c.jpg", Some(NOV_28_2026 + 120)),
+    ];
+    let (mut store, ids) = store_with(&items);
+    let first = store
+        .insert_event(&Event {
+            name: None,
+            key_item: Some(ids[0]),
+        })
+        .expect("first event");
+    let second = store
+        .insert_event(&Event {
+            name: None,
+            key_item: Some(ids[2]),
+        })
+        .expect("second event");
+    store
+        .set_items_event(Some(first), &ids[0..2])
+        .expect("fill first");
+    store
+        .set_items_event(Some(second), &ids[2..3])
+        .expect("fill second");
+    let key_of = |store: &LibraryStore, event: EventId| {
+        store
+            .events()
+            .expect("events")
+            .into_iter()
+            .find(|summary| summary.id == event)
+            .and_then(|summary| summary.key_item)
+    };
+
+    store
+        .set_items_event(Some(second), &ids[0..1])
+        .expect("move key");
+    assert_eq!(key_of(&store, first), Some(ids[1]));
+    assert_eq!(key_of(&store, second), Some(ids[2]));
+
+    store.set_items_event(None, &ids[1..3]).expect("empty both");
+    assert_eq!(key_of(&store, first), None);
+    assert_eq!(key_of(&store, second), Some(ids[0]));
+}
+
+#[test]
 fn tags_list_their_counts_by_name() {
     let mut trashed = photo("trashed.jpg", None);
     trashed.trashed_at_unix = Some(NOV_28_2026);
@@ -383,6 +429,7 @@ fn shotwell_photo(id: i64, path: &str) -> ShotwellItem {
         flags: 0,
         rating: 0,
         transformations: None,
+        editable_path: None,
     }
 }
 
@@ -491,6 +538,72 @@ fn a_merge_keeps_the_trash_date_and_what_glister_deleted() {
         )
         .expect("trashed item");
     assert_eq!(trashed_at, 1_000);
+}
+
+#[test]
+fn a_reused_shotwell_id_is_a_new_item() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    store
+        .merge_shotwell(&shotwell_batch())
+        .expect("first merge");
+    let old = store
+        .timeline()
+        .expect("timeline")
+        .into_iter()
+        .map(|entry| store.item(entry.id).expect("item").expect("exists"))
+        .find(|item| item.path.as_path() == std::path::Path::new("a.jpg"))
+        .expect("a.jpg");
+    // Shotwell deleted photo 1 and gave its id to another file.
+    let mut reused = shotwell_batch();
+    reused.items[0].item.path = RelativePath::new("other.jpg").expect("path");
+    reused.items[0].item.title = Some("Other".to_owned());
+
+    let counts = store.merge_shotwell(&reused).expect("second merge");
+
+    assert_eq!(counts.items_inserted, 1);
+    assert_eq!(counts.items_updated, 1);
+    let items: Vec<_> = store
+        .timeline()
+        .expect("timeline")
+        .into_iter()
+        .map(|entry| store.item(entry.id).expect("item").expect("exists"))
+        .collect();
+    assert_eq!(items.len(), 3);
+    assert!(items.contains(&old));
+    let other = items
+        .iter()
+        .find(|item| item.path.as_path() == std::path::Path::new("other.jpg"))
+        .expect("other.jpg");
+    assert_eq!(other.title.as_deref(), Some("Other"));
+    let mapped: i64 = store
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM shotwell_items AS s JOIN media_items AS m ON m.id = s.item_id \
+             WHERE s.shotwell_id = 1 AND m.relative_path = CAST('other.jpg' AS BLOB)",
+            [],
+            |row| row.get(0),
+        )
+        .expect("mapping");
+    assert_eq!(mapped, 1);
+}
+
+#[test]
+fn a_merge_keeps_the_externally_edited_path_verbatim() {
+    let mut batch = shotwell_batch();
+    batch.items[1].editable_path = Some("/photos/b_modified.jpg".into());
+    let mut store = LibraryStore::open_in_memory().expect("store");
+
+    store.merge_shotwell(&batch).expect("merge");
+
+    let stored: Vec<u8> = store
+        .connection
+        .query_row(
+            "SELECT editable_path FROM shotwell_items WHERE shotwell_id = 2",
+            [],
+            |row| row.get(0),
+        )
+        .expect("editable path");
+    assert_eq!(stored, b"/photos/b_modified.jpg");
 }
 
 #[test]

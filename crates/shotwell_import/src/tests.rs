@@ -410,6 +410,40 @@ fn a_missing_or_foreign_database_is_reported() {
 }
 
 #[test]
+fn an_externally_edited_photo_keeps_its_original_and_the_edit_path() {
+    let mut edited = SyntheticPhoto::new(1, in_root("a.jpg"));
+    edited.editable = Some(in_root("a_modified.jpg"));
+    let library = SyntheticShotwellLibrary {
+        photos: vec![edited, SyntheticPhoto::new(2, in_root("b.jpg"))],
+        ..SyntheticShotwellLibrary::default()
+    };
+    let scratch = Scratch::new("editable");
+    let shotwell = scratch.shotwell(&library);
+
+    let read = source::read(&shotwell).expect("read");
+
+    let paths: Vec<_> = read
+        .items
+        .iter()
+        .map(|item| (item.filename.clone(), item.editable_path.clone()))
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            (
+                PathBuf::from(in_root("a.jpg")),
+                Some(PathBuf::from(in_root("a_modified.jpg")))
+            ),
+            (PathBuf::from(in_root("b.jpg")), None),
+        ]
+    );
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    let summary = import(&shotwell, &mut store);
+    assert_eq!(summary.merged.items_inserted, 2);
+    item_at(&store, "a.jpg");
+}
+
+#[test]
 fn a_legacy_event_key_is_a_photo_id() {
     let mut photo = SyntheticPhoto::new(7, in_root("a.jpg"));
     photo.event_id = 1;
