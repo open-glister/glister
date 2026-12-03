@@ -128,6 +128,9 @@ Rules:
   Measure `balanced` on AC; in throttled modes compare against the parent
   commit instead of the absolute budget.
 - A measured regression blocks the change. Fix it, do not defer it.
+- Premature optimisation is dangerous. Optimise only what measurements or the
+  maintainer's own testing show is too slow, with the smallest change that
+  fixes it.
 - Add a landmark for every new interaction path; landmarks stay silent unless
   `--profile` is given.
 - The UI thread never does device, disk, network or decode work. (Shotwell
