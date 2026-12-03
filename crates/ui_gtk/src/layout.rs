@@ -129,6 +129,24 @@ impl Rect {
         x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
     }
 
+    /// Whether the two overlap.
+    pub fn intersects(&self, other: &Rect) -> bool {
+        self.x < other.x + other.width
+            && other.x < self.x + self.width
+            && self.y < other.y + other.height
+            && other.y < self.y + self.height
+    }
+
+    /// The rectangle with corners `a` and `b`, in any order.
+    pub fn from_corners(a: (f32, f32), b: (f32, f32)) -> Rect {
+        Rect {
+            x: a.0.min(b.0),
+            y: a.1.min(b.1),
+            width: (a.0 - b.0).abs(),
+            height: (a.1 - b.1).abs(),
+        }
+    }
+
     /// The largest rectangle of `aspect_ratio` centred in this one.
     pub fn contain(&self, aspect_ratio: f32) -> Rect {
         let (width, height) = if aspect_ratio >= self.width / self.height {
@@ -314,6 +332,26 @@ impl Layout {
         }
         self.tiles(row, aspects)
             .find(|(_, rect)| rect.contains(x, y))
+    }
+
+    /// The items whose tiles `band` touches, in order.
+    pub fn items_in<'a>(
+        &'a self,
+        band: Rect,
+        aspects: &'a [f32],
+    ) -> impl Iterator<Item = u32> + 'a {
+        self.rows[self.rows_between(band.y, band.y + band.height)]
+            .iter()
+            .filter(|row| row.kind == RowKind::Tiles)
+            .flat_map(move |row| self.tiles(row, aspects))
+            .filter(move |(_, rect)| rect.intersects(&band))
+            .map(|(item, _)| item)
+    }
+
+    /// The month whose header row is at height `y`, if one is.
+    pub fn header_at(&self, y: f32) -> Option<u32> {
+        let row = &self.rows[self.row_index_at(y)?];
+        (row.kind == RowKind::Header && y >= row.y && y < row.y + row.height).then_some(row.section)
     }
 
     /// The month shown at height `y`.
@@ -654,6 +692,60 @@ mod tests {
         // The gap between tiles, and the header, hold no tile.
         assert_eq!(layout.item_at(101.5, tile_top + 10.0, &aspects), None);
         assert_eq!(layout.item_at(10.0, 60.0, &aspects), None);
+    }
+
+    #[test]
+    fn a_rubber_band_touches_the_tiles_it_crosses_in_every_style() {
+        // Two months of 6 squares, in rows of 3 cells of 100.
+        let mut items = vec![item(2026, 12, 1, 1.0, false); 6];
+        items.extend(vec![item(2026, 11, 1, 1.0, false); 6]);
+        let sections = group_by_month(&items);
+        let aspects = vec![1.0; 12];
+        for style in [TileStyle::Square, TileStyle::Whole, TileStyle::Mosaic] {
+            let layout = Layout::new(&sections, &aspects, params(306.0, 100.0, style));
+            let first = 50.0 + HEADER_HEIGHT;
+            let band = |a: (f32, f32), b: (f32, f32)| {
+                layout
+                    .items_in(Rect::from_corners(a, b), &aspects)
+                    .collect::<Vec<_>>()
+            };
+            // Within one tile, dragged either way.
+            assert_eq!(band((10.0, first + 10.0), (20.0, first + 20.0)), [0]);
+            assert_eq!(band((20.0, first + 20.0), (10.0, first + 10.0)), [0]);
+            // From the middle of the first row's second tile to the
+            // second row's third: a rectangle, not a reading-order range.
+            assert_eq!(
+                band((150.0, first + 50.0), (250.0, first + 150.0)),
+                [1, 2, 4, 5],
+                "{style:?}"
+            );
+            // In the gap between tiles, none; across the next month's
+            // header, both months' rows.
+            assert!(band((101.0, first + 10.0), (102.5, first + 20.0)).is_empty());
+            let second = layout.rows()[4].y;
+            assert_eq!(
+                band((10.0, first + 150.0), (10.0, second + 10.0)),
+                [3, 6],
+                "{style:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_header_row_finds_its_month() {
+        let mut items = vec![item(2026, 12, 1, 1.0, false); 4];
+        items.extend(vec![item(2026, 11, 1, 1.0, false); 4]);
+        let sections = group_by_month(&items);
+        let aspects = vec![1.0; 8];
+        let layout = Layout::new(&sections, &aspects, params(412.0, 100.0, TileStyle::Square));
+        assert_eq!(layout.header_at(50.0 + 10.0), Some(0));
+        let november = layout.rows()[2];
+        assert_eq!(november.kind, RowKind::Header);
+        assert_eq!(layout.header_at(november.y + 1.0), Some(1));
+        assert_eq!(sections[1].items(), 4..8);
+        // A tile row, and the inset above the first header, are no header.
+        assert_eq!(layout.header_at(50.0 + HEADER_HEIGHT + 10.0), None);
+        assert_eq!(layout.header_at(10.0), None);
     }
 
     #[test]

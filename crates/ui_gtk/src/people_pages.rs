@@ -931,10 +931,12 @@ impl PersonPage {
     }
 
     /// The page's actions, for the header: photos or faces, the actions on
-    /// the selected faces while they are shown, then those on the person.
-    /// The timeline controls follow them.
-    pub fn header_items(&self) -> Vec<HeaderItem> {
+    /// the selected photos or faces, whichever are shown, then those on the
+    /// person. `photos` are the photos' selection items, which show while
+    /// photos are selected. The timeline controls follow them.
+    pub fn header_items(&self, photos: Vec<HeaderItem>) -> Vec<HeaderItem> {
         let mut items = vec![HeaderItem::Pinned(self.switch.clone().upcast())];
+        items.extend(photos);
         items.extend(self.grid.header_items());
         items.extend(
             [&self.automatic, &self.rename, &self.merge, &self.hide]

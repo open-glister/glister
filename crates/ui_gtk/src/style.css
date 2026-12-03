@@ -216,6 +216,31 @@ scrubber {
     color: alpha(@theme_fg_color, 0.6);
 }
 
+/* A selected tile (tile.rs): an accent outline over the picture's edge,
+   a tint behind a whole picture's letterbox, and a check in the corner.
+   The check's white ring reads over any picture. */
+tile.selected {
+    background-color: alpha(@glister_accent_bg_color, 0.18);
+    outline: 3px solid @glister_accent_bg_color;
+    outline-offset: -3px;
+}
+
+.check-badge {
+    padding: 3px;
+    border-radius: 99px;
+    border: 2px solid white;
+    background-color: @glister_accent_bg_color;
+    color: @glister_accent_fg_color;
+    -gtk-icon-size: 12px;
+}
+
+/* The rubber band being dragged over the timeline (timeline_view.rs). */
+.rubberband {
+    background-color: alpha(@glister_accent_bg_color, 0.16);
+    border: 1px solid @glister_accent_bg_color;
+    border-radius: 3px;
+}
+
 /* Drawn over the picture, so black and white rather than theme colours. */
 .duration-badge {
     color: white;

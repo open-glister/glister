@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! What can be done with the selection of the timeline shown: one list,
+//! [`Action::ALL`], which feeds both the header (while something is
+//! selected) and the pictures' context menu.
+//!
+//! Each action is a window action, `selection.<name>`, enabled while it
+//! applies to the selection: the menu hides the others, and so does the
+//! header. To add an action: a variant here, with its name, label, place
+//! in the header and when it applies, then what it does in the main
+//! window (`Navigation::act`).
+
+use gtk::{gio, glib, prelude::*};
+
+use crate::{
+    header_actions::HeaderItem,
+    source::{MediaKind, TimelineItem},
+};
+
+/// The window's action group these live in.
+pub const GROUP: &str = "selection";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Open,
+    Faces,
+    SelectAll,
+    SelectNone,
+}
+
+/// How the header shows an action while something is selected.
+enum InHeader {
+    No,
+    /// A button with the action's label; it folds into "More actions"
+    /// when the header is too narrow.
+    Label,
+    /// An icon with the label as tooltip, always shown.
+    Icon(&'static str),
+}
+
+/// The selection an action may apply to.
+pub struct Selected {
+    /// How many items are selected.
+    pub count: usize,
+    /// How many items the timeline shows.
+    pub total: usize,
+    /// The selected item, while exactly one is.
+    pub single: Option<TimelineItem>,
+    /// Whether People is on.
+    pub people: bool,
+}
+
+impl Action {
+    /// Every action, in the menu's order; the header keeps it.
+    pub const ALL: [Action; 4] = [
+        Action::Open,
+        Action::Faces,
+        Action::SelectAll,
+        Action::SelectNone,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Action::Open => "open",
+            Action::Faces => "faces",
+            Action::SelectAll => "select-all",
+            Action::SelectNone => "select-none",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Action::Open => "Open",
+            Action::Faces => "Faces in this photo…",
+            Action::SelectAll => "Select all",
+            Action::SelectNone => "Select none",
+        }
+    }
+
+    /// The menu's section: actions on the pictures, then on the selection
+    /// itself.
+    fn section(self) -> u8 {
+        match self {
+            Action::Open | Action::Faces => 0,
+            Action::SelectAll | Action::SelectNone => 1,
+        }
+    }
+
+    fn in_header(self) -> InHeader {
+        match self {
+            Action::Open | Action::Faces => InHeader::Label,
+            Action::SelectAll => InHeader::No,
+            Action::SelectNone => InHeader::Icon("window-close-symbolic"),
+        }
+    }
+
+    /// Whether the action applies to `selected`.
+    pub fn applies(self, selected: &Selected) -> bool {
+        match self {
+            Action::Open => selected.single.is_some(),
+            Action::Faces => {
+                selected.people
+                    && selected
+                        .single
+                        .as_ref()
+                        .is_some_and(|item| item.kind == MediaKind::Photo)
+            }
+            Action::SelectAll => selected.count < selected.total,
+            Action::SelectNone => selected.count > 0,
+        }
+    }
+}
+
+/// The actions, the menu and the header items, for one window.
+pub struct SelectionActions {
+    pub group: gio::SimpleActionGroup,
+    pub menu: gio::Menu,
+    actions: Vec<(Action, gio::SimpleAction)>,
+    /// "3 selected".
+    count: gtk::Label,
+    /// The header's buttons, by action.
+    buttons: Vec<(Action, gtk::Button)>,
+}
+
+impl SelectionActions {
+    /// The actions, which run `act`; none applies until [`Self::update`].
+    pub fn new(act: impl Fn(Action) + 'static) -> Self {
+        let act = std::rc::Rc::new(act);
+        let group = gio::SimpleActionGroup::new();
+        let menu = gio::Menu::new();
+        let mut section = gio::Menu::new();
+        let mut actions = Vec::new();
+        let mut buttons = Vec::new();
+        for (position, action) in Action::ALL.into_iter().enumerate() {
+            let simple = gio::SimpleAction::new(action.name(), None);
+            simple.set_enabled(false);
+            let act = std::rc::Rc::clone(&act);
+            simple.connect_activate(move |_, _| act(action));
+            group.add_action(&simple);
+            actions.push((action, simple));
+
+            let detailed = format!("{GROUP}.{}", action.name());
+            if position > 0 && Action::ALL[position - 1].section() != action.section() {
+                menu.append_section(None, &section);
+                section = gio::Menu::new();
+            }
+            let item = gio::MenuItem::new(Some(action.label()), Some(&detailed));
+            item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+            section.append_item(&item);
+
+            let button = match action.in_header() {
+                InHeader::No => continue,
+                InHeader::Label => gtk::Button::with_label(action.label()),
+                InHeader::Icon(icon) => {
+                    let button = gtk::Button::from_icon_name(icon);
+                    button.set_tooltip_text(Some(action.label()));
+                    button.add_css_class("flat");
+                    button
+                }
+            };
+            button.set_action_name(Some(&detailed));
+            button.set_visible(false);
+            buttons.push((action, button));
+        }
+        menu.append_section(None, &section);
+        let count = gtk::Label::new(None);
+        count.add_css_class("selection-count");
+        count.set_visible(false);
+        Self {
+            group,
+            menu,
+            actions,
+            count,
+            buttons,
+        }
+    }
+
+    /// The header's items: the count, its icons (clearing it), then the
+    /// actions with a label. Each shows only while something is selected
+    /// and the action applies.
+    pub fn header_items(&self) -> Vec<HeaderItem> {
+        let icons = self
+            .buttons
+            .iter()
+            .filter(|(action, _)| matches!(action.in_header(), InHeader::Icon(_)))
+            .map(|(_, button)| HeaderItem::Pinned(button.clone().upcast()));
+        let labelled = self
+            .buttons
+            .iter()
+            .filter(|(action, _)| matches!(action.in_header(), InHeader::Label))
+            .map(|(_, button)| HeaderItem::Button(button.clone()));
+        std::iter::once(HeaderItem::Pinned(self.count.clone().upcast()))
+            .chain(icons)
+            .chain(labelled)
+            .collect()
+    }
+
+    /// Enables the actions that apply to `selected`, none without a
+    /// timeline shown, and shows the count and actions in the header
+    /// while something is selected.
+    pub fn update(&self, selected: Option<&Selected>) {
+        for (action, simple) in &self.actions {
+            simple.set_enabled(selected.is_some_and(|selected| action.applies(selected)));
+        }
+        let count = selected.map_or(0, |selected| selected.count);
+        self.count.set_label(&format!("{count} selected"));
+        self.count.set_visible(count > 0);
+        for (action, button) in &self.buttons {
+            button.set_visible(count > 0 && selected.is_some_and(|s| action.applies(s)));
+        }
+    }
+
+    /// Runs `action` if it applies: for shortcuts. Whether it ran.
+    pub fn activate(&self, action: Action) -> bool {
+        let Some((_, simple)) = self.actions.iter().find(|(known, _)| *known == action) else {
+            return false;
+        };
+        if !simple.is_enabled() {
+            return false;
+        }
+        simple.activate(None::<&glib::Variant>);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::demo::generate_items;
+
+    fn selected(count: usize, single: Option<TimelineItem>, people: bool) -> Selected {
+        Selected {
+            count,
+            total: 10,
+            single,
+            people,
+        }
+    }
+
+    fn applying(selected: &Selected) -> Vec<Action> {
+        Action::ALL
+            .into_iter()
+            .filter(|action| action.applies(selected))
+            .collect()
+    }
+
+    #[test]
+    fn each_action_applies_to_the_selection_it_suits() {
+        let items = generate_items(200, 3);
+        let photo = items
+            .iter()
+            .find(|item| item.kind == MediaKind::Photo)
+            .cloned();
+        let video = items
+            .iter()
+            .find(|item| item.kind != MediaKind::Photo)
+            .cloned();
+        assert_eq!(applying(&selected(0, None, true)), [Action::SelectAll]);
+        assert_eq!(
+            applying(&selected(1, photo.clone(), true)),
+            Action::ALL.to_vec()
+        );
+        // Faces needs People, and a photo.
+        assert_eq!(
+            applying(&selected(1, photo, false)),
+            [Action::Open, Action::SelectAll, Action::SelectNone]
+        );
+        assert_eq!(
+            applying(&selected(1, video, true)),
+            [Action::Open, Action::SelectAll, Action::SelectNone]
+        );
+        assert_eq!(
+            applying(&selected(3, None, true)),
+            [Action::SelectAll, Action::SelectNone]
+        );
+        assert_eq!(applying(&selected(10, None, true)), [Action::SelectNone]);
+    }
+}

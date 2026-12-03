@@ -17,6 +17,10 @@ use crate::{
 /// The duration badge's distance from the picture's corner.
 const BADGE_INSET: i32 = 4;
 
+/// The check badge's distance from the picture's corner, clear of the
+/// selection outline.
+const CHECK_INSET: i32 = 7;
+
 /// The share of the text colour that a tile without its thumbnail yet is
 /// filled with.
 const PLACEHOLDER_ALPHA: f32 = 0.08;
@@ -35,6 +39,9 @@ mod imp {
         /// Whether the texture shown is that size.
         pub(super) ready: Cell<bool>,
         pub(super) badge: OnceCell<gtk::Label>,
+        /// The check in the picture's corner while it is selected.
+        pub(super) check: OnceCell<gtk::Image>,
+        pub(super) selected: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -56,21 +63,26 @@ mod imp {
             badge.set_visible(false);
             badge.set_parent(&*self.obj());
             let _ = self.badge.set(badge);
+            let check = gtk::Image::from_icon_name("object-select-symbolic");
+            check.add_css_class("check-badge");
+            check.set_visible(false);
+            check.set_parent(&*self.obj());
+            let _ = self.check.set(check);
         }
 
         fn dispose(&self) {
             if let Some(badge) = self.badge.get() {
                 badge.unparent();
             }
+            if let Some(check) = self.check.get() {
+                check.unparent();
+            }
         }
     }
 
     impl WidgetImpl for Tile {
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
-            let Some(badge) = self.badge.get().filter(|badge| badge.is_visible()) else {
-                return;
-            };
-            // The badge sits in the picture's corner, inside the tile.
+            // The badges sit in the picture's corners, inside the tile.
             let picture = match self.style.get() {
                 TileStyle::Whole => self.obj().picture_rect(width as f32, height as f32),
                 TileStyle::Square | TileStyle::Mosaic => Rect {
@@ -80,15 +92,19 @@ mod imp {
                     height: height as f32,
                 },
             };
-            let (_, natural) = badge.preferred_size();
-            let x = picture.x.round() as i32 + BADGE_INSET;
-            let y = (picture.y + picture.height).round() as i32 - BADGE_INSET - natural.height();
-            badge.allocate(
-                natural.width(),
-                natural.height(),
-                -1,
-                Some(gsk::Transform::new().translate(&graphene::Point::new(x as f32, y as f32))),
-            );
+            if let Some(badge) = self.badge.get().filter(|badge| badge.is_visible()) {
+                let (_, natural) = badge.preferred_size();
+                let x = picture.x.round() as i32 + BADGE_INSET;
+                let y =
+                    (picture.y + picture.height).round() as i32 - BADGE_INSET - natural.height();
+                allocate_at(badge, x, y, natural.width(), natural.height());
+            }
+            if let Some(check) = self.check.get().filter(|check| check.is_visible()) {
+                let (_, natural) = check.preferred_size();
+                let x = picture.x.round() as i32 + CHECK_INSET;
+                let y = picture.y.round() as i32 + CHECK_INSET;
+                allocate_at(check, x, y, natural.width(), natural.height());
+            }
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
@@ -119,7 +135,20 @@ mod imp {
             if let Some(badge) = self.badge.get() {
                 tile.snapshot_child(badge, snapshot);
             }
+            if let Some(check) = self.check.get() {
+                tile.snapshot_child(check, snapshot);
+            }
         }
+    }
+
+    /// Places `widget` at (`x`, `y`) in its tile.
+    fn allocate_at(widget: &impl IsA<gtk::Widget>, x: i32, y: i32, width: i32, height: i32) {
+        widget.allocate(
+            width,
+            height,
+            -1,
+            Some(gsk::Transform::new().translate(&graphene::Point::new(x as f32, y as f32))),
+        );
     }
 }
 
@@ -159,6 +188,27 @@ impl Tile {
 
     pub fn id(&self) -> Option<ItemId> {
         self.imp().id.get()
+    }
+
+    /// Shows the tile selected, outlined in the accent colour with a check
+    /// in its corner (style.css), or not.
+    pub fn set_selected(&self, selected: bool) {
+        let imp = self.imp();
+        if imp.selected.replace(selected) == selected {
+            return;
+        }
+        if selected {
+            self.add_css_class("selected");
+        } else {
+            self.remove_css_class("selected");
+        }
+        if let Some(check) = imp.check.get() {
+            check.set_visible(selected);
+        }
+    }
+
+    pub fn is_selected(&self) -> bool {
+        self.imp().selected.get()
     }
 
     pub fn set_style(&self, style: TileStyle) {

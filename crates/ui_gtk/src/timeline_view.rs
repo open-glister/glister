@@ -11,9 +11,18 @@
 //! [`gtk::Scrollable`] in a [`gtk::ScrolledWindow`], which brings wheel,
 //! touchpad and kinetic scrolling; each change of the scroll offset
 //! re-places the widgets in view.
+//!
+//! The view holds its [`Selection`]: a click, Ctrl+click or Shift+click on
+//! a tile, a click on a month's header, or a rubber band dragged from
+//! anywhere, which scrolls the view near its top and bottom edges. A
+//! double click or Enter opens an item without changing the selection.
+//! The hover card shows only over a selected item. The view says when its
+//! selection changed and when a menu is asked for over an item; the window
+//! shows what can be done with the selection (see
+//! [`crate::selection_actions`]).
 
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
     sync::OnceLock,
@@ -30,6 +39,7 @@ use crate::{
         Anchor, Layout, LayoutParams, Rect, RowKind, Section, TILE_GAP, TileStyle, YearMark,
         group_by_month,
     },
+    selection::Selection,
     source::{ItemId, LibrarySource, TimelineItem},
     thumbnails::{self, ThumbnailCache},
     tile::Tile,
@@ -58,6 +68,13 @@ const SLOW_LAYOUT_MS: f64 = 1.0;
 /// The default tile size, in logical pixels.
 pub const DEFAULT_TILE_SIZE: f32 = 140.0;
 
+/// How close to the top or bottom edge a rubber band scrolls the view.
+const AUTOSCROLL_EDGE: f32 = 48.0;
+
+/// How fast a rubber band scrolls the view, at the edge or beyond it, in
+/// pixels per second; slower further in.
+const AUTOSCROLL_SPEED: f32 = 1800.0;
+
 /// A month header row's widgets.
 #[derive(Clone)]
 struct SectionHeader {
@@ -81,7 +98,7 @@ impl SectionHeader {
         row.set_valign(gtk::Align::End);
         row.append(&title);
         row.append(&counts);
-        row.set_parent(parent);
+        row.insert_before(parent, parent.imp().rubberband.get());
         Self { row, title, counts }
     }
 
@@ -102,6 +119,17 @@ struct Request {
     task: glib::JoinHandle<()>,
 }
 
+/// A rubber band being dragged.
+#[derive(Clone, Copy)]
+struct Band {
+    /// Where it started, in timeline coordinates.
+    start: (f32, f32),
+    /// The pointer, in the view.
+    pointer: (f32, f32),
+    /// What it covers, in timeline coordinates.
+    rect: Rect,
+}
+
 /// What the view shows, and the widgets showing it.
 #[derive(Default)]
 struct State {
@@ -119,6 +147,10 @@ struct State {
     spare_headers: Vec<SectionHeader>,
     /// The item under the pointer.
     hovered: Option<u32>,
+    /// Where the pointer is in the view, while it is over it.
+    pointer: Option<(f32, f32)>,
+    selection: Selection,
+    band: Option<Band>,
     /// The item last clicked or opened, which Enter opens when the
     /// pointer is on none.
     current: Option<u32>,
@@ -179,6 +211,61 @@ fn thumbnail_edge(rect: &Rect, aspect_ratio: f32, style: TileStyle, scale: f32) 
     thumbnails::edge_for(longer_edge * scale)
 }
 
+/// The gesture that drags a rubber band, from anywhere in the view: a
+/// press that moves past the drag threshold. A press released before then
+/// is a click, and a click on no tile and no header clears the selection.
+fn rubber_band_gesture(view: &TimelineView) -> gtk::GestureDrag {
+    let drag = gtk::GestureDrag::new();
+    // Whether the press was on nothing, and whether it became a band.
+    let on_nothing = Rc::new(Cell::new(false));
+    let banding = Rc::new(Cell::new(false));
+    let weak = view.downgrade();
+    let (nothing, band) = (Rc::clone(&on_nothing), Rc::clone(&banding));
+    drag.connect_drag_begin(move |_, x, y| {
+        if let Some(view) = weak.upgrade() {
+            let (x, y) = (x as f32, y as f32);
+            nothing.set(view.index_at(x, y).is_none() && view.header_at(y).is_none());
+            band.set(false);
+        }
+    });
+    let weak = view.downgrade();
+    let band = Rc::clone(&banding);
+    drag.connect_drag_update(move |gesture, dx, dy| {
+        let (Some(view), Some((x, y))) = (weak.upgrade(), gesture.start_point()) else {
+            return;
+        };
+        let pointer = ((x + dx) as f32, (y + dy) as f32);
+        if !band.get() {
+            if !view.drag_check_threshold(x as i32, y as i32, pointer.0 as i32, pointer.1 as i32) {
+                return;
+            }
+            band.set(true);
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            let add = gesture
+                .current_event_state()
+                .contains(gdk::ModifierType::CONTROL_MASK);
+            view.begin_band((x as f32, y as f32), add);
+        }
+        view.drag_band(pointer);
+    });
+    let weak = view.downgrade();
+    drag.connect_drag_end(move |gesture, _, _| {
+        let Some(view) = weak.upgrade() else {
+            return;
+        };
+        if banding.replace(false) {
+            view.end_band();
+        } else if on_nothing.get()
+            && !gesture
+                .current_event_state()
+                .intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK)
+        {
+            view.clear_selection();
+        }
+    });
+    drag
+}
+
 mod imp {
     use super::*;
 
@@ -195,6 +282,11 @@ mod imp {
         /// The profiling clock, until every tile on screen shows its
         /// thumbnail: from startup, then from each change of style.
         pub(super) origin: std::cell::Cell<Option<glister_profiler::ProfileScope>>,
+        /// Drawn over the tiles while a rubber band is dragged: tiles and
+        /// headers go beneath it.
+        pub(super) rubberband: OnceCell<gtk::Widget>,
+        /// Whether a rubber band is scrolling the view.
+        pub(super) autoscrolling: Cell<bool>,
     }
 
     impl Default for TimelineView {
@@ -212,6 +304,8 @@ mod imp {
                 hover_card: OnceCell::new(),
                 top_inset: std::cell::Cell::new(0.0),
                 origin: std::cell::Cell::new(None),
+                rubberband: OnceCell::new(),
+                autoscrolling: Cell::new(false),
             }
         }
     }
@@ -272,6 +366,10 @@ mod imp {
                     glib::subclass::Signal::builder("item-activated")
                         .param_types([u32::static_type()])
                         .build(),
+                    glib::subclass::Signal::builder("selection-changed").build(),
+                    glib::subclass::Signal::builder("context-menu")
+                        .param_types([f64::static_type(), f64::static_type()])
+                        .build(),
                 ]
             })
         }
@@ -281,23 +379,31 @@ mod imp {
             let view = self.obj();
             view.set_overflow(gtk::Overflow::Hidden);
             let _ = self.hover_card.set(HoverCard::new(&*view));
+            let rubberband = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            rubberband.add_css_class("rubberband");
+            rubberband.set_can_target(false);
+            rubberband.set_child_visible(false);
+            rubberband.set_parent(&*view);
+            let _ = self.rubberband.set(rubberband.upcast());
 
             let motion = gtk::EventControllerMotion::new();
             let weak = view.downgrade();
             motion.connect_motion(move |_, x, y| {
                 if let Some(view) = weak.upgrade() {
-                    view.hover(x as f32, y as f32);
+                    view.imp().state.borrow_mut().pointer = Some((x as f32, y as f32));
+                    view.update_hover();
                 }
             });
             let weak = view.downgrade();
             motion.connect_leave(move |_| {
                 if let Some(view) = weak.upgrade() {
+                    view.imp().state.borrow_mut().pointer = None;
                     view.end_hover();
                 }
             });
             view.add_controller(motion);
 
-            // A double click or Enter opens an item.
+            // A click selects; a double click opens.
             view.set_focusable(true);
             let click = gtk::GestureClick::new();
             let weak = view.downgrade();
@@ -306,34 +412,54 @@ mod imp {
                     return;
                 };
                 view.grab_focus();
-                let Some((index, _, _)) = view.index_at(x as f32, y as f32) else {
-                    return;
-                };
-                view.imp().state.borrow_mut().current = Some(index);
-                if presses == 2 {
-                    gesture.set_state(gtk::EventSequenceState::Claimed);
-                    view.activate_item(index);
+                match presses {
+                    1 => view.select_at(x as f32, y as f32, gesture.current_event_state()),
+                    2 => {
+                        if let Some((index, _, _)) = view.index_at(x as f32, y as f32) {
+                            gesture.set_state(gtk::EventSequenceState::Claimed);
+                            view.activate_item(index);
+                        }
+                    }
+                    _ => {}
                 }
             });
             view.add_controller(click);
+            view.add_controller(rubber_band_gesture(&view));
+
+            // A secondary click asks for the item's menu.
+            let menu_click = gtk::GestureClick::new();
+            menu_click.set_button(gdk::BUTTON_SECONDARY);
+            let weak = view.downgrade();
+            menu_click.connect_pressed(move |gesture, _, x, y| {
+                if let Some(view) = weak.upgrade()
+                    && view.menu_at(x as f32, y as f32)
+                {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                }
+            });
+            view.add_controller(menu_click);
+
             let keys = gtk::EventControllerKey::new();
             let weak = view.downgrade();
-            keys.connect_key_pressed(move |_, key, _, _| {
+            keys.connect_key_pressed(move |_, key, _, modifiers| {
                 let Some(view) = weak.upgrade() else {
                     return glib::Propagation::Proceed;
                 };
-                if !matches!(
-                    key,
-                    gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
-                ) {
-                    return glib::Propagation::Proceed;
-                }
                 let state = view.imp().state.borrow();
                 let Some(index) = state.hovered.or(state.current) else {
                     return glib::Propagation::Proceed;
                 };
                 drop(state);
-                view.activate_item(index);
+                match key {
+                    gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => {
+                        view.activate_item(index);
+                    }
+                    gdk::Key::Menu => view.menu_on(index),
+                    gdk::Key::F10 if modifiers.contains(gdk::ModifierType::SHIFT_MASK) => {
+                        view.menu_on(index);
+                    }
+                    _ => return glib::Propagation::Proceed,
+                }
                 glib::Propagation::Stop
             });
             view.add_controller(keys);
@@ -389,6 +515,8 @@ mod imp {
                 let handler = adjustment.connect_value_changed(move |_| {
                     if let Some(view) = weak.upgrade() {
                         view.end_hover();
+                        // A rubber band keeps its start in the timeline.
+                        view.update_band();
                         view.queue_allocate();
                     }
                 });
@@ -444,6 +572,7 @@ impl TimelineView {
             let index = items.iter().position(|item| item.id == id)?;
             Some(anchor.moved_to(index as u32, &state.sections))
         });
+        state.selection.retain(&items);
         state.items = items;
         state.layout = None;
         glister_profiler::profile!(
@@ -454,6 +583,7 @@ impl TimelineView {
         );
         drop(guard);
         self.queue_allocate();
+        self.emit_by_name::<()>("selection-changed", &[]);
     }
 
     pub fn set_style(&self, style: TileStyle) {
@@ -718,18 +848,18 @@ impl TimelineView {
     fn place_children(&self, height: f32) {
         let imp = self.imp();
         let scale = self.scale_factor() as f32;
-        let offset = snapped(
-            imp.vadjustment
-                .borrow()
-                .as_ref()
-                .map_or(0.0, |adjustment| adjustment.value()),
-            scale,
-        );
+        let offset = self.offset();
         let mut state = imp.state.borrow_mut();
         let state = &mut *state;
         if offset != state.last_offset {
             state.scrolling_up = offset < state.last_offset;
             state.last_offset = offset;
+        }
+        if let Some(rubberband) = imp.rubberband.get() {
+            rubberband.set_child_visible(state.band.is_some());
+            if let Some(band) = &state.band {
+                allocate_rect(rubberband, &band.rect, offset);
+            }
         }
         let Some(layout) = state.layout.as_ref() else {
             state.release_all();
@@ -804,13 +934,14 @@ impl TimelineView {
                         let tile = state.tiles.entry(index).or_insert_with(|| {
                             let tile = state.spare_tiles.pop().unwrap_or_else(|| {
                                 let tile = Tile::default();
-                                tile.set_parent(self);
+                                tile.insert_before(self, imp.rubberband.get());
                                 tile
                             });
                             tile.set_child_visible(true);
                             tile.bind(item, style);
                             tile
                         });
+                        tile.set_selected(state.selection.contains(item.id));
                         allocate_rect(tile, &rect, offset);
                         let edge = thumbnail_edge(&rect, item.aspect_ratio, style, scale);
                         if tile.edge() != edge {
@@ -921,27 +1052,23 @@ impl TimelineView {
         }
     }
 
-    /// The pointer is at (`x`, `y`): schedule the card of the item under
-    /// it.
-    /// The item at (`x`, `y`) in the view, if any.
-    pub fn item_at(&self, x: f32, y: f32) -> Option<TimelineItem> {
-        let (index, _, _) = self.index_at(x, y)?;
-        self.imp().state.borrow().items.get(index as usize).cloned()
+    /// The scroll offset, snapped as the tiles are placed.
+    fn offset(&self) -> f32 {
+        snapped(
+            self.imp()
+                .vadjustment
+                .borrow()
+                .as_ref()
+                .map_or(0.0, |adjustment| adjustment.value()),
+            self.scale_factor() as f32,
+        )
     }
 
     /// The index and box of the item at (`x`, `y`) in the view, and the
     /// scroll offset the box is relative to.
     fn index_at(&self, x: f32, y: f32) -> Option<(u32, Rect, f32)> {
-        let imp = self.imp();
-        let scale = self.scale_factor() as f32;
-        let offset = snapped(
-            imp.vadjustment
-                .borrow()
-                .as_ref()
-                .map_or(0.0, |adjustment| adjustment.value()),
-            scale,
-        );
-        let state = imp.state.borrow();
+        let offset = self.offset();
+        let state = self.imp().state.borrow();
         let (index, rect) =
             state
                 .layout
@@ -950,20 +1077,41 @@ impl TimelineView {
         Some((index, rect, offset))
     }
 
-    fn hover(&self, x: f32, y: f32) {
+    /// The month whose header is at height `y` in the view, if any.
+    fn header_at(&self, y: f32) -> Option<u32> {
+        let offset = self.offset();
+        self.imp()
+            .state
+            .borrow()
+            .layout
+            .as_ref()?
+            .header_at(y + offset)
+    }
+
+    /// Shows the card of the item under the pointer if it is selected,
+    /// once the pointer rests there; else none.
+    fn update_hover(&self) {
         let imp = self.imp();
-        let found = self.index_at(x, y);
-        let mut state = imp.state.borrow_mut();
-        let Some((index, rect, offset)) = found else {
-            drop(state);
+        let pointer = imp.state.borrow().pointer;
+        let Some((index, rect, offset)) = pointer.and_then(|(x, y)| self.index_at(x, y)) else {
             self.end_hover();
             return;
         };
-        if state.hovered == Some(index) {
+        let Some(card) = imp.hover_card.get() else {
+            return;
+        };
+        let mut state = imp.state.borrow_mut();
+        state.hovered = Some(index);
+        let item = &state.items[index as usize];
+        if state.band.is_some() || !state.selection.contains(item.id) {
+            drop(state);
+            card.dismiss();
             return;
         }
-        state.hovered = Some(index);
-        let item = state.items[index as usize].clone();
+        if card.item() == Some(item.id) {
+            return;
+        }
+        let item = item.clone();
         let picture = match state.style {
             TileStyle::Whole => rect.contain(item.aspect_ratio),
             TileStyle::Square | TileStyle::Mosaic => rect,
@@ -975,7 +1123,7 @@ impl TimelineView {
             picture.width.round() as i32,
             picture.height.round() as i32,
         );
-        if let (Some(card), Some(source)) = (imp.hover_card.get(), imp.source.borrow().clone()) {
+        if let Some(source) = imp.source.borrow().clone() {
             card.schedule(source, item, target);
         }
     }
@@ -986,5 +1134,274 @@ impl TimelineView {
         if let Some(card) = imp.hover_card.get() {
             card.dismiss();
         }
+    }
+
+    /// A press of the primary button at (`x`, `y`) with `modifiers`: on a
+    /// tile, selects it alone, toggles it with Ctrl, or selects up to it
+    /// from the anchor with Shift (adding with Ctrl too); on a month's
+    /// header, selects the month, or adds it with Ctrl.
+    pub(crate) fn select_at(&self, x: f32, y: f32, modifiers: gdk::ModifierType) {
+        let ctrl = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
+        let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
+        let index = self.index_at(x, y).map(|(index, _, _)| index);
+        let header = self.header_at(y);
+        let mut guard = self.imp().state.borrow_mut();
+        let state = &mut *guard;
+        if let Some(index) = index {
+            state.current = Some(index);
+            match (shift, ctrl) {
+                (true, add) => state.selection.select_to(&state.items, index, add),
+                (false, true) => state.selection.toggle(&state.items, index),
+                (false, false) => state.selection.select_only(&state.items, index),
+            }
+        } else if let Some(section) = header.and_then(|header| state.sections.get(header as usize))
+        {
+            state
+                .selection
+                .select_group(&state.items, section.items(), ctrl);
+        } else {
+            return;
+        }
+        drop(guard);
+        self.selection_changed();
+    }
+
+    /// A secondary click at (`x`, `y`): over an item, selects it alone
+    /// unless it is selected, and asks for the selection's menu there.
+    /// Whether it was over an item.
+    fn menu_at(&self, x: f32, y: f32) -> bool {
+        let Some((index, _, _)) = self.index_at(x, y) else {
+            return false;
+        };
+        self.grab_focus();
+        let mut guard = self.imp().state.borrow_mut();
+        let state = &mut *guard;
+        state.current = Some(index);
+        let id = state.items[index as usize].id;
+        let changed = !state.selection.contains(id);
+        if changed {
+            state.selection.select_only(&state.items, index);
+        }
+        drop(guard);
+        if changed {
+            self.selection_changed();
+        }
+        self.emit_by_name::<()>("context-menu", &[&f64::from(x), &f64::from(y)]);
+        true
+    }
+
+    /// The menu key or Shift+F10: the menu of the item at `index`, from
+    /// the middle of its tile, scrolled into view.
+    fn menu_on(&self, index: u32) {
+        let Some(id) = self
+            .imp()
+            .state
+            .borrow()
+            .items
+            .get(index as usize)
+            .map(|item| item.id)
+        else {
+            return;
+        };
+        self.reveal(id);
+        let state = self.imp().state.borrow();
+        let Some(rect) = self.tile_rect(&state, index) else {
+            return;
+        };
+        drop(state);
+        let x = rect.x + SIDE_PADDING + rect.width / 2.0;
+        let y = rect.y - self.offset() + rect.height / 2.0;
+        self.menu_at(x, y);
+    }
+
+    /// Selects every item.
+    pub fn select_all(&self) {
+        let mut guard = self.imp().state.borrow_mut();
+        let state = &mut *guard;
+        state.selection.select_all(&state.items);
+        drop(guard);
+        self.selection_changed();
+    }
+
+    /// Clears the selection. Whether anything was selected.
+    pub fn clear_selection(&self) -> bool {
+        let mut state = self.imp().state.borrow_mut();
+        if state.selection.is_empty() {
+            return false;
+        }
+        state.selection.clear();
+        drop(state);
+        self.selection_changed();
+        true
+    }
+
+    /// How many items are selected.
+    pub fn selection_count(&self) -> usize {
+        self.imp().state.borrow().selection.len()
+    }
+
+    /// How many items the view shows.
+    pub fn item_count(&self) -> usize {
+        self.imp().state.borrow().items.len()
+    }
+
+    /// The selected item and its index, while exactly one is selected.
+    pub fn single_selected(&self) -> Option<(u32, TimelineItem)> {
+        let state = self.imp().state.borrow();
+        let id = state.selection.single()?;
+        let index = state.items.iter().position(|item| item.id == id)?;
+        Some((index as u32, state.items[index].clone()))
+    }
+
+    /// Whether the item `id` is selected.
+    pub fn is_selected(&self, id: ItemId) -> bool {
+        self.imp().state.borrow().selection.contains(id)
+    }
+
+    /// `callback` runs whenever the selection changes.
+    pub fn connect_selection_changed(&self, callback: impl Fn(&Self) + 'static) {
+        self.connect_local("selection-changed", false, move |values| {
+            if let Some(view) = values.first().and_then(|value| value.get::<Self>().ok()) {
+                callback(&view);
+            }
+            None
+        });
+    }
+
+    /// `callback` gets where, in the view, the selection's menu is asked
+    /// for: a secondary click, the menu key or Shift+F10 on an item.
+    pub fn connect_context_menu(&self, callback: impl Fn(&Self, f64, f64) + 'static) {
+        self.connect_local("context-menu", false, move |values| {
+            if let (Some(view), Some(x), Some(y)) = (
+                values.first().and_then(|value| value.get::<Self>().ok()),
+                values.get(1).and_then(|value| value.get::<f64>().ok()),
+                values.get(2).and_then(|value| value.get::<f64>().ok()),
+            ) {
+                callback(&view, x, y);
+            }
+            None
+        });
+    }
+
+    /// The tiles show the selection, the card follows it, and the window
+    /// hears of it.
+    /// Under --profile, how long that takes, but while a band is dragged.
+    fn selection_changed(&self) {
+        let started = Instant::now();
+        let state = self.imp().state.borrow();
+        for (index, tile) in &state.tiles {
+            if let Some(item) = state.items.get(*index as usize) {
+                tile.set_selected(state.selection.contains(item.id));
+            }
+        }
+        let (count, banding) = (state.selection.len(), state.band.is_some());
+        drop(state);
+        self.update_hover();
+        self.emit_by_name::<()>("selection-changed", &[]);
+        if !banding {
+            glister_profiler::profile!(
+                "selection: {count} selected, shown in {:.2}ms",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+    }
+
+    /// A rubber band starts at (`x`, `y`) in the view, adding to the
+    /// selection when `add`, else replacing it.
+    pub(crate) fn begin_band(&self, (x, y): (f32, f32), add: bool) {
+        let start = (x - SIDE_PADDING, y + self.offset());
+        let mut state = self.imp().state.borrow_mut();
+        state.selection.begin_band(add);
+        state.band = Some(Band {
+            start,
+            pointer: (x, y),
+            rect: Rect::from_corners(start, start),
+        });
+        drop(state);
+        self.end_hover();
+    }
+
+    /// The rubber band's pointer moved to (`x`, `y`) in the view.
+    pub(crate) fn drag_band(&self, pointer: (f32, f32)) {
+        if let Some(band) = self.imp().state.borrow_mut().band.as_mut() {
+            band.pointer = pointer;
+        }
+        self.update_band();
+        self.autoscroll();
+    }
+
+    /// Selects what the rubber band covers, from its start in the
+    /// timeline to the pointer at the current scroll offset.
+    fn update_band(&self) {
+        let offset = self.offset();
+        let mut guard = self.imp().state.borrow_mut();
+        let state = &mut *guard;
+        let (Some(band), Some(layout)) = (state.band.as_mut(), state.layout.as_ref()) else {
+            return;
+        };
+        let pointer = (band.pointer.0 - SIDE_PADDING, band.pointer.1 + offset);
+        band.rect = Rect::from_corners(band.start, pointer);
+        let covered = layout.items_in(band.rect, &state.aspects);
+        state.selection.set_band(&state.items, covered);
+        drop(guard);
+        self.selection_changed();
+        self.queue_allocate();
+    }
+
+    /// The rubber band is released: what it covers is selected.
+    pub(crate) fn end_band(&self) {
+        let mut state = self.imp().state.borrow_mut();
+        state.band = None;
+        state.selection.end_band();
+        drop(state);
+        self.selection_changed();
+        self.queue_allocate();
+    }
+
+    /// How fast a rubber band whose pointer is at `y` in the view scrolls
+    /// it, in pixels per second: up near the top, below the frosted
+    /// header, down near the bottom.
+    fn autoscroll_speed(&self, y: f32) -> f32 {
+        let top = self.imp().top_inset.get() + AUTOSCROLL_EDGE;
+        let bottom = self.height() as f32 - AUTOSCROLL_EDGE;
+        let depth = if y < top {
+            -(top - y)
+        } else if y > bottom {
+            y - bottom
+        } else {
+            return 0.0;
+        };
+        (depth / AUTOSCROLL_EDGE).clamp(-1.0, 1.0) * AUTOSCROLL_SPEED
+    }
+
+    /// Scrolls the view, frame by frame, while a rubber band's pointer is
+    /// near its top or bottom edge.
+    fn autoscroll(&self) {
+        let imp = self.imp();
+        let Some(band) = imp.state.borrow().band else {
+            return;
+        };
+        if imp.autoscrolling.get() || self.autoscroll_speed(band.pointer.1) == 0.0 {
+            return;
+        }
+        imp.autoscrolling.set(true);
+        let last_frame = Cell::new(None::<i64>);
+        self.add_tick_callback(move |view, clock| {
+            let imp = view.imp();
+            let band = imp.state.borrow().band;
+            let speed = band.map_or(0.0, |band| view.autoscroll_speed(band.pointer.1));
+            let adjustment = imp.vadjustment.borrow().clone();
+            let (Some(adjustment), true) = (adjustment, speed != 0.0) else {
+                imp.autoscrolling.set(false);
+                return glib::ControlFlow::Break;
+            };
+            let now = clock.frame_time();
+            if let Some(last) = last_frame.replace(Some(now)) {
+                let seconds = (now - last) as f32 / 1e6;
+                let value = adjustment.value() + f64::from(speed * seconds);
+                adjustment.set_value(value.clamp(0.0, adjustment.upper() - adjustment.page_size()));
+            }
+            glib::ControlFlow::Continue
+        });
     }
 }

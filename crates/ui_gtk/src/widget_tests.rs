@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use gtk::{gdk, glib, prelude::*};
+use gtk::{gdk, glib, glib::translate::IntoGlib, prelude::*};
 
 use crate::{
     demo::{details_for, generate_items},
@@ -202,6 +202,8 @@ fn replacing_items_cancels_pending_details_and_dismisses_the_card() {
     let card = descendants::<gtk::Popover>(view.upcast_ref())
         .pop()
         .expect("hover card");
+    // The card shows only over a selected picture.
+    view.select_all();
 
     hover();
     run_for(Duration::from_millis(450));
@@ -1061,6 +1063,456 @@ fn the_inspector_never_shows_the_previous_photos_facts() {
         dates(),
         [crate::format::long_date(second.captured_at.civil())]
     );
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// The centre of the tile of the item at `index`, in `view`.
+fn tile_centre(view: &TimelineView, index: usize) -> (f32, f32) {
+    let id = view.items()[index].id;
+    let tile = descendants::<Tile>(view.upcast_ref())
+        .into_iter()
+        .find(|tile| tile.is_child_visible() && tile.id() == Some(id))
+        .expect("the item's tile");
+    let centre = tile.compute_bounds(view).expect("tile bounds").center();
+    (centre.x(), centre.y())
+}
+
+/// A press of the primary button on the item at `index`, with `modifiers`.
+fn click(view: &TimelineView, index: usize, modifiers: gdk::ModifierType) {
+    let (x, y) = tile_centre(view, index);
+    view.select_at(x, y, modifiers);
+    run_for(Duration::from_millis(20));
+}
+
+/// The indices of the selected items of `view`.
+fn selected(view: &TimelineView) -> Vec<usize> {
+    view.items()
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| view.is_selected(item.id))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// The indices of the items whose tiles show them selected.
+fn tiles_shown_selected(view: &TimelineView) -> Vec<usize> {
+    let items = view.items();
+    let mut shown: Vec<usize> = descendants::<Tile>(view.upcast_ref())
+        .into_iter()
+        .filter(|tile| tile.is_child_visible() && tile.is_selected())
+        .filter_map(|tile| items.iter().position(|item| Some(item.id) == tile.id()))
+        .collect();
+    shown.sort_unstable();
+    shown
+}
+
+/// The controller of `view` of type `T` that `matches`.
+fn controller<T: IsA<gtk::EventController> + IsA<glib::Object>>(
+    view: &TimelineView,
+    matches: impl Fn(&T) -> bool,
+) -> T {
+    view.observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .filter_map(|controller| controller.downcast::<T>().ok())
+        .find(matches)
+        .expect("the controller")
+}
+
+/// Runs the window's shortcut for `trigger`, as the key would: whether it
+/// was taken.
+fn press_shortcut(window: &gtk::ApplicationWindow, trigger: &str) -> bool {
+    let controllers = window.observe_controllers();
+    let action = (0..controllers.n_items())
+        .filter_map(|position| {
+            controllers
+                .item(position)
+                .and_downcast::<gtk::ShortcutController>()
+        })
+        .flat_map(|controller| {
+            (0..controller.n_items())
+                .filter_map(|position| controller.item(position).and_downcast::<gtk::Shortcut>())
+                .collect::<Vec<_>>()
+        })
+        .find(|shortcut| {
+            shortcut
+                .trigger()
+                .is_some_and(|shortcut| shortcut.to_str() == trigger)
+        })
+        .and_then(|shortcut| shortcut.action())
+        .expect("the window's shortcut");
+    let taken = action.activate(gtk::ShortcutActionFlags::empty(), window, None);
+    run_for(Duration::from_millis(50));
+    taken
+}
+
+const CTRL: gdk::ModifierType = gdk::ModifierType::CONTROL_MASK;
+const SHIFT: gdk::ModifierType = gdk::ModifierType::SHIFT_MASK;
+const NONE: gdk::ModifierType = gdk::ModifierType::empty();
+
+#[gtk::test]
+fn clicks_select_one_toggle_with_ctrl_and_extend_with_shift() {
+    let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(20, 7))));
+    let view = shown_timeline(&root);
+    // A real click, through the view's gesture.
+    let gesture = controller::<gtk::GestureClick>(&view, |gesture| gesture.button() == 1);
+    let (x, y) = tile_centre(&view, 2);
+    gesture.emit_by_name::<()>("pressed", &[&1i32, &f64::from(x), &f64::from(y)]);
+    run_for(Duration::from_millis(20));
+    assert_eq!(selected(&view), [2]);
+    click(&view, 4, NONE);
+    assert_eq!(selected(&view), [4]);
+    click(&view, 1, CTRL);
+    click(&view, 6, CTRL);
+    assert_eq!(selected(&view), [1, 4, 6]);
+    click(&view, 4, CTRL);
+    assert_eq!(selected(&view), [1, 6]);
+    // Shift: from the anchor, the last item clicked with or without Ctrl,
+    // which stays for the next Shift+click.
+    click(&view, 7, SHIFT);
+    assert_eq!(selected(&view), [4, 5, 6, 7]);
+    click(&view, 2, SHIFT);
+    assert_eq!(selected(&view), [2, 3, 4]);
+    click(&view, 9, CTRL);
+    click(&view, 11, CTRL | SHIFT);
+    assert_eq!(selected(&view), [2, 3, 4, 9, 10, 11]);
+    assert_eq!(tiles_shown_selected(&view), selected(&view));
+
+    // A double click opens, without changing the selection.
+    let (x, y) = tile_centre(&view, 0);
+    gesture.emit_by_name::<()>("pressed", &[&2i32, &f64::from(x), &f64::from(y)]);
+    run_for(Duration::from_millis(100));
+    assert!(viewer_shown(&root));
+    press_escape(&window);
+    assert!(!viewer_shown(&root));
+    assert_eq!(selected(&view), [2, 3, 4, 9, 10, 11]);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_months_header_selects_the_month_and_ctrl_adds_it() {
+    let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(20, 7))));
+    let view = shown_timeline(&root);
+    let headers: Vec<gtk::Widget> = descendants::<gtk::Box>(view.upcast_ref())
+        .into_iter()
+        .filter(|row| row.has_css_class("section-header") && row.is_child_visible())
+        .map(|row| row.upcast())
+        .collect();
+    let month_of = |index: usize| {
+        let date = view.items()[index].captured_at.civil();
+        (date.year, date.month)
+    };
+    let press_header = |header: &gtk::Widget, modifiers| {
+        let centre = header.compute_bounds(&view).expect("bounds").center();
+        view.select_at(centre.x(), centre.y(), modifiers);
+        run_for(Duration::from_millis(20));
+    };
+    assert!(headers.len() >= 2, "two months in view");
+    let mut months: Vec<Vec<usize>> = Vec::new();
+    for header in &headers[..2] {
+        click(&view, 0, NONE);
+        press_header(header, NONE);
+        let month = selected(&view);
+        // One whole month: every item of it and nothing else.
+        let (year, number) = month_of(month[0]);
+        let expected: Vec<usize> = (0..view.items().len())
+            .filter(|&index| month_of(index) == (year, number))
+            .collect();
+        assert_eq!(month, expected);
+        months.push(month);
+    }
+    press_header(&headers[0], CTRL);
+    let mut both = [months[0].clone(), months[1].clone()].concat();
+    both.sort_unstable();
+    assert_eq!(selected(&view), both);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_rubber_band_selects_what_it_covers_and_scrolls_at_the_edge() {
+    let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(400, 7))));
+    let view = shown_timeline(&root);
+    click(&view, 0, NONE);
+    let (x0, y0) = tile_centre(&view, 1);
+    let (x1, y1) = tile_centre(&view, 2);
+    assert_eq!(y0, y1, "items 1 and 2 share a row");
+    // Without Ctrl, a band replaces the selection.
+    view.begin_band((x0, y0), false);
+    view.drag_band((x1, y1));
+    run_for(Duration::from_millis(30));
+    let band = descendants::<gtk::Box>(view.upcast_ref())
+        .into_iter()
+        .find(|widget| widget.has_css_class("rubberband"))
+        .expect("the rubber band");
+    assert!(band.is_child_visible());
+    assert_eq!(selected(&view), [1, 2]);
+    view.end_band();
+    run_for(Duration::from_millis(30));
+    assert!(!band.is_child_visible());
+    assert_eq!(selected(&view), [1, 2]);
+
+    // With Ctrl it adds; near the bottom edge it scrolls, and covers what
+    // scrolls in: from the left edge across, every row.
+    let adjustment = view.vadjustment().expect("the view scrolls");
+    view.begin_band((5.0, y0), true);
+    let right = view.width() as f32 - 10.0;
+    view.drag_band((right, view.height() as f32 - 5.0));
+    run_for(Duration::from_millis(400));
+    assert!(
+        adjustment.value() > 100.0,
+        "scrolled to {}",
+        adjustment.value()
+    );
+    let covered = selected(&view).len();
+    run_for(Duration::from_millis(200));
+    assert!(
+        selected(&view).len() > covered,
+        "more covered as it scrolls"
+    );
+    // Back from the edge, it stops.
+    view.drag_band((right, view.height() as f32 / 2.0));
+    run_for(Duration::from_millis(50));
+    let stopped = adjustment.value();
+    run_for(Duration::from_millis(100));
+    assert_eq!(adjustment.value(), stopped);
+    view.end_band();
+    assert!(selected(&view).contains(&1));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn ctrl_a_selects_all_and_esc_clears_the_selection_before_going_back() {
+    let items = generate_items(20, 7);
+    let (window, root) = people_window(Rc::new(FakePeople::new(&items)));
+    let view = shown_timeline(&root);
+    // Before the focused widget: the sidebar's list would take Ctrl+A.
+    let controllers = window.observe_controllers();
+    let select_all = (0..controllers.n_items())
+        .filter_map(|position| {
+            controllers
+                .item(position)
+                .and_downcast::<gtk::ShortcutController>()
+        })
+        .find(|controller| {
+            controller
+                .item(0)
+                .and_downcast::<gtk::Shortcut>()
+                .and_then(|shortcut| shortcut.trigger())
+                .is_some_and(|trigger| trigger.to_str() == "<Control>a")
+        })
+        .expect("the Ctrl+A shortcut");
+    assert_eq!(
+        select_all.propagation_phase(),
+        gtk::PropagationPhase::Capture
+    );
+    assert!(press_shortcut(&window, "<Control>a"));
+    assert_eq!(selected(&view).len(), view.items().len());
+    press_escape(&window);
+    assert!(selected(&view).is_empty());
+    assert!(view.is_drawable(), "still on Photos");
+
+    // A person's photos: Esc clears, then goes back to everyone.
+    open_people(&root);
+    assert!(!press_shortcut(&window, "<Control>a"), "nothing to select");
+    button_labelled(&root, "Ada").expect("Ada").emit_clicked();
+    run_for(Duration::from_millis(150));
+    let photos = shown_timeline(&root);
+    assert_ne!(photos, view);
+    click(&photos, 0, NONE);
+    press_escape(&window);
+    assert!(selected(&photos).is_empty());
+    assert!(label_shown(&root, "Rename…"), "still on Ada's page");
+    press_escape(&window);
+    assert!(!label_shown(&root, "Rename…"), "back to everyone");
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn the_card_shows_only_over_a_selected_picture() {
+    let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(20, 7))));
+    let view = shown_timeline(&root);
+    let card = descendants::<gtk::Popover>(view.upcast_ref())
+        .into_iter()
+        .find(|popover| popover.has_css_class("hover-card-popover"))
+        .expect("the hover card");
+    let motion = controller::<gtk::EventControllerMotion>(&view, |_| true);
+    let (x, y) = tile_centre(&view, 3);
+    motion.emit_by_name::<()>("motion", &[&f64::from(x), &f64::from(y)]);
+    run_for(Duration::from_millis(500));
+    assert!(!card.is_visible(), "not over an unselected picture");
+
+    // Selected under the pointer: the card comes after its delay.
+    click(&view, 3, NONE);
+    assert!(!card.is_visible());
+    run_for(Duration::from_millis(500));
+    assert!(card.is_visible());
+    // Deselected: it goes.
+    click(&view, 3, CTRL);
+    assert!(!card.is_visible());
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn the_header_counts_the_selection_and_offers_its_actions() {
+    let items = generate_items(20, 7);
+    let (window, root) = people_window(Rc::new(FakePeople::new(&items)));
+    let view = shown_timeline(&root);
+    let actions = header_actions(&root);
+    let shown = |text: &str| label_shown(actions.upcast_ref(), text);
+    assert!(header_button(&root, "Open").is_none(), "nothing selected");
+
+    let photo = photos(&view)[0] as usize;
+    click(&view, photo, NONE);
+    assert!(shown("1 selected"));
+    assert!(header_button(&root, "Open").is_some());
+    assert!(header_button(&root, "Faces in this photo…").is_some());
+    let next = (0..20).find(|&index| index != photo).expect("another");
+    click(&view, next, CTRL);
+    assert!(shown("2 selected"));
+    assert!(header_button(&root, "Open").is_none(), "Open is for one");
+
+    // The clear button empties it; the header shows the view's options.
+    descendants::<gtk::Button>(actions.upcast_ref())
+        .into_iter()
+        .find(|button| {
+            button.is_drawable() && button.tooltip_text().as_deref() == Some("Select none")
+        })
+        .expect("the clear button")
+        .emit_clicked();
+    run_for(Duration::from_millis(50));
+    assert!(selected(&view).is_empty());
+    assert!(!shown("2 selected") && !shown("0 selected"));
+    assert!(label_shown(actions.upcast_ref(), "Mosaic"));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// The labels of the context menu's entries shown.
+fn menu_entries(root: &gtk::Widget) -> Vec<String> {
+    let menu = descendants::<gtk::PopoverMenu>(root)
+        .into_iter()
+        .find(|menu| menu.is_visible())
+        .expect("the context menu");
+    let entries = descendants::<gtk::Label>(menu.upcast_ref())
+        .into_iter()
+        .filter(|label| label.is_drawable() && !label.label().is_empty())
+        .map(|label| label.label().to_string())
+        .collect::<Vec<_>>();
+    menu.popdown();
+    run_for(Duration::from_millis(50));
+    let mut entries = entries;
+    entries.sort();
+    entries
+}
+
+#[gtk::test]
+fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
+    let items = generate_items(20, 7);
+    let (window, root) = people_window(Rc::new(FakePeople::new(&items)));
+    let view = shown_timeline(&root);
+    let secondary =
+        controller::<gtk::GestureClick>(&view, |gesture| gesture.button() == gdk::BUTTON_SECONDARY);
+    let right_click = |index: usize| {
+        let (x, y) = tile_centre(&view, index);
+        secondary.emit_by_name::<()>("pressed", &[&1i32, &f64::from(x), &f64::from(y)]);
+        run_for(Duration::from_millis(100));
+    };
+    let photos = photos(&view);
+    let (first, second, third) = (photos[0] as usize, photos[1] as usize, photos[2] as usize);
+    click(&view, first, NONE);
+    click(&view, second, CTRL);
+
+    // On a selected picture, the selection stays.
+    right_click(second);
+    assert_eq!(selected(&view), [first, second]);
+    assert_eq!(menu_entries(&root), ["Select all", "Select none"]);
+
+    // On another, only it is selected.
+    right_click(third);
+    assert_eq!(selected(&view), [third]);
+    assert_eq!(
+        menu_entries(&root),
+        ["Faces in this photo…", "Open", "Select all", "Select none"]
+    );
+
+    // The menu key opens it on the picture last clicked.
+    let keys = controller::<gtk::EventControllerKey>(&view, |_| true);
+    let taken = keys.emit_by_name::<bool>(
+        "key-pressed",
+        &[
+            &gdk::Key::Menu.into_glib(),
+            &0u32,
+            &gdk::ModifierType::empty(),
+        ],
+    );
+    run_for(Duration::from_millis(100));
+    assert!(taken);
+    assert!(menu_entries(&root).contains(&"Faces in this photo…".to_owned()));
+
+    // Its entries act on the selection.
+    WidgetExt::activate_action(&window, "selection.faces", None).expect("faces");
+    run_for(Duration::from_millis(100));
+    assert!(label_shown(&root, FACES_HINT));
+    assert_eq!(selected(&view), [third], "opening keeps the selection");
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn the_selection_survives_relayouts_and_reloads() {
+    let items = generate_items(60, 7);
+    let library = Rc::new(SmallLibrary::new(items.clone()));
+    let (window, root) = small_window(library);
+    let view = shown_timeline(&root);
+    click(&view, 1, NONE);
+    click(&view, 3, CTRL);
+    click(&view, 5, CTRL);
+    let ids: Vec<ItemId> = [1, 3, 5].iter().map(|&index| items[index].id).collect();
+    let still_selected =
+        |view: &TimelineView| ids.iter().filter(|id| view.is_selected(**id)).count();
+    for style in [TileStyle::Square, TileStyle::Whole, TileStyle::Mosaic] {
+        view.set_style(style);
+        view.set_tile_size(220.0);
+        run_for(Duration::from_millis(60));
+        assert_eq!(still_selected(&view), 3, "{style:?}");
+        assert_eq!(tiles_shown_selected(&view), [1, 3, 5], "{style:?}");
+    }
+    // Narrower, without the sidebar.
+    descendants::<gtk::ToggleButton>(&root)
+        .into_iter()
+        .find(|button| button.tooltip_text().as_deref() == Some("Sidebar"))
+        .expect("the sidebar toggle")
+        .set_active(false);
+    run_for(Duration::from_millis(100));
+    assert_eq!(still_selected(&view), 3);
+    assert_eq!(tiles_shown_selected(&view), [1, 3, 5]);
+
+    // Read again: two newer items first, and item 3 is gone.
+    let mut newer = generate_items(2, 8);
+    for item in &mut newer {
+        item.id = ItemId(item.id.0 + 1000);
+    }
+    let reloaded: Vec<TimelineItem> = newer
+        .into_iter()
+        .chain(
+            items
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != 3)
+                .map(|(_, item)| item.clone()),
+        )
+        .collect();
+    view.set_items(reloaded);
+    run_for(Duration::from_millis(100));
+    assert_eq!(selected(&view), [3, 6]);
+    assert_eq!(view.selection_count(), 2);
+    assert_eq!(tiles_shown_selected(&view), [3, 6]);
     window.close();
     run_for(Duration::from_millis(50));
 }

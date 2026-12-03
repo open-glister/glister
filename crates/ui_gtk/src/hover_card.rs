@@ -95,6 +95,11 @@ impl HoverCard {
         self.timer.replace(Some(timer));
     }
 
+    /// The item whose card is shown or about to be.
+    pub fn item(&self) -> Option<ItemId> {
+        self.pending.get()
+    }
+
     /// Hide the card, and forget any card about to appear.
     pub fn dismiss(&self) {
         self.pending.set(None);

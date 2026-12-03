@@ -212,6 +212,27 @@
   unchanged within 0.1 ms; first paint unchanged (person 13.1 ms against 12.4 ms).
   Reviewed by gpt-6.2-sol: 3 fixes (the menu's entries held its button strongly, an open menu
   outlived a change of view, a long name in a group's question widened the header).
+- 2026-12-03: selection (#15, branch `selection`): on Photos and a person's Photos page, a click
+  selects one picture, Ctrl+click toggles, Shift+click selects from the anchor (Ctrl+Shift adds),
+  a click on a month's header selects the month (Ctrl adds), a rubber band from empty space or a
+  drag adds what it covers and scrolls near the edges, Ctrl+A selects all (even from the
+  sidebar, not in a text field), Esc clears before going back. Double-click and Enter still
+  open, without changing the selection. The selection holds item ids (`selection.rs`, pure, unit
+  tested), so it survives resizes, size and style changes and timeline reloads. Selected tiles
+  get an accent outline and tint and a check badge (CSS only, no offscreen); the hover card shows
+  only over a selected picture. One action list (`selection_actions.rs`: Open, "Faces in this
+  photo…", Select all, Select none) feeds both the header ("N selected", clear, then the actions
+  that apply) and the context menu (right-click, Menu, Shift+F10; on an unselected picture it
+  first selects only that one). Landmarks: `selection: N selected, shown in` 0.2–0.7 ms, 52,000
+  included. Scrolling (release, headless GNOME Shell 3440x1440@100, default window, synthetic
+  52,000 items, 1,250 px/s up then down through 2024, AC, balanced, load average 1.4–2.0 before
+  each run, 3 interleaved runs each), median fps per run: before 97.4–98.5, nothing selected
+  95.0–97.9, 9,589 selected 93.9–98.0, all 52,000 selected 96.4–99.5; layout 0.19 → 0.38 ms and
+  paint 1.26 → 1.82 ms per frame with 9,589 selected. Reviewed by gpt-6.2-sol: 1 fix
+  (Ctrl+Shift+click without an anchor replaced the selection), 2 declined (a Ctrl-drag starting
+  on a selected tile, Esc during a drag). Not done: only month headers exist, so no day headers
+  to click; a press on a selected picture selects only it at once (not on release, so dragging a
+  selection will need that when drag and drop comes).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

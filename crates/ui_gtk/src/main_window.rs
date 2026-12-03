@@ -9,7 +9,12 @@
 //! Going back is one path, for Esc and the back buttons alike: out of the
 //! viewer's faces mode, out of the viewer, then to the previous page. On a
 //! page reached from the sidebar, there is nowhere to go back to. Popovers
-//! and dialogs take Esc first, to close themselves.
+//! and dialogs take Esc first, to close themselves; then a selection takes
+//! it, to clear itself.
+//!
+//! The timeline shown (Photos, or a person's photos) has the window's
+//! selection actions ([`SelectionActions`]): in the header while something
+//! is selected, and in the menu of a secondary click on a picture.
 
 use std::{
     cell::{Cell, RefCell},
@@ -29,6 +34,7 @@ use crate::{
     people_pages::{PeopleContext, PeoplePages},
     people_source::{GroupId, PeopleSource, PersonId},
     scrubber::YearScrubber,
+    selection_actions::{self, Action, Selected, SelectionActions},
     settings_page::SettingsPage,
     sidebar::{Destination, Sidebar},
     source::{ItemId, LibrarySource, MediaKind, TimelineItem},
@@ -85,6 +91,9 @@ struct Navigation {
     sidebar: Rc<Sidebar>,
     people: Option<Rc<PeoplePages>>,
     viewer: Rc<Viewer>,
+    /// The Photos timeline.
+    photos: TimelineView,
+    selection: SelectionActions,
     /// The window's header, which the viewer's replaces while open.
     header: gtk::Widget,
     /// The sidebar and the pages, out of focus's reach while the viewer
@@ -143,6 +152,7 @@ impl Navigation {
         self.content.set_can_focus(false);
         self.header.set_visible(false);
         self.viewer.open(items, index, origin, faces);
+        self.update_selection();
     }
 
     /// The viewer is closing: the window is usable again, and the focus
@@ -150,6 +160,7 @@ impl Navigation {
     fn viewer_closing(&self) {
         self.header.set_visible(true);
         self.content.set_can_focus(true);
+        self.update_selection();
         if let Some(widget) = self
             .return_focus
             .take()
@@ -174,7 +185,7 @@ impl Navigation {
                 people.open(page);
                 match page {
                     Page::Person(_) => {
-                        actions = people.person.header_items();
+                        actions = people.person.header_items(self.selection.header_items());
                         timeline = !people.person.showing_faces();
                     }
                     Page::Group(_) => actions = people.group.header_items(),
@@ -184,8 +195,12 @@ impl Navigation {
             }
             (_, None) => "People".to_owned(),
         };
-        if matches!(page, Page::Photos | Page::Person(_)) {
-            actions.push(HeaderItem::Pinned(self.timeline_controls.clone().upcast()));
+        match page {
+            Page::Photos => actions = self.photos_items(),
+            Page::Person(_) => {
+                actions.push(HeaderItem::Pinned(self.timeline_controls.clone().upcast()));
+            }
+            _ => {}
         }
         self.actions.set_items(actions);
         self.title.set_label(&title);
@@ -243,10 +258,72 @@ impl Navigation {
         });
     }
 
+    /// The header's items on Photos: the selection's, then the timeline
+    /// controls.
+    fn photos_items(&self) -> Vec<HeaderItem> {
+        let mut items = self.selection.header_items();
+        items.push(HeaderItem::Pinned(self.timeline_controls.clone().upcast()));
+        items
+    }
+
+    /// The timeline shown, if any, and not under the viewer: Photos, or a
+    /// person's photos.
+    fn shown_timeline(&self) -> Option<TimelineView> {
+        if self.viewer.is_open() {
+            return None;
+        }
+        let person = self.people.as_ref().map(|people| &people.person.timeline);
+        std::iter::once(&self.photos)
+            .chain(person)
+            .find(|view| view.is_mapped())
+            .cloned()
+    }
+
+    /// The selection actions follow the selection of the timeline shown.
+    fn update_selection(&self) {
+        let selected = self.shown_timeline().map(|view| Selected {
+            count: view.selection_count(),
+            total: view.item_count(),
+            single: view.single_selected().map(|(_, item)| item),
+            people: self.enabled.get(),
+        });
+        self.selection.update(selected.as_ref());
+    }
+
+    /// Clears the selection of the timeline shown. Whether it had one.
+    fn clear_selection(&self) -> bool {
+        self.shown_timeline()
+            .is_some_and(|view| view.clear_selection())
+    }
+
+    /// Does `action` on the selection of the timeline shown.
+    fn act(self: &Rc<Self>, action: Action) {
+        let Some(view) = self.shown_timeline() else {
+            return;
+        };
+        match action {
+            Action::Open | Action::Faces => {
+                if let Some((index, _)) = view.single_selected() {
+                    self.open(
+                        view.items(),
+                        index as usize,
+                        Some(&view),
+                        action == Action::Faces,
+                    );
+                }
+            }
+            Action::SelectAll => view.select_all(),
+            Action::SelectNone => {
+                view.clear_selection();
+            }
+        }
+    }
+
     /// People was turned on or off, or deleted.
     fn set_enabled(self: &Rc<Self>, on: bool) {
         self.enabled.set(on);
         self.viewer.set_people_enabled(on);
+        self.update_selection();
         let Some(people) = &self.people else {
             return;
         };
@@ -276,64 +353,47 @@ fn open_on_activation(view: &TimelineView, navigation: Weak<Navigation>) {
     });
 }
 
-/// "Faces in this photo…" on a secondary click on a photo of `view`; the
-/// menu hangs from `host`, which holds the view.
-fn add_photo_menu(view: &TimelineView, host: &gtk::Box, navigation: Weak<Navigation>) {
-    let click = gtk::GestureClick::new();
-    click.set_button(gtk::gdk::BUTTON_SECONDARY);
-    let weak_view = view.downgrade();
+/// Follows the selection of `view`, which `host` holds: the selection
+/// actions apply to it while it is shown, and its pictures' menu lists
+/// them, hanging from `host`.
+fn follow_selection(view: &TimelineView, host: &gtk::Box, navigation: &Rc<Navigation>) {
+    let update = {
+        let navigation = Rc::downgrade(navigation);
+        move |_: &TimelineView| {
+            if let Some(navigation) = navigation.upgrade() {
+                navigation.update_selection();
+            }
+        }
+    };
+    view.connect_selection_changed(update.clone());
+    view.connect_map(update.clone());
+    view.connect_unmap(update);
     let host = host.downgrade();
-    click.connect_pressed(move |gesture, _, x, y| {
-        let (Some(view), Some(host), Some(navigation)) =
-            (weak_view.upgrade(), host.upgrade(), navigation.upgrade())
-        else {
+    let navigation = Rc::downgrade(navigation);
+    view.connect_context_menu(move |view, x, y| {
+        let (Some(host), Some(navigation)) = (host.upgrade(), navigation.upgrade()) else {
             return;
         };
-        if !navigation.enabled.get() {
-            return;
-        }
-        let Some(item) = view.item_at(x as f32, y as f32) else {
-            return;
-        };
-        if item.kind != MediaKind::Photo {
-            return;
-        }
-        gesture.set_state(gtk::EventSequenceState::Claimed);
         let Some(point) = view.compute_point(&host, &gtk::graphene::Point::new(x as f32, y as f32))
         else {
             return;
         };
-        let faces = gtk::Button::with_label("Faces in this photo…");
-        faces.add_css_class("flat");
-        let popover = gtk::Popover::new();
-        popover.set_child(Some(&faces));
-        popover.set_has_arrow(false);
-        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
+        let menu = gtk::PopoverMenu::from_model(Some(&navigation.selection.menu));
+        menu.set_has_arrow(false);
+        menu.set_halign(gtk::Align::Start);
+        menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
             point.x() as i32,
             point.y() as i32,
             1,
             1,
         )));
-        popover.set_parent(&host);
-        popover.connect_closed(|popover| {
-            let popover = popover.clone();
-            glib::idle_add_local_once(move || popover.unparent());
+        menu.set_parent(&host);
+        menu.connect_closed(|menu| {
+            let menu = menu.clone();
+            glib::idle_add_local_once(move || menu.unparent());
         });
-        let shown = popover.clone();
-        let weak_view = view.downgrade();
-        let navigation = Rc::downgrade(&navigation);
-        faces.connect_clicked(move |_| {
-            shown.popdown();
-            if let (Some(view), Some(navigation)) = (weak_view.upgrade(), navigation.upgrade()) {
-                let items = view.items();
-                if let Some(index) = items.iter().position(|shown| shown.id == item.id) {
-                    navigation.open(items, index, Some(&view), true);
-                }
-            }
-        });
-        popover.popup();
+        menu.popup();
     });
-    view.add_controller(click);
 }
 
 pub fn build(
@@ -416,7 +476,7 @@ pub fn build(
         )
     });
     header.menu.set_visible(pages.is_some());
-    let navigation = Rc::new(Navigation {
+    let navigation = Rc::new_cyclic(|weak: &Weak<Navigation>| Navigation {
         stack: stack.clone(),
         back: header.back.clone(),
         title: header.title.clone(),
@@ -425,6 +485,15 @@ pub fn build(
         sidebar: Rc::clone(&sidebar),
         people: pages.clone(),
         viewer: Rc::clone(&viewer),
+        photos: view.clone(),
+        selection: SelectionActions::new({
+            let weak = weak.clone();
+            move |action| {
+                if let Some(navigation) = weak.upgrade() {
+                    navigation.act(action);
+                }
+            }
+        }),
         header: header.widget.clone().upcast(),
         content: pages_and_sidebar.clone().upcast(),
         return_focus: RefCell::default(),
@@ -432,6 +501,9 @@ pub fn build(
         history: RefCell::default(),
         enabled: Cell::new(false),
     });
+    window.insert_action_group(selection_actions::GROUP, Some(&navigation.selection.group));
+    navigation.actions.set_items(navigation.photos_items());
+    follow_selection(&view, &photos, &navigation);
     let weak_viewer = Rc::downgrade(&viewer);
     let weak = Rc::downgrade(&navigation);
     let settings = SettingsPage::new(
@@ -468,8 +540,7 @@ pub fn build(
         stack.add_named(&pages.overview.widget, Some(Page::People.name()));
         stack.add_named(&person, Some("person"));
         stack.add_named(&pages.group.widget, Some(Page::Group(GroupId(0)).name()));
-        add_photo_menu(&view, &photos, Rc::downgrade(&navigation));
-        add_photo_menu(&pages.person.timeline, &person, Rc::downgrade(&navigation));
+        follow_selection(&pages.person.timeline, &person, &navigation);
         open_on_activation(&pages.person.timeline, Rc::downgrade(&navigation));
         timelines.push(pages.person.timeline.clone());
 
@@ -523,20 +594,46 @@ pub fn build(
             navigation.viewer_closing();
         }
     });
-    // Esc goes back, after whatever has focus: a popover, a dialog or an
-    // entry takes it first.
+    // Esc clears the selection, else goes back, after whatever has focus:
+    // a popover, a dialog or an entry takes it first.
     let weak = Rc::downgrade(&navigation);
-    let escape = gtk::ShortcutController::new();
-    escape.add_shortcut(gtk::Shortcut::new(
+    let shortcuts = gtk::ShortcutController::new();
+    shortcuts.add_shortcut(gtk::Shortcut::new(
         gtk::ShortcutTrigger::parse_string("Escape"),
         Some(gtk::CallbackAction::new(move |_, _| {
-            if let Some(navigation) = weak.upgrade() {
+            if let Some(navigation) = weak.upgrade()
+                && !navigation.clear_selection()
+            {
                 navigation.back();
             }
             glib::Propagation::Stop
         })),
     ));
-    window.add_controller(escape);
+    window.add_controller(shortcuts);
+    // Ctrl+A selects every picture of the timeline shown. It comes before
+    // whatever has focus, as the sidebar's list would take it, except for
+    // a text field, where it selects the text.
+    let weak = Rc::downgrade(&navigation);
+    let select_all = gtk::ShortcutController::new();
+    select_all.set_propagation_phase(gtk::PropagationPhase::Capture);
+    select_all.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string("<Control>a"),
+        Some(gtk::CallbackAction::new(move |window, _| {
+            let in_text = window
+                .root()
+                .and_then(|root| root.focus())
+                .is_some_and(|focus| focus.is::<gtk::Editable>());
+            match weak.upgrade() {
+                Some(navigation)
+                    if !in_text && navigation.selection.activate(Action::SelectAll) =>
+                {
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            }
+        })),
+    ));
+    window.add_controller(select_all);
     let weak = Rc::downgrade(&navigation);
     sidebar.connect_activated(move |destination| {
         if let Some(navigation) = weak.upgrade() {
