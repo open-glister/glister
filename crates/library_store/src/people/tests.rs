@@ -273,7 +273,14 @@ fn a_main_face_that_stops_being_theirs_falls_back_to_the_automatic_choice() {
         .name_faces("B", &[face_at(&store, 1, 1)])
         .expect("name");
     let chosen = face_at(&store, 5, 0);
+    // As on their page, which shows only their faces.
     let choose = |store: &mut LibraryStore| {
+        store
+            .apply_face_corrections(&[Correction::Assign {
+                face: chosen,
+                person,
+            }])
+            .expect("theirs");
         store.set_main_face(person, Some(chosen)).expect("choose");
         assert_eq!(cover(store, person), (Some(chosen), true));
     };
@@ -335,4 +342,45 @@ fn a_main_face_that_stops_being_theirs_falls_back_to_the_automatic_choice() {
         )
         .expect("count");
     assert_eq!(chosen_left, 0);
+}
+
+#[test]
+fn a_main_face_chosen_after_a_correction_leaves_the_correction_standing() {
+    let mut store = scanned_library();
+    let named = face_at(&store, 3, 0);
+    let person = store.name_faces("A", &[named]).expect("name");
+    let face = face_at(&store, 5, 0);
+    store
+        .apply_face_corrections(&[Correction::Assign { face, person }])
+        .expect("theirs");
+    let rejections = |store: &LibraryStore| -> i64 {
+        store
+            .connection
+            .query_row("SELECT COUNT(*) FROM face_rejections", [], |row| row.get(0))
+            .expect("count")
+    };
+
+    // "Not them", then a "Use as main face" queued before the page refreshed.
+    store
+        .apply_face_corrections(&[Correction::Reject { face, person }])
+        .expect("not them");
+    assert_eq!(
+        store.set_main_face(person, Some(face)),
+        Err(StoreError::FaceChanged(face))
+    );
+    assert_ne!(
+        store.item_faces(id(5)).expect("faces")[0].person,
+        Some((person, true))
+    );
+    assert_eq!(rejections(&store), 1, "the correction stands");
+    assert_eq!(cover(&store, person), (Some(named), false));
+
+    // The same for a face ignored meanwhile.
+    store
+        .apply_face_corrections(&[Correction::Ignore { face: named }])
+        .expect("ignore");
+    assert_eq!(
+        store.set_main_face(person, Some(named)),
+        Err(StoreError::FaceChanged(named))
+    );
 }

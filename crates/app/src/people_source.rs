@@ -530,6 +530,9 @@ fn apply(store: &mut LibraryStore, crops: &CropEraser, write: Write) -> Result<b
             "That person no longer exists; nothing was changed.".to_owned()
         }
         StoreError::PeopleOff => "People is off; nothing was changed.".to_owned(),
+        StoreError::FaceChanged(_) => {
+            "That face changed meanwhile; nothing was changed.".to_owned()
+        }
         error => format!("Cannot store the change: {error}"),
     })
 }

@@ -197,7 +197,9 @@
   marks it not a face or ignores it clears the choice; in the Trash the automatic face stands in.
   The overview query (release, 300 people over 10,000 faces, AC, balanced, load average 3.4–4.9):
   11.9–12.8 ms, against 11.9–12.4 ms before. Verified headless (Xvfb, isolated HOME, NASA photos,
-  light and dark, across a restart).
+  light and dark, across a restart). After a gpt-6.2-astra high review (1 fix, 2 declined): a
+  "Use as main face" stored after a correction of that face (e.g. "Not them" queued first) changes
+  nothing and says the face changed meanwhile, instead of undoing the correction.
 - 2026-12-03: header actions in one place (branch `cover-face`, AGENTS.md "Header layout"): a
   view's actions are centred in the header (`HeaderActions`), between the sidebar toggle, back and
   title at the left and the menu and window buttons at the right. The person and group pages lose

@@ -434,6 +434,7 @@ fn no_correction_is_stored_once_people_is_off() {
 
     assert_eq!(store.draw_face(id(1), rect(0)), Err(StoreError::PeopleOff));
     assert_eq!(store.name_faces("A", &[]), Err(StoreError::PeopleOff));
+    assert_eq!(store.set_main_face(1, None), Err(StoreError::PeopleOff));
     assert_eq!(
         store.apply_face_corrections(&[Correction::Ignore { face: 1 }]),
         Err(StoreError::PeopleOff)

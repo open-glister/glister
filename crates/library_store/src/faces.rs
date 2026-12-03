@@ -30,7 +30,7 @@ use glister_faces::people::{
     StoredFace, Suggestion, Thresholds,
 };
 use glister_faces::quality::Quality;
-use rusqlite::{Row, Transaction, params, types::Type};
+use rusqlite::{OptionalExtension, Row, Transaction, params, types::Type};
 
 use crate::{
     LibraryStore, StoreError, StoreResult,
@@ -369,8 +369,16 @@ impl LibraryStore {
     /// recompute or model change takes it away. The choice lasts until the
     /// user gives the face to someone else, or says it is not a face or
     /// ignores it. Machine state is left for [`LibraryStore::recompute_faces`].
+    ///
+    /// The face must still be a face shown as `person`: a correction stored
+    /// since the user saw it, such as "Not them", stands, and nothing
+    /// changes ([`StoreError::FaceChanged`]). Nothing changes either once
+    /// People is off ([`StoreError::PeopleOff`]).
     pub fn set_main_face(&mut self, person: PersonId, face: Option<FaceId>) -> StoreResult<()> {
         let transaction = self.connection.transaction()?;
+        if !enabled(&transaction)? {
+            return Err(StoreError::PeopleOff);
+        }
         if !transaction
             .prepare_cached("SELECT 1 FROM persons WHERE id = ?1")?
             .exists([person as i64])?
@@ -378,6 +386,14 @@ impl LibraryStore {
             return Err(StoreError::UnknownPerson(person));
         }
         if let Some(face) = face {
+            let (status, owner): (i64, Option<i64>) = transaction
+                .prepare_cached("SELECT status, person_id FROM faces WHERE id = ?1")?
+                .query_row([face as i64], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()?
+                .ok_or(StoreError::UnknownFace(face))?;
+            if status != 0 || owner != Some(person as i64) {
+                return Err(StoreError::FaceChanged(face));
+            }
             apply_corrections(&transaction, &[Correction::Assign { face, person }])?;
         }
         transaction.execute(

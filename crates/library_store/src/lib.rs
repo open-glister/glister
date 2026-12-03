@@ -63,6 +63,9 @@ pub enum StoreError {
     /// A correction arrived after People was turned off, and its data
     /// deleted: nothing was stored.
     PeopleOff,
+    /// The face is no longer a face shown as the person the change was
+    /// made for: a correction was stored meanwhile.
+    FaceChanged(u64),
     /// A rescan or recompute changed what the user said about a face: a
     /// bug, refused before anything was written.
     MachinePassChangedUserFacts,
@@ -96,6 +99,7 @@ impl std::fmt::Display for StoreError {
             Self::UnknownFace(id) => write!(f, "face {id} no longer exists"),
             Self::UnknownPerson(id) => write!(f, "person {id} no longer exists"),
             Self::PeopleOff => f.write_str("People is off"),
+            Self::FaceChanged(id) => write!(f, "face {id} changed meanwhile"),
             Self::MachinePassChangedUserFacts => {
                 f.write_str("a face scan tried to change a user correction; nothing was stored")
             }
