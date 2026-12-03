@@ -38,6 +38,9 @@ code and plan disagree, raise it instead of silently picking one.
   colour. No theme picker. Every CSS colour works in both themes.
 - The viewer shows one picture at full size. The filmstrip appears only on
   hover near the bottom edge, and the inspector only on the ⓘ button.
+- Changing a picture's date is one of the maintainer's most frequent actions,
+  often for a batch and with only a year known (old prints scanned or imported
+  years later). Make it quick on a selection, year-only included (#30).
 - Around the picture, the viewer fills the empty space with a blur of the
   picture's adjacent colours. A setting turns it off for the plain theme
   background.
