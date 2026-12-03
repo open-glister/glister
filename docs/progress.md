@@ -3,12 +3,20 @@
 ## Done
 - 2026-12-03: plan and mockups validated (`docs/plan.html`), name Glister,
   organisation `open-glister`, workspace scaffold, logo concepts (`docs/logo/`).
+- 2026-12-03: UI foundation (`ui_gtk`, `glister --demo`): window with frosted
+  header (GSK blur), sidebar, virtualised timeline in Square, Whole and Mosaic
+  styles with size slider, year scrubber with date bubble, hover card, light
+  and dark with the system accent, `--profile` startup and frame landmarks.
+  Runs on a synthetic 50,000-item source behind the `LibrarySource` trait.
+  Measured (release, balanced profile, on AC, other builds running): first idle
+  108-230 ms, median 120 ms; scrolling 91-101 fps at 3440x1440@100 and
+  85-116 fps at 2880x1800@120 scale 2, in a headless GNOME Shell.
 
 ## Next (M0)
 1. Domain model + SQLite schema v1 (`library_store`).
 2. Read-only Shotwell import (`shotwell_import`).
 3. Media: metadata reading, thumbnail cache (`media`); synthetic test library (`xtask`).
-4. UI: window, frosted header spike, timeline in three thumbnail styles, hover card, year scrubber.
+4. UI: wire `glister` to the library store and the thumbnail cache (it runs only on `--demo` now).
 5. Cold start <= 225 ms and >= 90 fps scrolling at 50k items.
 
 ## Blockers / waiting on the maintainer

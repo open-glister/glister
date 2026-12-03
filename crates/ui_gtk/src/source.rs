@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! What the user interface needs from a library: the timeline rows, the
+//! facts the hover card shows, and thumbnails. The library store and the
+//! thumbnail cache implement [`LibrarySource`] once they exist; until then
+//! `glister --demo` runs the interface over a synthetic library.
+//!
+//! Every method returns a future the GTK main loop polls. An
+//! implementation does its disk, database and decode work on its own
+//! threads and only completes the future on the main loop, so the user
+//! interface never waits on it.
+
+use std::{future::Future, pin::Pin, time::Duration};
+
+use gtk::gdk;
+
+/// A future polled on the GTK main loop.
+pub type LocalFuture<T> = Pin<Box<dyn Future<Output = T>>>;
+
+/// The library's identifier of a photo or video.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ItemId(pub u64);
+
+/// Whether an item is a photo or a video.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MediaKind {
+    Photo,
+    Video { duration: Duration },
+}
+
+/// A time on the wall clock of the place where an item was captured, as
+/// EXIF records it: seconds since 1970-01-01 00:00 on that clock, with no
+/// time zone. Grouping by month and showing the time must use this clock,
+/// not the viewer's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LocalDateTime(pub i64);
+
+/// A calendar date and time of day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CivilDateTime {
+    pub year: i32,
+    /// 1 to 12.
+    pub month: u32,
+    /// 1 to 31.
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+}
+
+const SECONDS_PER_DAY: i64 = 86_400;
+
+impl LocalDateTime {
+    /// The wall-clock time of a calendar date and time of day.
+    pub fn from_civil(civil: CivilDateTime) -> Self {
+        let days = days_from_civil(civil.year, civil.month, civil.day);
+        Self(
+            days * SECONDS_PER_DAY
+                + i64::from(civil.hour) * 3600
+                + i64::from(civil.minute) * 60
+                + i64::from(civil.second),
+        )
+    }
+
+    /// The calendar date and time of day.
+    pub fn civil(self) -> CivilDateTime {
+        let days = self.0.div_euclid(SECONDS_PER_DAY);
+        let seconds = self.0.rem_euclid(SECONDS_PER_DAY) as u32;
+        let (year, month, day) = civil_from_days(days);
+        CivilDateTime {
+            year,
+            month,
+            day,
+            hour: seconds / 3600,
+            minute: seconds / 60 % 60,
+            second: seconds % 60,
+        }
+    }
+
+    /// Days since 1970-01-01 on this clock.
+    pub fn day_number(self) -> i64 {
+        self.0.div_euclid(SECONDS_PER_DAY)
+    }
+}
+
+/// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's
+/// `days_from_civil`).
+fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+    let year = i64::from(year) - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let month = i64::from(month);
+    let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// The date `days` after 1970-01-01 (Howard Hinnant's `civil_from_days`).
+fn civil_from_days(days: i64) -> (i32, u32, u32) {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * month_index + 2) / 5 + 1) as u32;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    } as u32;
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (year as i32, month, day)
+}
+
+/// One photo or video on the timeline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimelineItem {
+    pub id: ItemId,
+    pub captured_at: LocalDateTime,
+    /// Width over height as displayed, after the orientation flag.
+    pub aspect_ratio: f32,
+    pub kind: MediaKind,
+    pub favourite: bool,
+}
+
+/// What a capture-mode badge says about how the item was taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadgeKind {
+    /// Which camera or lens: "Main camera", "Ultra-wide".
+    Camera,
+    /// A capture mode: "Night Sight", "Portrait", "Motion".
+    Mode,
+    /// A property of the file: "Ultra HDR".
+    Feature,
+}
+
+/// A capture-mode badge. A source reports one only when the file proves
+/// it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaptureBadge {
+    pub label: String,
+    pub kind: BadgeKind,
+}
+
+/// The facts the hover card shows about one item. Each optional field is
+/// `None` when the file does not record it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ItemDetails {
+    pub captured_at: LocalDateTime,
+    pub badges: Vec<CaptureBadge>,
+    pub camera: Option<String>,
+    pub f_number: Option<f32>,
+    /// Exposure time in seconds.
+    pub exposure_time: Option<f64>,
+    pub iso: Option<u32>,
+    /// Focal length in millimetres, as its 35 mm film equivalent.
+    pub focal_length_35mm: Option<u32>,
+    pub place: Option<String>,
+    /// Width and height in pixels, as displayed.
+    pub pixel_size: (u32, u32),
+    /// File size in bytes.
+    pub file_size: u64,
+    /// The file format's short name, such as "JPEG".
+    pub format: String,
+}
+
+/// The library as the user interface sees it.
+pub trait LibrarySource {
+    /// Every item on the timeline, newest first.
+    fn timeline(&self) -> LocalFuture<Vec<TimelineItem>>;
+
+    /// The hover card's facts about `id`, or `None` if it is gone.
+    fn details(&self, id: ItemId) -> LocalFuture<Option<ItemDetails>>;
+
+    /// A thumbnail of `id` whose longer edge is about `edge` device
+    /// pixels, or `None` if none can be made. Dropping the future cancels
+    /// the request: an implementation should skip the work for a request
+    /// nobody waits on any more, because fast scrolling abandons most of
+    /// them.
+    fn thumbnail(&self, id: ItemId, edge: u32) -> LocalFuture<Option<gdk::Texture>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn civil(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> CivilDateTime {
+        CivilDateTime {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second: 0,
+        }
+    }
+
+    #[test]
+    fn the_epoch_and_known_dates_round_trip() {
+        assert_eq!(LocalDateTime::from_civil(civil(1970, 1, 1, 0, 0)).0, 0);
+        // 2026-11-28 14:15, a Saturday.
+        let date = LocalDateTime::from_civil(civil(2026, 11, 28, 14, 15));
+        assert_eq!(date.0, 1_795_875_300);
+        assert_eq!(date.civil(), civil(2026, 11, 28, 14, 15));
+        // Leap day, and a date before the epoch.
+        for value in [civil(2024, 2, 29, 23, 59), civil(1969, 12, 31, 1, 2)] {
+            assert_eq!(LocalDateTime::from_civil(value).civil(), value);
+        }
+    }
+
+    #[test]
+    fn every_day_of_a_quarter_century_round_trips() {
+        let first = LocalDateTime::from_civil(civil(2002, 1, 1, 0, 0)).day_number();
+        let last = LocalDateTime::from_civil(civil(2026, 12, 31, 0, 0)).day_number();
+        let mut previous = civil(2001, 12, 31, 0, 0);
+        for day in first..=last {
+            let date = LocalDateTime(day * SECONDS_PER_DAY).civil();
+            assert!(
+                (date.year, date.month, date.day) > (previous.year, previous.month, previous.day)
+            );
+            assert_eq!(LocalDateTime::from_civil(date).day_number(), day);
+            previous = date;
+        }
+        assert_eq!(
+            (previous.year, previous.month, previous.day),
+            (2026, 12, 31)
+        );
+    }
+}

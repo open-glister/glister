@@ -1,0 +1,572 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! A synthetic library for `glister --demo`: 50,000 items dated 2002 to
+//! 2026, in bursts like real outings, with varied aspect ratios and about
+//! 4 % videos. Thumbnails are painted from scratch, a gradient with the
+//! item's number, so no real photo is ever involved.
+//!
+//! Everything runs off the GTK thread: one thread generates the items, a
+//! few others paint thumbnails. The painters take the newest request
+//! first and skip any whose future was dropped, so after a fast scroll
+//! they paint what is on screen now, not what was on it a second ago.
+
+use std::{
+    f32::consts::TAU,
+    sync::{Arc, Condvar, Mutex, OnceLock},
+    thread,
+    time::Duration,
+};
+
+use gtk::{gdk, glib, prelude::*};
+
+use crate::source::{
+    BadgeKind, CaptureBadge, CivilDateTime, ItemDetails, ItemId, LibrarySource, LocalDateTime,
+    LocalFuture, MediaKind, TimelineItem,
+};
+
+/// How many items the demo library holds.
+pub const DEMO_ITEMS: usize = 50_000;
+
+const PAINTER_THREADS: usize = 4;
+
+/// Above this many queued requests, the queue drops the abandoned ones.
+const QUEUE_PRUNE_LENGTH: usize = 512;
+
+/// A small, fast, deterministic random number generator (SplitMix64).
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// A number in `0..bound`.
+    fn below(&mut self, bound: u64) -> u64 {
+        self.next() % bound
+    }
+
+    /// A number in `0.0..1.0`.
+    fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn pick<'a, T>(&mut self, values: &'a [T]) -> &'a T {
+        &values[self.below(values.len() as u64) as usize]
+    }
+}
+
+const ASPECT_RATIOS: [f32; 12] = [
+    4.0 / 3.0,
+    4.0 / 3.0,
+    4.0 / 3.0,
+    3.0 / 4.0,
+    3.0 / 4.0,
+    3.0 / 4.0,
+    16.0 / 9.0,
+    9.0 / 16.0,
+    1.0,
+    3.0 / 2.0,
+    2.0 / 3.0,
+    3.2,
+];
+
+fn civil(year: i32, month: u32, day: u32) -> LocalDateTime {
+    LocalDateTime::from_civil(CivilDateTime {
+        year,
+        month,
+        day,
+        hour: 0,
+        minute: 0,
+        second: 0,
+    })
+}
+
+/// `count` synthetic items, newest first, numbered from the oldest.
+pub fn generate_items(count: usize, seed: u64) -> Vec<TimelineItem> {
+    let mut random = Random(seed);
+    let first_day = civil(2002, 1, 1).day_number();
+    let last_day = civil(2026, 12, 2).day_number();
+    let mut times = Vec::with_capacity(count);
+    while times.len() < count {
+        // Outings: more of them in recent years, each a burst of shots
+        // over a few hours.
+        let day = loop {
+            let day = first_day + random.below((last_day - first_day + 1) as u64) as i64;
+            let progress = (day - first_day) as f64 / (last_day - first_day) as f64;
+            if random.unit() < 0.25 + 0.75 * progress {
+                break day;
+            }
+        };
+        let burst = 1 + (-random.unit().max(1e-9).ln() * 9.0) as usize;
+        let mut time = day * 86_400 + 8 * 3600 + random.below(12 * 3600) as i64;
+        for _ in 0..burst.min(count - times.len()) {
+            times.push(time);
+            time += 5 + random.below(1200) as i64;
+        }
+    }
+    times.sort_unstable_by(|a, b| b.cmp(a));
+    times
+        .into_iter()
+        .enumerate()
+        .map(|(index, time)| {
+            let video = random.below(100) < 4;
+            let aspect_ratio = if video {
+                *random.pick(&[16.0 / 9.0, 16.0 / 9.0, 9.0 / 16.0])
+            } else {
+                *random.pick(&ASPECT_RATIOS)
+            };
+            TimelineItem {
+                id: ItemId((count - index) as u64),
+                captured_at: LocalDateTime(time),
+                aspect_ratio,
+                kind: if video {
+                    MediaKind::Video {
+                        duration: Duration::from_secs(3 + random.below(300)),
+                    }
+                } else {
+                    MediaKind::Photo
+                },
+                favourite: random.below(100) < 3,
+            }
+        })
+        .collect()
+}
+
+/// The camera a synthetic item was taken with, by year: (name, long edge
+/// in pixels, a phone).
+fn camera_for(year: i32) -> (&'static str, u32, bool) {
+    match year {
+        ..2009 => ("Canon PowerShot A620", 3072, false),
+        2009..2014 => ("Canon EOS 450D", 4272, false),
+        2014..2019 => ("Sony DSC-RX100M3", 5472, false),
+        2019..2023 => ("Google Pixel 4a", 4032, true),
+        _ => ("Google Pixel 9 Pro", 4080, true),
+    }
+}
+
+const PLACES: [&str; 8] = [
+    "Riverside park",
+    "Old harbour",
+    "Mountain pass",
+    "Town centre",
+    "Pine forest",
+    "Lakeshore",
+    "Village square",
+    "Coastal path",
+];
+
+/// The hover card's facts about a synthetic item, derived from its id.
+pub fn details_for(item: &TimelineItem) -> ItemDetails {
+    let mut random = Random(item.id.0.wrapping_mul(0x2545_F491_4F6C_DD1D));
+    let date = item.captured_at.civil();
+    let (camera, long_edge, phone) = camera_for(date.year);
+    let video_duration = match item.kind {
+        MediaKind::Video { duration } => Some(duration),
+        MediaKind::Photo => None,
+    };
+    let mut badges = Vec::new();
+    if phone {
+        let lens = *random.pick(&[
+            "Main camera",
+            "Main camera",
+            "Main camera",
+            "Ultra-wide",
+            "Telephoto 5×",
+            "Front camera",
+        ]);
+        badges.push(CaptureBadge {
+            label: lens.to_owned(),
+            kind: BadgeKind::Camera,
+        });
+        let night = date.hour >= 20 || date.hour < 6;
+        let mode = if item.aspect_ratio > 2.5 {
+            Some("Panorama")
+        } else if night && random.below(2) == 0 {
+            Some("Night Sight")
+        } else if video_duration.is_none() && random.below(8) == 0 {
+            Some(*random.pick(&["Portrait", "Motion"]))
+        } else {
+            None
+        };
+        if let Some(mode) = mode {
+            badges.push(CaptureBadge {
+                label: mode.to_owned(),
+                kind: BadgeKind::Mode,
+            });
+        }
+        if video_duration.is_none() && date.year >= 2023 && random.below(10) < 6 {
+            badges.push(CaptureBadge {
+                label: "Ultra HDR".to_owned(),
+                kind: BadgeKind::Feature,
+            });
+        }
+    }
+    let (width, height) = if item.aspect_ratio >= 1.0 {
+        (
+            long_edge,
+            (long_edge as f32 / item.aspect_ratio).round() as u32,
+        )
+    } else {
+        (
+            (long_edge as f32 * item.aspect_ratio).round() as u32,
+            long_edge,
+        )
+    };
+    let png = video_duration.is_none() && random.below(100) == 0;
+    let (format, file_size) = match video_duration {
+        Some(duration) => ("MP4", duration.as_secs() * 2_000_000),
+        None if png => ("PNG", u64::from(width) * u64::from(height) * 2),
+        None => (
+            "JPEG",
+            (f64::from(width) * f64::from(height) * (0.2 + random.unit() * 0.15)) as u64,
+        ),
+    };
+    ItemDetails {
+        captured_at: item.captured_at,
+        badges,
+        camera: Some(camera.to_owned()),
+        f_number: Some(*random.pick(&[1.68, 1.7, 2.2, 2.8, 4.0, 5.6, 8.0])),
+        exposure_time: Some(1.0 / *random.pick(&[15.0, 60.0, 125.0, 250.0, 640.0, 2000.0])),
+        iso: Some(*random.pick(&[50, 100, 200, 400, 800, 1600])),
+        focal_length_35mm: Some(*random.pick(&[13, 24, 24, 24, 35, 50, 113])),
+        place: (random.below(10) < 7).then(|| (*random.pick(&PLACES)).to_owned()),
+        pixel_size: (width, height),
+        file_size,
+        format: format.to_owned(),
+    }
+}
+
+/// 5×7 bitmaps of the digits 0 to 9, one row per byte, high bit first.
+const DIGITS: [[u8; 7]; 10] = [
+    [0x70, 0x88, 0x98, 0xA8, 0xC8, 0x88, 0x70],
+    [0x20, 0x60, 0x20, 0x20, 0x20, 0x20, 0x70],
+    [0x70, 0x88, 0x08, 0x10, 0x20, 0x40, 0xF8],
+    [0xF8, 0x10, 0x20, 0x10, 0x08, 0x88, 0x70],
+    [0x10, 0x30, 0x50, 0x90, 0xF8, 0x10, 0x10],
+    [0xF8, 0x80, 0xF0, 0x08, 0x08, 0x88, 0x70],
+    [0x30, 0x40, 0x80, 0xF0, 0x88, 0x88, 0x70],
+    [0xF8, 0x08, 0x10, 0x20, 0x40, 0x40, 0x40],
+    [0x70, 0x88, 0x88, 0x70, 0x88, 0x88, 0x70],
+    [0x70, 0x88, 0x88, 0x78, 0x08, 0x10, 0x60],
+];
+
+/// An HSL colour as RGB, each from 0 to 1.
+fn hsl(hue: f32, saturation: f32, lightness: f32) -> [f32; 3] {
+    let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
+    let channel = |n: f32| {
+        let k = (n + hue / 30.0) % 12.0;
+        lightness - chroma / 2.0 * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
+    };
+    [channel(0.0), channel(8.0), channel(4.0)]
+}
+
+/// A synthetic picture of item `number`, `aspect_ratio` wide, whose longer
+/// edge is `edge` pixels: (width, height, opaque RGBA rows).
+pub fn paint_thumbnail(number: u64, aspect_ratio: f32, edge: u32) -> (u32, u32, Vec<u8>) {
+    let edge = edge.max(8);
+    let (width, height) = if aspect_ratio >= 1.0 {
+        (edge, ((edge as f32 / aspect_ratio).round() as u32).max(1))
+    } else {
+        (((edge as f32 * aspect_ratio).round() as u32).max(1), edge)
+    };
+    let mut random = Random(number.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let hue = random.unit() as f32 * 360.0;
+    let start = hsl(hue, 0.42, 0.62);
+    let end = hsl(
+        (hue + 30.0 + random.unit() as f32 * 60.0) % 360.0,
+        0.5,
+        0.36,
+    );
+    let angle = random.unit() as f32 * TAU;
+    let (dx, dy) = (angle.cos(), angle.sin());
+    // Project each pixel on the gradient's direction, scaled to 0..1.
+    let span = (width as f32 * dx.abs() + height as f32 * dy.abs()).max(1.0);
+    let origin = (width as f32 * dx.min(0.0)) + (height as f32 * dy.min(0.0));
+
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let t = ((x as f32 * dx + y as f32 * dy - origin) / span).clamp(0.0, 1.0);
+            let offset = ((y * width + x) * 4) as usize;
+            for channel in 0..3 {
+                let value = start[channel] + (end[channel] - start[channel]) * t;
+                pixels[offset + channel] = (value * 255.0) as u8;
+            }
+            pixels[offset + 3] = 255;
+        }
+    }
+
+    // The number, centred, about a quarter of the picture high, white
+    // over a soft dark offset copy.
+    let text = number.to_string();
+    let scale = ((height as f32 * 0.24 / 7.0) as u32)
+        .min(width * 9 / 10 / (6 * text.len() as u32).max(1))
+        .max(1);
+    let text_width = (6 * text.len() as u32 - 1) * scale;
+    let left = width.saturating_sub(text_width) / 2;
+    let top = height.saturating_sub(7 * scale) / 2;
+    let shadow = scale.div_ceil(3);
+    for (pass, color, shift) in [(0, [0u8, 0, 0], shadow), (1, [255u8, 255, 255], 0)] {
+        for (position, digit) in text.bytes().enumerate() {
+            let bitmap = DIGITS[usize::from(digit - b'0')];
+            let digit_left = left + position as u32 * 6 * scale + shift;
+            for (row, bits) in bitmap.iter().enumerate() {
+                for column in 0..5 {
+                    if bits & (0x80 >> column) == 0 {
+                        continue;
+                    }
+                    let x0 = digit_left + column * scale;
+                    let y0 = top + row as u32 * scale + shift;
+                    for y in y0..(y0 + scale).min(height) {
+                        for x in x0..(x0 + scale).min(width) {
+                            let offset = ((y * width + x) * 4) as usize;
+                            for channel in 0..3 {
+                                pixels[offset + channel] = if pass == 0 {
+                                    // Darken rather than paint black.
+                                    pixels[offset + channel] / 2
+                                } else {
+                                    color[channel]
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (width, height, pixels)
+}
+
+/// A thumbnail to paint, and where to send it.
+struct Job {
+    number: u64,
+    aspect_ratio: f32,
+    edge: u32,
+    reply: async_channel::Sender<gdk::Texture>,
+}
+
+#[derive(Default)]
+struct QueueState {
+    jobs: Vec<Job>,
+    closed: bool,
+}
+
+/// The painters' shared queue, newest request last.
+#[derive(Default)]
+struct PaintQueue {
+    state: Mutex<QueueState>,
+    ready: Condvar,
+}
+
+impl PaintQueue {
+    fn push(&self, job: Job) {
+        let mut state = self.state.lock().expect("paint queue lock");
+        if state.jobs.len() >= QUEUE_PRUNE_LENGTH {
+            state.jobs.retain(|job| !job.reply.is_closed());
+        }
+        state.jobs.push(job);
+        drop(state);
+        self.ready.notify_one();
+    }
+
+    /// The newest job still waited on, or `None` once the queue closes.
+    fn pop(&self) -> Option<Job> {
+        let mut state = self.state.lock().expect("paint queue lock");
+        loop {
+            if state.closed {
+                return None;
+            }
+            while let Some(job) = state.jobs.pop() {
+                if !job.reply.is_closed() {
+                    return Some(job);
+                }
+            }
+            state = self.ready.wait(state).expect("paint queue lock");
+        }
+    }
+
+    fn close(&self) {
+        self.state.lock().expect("paint queue lock").closed = true;
+        self.ready.notify_all();
+    }
+}
+
+fn paint(job: &Job) -> gdk::Texture {
+    let (width, height, pixels) = paint_thumbnail(job.number, job.aspect_ratio, job.edge);
+    gdk::MemoryTexture::new(
+        width as i32,
+        height as i32,
+        gdk::MemoryFormat::R8g8b8a8Premultiplied,
+        &glib::Bytes::from_owned(pixels),
+        width as usize * 4,
+    )
+    .upcast()
+}
+
+/// The synthetic library behind `glister --demo`.
+pub struct DemoSource {
+    items: Arc<OnceLock<Vec<TimelineItem>>>,
+    /// Closes once `items` is set.
+    generated: async_channel::Receiver<()>,
+    queue: Arc<PaintQueue>,
+}
+
+impl DemoSource {
+    /// Start generating the library and the thumbnail painters.
+    pub fn new() -> Self {
+        let items = Arc::new(OnceLock::new());
+        let (done, generated) = async_channel::bounded::<()>(1);
+        let target = items.clone();
+        thread::Builder::new()
+            .name("glister-demo-items".to_owned())
+            .spawn(move || {
+                let _ = target.set(generate_items(DEMO_ITEMS, 0x5EED));
+                drop(done);
+            })
+            .expect("spawn the demo item generator");
+        let queue = Arc::new(PaintQueue::default());
+        for index in 0..PAINTER_THREADS {
+            let queue = queue.clone();
+            thread::Builder::new()
+                .name(format!("glister-demo-paint-{index}"))
+                .spawn(move || {
+                    while let Some(job) = queue.pop() {
+                        let _ = job.reply.try_send(paint(&job));
+                    }
+                })
+                .expect("spawn a demo thumbnail painter");
+        }
+        Self {
+            items,
+            generated,
+            queue,
+        }
+    }
+
+    fn item(&self, id: ItemId) -> Option<&TimelineItem> {
+        let items = self.items.get()?;
+        // Items are numbered from the oldest, which is last.
+        let index = items.len().checked_sub(usize::try_from(id.0).ok()?)?;
+        items.get(index).filter(|item| item.id == id)
+    }
+}
+
+impl Default for DemoSource {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for DemoSource {
+    fn drop(&mut self) {
+        self.queue.close();
+    }
+}
+
+impl LibrarySource for DemoSource {
+    fn timeline(&self) -> LocalFuture<Vec<TimelineItem>> {
+        let items = self.items.clone();
+        let generated = self.generated.clone();
+        Box::pin(async move {
+            // The generator drops its end of the channel once done.
+            let _ = generated.recv().await;
+            items.get().cloned().unwrap_or_default()
+        })
+    }
+
+    fn details(&self, id: ItemId) -> LocalFuture<Option<ItemDetails>> {
+        let details = self.item(id).map(details_for);
+        Box::pin(std::future::ready(details))
+    }
+
+    fn thumbnail(&self, id: ItemId, edge: u32) -> LocalFuture<Option<gdk::Texture>> {
+        let Some(item) = self.item(id) else {
+            return Box::pin(std::future::ready(None));
+        };
+        let (reply, texture) = async_channel::bounded(1);
+        self.queue.push(Job {
+            number: id.0,
+            aspect_ratio: item.aspect_ratio,
+            edge,
+            reply,
+        });
+        Box::pin(async move { texture.recv().await.ok() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_demo_library_spans_2002_to_2026_newest_first() {
+        let items = generate_items(DEMO_ITEMS, 0x5EED);
+        assert_eq!(items.len(), DEMO_ITEMS);
+        assert_eq!(items.first().map(|i| i.id), Some(ItemId(DEMO_ITEMS as u64)));
+        assert_eq!(items.last().map(|i| i.id), Some(ItemId(1)));
+        assert!(
+            items
+                .windows(2)
+                .all(|w| w[0].captured_at >= w[1].captured_at)
+        );
+        let newest = items[0].captured_at.civil().year;
+        let oldest = items[items.len() - 1].captured_at.civil().year;
+        assert_eq!((oldest, newest), (2002, 2026));
+
+        let videos = items
+            .iter()
+            .filter(|i| matches!(i.kind, MediaKind::Video { .. }))
+            .count();
+        let share = videos as f64 / items.len() as f64;
+        assert!((0.03..0.05).contains(&share), "video share {share}");
+        let shapes: std::collections::HashSet<u32> =
+            items.iter().map(|i| i.aspect_ratio.to_bits()).collect();
+        assert!(shapes.len() >= 8);
+    }
+
+    #[test]
+    fn a_painted_thumbnail_has_the_item_shape_and_its_number() {
+        let (width, height, pixels) = paint_thumbnail(12345, 4.0 / 3.0, 256);
+        assert_eq!((width, height), (256, 192));
+        assert_eq!(pixels.len(), 256 * 192 * 4);
+        assert!(pixels.chunks(4).all(|p| p[3] == 255));
+        // The digits are pure white somewhere in the middle row band.
+        let white = pixels
+            .chunks(4)
+            .filter(|p| p[..3] == [255, 255, 255])
+            .count();
+        assert!(white > 100, "{white} white pixels");
+
+        let (width, height, _) = paint_thumbnail(7, 9.0 / 16.0, 128);
+        assert_eq!((width, height), (72, 128));
+    }
+
+    #[test]
+    fn details_follow_the_item() {
+        let items = generate_items(2000, 3);
+        for item in &items {
+            let details = details_for(item);
+            assert_eq!(details.captured_at, item.captured_at);
+            let (width, height) = details.pixel_size;
+            let ratio = width as f32 / height as f32;
+            assert!((ratio - item.aspect_ratio).abs() < 0.01);
+            if matches!(item.kind, MediaKind::Video { .. }) {
+                assert_eq!(details.format, "MP4");
+            }
+        }
+    }
+
+    #[test]
+    fn hsl_matches_known_colours() {
+        let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4);
+        assert!(close(hsl(0.0, 1.0, 0.5), [1.0, 0.0, 0.0]));
+        assert!(close(hsl(120.0, 1.0, 0.5), [0.0, 1.0, 0.0]));
+        assert!(close(hsl(240.0, 1.0, 0.25), [0.0, 0.0, 0.5]));
+        assert!(close(hsl(0.0, 0.0, 0.7), [0.7, 0.7, 0.7]));
+    }
+}

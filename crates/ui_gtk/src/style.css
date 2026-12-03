@@ -1,0 +1,202 @@
+/* Every colour comes from the theme or the accent (see style.rs), so the
+   stylesheet works in light and dark alike. Black and white appear only
+   over photos, where they read the same in both. */
+
+/* GNOME's window corners: libadwaita rounds all four by 15px; GTK's own
+   theme only the top two. A maximized, fullscreen or tiled window keeps
+   square corners. */
+window.csd {
+    border-radius: 15px;
+}
+
+window.csd.maximized,
+window.csd.fullscreen,
+window.csd.tiled,
+window.csd.tiled-top,
+window.csd.tiled-right,
+window.csd.tiled-bottom,
+window.csd.tiled-left {
+    border-radius: 0;
+}
+
+/* Photos sit on the view colour; the sidebar on the window's. */
+timeline,
+scrubber {
+    background-color: @theme_base_color;
+}
+
+/* Frosted surfaces: the blurred content behind them (glass.rs) under a
+   veil of the theme's background, which keeps their text legible. */
+.glass-header {
+    background-color: alpha(@theme_bg_color, 0.62);
+    border-bottom: 1px solid alpha(@theme_fg_color, 0.10);
+    padding: 0 8px 0 10px;
+}
+
+.header-title {
+    font-weight: bold;
+    font-size: 1.08em;
+}
+
+.style-switch > button:checked {
+    background-image: none;
+    background-color: @glister_accent_bg_color;
+    color: @glister_accent_fg_color;
+}
+
+/* The radius matches the bubble's pane in main_window.rs. */
+.date-bubble {
+    border-radius: 8px;
+    padding: 4px 10px;
+    font-weight: bold;
+    font-size: 0.92em;
+    background-color: alpha(@theme_bg_color, 0.62);
+    border: 1px solid alpha(@theme_fg_color, 0.10);
+}
+
+.sidebar {
+    background-color: @theme_bg_color;
+    border-right: 1px solid alpha(@theme_fg_color, 0.10);
+}
+
+.sidebar-list {
+    background: none;
+    padding: 0 8px 12px 8px;
+}
+
+.sidebar-list > row {
+    border-radius: 6px;
+    padding: 5px 8px;
+    margin: 1px 0;
+}
+
+.sidebar-list > row:selected {
+    background-color: @glister_accent_bg_color;
+    color: @glister_accent_fg_color;
+}
+
+.sidebar-heading {
+    margin-top: 12px;
+    font-size: 0.78em;
+    font-weight: bold;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: alpha(@theme_fg_color, 0.55);
+}
+
+.sidebar-heading-note {
+    margin-top: 12px;
+    font-size: 0.78em;
+    color: alpha(@theme_fg_color, 0.55);
+}
+
+.sidebar-count {
+    font-size: 0.9em;
+    opacity: 0.7;
+}
+
+/* Month headers. */
+.section-header {
+    padding: 0 2px 7px 2px;
+}
+
+.section-title {
+    font-weight: bold;
+    font-size: 1.15em;
+}
+
+.section-counts {
+    font-size: 0.9em;
+    color: alpha(@theme_fg_color, 0.6);
+}
+
+/* Drawn over the picture, so black and white rather than theme colours. */
+.duration-badge {
+    color: white;
+    font-size: 0.78em;
+    font-weight: bold;
+    text-shadow: 0 0 3px alpha(black, 0.9);
+}
+
+/* The hover card: a frosted popover. Its contents carry no padding, so
+   the frost reaches its rounded edges. */
+popover.hover-card-popover > contents {
+    padding: 0;
+    border-radius: 14px;
+    border: 1px solid alpha(@theme_fg_color, 0.12);
+    box-shadow: 0 10px 30px alpha(black, 0.28);
+}
+
+popover.hover-card-popover > arrow {
+    background-color: @theme_bg_color;
+    border: 1px solid alpha(@theme_fg_color, 0.12);
+}
+
+.hover-card {
+    padding: 12px 14px;
+    background-color: alpha(@theme_bg_color, 0.62);
+    font-size: 0.92em;
+}
+
+.card-date {
+    font-size: 1.4em;
+    font-weight: bold;
+}
+
+.card-subtitle {
+    margin-bottom: 8px;
+    color: alpha(@theme_fg_color, 0.62);
+}
+
+.card-badges {
+    margin: 0 0 6px 0;
+}
+
+.card-badges > flowboxchild {
+    padding: 0;
+}
+
+.pill {
+    padding: 1px 8px;
+    border-radius: 99px;
+    font-size: 0.9em;
+    font-weight: bold;
+    background-color: alpha(@theme_fg_color, 0.14);
+}
+
+.pill.accent {
+    background-color: @glister_accent_bg_color;
+    color: @glister_accent_fg_color;
+}
+
+.card-row {
+    margin: 3px 0;
+}
+
+.card-icon {
+    opacity: 0.8;
+}
+
+.card-exposure {
+    margin: 7px 0;
+}
+
+.exposure-cell {
+    padding: 4px 0;
+    border-radius: 7px;
+    background-color: alpha(@theme_fg_color, 0.08);
+}
+
+.exposure-value {
+    font-weight: bold;
+}
+
+.exposure-caption {
+    font-size: 0.8em;
+    color: alpha(@theme_fg_color, 0.6);
+}
+
+.card-footer {
+    margin-top: 6px;
+    color: alpha(@theme_fg_color, 0.62);
+}
