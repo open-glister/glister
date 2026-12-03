@@ -21,6 +21,8 @@ path = "src/main.rs"
 [dependencies]
 async-channel = "2"
 glister-domain = { path = "../domain" }
+glister-face-scanner = { path = "../face_scanner" }
+glister-faces = { path = "../faces" }
 glister-library-store = { path = "../library_store" }
 glister-media = { path = "../media" }
 glister-profiler = { path = "../profiler" }

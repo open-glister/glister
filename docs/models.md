@@ -74,8 +74,13 @@ them from a pinned source tarball with the hashes above.
 
 Public-domain NASA photographs from Wikimedia Commons (works of the US federal
 government, or released by NASA). They are used by the ignored tests
-(`cargo test -p glister-faces -- --include-ignored`) and by the benchmark
+(`cargo test -p glister-faces -p glister-face-scanner -- --include-ignored`, the scanner's
+needing the worker built: `cargo build -p glister-faces`) and by the benchmark
 (`cargo run --release -p glister-faces --example face_throughput`).
+
+`glister` looks for the models in `/usr/share/glister/models` (where both packaging options
+below would put them) unless given `--models DIR`, and for the worker beside its own
+executable. `glister --people-scan --models models` scans a development library.
 
 | File | Commons page | SHA-256 | Credit |
 |---|---|---|---|

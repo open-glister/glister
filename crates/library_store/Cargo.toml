@@ -13,7 +13,13 @@ path = "src/lib.rs"
 
 [dependencies]
 glister-domain = { path = "../domain" }
+# The face set the People tables mirror.
+glister-faces = { path = "../faces" }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+
+[dev-dependencies]
+glister-faces = { path = "../faces", features = ["synthetic"] }
+tempfile = "3.27"
 
 [lints]
 workspace = true

@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 
 mod codec;
+mod faces;
 mod file_facts;
 mod items;
 mod migrations;
@@ -22,6 +23,7 @@ mod organisation;
 mod schema;
 mod shotwell;
 
+pub use faces::{FaceStats, UnscannedPhoto};
 pub use file_facts::{FileFacts, UnreadFile};
 pub use items::{MonthCount, TimelineEntry};
 pub use organisation::{EventSummary, TagSummary};
@@ -52,6 +54,11 @@ pub enum StoreError {
     LibraryRootDiffers {
         recorded: PathBuf,
     },
+    /// A correction names a face that no longer exists.
+    UnknownFace(u64),
+    /// A rescan or recompute changed what the user said about a face: a
+    /// bug, refused before anything was written.
+    MachinePassChangedUserFacts,
 }
 
 impl std::fmt::Display for StoreError {
@@ -79,6 +86,10 @@ impl std::fmt::Display for StoreError {
                 "the library already has its root at {}",
                 recorded.display()
             ),
+            Self::UnknownFace(id) => write!(f, "face {id} no longer exists"),
+            Self::MachinePassChangedUserFacts => {
+                f.write_str("a face scan tried to change a user correction; nothing was stored")
+            }
         }
     }
 }
@@ -122,6 +133,11 @@ impl LibraryStore {
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;",
         )?;
+        // The face scanner writes through a connection of its own. A
+        // transaction that reads before it writes would fail if the other
+        // connection committed in between: take the write lock up front,
+        // waiting for it (rusqlite's busy timeout, 5 s).
+        connection.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         migrations::apply_pending(&mut connection)?;
         Ok(Self { connection })
     }

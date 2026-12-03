@@ -31,6 +31,13 @@ impl Embedding {
         Some(Embedding(vector))
     }
 
+    /// An embedding read back from storage, as [`Embedding::as_slice`]
+    /// gave it: already unit length, and kept bit for bit (normalising it
+    /// again could change its last bits).
+    pub fn from_stored(vector: Vec<f32>) -> Embedding {
+        Embedding(vector)
+    }
+
     /// Cosine similarity, in −1..1.
     pub fn similarity(&self, other: &Embedding) -> f32 {
         // Eight independent sums let the compiler use SIMD lanes; a single

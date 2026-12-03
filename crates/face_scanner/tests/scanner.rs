@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! The scanner's supervision with stand-in workers (shell scripts speaking
+//! the worker protocol), and end to end with the real worker on the public
+//! test photos (ignored by default: needs `cargo xtask fetch-models`).
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use glister_domain::{CaptureFacts, MediaItem, MediaKind, Orientation, PixelSize, RelativePath};
+use glister_face_scanner::{Outcome, ScanConfig, ScanError, Scanner, WORKER_NAME, scan};
+use glister_faces::Models;
+use glister_faces::people::{Correction, Thresholds};
+use glister_library_store::LibraryStore;
+
+fn photo(path: &str) -> MediaItem {
+    MediaItem {
+        kind: MediaKind::Photo,
+        path: RelativePath::new(path).expect("relative path"),
+        file_size: 1,
+        mime_type: "image/jpeg".to_owned(),
+        captured: None,
+        imported_at_unix: 0,
+        pixel_size: PixelSize::new(4000, 3000),
+        orientation: Orientation::Normal,
+        video_duration: None,
+        favourite: false,
+        trashed_at_unix: None,
+        title: None,
+        comment: None,
+        event: None,
+        facts: CaptureFacts::default(),
+    }
+}
+
+/// A library at `folder/library.db` whose root is `root`, holding `files`.
+fn library(folder: &Path, root: &Path, files: &[&str], enabled: bool) -> PathBuf {
+    let database = folder.join("library.db");
+    let mut store = LibraryStore::open(&database).expect("store");
+    store.set_library_root(root).expect("root");
+    let items: Vec<MediaItem> = files.iter().map(|file| photo(file)).collect();
+    store.insert_items(&items).expect("insert");
+    store.set_people_enabled(enabled).expect("setting");
+    database
+}
+
+/// The answer of a worker that finds no face: reads requests and answers
+/// each `analyze` with an empty `faces`.
+const NO_FACES: &str = r#"
+while read -r line; do
+    case "$line" in
+        *'"analyze"'*)
+            id=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+            printf '{"faces":{"id":%s,"faces":[]}}\n' "$id" ;;
+    esac
+done
+"#;
+
+/// A stand-in worker: says it is ready with SFace, runs `crash` (shell),
+/// then answers as [`NO_FACES`].
+fn fake_worker(folder: &Path, crash: &str) -> PathBuf {
+    let path = folder.join("fake-worker");
+    let script = format!(
+        "#!/bin/sh\n\
+         printf '{{\"ready\":{{\"detector\":\"d\",\"embedder\":\"{}\",\"threads\":2}}}}\\n'\n\
+         {crash}\n{NO_FACES}",
+        Models::EMBEDDER_ID
+    );
+    std::fs::write(&path, script).expect("script");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
+
+fn config(database: PathBuf, worker: PathBuf) -> ScanConfig {
+    ScanConfig {
+        database,
+        worker,
+        models: PathBuf::from("/nonexistent"),
+        threads: None,
+    }
+}
+
+const FILES: [&str; 5] = ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"];
+
+#[test]
+fn nothing_starts_while_people_is_off() {
+    let folder = tempfile::tempdir().expect("folder");
+    let database = library(folder.path(), folder.path(), &FILES, false);
+    // A worker that does not exist would fail to spawn.
+    let report = scan(&config(database, folder.path().join("missing")), |_| {}).expect("scan");
+    assert_eq!(report.outcome, Outcome::Off);
+}
+
+#[test]
+fn every_photo_is_scanned_and_recorded() {
+    let folder = tempfile::tempdir().expect("folder");
+    let database = library(folder.path(), folder.path(), &FILES, true);
+    let worker = fake_worker(folder.path(), "");
+    let mut calls = 0;
+
+    let report = scan(&config(database.clone(), worker), |_| calls += 1).expect("scan");
+
+    assert_eq!(report.outcome, Outcome::Finished);
+    assert_eq!((report.progress.total, report.progress.scanned), (5, 5));
+    assert!(calls >= 2, "progress at the start and the end");
+    let store = LibraryStore::open(&database).expect("store");
+    assert_eq!(store.unscanned_photos(Models::EMBEDDER_ID), Ok(Vec::new()));
+}
+
+#[test]
+fn a_worker_that_dies_once_is_replaced() {
+    let folder = tempfile::tempdir().expect("folder");
+    let database = library(folder.path(), folder.path(), &FILES, true);
+    let marker = folder.path().join("crashed-once");
+    let crash = format!(
+        "if [ ! -e '{0}' ]; then touch '{0}'; read -r line; exit 3; fi",
+        marker.display()
+    );
+    let worker = fake_worker(folder.path(), &crash);
+
+    let report = scan(&config(database.clone(), worker), |_| {}).expect("scan");
+
+    assert!(marker.exists());
+    assert_eq!(report.outcome, Outcome::Finished);
+    assert_eq!(report.progress.scanned, 5);
+    let store = LibraryStore::open(&database).expect("store");
+    assert_eq!(store.unscanned_photos(Models::EMBEDDER_ID), Ok(Vec::new()));
+}
+
+#[test]
+fn a_worker_that_dies_twice_stops_the_scan() {
+    let folder = tempfile::tempdir().expect("folder");
+    let database = library(folder.path(), folder.path(), &FILES, true);
+    let worker = fake_worker(folder.path(), "read -r line; exit 3");
+
+    let result = scan(&config(database.clone(), worker), |_| {});
+
+    assert!(
+        matches!(result, Err(ScanError::WorkerCrashed(Some(status))) if status.code() == Some(3)),
+        "{result:?}"
+    );
+    let store = LibraryStore::open(&database).expect("store");
+    assert_eq!(
+        store.unscanned_photos(Models::EMBEDDER_ID).map(|p| p.len()),
+        Ok(5)
+    );
+}
+
+#[test]
+fn a_worker_that_cannot_start_is_reported() {
+    let folder = tempfile::tempdir().expect("folder");
+    let database = library(folder.path(), folder.path(), &FILES, true);
+    let worker = folder.path().join("failing-worker");
+    std::fs::write(&worker, "#!/bin/sh\nexit 1\n").expect("script");
+    std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let result = scan(&config(database, worker), |_| {});
+
+    assert!(
+        matches!(result, Err(ScanError::WorkerFailedToStart(_))),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn dropping_the_scanner_stops_the_worker_and_keeps_what_it_found() {
+    let folder = tempfile::tempdir().expect("folder");
+    let files: Vec<String> = (0..40).map(|i| format!("{i}.jpg")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let database = library(folder.path(), folder.path(), &files, true);
+    let exited = folder.path().join("worker-exited");
+    // A slow worker that notes when its input closes.
+    let worker = fake_worker(folder.path(), "");
+    let script = std::fs::read_to_string(&worker).expect("script");
+    let script = script.replace("printf '{\"faces\"", "sleep 0.05; printf '{\"faces\"")
+        + &format!("touch '{}'\n", exited.display());
+    std::fs::write(&worker, script).expect("script");
+    let (sender, scanned) = std::sync::mpsc::channel();
+
+    let scanner = Scanner::start(config(database.clone(), worker), move |progress| {
+        let _ = sender.send(progress.scanned);
+    });
+    assert_eq!(
+        scanned.recv_timeout(std::time::Duration::from_secs(10)),
+        Ok(0),
+        "started"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let stopping = std::time::Instant::now();
+    drop(scanner);
+
+    assert!(stopping.elapsed() < std::time::Duration::from_secs(2));
+    assert!(exited.exists(), "the worker exited");
+    let store = LibraryStore::open(&database).expect("store");
+    let left = store
+        .unscanned_photos(Models::EMBEDDER_ID)
+        .expect("list")
+        .len();
+    assert!(0 < left && left < 40, "{left} photos left");
+}
+
+fn workspace() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// The worker Cargo built beside this test's target folder.
+fn built_worker() -> PathBuf {
+    let test = std::env::current_exe().expect("test executable");
+    let worker = test
+        .parent()
+        .and_then(Path::parent)
+        .expect("target folder")
+        .join(WORKER_NAME);
+    assert!(
+        worker.exists(),
+        "build the worker first: cargo build -p glister-faces"
+    );
+    worker
+}
+
+/// The scanner, the real worker and the database on the public NASA
+/// photos (`docs/models.md`).
+#[test]
+#[ignore = "needs `cargo xtask fetch-models` and `cargo build -p glister-faces`"]
+fn the_public_test_photos_end_to_end() {
+    let folder = tempfile::tempdir().expect("folder");
+    let root = workspace()
+        .join("test-images/faces")
+        .canonicalize()
+        .expect("fetched test photos");
+    let files = [
+        "apollo11-crew.jpg",
+        "armstrong-portrait.jpg",
+        "sts135-flight-deck.jpg",
+        "sts135-after-zero-g.jpg",
+        "expedition65-crew.jpg",
+        "nasa-2017-class.jpg",
+    ];
+    let database = library(folder.path(), &root, &files, true);
+    let config = ScanConfig {
+        database: database.clone(),
+        worker: built_worker(),
+        models: workspace().join("models"),
+        threads: Some(2),
+    };
+
+    let report = scan(&config, |_| {}).expect("scan");
+
+    assert_eq!(report.outcome, Outcome::Finished);
+    assert_eq!(report.progress.scanned, 6);
+    assert_eq!(report.progress.failed, 0);
+    let mut store = LibraryStore::open(&database).expect("store");
+    let stats = store.face_stats(Models::EMBEDDER_ID).expect("stats");
+    assert_eq!(stats.scanned_photos, 6);
+    assert_eq!(stats.faces as usize, report.progress.faces);
+    assert!(stats.faces >= 20, "{stats:?}");
+
+    // Naming Armstrong once in his portrait finds him in the crew photo.
+    let set = store.face_set().expect("faces");
+    let portrait = set
+        .faces()
+        .filter(|face| face.photo == 2)
+        .max_by(|a, b| {
+            let score = |face: &glister_faces::people::StoredFace| {
+                face.analysis
+                    .as_ref()
+                    .map_or(0.0, |analysis| analysis.face.score)
+            };
+            score(a).total_cmp(&score(b))
+        })
+        .expect("a face in the portrait")
+        .id;
+    let armstrong = store.create_person("Neil Armstrong").expect("person");
+    store
+        .apply_face_corrections(&[Correction::Assign {
+            face: portrait,
+            person: armstrong,
+        }])
+        .expect("name");
+    store
+        .recompute_faces(Models::EMBEDDER_ID, &Thresholds::SFACE)
+        .expect("recompute");
+    let set = store.face_set().expect("faces");
+    let in_crew_photo = set
+        .faces()
+        .filter(|face| face.photo == 1 && face.assignment.is_some_and(|a| a.person == armstrong));
+    assert_eq!(in_crew_photo.count(), 1);
+
+    // A second scan finds nothing left to do and keeps the name.
+    let again = scan(&config, |_| {}).expect("rescan");
+    assert_eq!(
+        (again.outcome, again.progress.total),
+        (Outcome::Finished, 0)
+    );
+    assert_eq!(
+        store
+            .face_stats(Models::EMBEDDER_ID)
+            .map(|stats| stats.faces_named_by_user),
+        Ok(1)
+    );
+
+    store.delete_all_face_data().expect("delete");
+    let stats = store.face_stats(Models::EMBEDDER_ID).expect("stats");
+    assert_eq!(
+        (
+            stats.enabled,
+            stats.faces,
+            stats.people,
+            stats.scanned_photos
+        ),
+        (false, 0, 0, 0)
+    );
+}

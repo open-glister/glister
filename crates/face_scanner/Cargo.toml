@@ -1,0 +1,26 @@
+[package]
+name = "glister-face-scanner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Supervises the face worker: scans the library's photos for People in the background."
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "glister_face_scanner"
+path = "src/lib.rs"
+
+[dependencies]
+# UPower's OnBattery over D-Bus (`power` module).
+gio = "0.22"
+glister-domain = { path = "../domain" }
+glister-faces = { path = "../faces" }
+glister-library-store = { path = "../library_store" }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3.27"
+
+[lints]
+workspace = true

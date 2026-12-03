@@ -10,6 +10,7 @@ mod details;
 pub mod facts;
 pub mod import;
 pub mod library;
+pub mod people;
 pub mod source;
 
 use std::path::PathBuf;

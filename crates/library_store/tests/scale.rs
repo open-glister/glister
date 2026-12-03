@@ -139,3 +139,65 @@ fn the_queries_hold_at_fifty_thousand_items() {
     drop(store);
     std::fs::remove_dir_all(folder).expect("clean up");
 }
+
+/// One batch of the face scanner near the end of a full scan: 10,000
+/// faces stored, 64 more photos recorded (load, rescan, recompute, write
+/// back, in one transaction). Release only:
+/// `cargo test --release -p glister-library-store --test scale -- --ignored --nocapture`.
+#[test]
+#[ignore = "slow in debug builds; run in release"]
+fn a_face_scan_batch_at_ten_thousand_faces() {
+    use glister_faces::Face;
+    use glister_faces::embed::Embedding;
+    use glister_faces::people::Thresholds;
+    use glister_faces::synthetic::{Random, detection, rect};
+
+    const FACES: usize = 10_000;
+    const IDENTITIES: usize = 300;
+    const BATCH: usize = 64;
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let mut store = LibraryStore::open(folder.path().join("library.sqlite")).expect("store");
+    let items: Vec<_> = (0..PHOTOS + VIDEOS).map(synthetic_item).collect();
+    let ids = store.insert_items(&items).expect("insert");
+    store.set_people_enabled(true).expect("enable");
+
+    // SFace's 128 dimensions; a face is its identity plus noise.
+    let mut random = Random(7);
+    let vector = |random: &mut Random| -> Vec<f32> { (0..128).map(|_| random.signed()).collect() };
+    let centres: Vec<Vec<f32>> = (0..IDENTITIES).map(|_| vector(&mut random)).collect();
+    let face = |slot: u64, random: &mut Random| -> Face {
+        let centre = &centres[random.below(IDENTITIES as u64) as usize];
+        let noise = vector(random);
+        let sample = centre.iter().zip(noise).map(|(c, n)| c + 0.5 * n).collect();
+        detection(rect(slot), Embedding::normalized(sample).expect("non-zero"))
+    };
+    // One photo in five shows two faces: 10,000 faces over 25,000 photos.
+    let scans: Vec<_> = ids
+        .iter()
+        .take(FACES / 2 + BATCH)
+        .map(|&id| (id, vec![face(0, &mut random), face(1, &mut random)]))
+        .collect();
+    let (stored, batch) = scans.split_at(FACES / 2);
+    for chunk in stored.chunks(2_500) {
+        store
+            .record_face_scans("sface", &Thresholds::SFACE, chunk)
+            .expect("record");
+    }
+
+    let (load, set) = best_of(3, || store.face_set().expect("load"));
+    let started = Instant::now();
+    store
+        .record_face_scans("sface", &Thresholds::SFACE, batch)
+        .expect("record");
+    let record = started.elapsed();
+    let (recompute, ()) = best_of(3, || {
+        store
+            .recompute_faces("sface", &Thresholds::SFACE)
+            .expect("recompute");
+    });
+    println!(
+        "{} faces: load {load:?}, a {BATCH}-photo batch {record:?}, recompute alone {recompute:?}",
+        set.faces().count()
+    );
+    assert_eq!(set.faces().count(), FACES);
+}

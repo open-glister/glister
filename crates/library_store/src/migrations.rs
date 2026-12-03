@@ -9,7 +9,7 @@ use rusqlite::Connection;
 
 use crate::{
     StoreError, StoreResult,
-    schema::{SCHEMA_V1_SQL, SCHEMA_V2_SQL},
+    schema::{SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL},
 };
 
 struct Migration {
@@ -29,9 +29,14 @@ const MIGRATIONS: &[Migration] = &[
         description: "file facts and the library root",
         sql: SCHEMA_V2_SQL,
     },
+    Migration {
+        version: 3,
+        description: "people: faces, persons and the face scanner's state",
+        sql: SCHEMA_V3_SQL,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -69,7 +74,12 @@ fn apply_through(connection: &mut Connection, target: u32) -> StoreResult<()> {
             description: migration.description,
             detail: error.to_string(),
         };
+        // Immediate: it holds the write lock from the start. Another
+        // connection (the face scanner's) may have applied it meanwhile.
         let transaction = connection.transaction().map_err(failed)?;
+        if user_version(&transaction)? >= migration.version {
+            continue;
+        }
         transaction.execute_batch(migration.sql).map_err(failed)?;
         transaction
             .pragma_update(None, "user_version", migration.version)
@@ -120,11 +130,18 @@ mod tests {
                 "album_items",
                 "albums",
                 "events",
+                "face_index",
+                "face_rejections",
+                "face_scans",
+                "face_suggestions",
+                "faces",
                 "item_tags",
                 "library",
                 "media_items",
+                "persons",
                 "shotwell_events",
                 "shotwell_items",
+                "sqlite_sequence",
                 "tags",
             ]
         );
@@ -170,6 +187,53 @@ mod tests {
             )
             .expect("count");
         assert_eq!(unread, 1);
+    }
+
+    #[test]
+    fn a_version_2_library_upgrades_with_people_off() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 2).expect("version 2");
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (kind, relative_path, file_size, mime_type, \
+                    imported_at_unix, file_facts_read) VALUES (0, X'612E6A7067', 10, 'image/jpeg', 0, 1);",
+            )
+            .expect("insert");
+
+        apply_pending(&mut connection).expect("upgrade");
+        apply_pending(&mut connection).expect("again");
+
+        assert_eq!(user_version(&connection), Ok(CURRENT_SCHEMA_VERSION));
+        let (items, enabled, next_face_id): (i64, bool, i64) = connection
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM media_items WHERE file_facts_read = 1), \
+                        enabled, next_face_id FROM face_index",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("read");
+        assert_eq!((items, enabled, next_face_id), (1, false, 1));
+        let violations: i64 = connection
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .expect("foreign key check");
+        assert_eq!(violations, 0);
+    }
+
+    #[test]
+    fn two_connections_opening_an_old_library_at_once_both_succeed() {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let path = folder.path().join("library.db");
+        let mut connection = Connection::open(&path).expect("open");
+        apply_through(&mut connection, 1).expect("version 1");
+        drop(connection);
+        let open = |path: std::path::PathBuf| {
+            std::thread::spawn(move || crate::LibraryStore::open(path).map(|_| ()))
+        };
+        let (first, second) = (open(path.clone()), open(path));
+        assert_eq!(first.join().expect("no panic"), Ok(()));
+        assert_eq!(second.join().expect("no panic"), Ok(()));
     }
 
     #[test]

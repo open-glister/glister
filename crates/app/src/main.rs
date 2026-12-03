@@ -10,23 +10,40 @@ use std::{
     rc::Rc,
 };
 
-use glister_app::{data_dir, database_path, import, source::StoreSource};
+use glister_app::{data_dir, database_path, import, people, source::StoreSource};
 use glister_media::ThumbnailCache;
 use glister_ui_gtk::demo::DemoSource;
 
 const USAGE: &str = "\
-Usage: glister [--profile]
+Usage: glister [--profile] [--models DIR]
        glister --library-root DIR --import-shotwell PATH
        glister --demo [--profile]
+       glister --people-scan [--models DIR]
+       glister --people-stats
+       glister --people-delete
 
-  (no option)            Browse the library.
+  (no option)            Browse the library. When People is on, faces are
+                         scanned in the background.
   --import-shotwell PATH Import the Shotwell database PATH, read-only, and
                          exit. Its files are adopted where they are.
   --library-root DIR     The folder holding the library's files; set once,
                          with the first import.
   --demo                 Browse a synthetic library of 50,000 items.
+  --people-scan          Turn People on, scan the photos for faces, print
+                         counts and rates, and exit.
+  --people-stats         Print People's counts and exit.
+  --people-delete        Delete all face data, turn People off, and exit.
+  --models DIR           The face models (default /usr/share/glister/models).
   --profile              Print startup and frame-timing landmarks to stderr.
   --help                 Show this help.";
+
+/// A People command run instead of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PeopleCommand {
+    Scan,
+    Stats,
+    Delete,
+}
 
 /// The command line's options.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -36,6 +53,8 @@ struct Options {
     help: bool,
     library_root: Option<PathBuf>,
     import_shotwell: Option<PathBuf>,
+    people: Option<PeopleCommand>,
+    models: Option<PathBuf>,
 }
 
 /// Paths may be any bytes, so the arguments are not required to be UTF-8.
@@ -55,8 +74,32 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
             "-h" | "--help" => options.help = true,
             "--library-root" => options.library_root = Some(path("--library-root")?),
             "--import-shotwell" => options.import_shotwell = Some(path("--import-shotwell")?),
+            "--models" => options.models = Some(path("--models")?),
+            command @ ("--people-scan" | "--people-stats" | "--people-delete") => {
+                if options.people.is_some() {
+                    return Err("give one --people command at a time".to_owned());
+                }
+                options.people = Some(match command {
+                    "--people-scan" => PeopleCommand::Scan,
+                    "--people-stats" => PeopleCommand::Stats,
+                    _ => PeopleCommand::Delete,
+                });
+            }
             other => return Err(format!("unknown option {other}")),
         }
+    }
+    if options.people.is_some() && (options.demo || options.import_shotwell.is_some()) {
+        return Err("--people commands work on the library alone".to_owned());
+    }
+    if options.models.is_some()
+        && (options.demo
+            || options.import_shotwell.is_some()
+            || matches!(
+                options.people,
+                Some(PeopleCommand::Stats | PeopleCommand::Delete)
+            ))
+    {
+        return Err("--models goes with browsing or --people-scan".to_owned());
     }
     if options.library_root.is_some() && options.import_shotwell.is_none() {
         return Err("--library-root goes with --import-shotwell".to_owned());
@@ -102,6 +145,22 @@ fn main() -> ExitCode {
         );
         return ExitCode::from(2);
     }
+    if let Some(command) = options.people {
+        let done = match command {
+            PeopleCommand::Scan => people::scan(&database, options.models),
+            PeopleCommand::Stats => people::stats(&database),
+            PeopleCommand::Delete => people::delete(&database),
+        };
+        return match done {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("glister: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    // Stops, storing what it found, when the window closes.
+    let _scanner = people::background_scanner(&database, options.models);
     let source = Rc::new(StoreSource::open(database, ThumbnailCache::in_user_cache()));
     glister_profiler::profile_mark!(origin, "library opening started");
     glister_ui_gtk::run(source, origin).into()
@@ -190,6 +249,17 @@ mod tests {
                 ..Options::default()
             })
         );
+        assert_eq!(
+            parse(args(&["--people-scan", "--models", "models"])),
+            Ok(Options {
+                people: Some(PeopleCommand::Scan),
+                models: Some(PathBuf::from("models")),
+                ..Options::default()
+            })
+        );
+        assert!(parse(args(&["--people-scan", "--people-delete"])).is_err());
+        assert!(parse(args(&["--people-stats", "--models", "models"])).is_err());
+        assert!(parse(args(&["--people-stats", "--demo"])).is_err());
         assert!(parse(args(&["--frobnicate"])).is_err());
         assert!(parse(args(&["--import-shotwell"])).is_err());
         assert!(parse(args(&["--library-root", "/photos"])).is_err());

@@ -80,6 +80,11 @@ impl Thresholds {
         margin: 0.05,
         suggest: 0.36,
     };
+
+    /// The thresholds of the embedder `id`, if this build knows it.
+    pub fn of_embedder(id: &str) -> Option<Thresholds> {
+        (id == crate::Models::EMBEDDER_ID).then_some(Thresholds::SFACE)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,9 +210,32 @@ pub struct Suggestion {
     pub similarity: f32,
 }
 
+/// Everything the user said, as [`FaceSet::user_facts`] lists it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UserFacts {
+    /// Faces with user facts, see [`FaceFacts`].
+    pub faces: BTreeMap<FaceId, FaceFacts>,
+    /// "Not this person": (face, person).
+    pub rejections: BTreeSet<(FaceId, PersonId)>,
+}
+
+/// What the user said about one face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceFacts {
+    pub origin: Origin,
+    pub status: Status,
+    /// The person the user assigned.
+    pub person: Option<PersonId>,
+    /// The box, when no rescan may move it: drawn by the user, or "not a
+    /// face".
+    pub bounds: Option<Rect>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FaceSet {
     faces: BTreeMap<FaceId, StoredFace>,
+    /// The faces of each photo, so that a rescan reads only its own.
+    by_photo: BTreeMap<PhotoId, BTreeSet<FaceId>>,
     /// "Not this person" facts: (face, person).
     rejections: BTreeSet<(FaceId, PersonId)>,
     /// Ids below this were handed out once, maybe to faces since deleted.
@@ -235,8 +263,22 @@ impl FaceSet {
 
     /// Adds a stored face as loaded from the library.
     pub fn insert(&mut self, face: StoredFace) {
+        self.remove(face.id);
         self.next_face = self.next_face.max(face.id + 1);
+        self.by_photo.entry(face.photo).or_default().insert(face.id);
         self.faces.insert(face.id, face);
+    }
+
+    fn remove(&mut self, id: FaceId) {
+        let Some(face) = self.faces.remove(&id) else {
+            return;
+        };
+        if let Some(ids) = self.by_photo.get_mut(&face.photo) {
+            ids.remove(&id);
+            if ids.is_empty() {
+                self.by_photo.remove(&face.photo);
+            }
+        }
     }
 
     /// Adds a stored rejection as loaded from the library.
@@ -254,6 +296,29 @@ impl FaceSet {
 
     pub fn rejections(&self) -> &BTreeSet<(FaceId, PersonId)> {
         &self.rejections
+    }
+
+    /// Everything the user said: what no machine pass ([`FaceSet::rescan`],
+    /// [`FaceSet::embed`], [`FaceSet::recompute`]) may change.
+    pub fn user_facts(&self) -> UserFacts {
+        UserFacts {
+            faces: self
+                .faces
+                .values()
+                .filter(|face| self.has_user_facts(face))
+                .map(|face| {
+                    let kept = face.origin == Origin::User || face.status == Status::NotAFace;
+                    let facts = FaceFacts {
+                        origin: face.origin,
+                        status: face.status,
+                        person: face.user_person(),
+                        bounds: kept.then_some(face.bounds),
+                    };
+                    (face.id, facts)
+                })
+                .collect(),
+            rejections: self.rejections.clone(),
+        }
     }
 
     fn allocate_id(&mut self) -> FaceId {
@@ -421,11 +486,10 @@ impl FaceSet {
     /// left for [`FaceSet::recompute`].
     pub fn rescan(&mut self, photo: PhotoId, embedder: &str, detections: Vec<Face>) {
         let existing: Vec<FaceId> = self
-            .faces
-            .values()
-            .filter(|face| face.photo == photo)
-            .map(|face| face.id)
-            .collect();
+            .by_photo
+            .get(&photo)
+            .map(|ids| ids.iter().copied().collect())
+            .unwrap_or_default();
         let mut pairs = Vec::new();
         for &id in &existing {
             for (index, detection) in detections.iter().enumerate() {
@@ -483,10 +547,14 @@ impl FaceSet {
         }
         let mut detections: Vec<Option<Face>> = detections.into_iter().map(Some).collect();
         for (&id, &(_, index)) in &closest {
-            let detection = detections[index].take().expect("one owner per detection");
+            let mut detection = detections[index].take().expect("one owner per detection");
             let face = self.faces.get_mut(&id).expect("listed above");
             if face.origin == Origin::Detector && face.status != Status::NotAFace {
                 face.bounds = detection.bounds;
+            } else {
+                // The box stays: the analysis is of the face inside it, as
+                // with `FaceEngine::embed_box`.
+                detection.bounds = face.bounds;
             }
             face.analysis = Some(Analysis {
                 embedder: embedder.to_owned(),
@@ -496,7 +564,7 @@ impl FaceSet {
         for id in existing {
             // No user facts, hence no rejections to drop either.
             if !closest.contains_key(&id) && !self.has_user_facts(&self.faces[&id]) {
-                self.faces.remove(&id);
+                self.remove(id);
             }
         }
         for (index, detection) in detections.into_iter().enumerate() {

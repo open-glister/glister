@@ -139,3 +139,97 @@ CREATE TABLE library (
     root BLOB NOT NULL
 );
 "#;
+
+/// Migration 3: People (faces), `docs/research/faces.md` §4, mirroring
+/// `glister_faces::people::FaceSet`. Names, boxes and embeddings stay in
+/// this database: they are never written to files.
+pub(crate) const SCHEMA_V3_SQL: &str = r#"
+-- People's own state. `enabled`: the face scanner runs only once the user
+-- turns People on. `next_face_id`: no face id is ever handed out twice, so
+-- a correction aimed at a face a rescan deleted fails instead of landing
+-- on another face.
+CREATE TABLE face_index (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+    next_face_id INTEGER NOT NULL DEFAULT 1 CHECK (next_face_id >= 1)
+);
+
+INSERT INTO face_index (id) VALUES (1);
+
+-- People, created only by the user. Ids are never reused, so a stale
+-- reference to a deleted person cannot name a new one.
+CREATE TABLE persons (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL CHECK (name <> '')
+);
+
+-- Faces in photos. Boxes and landmarks are fractions of the picture as
+-- displayed. The user owns `origin` = 1, `status` <> 0, `assigned_by` = 1
+-- and `face_rejections`; the rest is machine state, which a rescan or a
+-- recompute may rewrite. Ids come from the face set, never reused.
+CREATE TABLE faces (
+    id INTEGER PRIMARY KEY,
+    item_id INTEGER NOT NULL REFERENCES media_items (id) ON DELETE CASCADE,
+    x REAL NOT NULL,
+    y REAL NOT NULL,
+    width REAL NOT NULL,
+    height REAL NOT NULL,
+    -- 0 found by the detector, 1 drawn by the user.
+    origin INTEGER NOT NULL CHECK (origin IN (0, 1)),
+    -- 0 a face, 1 not a face, 2 ignored.
+    status INTEGER NOT NULL CHECK (status IN (0, 1, 2)),
+    person_id INTEGER REFERENCES persons (id),
+    -- 0 by the machine, 1 by the user.
+    assigned_by INTEGER CHECK (assigned_by IN (0, 1)),
+    -- Unnamed cluster, renumbered by each recompute.
+    cluster_id INTEGER,
+    -- The latest analysis of the face in the box, by `embedder`; all NULL
+    -- until the face is embedded. `landmarks`: five (x, y) pairs and
+    -- `embedding`: a unit vector, both as little-endian f32.
+    embedder TEXT,
+    landmarks BLOB,
+    score REAL,
+    size REAL,
+    sharpness REAL,
+    frontality REAL,
+    embedding BLOB,
+    CHECK ((person_id IS NULL) = (assigned_by IS NULL)),
+    CHECK (status = 0 OR person_id IS NULL),
+    CHECK ((embedder IS NULL) = (landmarks IS NULL)
+       AND (embedder IS NULL) = (score IS NULL)
+       AND (embedder IS NULL) = (size IS NULL)
+       AND (embedder IS NULL) = (sharpness IS NULL)
+       AND (embedder IS NULL) = (frontality IS NULL)
+       AND (embedder IS NULL) = (embedding IS NULL))
+);
+
+CREATE INDEX faces_item ON faces (item_id);
+CREATE INDEX faces_person ON faces (person_id) WHERE person_id IS NOT NULL;
+
+-- "Not this person": the face is never assigned to that person again.
+CREATE TABLE face_rejections (
+    face_id INTEGER NOT NULL REFERENCES faces (id) ON DELETE CASCADE,
+    person_id INTEGER NOT NULL REFERENCES persons (id),
+    PRIMARY KEY (face_id, person_id)
+) WITHOUT ROWID;
+
+CREATE INDEX face_rejections_person ON face_rejections (person_id);
+
+-- "Is this X?" for the unnamed clusters that resemble a person: machine
+-- state, replaced by each recompute.
+CREATE TABLE face_suggestions (
+    cluster_id INTEGER PRIMARY KEY,
+    person_id INTEGER NOT NULL REFERENCES persons (id) ON DELETE CASCADE,
+    similarity REAL NOT NULL
+);
+
+CREATE INDEX face_suggestions_person ON face_suggestions (person_id);
+
+-- The photos the scanner has analysed, and with which embedder; finding
+-- no face is a result too. A photo is scanned again when the embedder
+-- changes.
+CREATE TABLE face_scans (
+    item_id INTEGER PRIMARY KEY REFERENCES media_items (id) ON DELETE CASCADE,
+    embedder TEXT NOT NULL
+);
+"#;

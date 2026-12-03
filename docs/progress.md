@@ -56,6 +56,19 @@
   so a 50k backfill would take about an hour, not the study's 12 min. Recompute of 10k
   faces: 0.6 s. Provisional: re-measure with `face_throughput` on an idle machine.
 
+- 2026-12-03: people-store (#37 step 2, branch `people-store`, no UI): schema v3 (`face_index`
+  with the off-by-default setting and the face id high-water mark, `persons`, `faces`,
+  `face_rejections`, `face_suggestions`, `face_scans`) mirroring `FaceSet` exactly; machine passes
+  refused if they change a user fact; delete-all in one transaction with `secure_delete` and a WAL
+  checkpoint. `glister-face-scanner`: worker supervision (batches of 64 photos, one transaction
+  each with the recompute, pause on battery via UPower with a sysfs fallback, one restart after a
+  crash, clean stop), started by `glister` when People is on. `glister --people-scan`,
+  `--people-stats`, `--people-delete`, `--models DIR`. All connections take the write lock up
+  front (immediate transactions) and migrations tolerate a concurrent opener. Measured (release,
+  balanced, on AC, not idle: load average 5–11 from other agents): 306 synthetic photos plus the 6
+  NASA photos scanned at 13.3 photos/s with 4 worker threads; one 64-photo batch at 10,000 stored
+  faces 673 ms, of which recompute 655 ms and load 7 ms (the write lock is held that long).
+
 - 2026-12-03: M0 re-measured on an idle machine (release cb692b4, synthetic 52,000 items, headless
   GNOME Shell, **on battery, balanced**: the earlier figures were on AC, so the two sets do not
   compare directly; load average 1.7–2.0 before each run, 1.7–2.8 after). Warm start to first

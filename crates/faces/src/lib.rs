@@ -23,6 +23,8 @@ pub mod priority;
 pub mod protocol;
 pub mod quality;
 pub mod runtime;
+#[cfg(any(test, feature = "synthetic"))]
+pub mod synthetic;
 
 pub use embed::Embedding;
 pub use engine::{DETECTION_LONG_EDGE, Face, FaceEngine, Models, detection_copy};

@@ -1,0 +1,548 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! People: the faces, persons and corrections of [`FaceSet`], and the face
+//! scanner's state.
+//!
+//! Each change loads the face set, changes it in memory and writes back
+//! what changed, in one transaction. Two kinds of change exist, as in
+//! [`glister_faces::people`]:
+//!
+//! - **Machine passes** ([`LibraryStore::record_face_scans`],
+//!   [`LibraryStore::recompute_faces`]) rescan photos and recompute
+//!   assignments and clusters. They are refused, and nothing is written,
+//!   if they changed any user fact ([`FaceSet::user_facts`]).
+//! - **User passes** ([`LibraryStore::apply_face_corrections`],
+//!   [`LibraryStore::draw_face`]) write what the user said.
+//!
+//! Loading reads the faces once per pass, never once per photo; a rescan
+//! then touches only its photo's faces.
+
+use std::collections::BTreeMap;
+
+use glister_domain::{MediaItemId, RelativePath};
+use glister_faces::Face;
+use glister_faces::embed::Embedding;
+use glister_faces::geometry::{Point, Rect};
+use glister_faces::people::{
+    Analysis, AssignedBy, Assignment, Correction, FaceId, FaceSet, Origin, PersonId, Status,
+    StoredFace, Suggestion, Thresholds,
+};
+use glister_faces::quality::Quality;
+use rusqlite::{Row, Transaction, params, types::Type};
+
+use crate::{
+    LibraryStore, StoreError, StoreResult,
+    codec::{id_from_db, path_from_db},
+};
+
+/// A photo the active embedder has not scanned yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnscannedPhoto {
+    pub id: MediaItemId,
+    pub path: RelativePath,
+}
+
+/// Counts for `glister --people-stats`: never a name, box or embedding.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FaceStats {
+    pub enabled: bool,
+    /// Photos outside the Trash.
+    pub photos: u64,
+    /// Photos scanned by the embedder asked about.
+    pub scanned_photos: u64,
+    pub faces: u64,
+    pub people: u64,
+    pub faces_named_by_user: u64,
+    pub faces_named_automatically: u64,
+    pub unnamed_clusters: u64,
+    pub faces_in_unnamed_clusters: u64,
+    pub not_faces: u64,
+    pub ignored_faces: u64,
+    pub rejections: u64,
+}
+
+impl LibraryStore {
+    /// Whether the user turned People on. Off in a new library.
+    pub fn people_enabled(&self) -> StoreResult<bool> {
+        Ok(self
+            .connection
+            .query_row("SELECT enabled FROM face_index", [], |row| row.get(0))?)
+    }
+
+    pub fn set_people_enabled(&mut self, enabled: bool) -> StoreResult<()> {
+        self.connection
+            .execute("UPDATE face_index SET enabled = ?1", [enabled])?;
+        Ok(())
+    }
+
+    /// The photos outside the Trash that `embedder` has not scanned, newest
+    /// first, as the timeline shows them.
+    pub fn unscanned_photos(&self, embedder: &str) -> StoreResult<Vec<UnscannedPhoto>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT id, relative_path FROM media_items \
+             WHERE trashed_at_unix IS NULL AND kind = 0 \
+               AND NOT EXISTS (SELECT 1 FROM face_scans \
+                               WHERE item_id = media_items.id AND embedder = ?1) \
+             ORDER BY COALESCE(captured_local, imported_at_unix) DESC, id DESC",
+        )?;
+        let photos = statement
+            .query_map([embedder], |row| {
+                Ok(UnscannedPhoto {
+                    id: id_from_db(row, 0, MediaItemId::new)?,
+                    path: path_from_db(row, 1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(photos)
+    }
+
+    /// Stores what `embedder` found in each photo, marks the photos
+    /// scanned, then recomputes assignments, clusters and suggestions with
+    /// `thresholds`: one machine pass, in one transaction. Photos deleted
+    /// since they were listed are skipped. Returns `false`, storing
+    /// nothing, when People is off: it was turned off, and its data
+    /// deleted, while the photos were being analysed.
+    pub fn record_face_scans(
+        &mut self,
+        embedder: &str,
+        thresholds: &Thresholds,
+        scans: &[(MediaItemId, Vec<Face>)],
+    ) -> StoreResult<bool> {
+        let transaction = self.connection.transaction()?;
+        if !enabled(&transaction)? {
+            return Ok(false);
+        }
+        let before = load(&transaction)?;
+        let mut after = before.clone();
+        {
+            let mut exists =
+                transaction.prepare_cached("SELECT 1 FROM media_items WHERE id = ?1")?;
+            let mut scanned = transaction.prepare_cached(
+                "INSERT INTO face_scans (item_id, embedder) VALUES (?1, ?2) \
+                 ON CONFLICT (item_id) DO UPDATE SET embedder = excluded.embedder",
+            )?;
+            for (item, faces) in scans {
+                if !exists.exists([item.get()])? {
+                    continue;
+                }
+                after.rescan(photo_id(*item), embedder, faces.clone());
+                scanned.execute(params![item.get(), embedder])?;
+            }
+        }
+        let suggestions = after.recompute(embedder, thresholds);
+        write_machine_pass(&transaction, &before, &after, &suggestions)?;
+        transaction.commit()?;
+        Ok(true)
+    }
+
+    /// Recomputes assignments, clusters and suggestions from the user facts
+    /// and the analyses by `embedder`: a machine pass, run after
+    /// corrections.
+    pub fn recompute_faces(&mut self, embedder: &str, thresholds: &Thresholds) -> StoreResult<()> {
+        let transaction = self.connection.transaction()?;
+        let before = load(&transaction)?;
+        let mut after = before.clone();
+        let suggestions = after.recompute(embedder, thresholds);
+        write_machine_pass(&transaction, &before, &after, &suggestions)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Every face, rejection and the face id high-water mark.
+    pub fn face_set(&self) -> StoreResult<FaceSet> {
+        load(&self.connection)
+    }
+
+    /// The suggestions of the last recompute, by cluster.
+    pub fn face_suggestions(&self) -> StoreResult<Vec<Suggestion>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT cluster_id, person_id, similarity FROM face_suggestions ORDER BY cluster_id",
+        )?;
+        let suggestions = statement
+            .query_map([], |row| {
+                Ok(Suggestion {
+                    cluster: u64_from_db(row, 0)?,
+                    person: u64_from_db(row, 1)?,
+                    similarity: row.get::<_, f64>(2)? as f32,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(suggestions)
+    }
+
+    /// A new person, named by the user.
+    pub fn create_person(&mut self, name: &str) -> StoreResult<PersonId> {
+        self.connection
+            .execute("INSERT INTO persons (name) VALUES (?1)", [name])?;
+        Ok(self.connection.last_insert_rowid() as PersonId)
+    }
+
+    /// Applies the user's corrections in order, in one transaction: all of
+    /// them, or none if one names an unknown face or person. Merged and
+    /// deleted people are removed. Machine state is left for
+    /// [`LibraryStore::recompute_faces`].
+    pub fn apply_face_corrections(&mut self, corrections: &[Correction]) -> StoreResult<()> {
+        let transaction = self.connection.transaction()?;
+        let before = load(&transaction)?;
+        let mut after = before.clone();
+        for &correction in corrections {
+            after
+                .apply(correction)
+                .map_err(|unknown| StoreError::UnknownFace(unknown.0))?;
+        }
+        write_faces(&transaction, &before, &after)?;
+        {
+            let mut delete = transaction.prepare_cached("DELETE FROM persons WHERE id = ?1")?;
+            for correction in corrections {
+                match *correction {
+                    Correction::Merge { from, into } if from != into => {
+                        delete.execute([from as i64])?;
+                    }
+                    Correction::DeletePerson { person } => {
+                        delete.execute([person as i64])?;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// A box the user drew around a face the detector missed, in the photo
+    /// `item`.
+    pub fn draw_face(&mut self, item: MediaItemId, bounds: Rect) -> StoreResult<FaceId> {
+        let transaction = self.connection.transaction()?;
+        let before = load(&transaction)?;
+        let mut after = before.clone();
+        let face = after.draw(photo_id(item), bounds);
+        write_faces(&transaction, &before, &after)?;
+        transaction.commit()?;
+        Ok(face)
+    }
+
+    /// Counts only, for `embedder`'s scan progress.
+    pub fn face_stats(&self, embedder: &str) -> StoreResult<FaceStats> {
+        Ok(self.connection.query_row(
+            "SELECT (SELECT enabled FROM face_index), \
+                    (SELECT COUNT(*) FROM media_items \
+                     WHERE kind = 0 AND trashed_at_unix IS NULL), \
+                    (SELECT COUNT(*) FROM face_scans WHERE embedder = ?1), \
+                    (SELECT COUNT(*) FROM faces), \
+                    (SELECT COUNT(*) FROM persons), \
+                    (SELECT COUNT(*) FROM faces WHERE assigned_by = 1), \
+                    (SELECT COUNT(*) FROM faces WHERE assigned_by = 0), \
+                    (SELECT COUNT(DISTINCT cluster_id) FROM faces), \
+                    (SELECT COUNT(cluster_id) FROM faces), \
+                    (SELECT COUNT(*) FROM faces WHERE status = 1), \
+                    (SELECT COUNT(*) FROM faces WHERE status = 2), \
+                    (SELECT COUNT(*) FROM face_rejections)",
+            [embedder],
+            |row| {
+                Ok(FaceStats {
+                    enabled: row.get(0)?,
+                    photos: u64_from_db(row, 1)?,
+                    scanned_photos: u64_from_db(row, 2)?,
+                    faces: u64_from_db(row, 3)?,
+                    people: u64_from_db(row, 4)?,
+                    faces_named_by_user: u64_from_db(row, 5)?,
+                    faces_named_automatically: u64_from_db(row, 6)?,
+                    unnamed_clusters: u64_from_db(row, 7)?,
+                    faces_in_unnamed_clusters: u64_from_db(row, 8)?,
+                    not_faces: u64_from_db(row, 9)?,
+                    ignored_faces: u64_from_db(row, 10)?,
+                    rejections: u64_from_db(row, 11)?,
+                })
+            },
+        )?)
+    }
+
+    /// Deletes every face, person, correction, suggestion and scan record,
+    /// in one transaction, and turns People off. The deleted rows are
+    /// overwritten with zeros (`secure_delete`), and the write-ahead log is
+    /// emptied when no other connection is reading. Only the face id
+    /// high-water mark stays: ids are never reused.
+    pub fn delete_all_face_data(&mut self) -> StoreResult<()> {
+        self.connection.pragma_update(None, "secure_delete", true)?;
+        let deleted = self.connection.transaction().and_then(|transaction| {
+            transaction.execute_batch(
+                "DELETE FROM face_suggestions;
+                 DELETE FROM face_rejections;
+                 DELETE FROM faces;
+                 DELETE FROM persons;
+                 DELETE FROM face_scans;
+                 UPDATE face_index SET enabled = 0;",
+            )?;
+            transaction.commit()
+        });
+        self.connection
+            .pragma_update(None, "secure_delete", false)?;
+        deleted?;
+        // Returns (busy, log frames, checkpointed frames); busy when another
+        // connection reads, and the log then empties on a later checkpoint.
+        self.connection
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(())
+    }
+}
+
+fn enabled(transaction: &Transaction<'_>) -> StoreResult<bool> {
+    Ok(transaction.query_row("SELECT enabled FROM face_index", [], |row| row.get(0))?)
+}
+
+fn photo_id(item: MediaItemId) -> u64 {
+    item.get() as u64
+}
+
+fn u64_from_db(row: &Row<'_>, index: usize) -> rusqlite::Result<u64> {
+    let value: i64 = row.get(index)?;
+    u64::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, value))
+}
+
+/// The face set as stored: one query per table.
+fn load(connection: &rusqlite::Connection) -> StoreResult<FaceSet> {
+    let next_face_id: i64 =
+        connection.query_row("SELECT next_face_id FROM face_index", [], |row| row.get(0))?;
+    let mut set = FaceSet::with_next_face_id(next_face_id as FaceId);
+    let mut statement = connection.prepare_cached(
+        "SELECT id, item_id, x, y, width, height, origin, status, person_id, assigned_by, \
+                cluster_id, embedder, landmarks, score, size, sharpness, frontality, embedding \
+         FROM faces",
+    )?;
+    let faces = statement
+        .query_map([], face_from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for face in faces {
+        set.insert(face);
+    }
+    let mut statement =
+        connection.prepare_cached("SELECT face_id, person_id FROM face_rejections")?;
+    let rejections = statement
+        .query_map([], |row| Ok((u64_from_db(row, 0)?, u64_from_db(row, 1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (face, person) in rejections {
+        set.insert_rejection(face, person);
+    }
+    Ok(set)
+}
+
+fn face_from_row(row: &Row<'_>) -> rusqlite::Result<StoredFace> {
+    let real = |index: usize| -> rusqlite::Result<f32> { Ok(row.get::<_, f64>(index)? as f32) };
+    let bounds = Rect {
+        x: real(2)?,
+        y: real(3)?,
+        width: real(4)?,
+        height: real(5)?,
+    };
+    let origin = match row.get::<_, i64>(6)? {
+        0 => Origin::Detector,
+        1 => Origin::User,
+        value => return Err(rusqlite::Error::IntegralValueOutOfRange(6, value)),
+    };
+    let status = match row.get::<_, i64>(7)? {
+        0 => Status::Face,
+        1 => Status::NotAFace,
+        2 => Status::Ignored,
+        value => return Err(rusqlite::Error::IntegralValueOutOfRange(7, value)),
+    };
+    let assignment = match row.get::<_, Option<i64>>(9)? {
+        None => None,
+        Some(by) => Some(Assignment {
+            person: u64_from_db(row, 8)?,
+            by: match by {
+                0 => AssignedBy::Machine,
+                1 => AssignedBy::User,
+                value => return Err(rusqlite::Error::IntegralValueOutOfRange(9, value)),
+            },
+        }),
+    };
+    let analysis = match row.get::<_, Option<String>>(11)? {
+        None => None,
+        Some(embedder) => {
+            let points = floats_from_db(row, 12)?;
+            if points.len() != 10 {
+                return Err(rusqlite::Error::FromSqlConversionFailure(
+                    12,
+                    Type::Blob,
+                    "not five landmarks".into(),
+                ));
+            }
+            let landmarks: [Point; 5] = std::array::from_fn(|i| Point {
+                x: points[2 * i],
+                y: points[2 * i + 1],
+            });
+            Some(Analysis {
+                embedder,
+                face: Face {
+                    bounds,
+                    landmarks,
+                    score: real(13)?,
+                    quality: Quality {
+                        size: real(14)?,
+                        sharpness: real(15)?,
+                        frontality: real(16)?,
+                    },
+                    embedding: Embedding::from_stored(floats_from_db(row, 17)?),
+                },
+            })
+        }
+    };
+    Ok(StoredFace {
+        id: u64_from_db(row, 0)?,
+        photo: u64_from_db(row, 1)?,
+        bounds,
+        origin,
+        status,
+        assignment,
+        cluster: row.get::<_, Option<i64>>(10)?.map(|cluster| cluster as u64),
+        analysis,
+    })
+}
+
+/// Little-endian f32 values.
+fn floats_to_db(values: &[f32]) -> Vec<u8> {
+    values
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
+}
+
+fn floats_from_db(row: &Row<'_>, index: usize) -> rusqlite::Result<Vec<f32>> {
+    let bytes: Vec<u8> = row.get(index)?;
+    if !bytes.len().is_multiple_of(4) {
+        return Err(rusqlite::Error::FromSqlConversionFailure(
+            index,
+            Type::Blob,
+            "not a whole number of f32 values".into(),
+        ));
+    }
+    Ok(bytes
+        .chunks_exact(4)
+        .map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        .collect())
+}
+
+/// Writes a machine pass: refused if it changed a user fact.
+fn write_machine_pass(
+    transaction: &Transaction<'_>,
+    before: &FaceSet,
+    after: &FaceSet,
+    suggestions: &[Suggestion],
+) -> StoreResult<()> {
+    if after.user_facts() != before.user_facts() {
+        return Err(StoreError::MachinePassChangedUserFacts);
+    }
+    write_faces(transaction, before, after)?;
+    transaction.execute("DELETE FROM face_suggestions", [])?;
+    let mut insert = transaction.prepare_cached(
+        "INSERT INTO face_suggestions (cluster_id, person_id, similarity) VALUES (?1, ?2, ?3)",
+    )?;
+    for suggestion in suggestions {
+        insert.execute(params![
+            suggestion.cluster as i64,
+            suggestion.person as i64,
+            f64::from(suggestion.similarity)
+        ])?;
+    }
+    Ok(())
+}
+
+/// Writes what differs between `before`, as loaded, and `after`: only the
+/// faces and rejections that changed, and the face id high-water mark.
+fn write_faces(
+    transaction: &Transaction<'_>,
+    before: &FaceSet,
+    after: &FaceSet,
+) -> StoreResult<()> {
+    let old: BTreeMap<FaceId, &StoredFace> = before.faces().map(|face| (face.id, face)).collect();
+    let new: BTreeMap<FaceId, &StoredFace> = after.faces().map(|face| (face.id, face)).collect();
+    {
+        // Rejections first: they reference faces about to go.
+        let mut delete = transaction
+            .prepare_cached("DELETE FROM face_rejections WHERE face_id = ?1 AND person_id = ?2")?;
+        for &(face, person) in before.rejections().difference(after.rejections()) {
+            delete.execute([face as i64, person as i64])?;
+        }
+        let mut delete = transaction.prepare_cached("DELETE FROM faces WHERE id = ?1")?;
+        for id in old.keys().filter(|id| !new.contains_key(id)) {
+            delete.execute([*id as i64])?;
+        }
+        let mut upsert = transaction.prepare_cached(
+            "INSERT INTO faces (id, item_id, x, y, width, height, origin, status, person_id, \
+                                assigned_by, cluster_id, embedder, landmarks, score, size, \
+                                sharpness, frontality, embedding) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
+                     ?17, ?18) \
+             ON CONFLICT (id) DO UPDATE SET \
+                item_id = excluded.item_id, x = excluded.x, y = excluded.y, \
+                width = excluded.width, height = excluded.height, origin = excluded.origin, \
+                status = excluded.status, person_id = excluded.person_id, \
+                assigned_by = excluded.assigned_by, cluster_id = excluded.cluster_id, \
+                embedder = excluded.embedder, landmarks = excluded.landmarks, \
+                score = excluded.score, size = excluded.size, sharpness = excluded.sharpness, \
+                frontality = excluded.frontality, embedding = excluded.embedding",
+        )?;
+        for (id, face) in &new {
+            if old.get(id) != Some(face) {
+                upsert_face(&mut upsert, face)?;
+            }
+        }
+        let mut insert = transaction
+            .prepare_cached("INSERT INTO face_rejections (face_id, person_id) VALUES (?1, ?2)")?;
+        for &(face, person) in after.rejections().difference(before.rejections()) {
+            insert.execute([face as i64, person as i64])?;
+        }
+    }
+    transaction.execute(
+        "UPDATE face_index SET next_face_id = ?1",
+        [after.next_face_id() as i64],
+    )?;
+    Ok(())
+}
+
+fn upsert_face(
+    statement: &mut rusqlite::CachedStatement<'_>,
+    face: &StoredFace,
+) -> StoreResult<()> {
+    let real = |value: f32| f64::from(value);
+    let analysis = face.analysis.as_ref();
+    let measured = analysis.map(|analysis| &analysis.face);
+    statement.execute(params![
+        face.id as i64,
+        face.photo as i64,
+        real(face.bounds.x),
+        real(face.bounds.y),
+        real(face.bounds.width),
+        real(face.bounds.height),
+        match face.origin {
+            Origin::Detector => 0,
+            Origin::User => 1,
+        },
+        match face.status {
+            Status::Face => 0,
+            Status::NotAFace => 1,
+            Status::Ignored => 2,
+        },
+        face.assignment.map(|assignment| assignment.person as i64),
+        face.assignment.map(|assignment| match assignment.by {
+            AssignedBy::Machine => 0,
+            AssignedBy::User => 1,
+        }),
+        face.cluster.map(|cluster| cluster as i64),
+        analysis.map(|analysis| analysis.embedder.as_str()),
+        measured.map(|face| {
+            let points: Vec<f32> = face.landmarks.iter().flat_map(|p| [p.x, p.y]).collect();
+            floats_to_db(&points)
+        }),
+        measured.map(|face| real(face.score)),
+        measured.map(|face| real(face.quality.size)),
+        measured.map(|face| real(face.quality.sharpness)),
+        measured.map(|face| real(face.quality.frontality)),
+        measured.map(|face| floats_to_db(face.embedding.as_slice())),
+    ])?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

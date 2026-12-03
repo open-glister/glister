@@ -893,6 +893,8 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "async-channel",
  "glister-domain",
+ "glister-face-scanner",
+ "glister-faces",
  "glister-library-store",
  "glister-media",
  "glister-profiler",
@@ -906,6 +908,18 @@ dependencies = [
 [[package]]
 name = "glister-domain"
 version = "0.1.0-alpha.1"
+
+[[package]]
+name = "glister-face-scanner"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "gio",
+ "glister-domain",
+ "glister-faces",
+ "glister-library-store",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "glister-faces"
@@ -925,7 +939,9 @@ name = "glister-library-store"
 version = "0.1.0-alpha.1"
 dependencies = [
  "glister-domain",
+ "glister-faces",
  "rusqlite",
+ "tempfile",
 ]
 
 [[package]]
