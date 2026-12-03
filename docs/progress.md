@@ -14,6 +14,13 @@
 - 2026-12-03: m0-ui merged (bf19f19) after a gpt-6.2-sol review (4 fixes):
   frost mirrored across window edges so it stays even up to the edge, glass
   header controls. Same fix filed for Sustain (open-sustain/sustain#415).
+- 2026-12-03: m0-media merged (c76dd6b) after a gpt-6.2-astra high review (4 fixes, 3
+  declined): metadata reader (EXIF/XMP, Ultra HDR, Motion Photo, panorama), thumbnail
+  cache (448 px JPEG q75, ~2.6 GB per 50k photos) and two-stage pool, `cargo xtask
+  test-library`. Warm cache 7,956 thumbnails/s; cold 31/s at 8 renderers (glycin decode
+  dominates: 45 ms vs 13 ms with zune-jpeg), so a first full import takes ~27 min.
+- 2026-12-03: hover card arrow frosted with the card (`GlassPopover`), side margins equal
+  the tile gap, round glass window buttons.
 - 2026-12-03: m0-store merged (d39abce): domain model, SQLite schema v1,
   read-only Shotwell import.
 - 2026-12-03: hover card arrow (ui-arrow): `GlassPopover` frosts, veils and
@@ -22,9 +29,12 @@
   in a headless GNOME Shell, light and dark, below, flipped and at both edges.
 
 ## Next (M0)
-1. Media: metadata reading, thumbnail cache (`media`); synthetic test library (`xtask`).
-2. UI: wire `glister` to the library store and the thumbnail cache (it runs only on `--demo` now).
-3. Re-measure, on an idle machine, cold start <= 225 ms and >= 90 fps scrolling at 50k items.
+1. UI: wire `glister` to the library store and the thumbnail cache (it runs only on `--demo` now).
+2. Re-measure, on an idle machine, cold start <= 225 ms and >= 90 fps scrolling at 50k items.
+
+## Follow-ups
+- Cold thumbnail throughput (31/s) before M1's first import: investigate the glycin plateau
+  (decode 45 ms, poor scaling past 8 renderers) or a scaled JPEG decode path.
 
 ## Blockers / waiting on the maintainer
 - Org avatar: upload docs/logo/logo-512.png in the GitHub web UI (API cannot set it).
