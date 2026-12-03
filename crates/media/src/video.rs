@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Video poster frames with GStreamer, in process, on the calling (worker)
-//! thread.
+//! Video poster frames and metadata with GStreamer, in process, on the
+//! calling (worker) thread.
 //!
 //! The frame comes from a tenth into the clip, capped at five seconds: the
 //! first frame is often black or a fade-in. Rotation tags written by phones
@@ -16,6 +16,7 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 
+use crate::metadata::{MetadataError, Orientation};
 use crate::thumbnail::{self, THUMBNAIL_SHORT_EDGE, Thumbnail, ThumbnailError};
 
 /// Upper bound on each pipeline state change (open, seek).
@@ -149,5 +150,134 @@ fn wait_for_preroll(playbin: &gst::Element) -> Result<(), ThumbnailError> {
             _ => Ok(()),
         },
         None => Err(error("timed out")),
+    }
+}
+
+/// What a video's container and streams say about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoMetadata {
+    /// Stored frame size, before `orientation`.
+    pub width: u32,
+    pub height: u32,
+    /// How to turn the stored frames to show them upright, from the
+    /// container's rotation tag (phones record portrait clips this way).
+    pub orientation: Orientation,
+    pub duration: Option<std::time::Duration>,
+}
+
+/// Reads a video's size, rotation and duration with GStreamer's
+/// discoverer, on the calling (worker) thread. It prerolls the streams but
+/// decodes no more than a frame.
+pub fn read_video_metadata(path: &Path) -> Result<VideoMetadata, MetadataError> {
+    use gstreamer_pbutils::prelude::*;
+
+    init().map_err(|_| MetadataError::UnsupportedFormat)?;
+    if !path.is_file() {
+        return Err(MetadataError::Io(std::io::Error::from(
+            std::io::ErrorKind::NotFound,
+        )));
+    }
+    let uri = gst::glib::filename_to_uri(std::path::absolute(path)?, None)
+        .map_err(|_| MetadataError::UnsupportedFormat)?;
+    let discoverer = gstreamer_pbutils::Discoverer::new(STEP_TIMEOUT)
+        .map_err(|_| MetadataError::UnsupportedFormat)?;
+    let info = discoverer
+        .discover_uri(&uri)
+        .map_err(|_| MetadataError::UnsupportedFormat)?;
+    let stream = info
+        .video_streams()
+        .into_iter()
+        .next()
+        .ok_or(MetadataError::UnsupportedFormat)?;
+    let orientation = stream
+        .tags()
+        .or_else(|| info.tags())
+        .and_then(|tags| {
+            tags.get::<gst::tags::ImageOrientation>()
+                .map(|value| orientation_from_tag(value.get()))
+        })
+        .unwrap_or_default();
+    Ok(VideoMetadata {
+        width: stream.width(),
+        height: stream.height(),
+        orientation,
+        duration: info
+            .duration()
+            .filter(|duration| !duration.is_zero())
+            .map(|duration| std::time::Duration::from_nanos(duration.nseconds())),
+    })
+}
+
+/// GStreamer's `image-orientation` tag: a clockwise rotation, after a
+/// horizontal flip for the `flip-` forms.
+fn orientation_from_tag(tag: &str) -> Orientation {
+    match tag {
+        "rotate-90" => Orientation::Rotate90,
+        "rotate-180" => Orientation::Rotate180,
+        "rotate-270" => Orientation::Rotate270,
+        "flip-rotate-0" => Orientation::FlipHorizontal,
+        "flip-rotate-90" => Orientation::Transverse,
+        "flip-rotate-180" => Orientation::FlipVertical,
+        "flip-rotate-270" => Orientation::Transpose,
+        _ => Orientation::Normal,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Encodes two seconds of 320 × 240 test pattern, tagged as turned a
+    /// quarter clockwise.
+    fn rotated_clip(path: &Path) {
+        gst::init().expect("GStreamer");
+        let pipeline = gst::parse::launch(&format!(
+            "videotestsrc num-buffers=30 ! video/x-raw,width=320,height=240,framerate=15/1 ! \
+             taginject tags=\"image-orientation=(string)rotate-90\" ! jpegenc ! qtmux ! \
+             filesink location=\"{}\"",
+            path.display()
+        ))
+        .expect("pipeline");
+        pipeline.set_state(gst::State::Playing).expect("play");
+        let bus = pipeline.bus().expect("bus");
+        let message = bus
+            .timed_pop_filtered(
+                gst::ClockTime::from_seconds(30),
+                &[gst::MessageType::Eos, gst::MessageType::Error],
+            )
+            .expect("encoded");
+        assert!(matches!(message.view(), gst::MessageView::Eos(_)));
+        pipeline.set_state(gst::State::Null).expect("stop");
+    }
+
+    #[test]
+    fn video_metadata_reads_size_rotation_and_duration() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("clip.mov");
+        rotated_clip(&path);
+
+        let metadata = read_video_metadata(&path).expect("metadata");
+
+        assert_eq!((metadata.width, metadata.height), (320, 240));
+        assert_eq!(metadata.orientation, Orientation::Rotate90);
+        assert_eq!(
+            metadata.duration.map(|duration| duration.as_millis()),
+            Some(2000)
+        );
+    }
+
+    #[test]
+    fn a_missing_or_foreign_file_is_an_error() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        assert!(matches!(
+            read_video_metadata(&dir.path().join("absent.mp4")),
+            Err(MetadataError::Io(_))
+        ));
+        let text = dir.path().join("notes.mp4");
+        std::fs::write(&text, b"not a video").expect("write");
+        assert!(matches!(
+            read_video_metadata(&text),
+            Err(MetadataError::UnsupportedFormat)
+        ));
     }
 }

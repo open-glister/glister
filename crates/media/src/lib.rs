@@ -5,6 +5,7 @@
 //!
 //! - [`metadata::read_photo_metadata`]: EXIF/XMP facts and provable capture
 //!   modes of one photo, without decoding pixels.
+//! - [`read_video_metadata`]: a video's duration, size and rotation.
 //! - [`ThumbnailPool`]: bounded, cancellable background thumbnailing of
 //!   photos (glycin, sandboxed) and video poster frames (GStreamer), backed
 //!   by the on-disk [`ThumbnailCache`].
@@ -24,3 +25,4 @@ pub mod synthetic;
 pub use cache::{SourceFingerprint, ThumbnailCache};
 pub use pool::{MediaKind, PoolConfig, ThumbnailPool, ThumbnailResult, ThumbnailTicket};
 pub use thumbnail::{THUMBNAIL_SHORT_EDGE, Thumbnail, ThumbnailError, fit};
+pub use video::{VideoMetadata, read_video_metadata};

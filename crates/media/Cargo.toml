@@ -23,6 +23,8 @@ gio = "0.22"
 glycin = "4.0.5"
 gstreamer = "0.25"
 gstreamer-app = "0.25"
+# Video duration, size and rotation (Discoverer).
+gstreamer-pbutils = "0.25"
 gstreamer-video = "0.25"
 # Container header dimensions, including HEIF/AVIF `ispe`.
 imagesize = { version = "0.15", default-features = false, features = ["bmp", "gif", "heif", "jpeg", "jxl", "png", "tiff", "webp"] }
