@@ -106,10 +106,18 @@ fn the_queries_hold_at_fifty_thousand_items() {
     let (events, event_summaries) = best_of(5, || store.events().expect("events"));
     let (tags, tag_summaries) = best_of(5, || store.tags().expect("tags"));
     let (detail, item) = best_of(5, || store.item(ids[12_345]).expect("item"));
+    let (trash, trash_entries) = best_of(5, || store.trash().expect("trash"));
+    // Every trashed item is due, but no file goes: nothing changes.
+    let (expiry, kept) = best_of(5, || {
+        store
+            .empty_expired_trash(i64::MAX, |_, _| false)
+            .expect("expiry")
+    });
 
     println!(
         "{} items: insert {insert:?}, timeline {timeline:?}, months {months:?} \
-         ({} months), events {events:?} ({} events), tags {tags:?}, item {detail:?}",
+         ({} months), events {events:?} ({} events), tags {tags:?}, item {detail:?}, \
+         trash {trash:?}, expiry {expiry:?}",
         items.len(),
         month_counts.len(),
         event_summaries.len(),
@@ -119,6 +127,8 @@ fn the_queries_hold_at_fifty_thousand_items() {
         .filter(|item| item.trashed_at_unix.is_some())
         .count();
     assert_eq!(entries.len(), items.len() - trashed);
+    assert_eq!(trash_entries.len(), trashed);
+    assert!(kept.is_empty());
     assert!(entries.windows(2).all(|pair| pair[0].time >= pair[1].time));
     assert_eq!(
         month_counts

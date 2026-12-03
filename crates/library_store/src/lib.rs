@@ -27,6 +27,7 @@ mod people;
 mod schema;
 mod shotwell;
 mod sidecars;
+mod trash;
 
 pub use albums::AlbumSummary;
 pub use capture_times::{CaptureTimeChange, CaptureTimeChanged};

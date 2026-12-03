@@ -53,6 +53,22 @@ pub(crate) const TIMELINE_SQL: &str = "SELECT id, COALESCE(captured_local, impor
      WHERE trashed_at_unix IS NULL \
      ORDER BY COALESCE(captured_local, imported_at_unix) DESC, id DESC";
 
+/// A row of [`TIMELINE_SQL`], or of a query with the same columns.
+pub(crate) fn timeline_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<TimelineEntry> {
+    Ok(TimelineEntry {
+        id: id_from_db(row, 0, MediaItemId::new)?,
+        time: LocalDateTime::from_seconds(row.get(1)?),
+        kind: kind_from_db(row, 2)?,
+        aspect_ratio: displayed_aspect_ratio(
+            pixel_size_from_db(row, 3)?,
+            orientation_from_db(row, 5)?,
+        ),
+        video_duration: duration_from_db(row, 6)?,
+        favourite: row.get(7)?,
+        path: path_from_db(row, 8)?,
+    })
+}
+
 /// `items` as one parameter, for `rarray(?)`: a statement over a set of
 /// items runs once, however many there are.
 pub(crate) fn id_array(items: &[MediaItemId]) -> Array {
@@ -119,20 +135,7 @@ impl LibraryStore {
     pub fn timeline(&self) -> StoreResult<Vec<TimelineEntry>> {
         let mut statement = self.connection.prepare_cached(TIMELINE_SQL)?;
         let entries = statement
-            .query_map([], |row| {
-                Ok(TimelineEntry {
-                    id: id_from_db(row, 0, MediaItemId::new)?,
-                    time: LocalDateTime::from_seconds(row.get(1)?),
-                    kind: kind_from_db(row, 2)?,
-                    aspect_ratio: displayed_aspect_ratio(
-                        pixel_size_from_db(row, 3)?,
-                        orientation_from_db(row, 5)?,
-                    ),
-                    video_duration: duration_from_db(row, 6)?,
-                    favourite: row.get(7)?,
-                    path: path_from_db(row, 8)?,
-                })
-            })?
+            .query_map([], timeline_entry)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(entries)
     }
