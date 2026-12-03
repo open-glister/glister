@@ -47,6 +47,8 @@ code and plan disagree, raise it instead of silently picking one.
 - Viewer bonus: hide the header after 1 s without pointer movement.
 - "Faces in this photo" shows the full picture, with a way to close it and the
   instructions over the bottom of the picture: no title bar, no empty space.
+- Esc closes the view that was opened or goes back one level (the same path
+  as the header's back button).
 - Sidebar: Library, Devices, Albums, Tags; People (faces) arrives with local AI.
 
 ## Privacy
