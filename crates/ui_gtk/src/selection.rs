@@ -23,7 +23,7 @@ use std::{collections::HashSet, ops::Range};
 
 use crate::source::{ItemId, TimelineItem};
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Selection {
     selected: HashSet<ItemId>,
     /// Where Shift+click ranges start.

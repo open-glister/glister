@@ -150,6 +150,9 @@ struct State {
     /// Where the pointer is in the view, while it is over it.
     pointer: Option<(f32, f32)>,
     selection: Selection,
+    /// The selection before the last single click, which a double click
+    /// restores: opening a picture does not select it.
+    before_click: Option<Selection>,
     band: Option<Band>,
     /// The item last clicked or opened, which Enter opens when the
     /// pointer is on none.
@@ -403,7 +406,8 @@ mod imp {
             });
             view.add_controller(motion);
 
-            // A click selects; a double click opens.
+            // A click selects; a double click opens, undoing its first
+            // click's selection.
             view.set_focusable(true);
             let click = gtk::GestureClick::new();
             let weak = view.downgrade();
@@ -413,10 +417,19 @@ mod imp {
                 };
                 view.grab_focus();
                 match presses {
-                    1 => view.select_at(x as f32, y as f32, gesture.current_event_state()),
+                    1 => {
+                        let before = view.imp().state.borrow().selection.clone();
+                        view.imp().state.borrow_mut().before_click = Some(before);
+                        view.select_at(x as f32, y as f32, gesture.current_event_state());
+                    }
                     2 => {
                         if let Some((index, _, _)) = view.index_at(x as f32, y as f32) {
                             gesture.set_state(gtk::EventSequenceState::Claimed);
+                            let before = view.imp().state.borrow_mut().before_click.take();
+                            if let Some(before) = before {
+                                view.imp().state.borrow_mut().selection = before;
+                                view.selection_changed();
+                            }
                             view.activate_item(index);
                         }
                     }

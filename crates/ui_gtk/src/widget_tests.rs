@@ -1328,8 +1328,11 @@ fn clicks_select_one_toggle_with_ctrl_and_extend_with_shift() {
     assert_eq!(selected(&view), [2, 3, 4, 9, 10, 11]);
     assert_eq!(tiles_shown_selected(&view), selected(&view));
 
-    // A double click opens, without changing the selection.
+    // A double click opens, without changing the selection: its first
+    // press selects, the second undoes that.
     let (x, y) = tile_centre(&view, 0);
+    gesture.emit_by_name::<()>("pressed", &[&1i32, &f64::from(x), &f64::from(y)]);
+    assert_eq!(selected(&view), [0]);
     gesture.emit_by_name::<()>("pressed", &[&2i32, &f64::from(x), &f64::from(y)]);
     run_for(Duration::from_millis(100));
     assert!(viewer_shown(&root));
