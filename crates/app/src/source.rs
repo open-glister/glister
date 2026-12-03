@@ -762,7 +762,7 @@ impl LibrarySource for StoreSource {
             };
             let emptied = trash::delete_for_good(&mut opened.store, &root, &cache, &items);
             if let Ok(emptied) = &emptied
-                && emptied.kept() > 0
+                && (emptied.kept() > 0 || emptied.sidecars_kept > 0)
             {
                 trash::log("Delete permanently", emptied);
             }

@@ -6,8 +6,8 @@
 //! an item was trashed ([`empty_expired`], at startup).
 //!
 //! For each item in the Trash, in this order: its file is deleted, then
-//! its record (which takes its faces and album and tag memberships along),
-//! then its cached thumbnail. An item whose file is missing already loses
+//! its XMP sidecar, then its record (which takes its faces and album and
+//! tag memberships along), then its cached thumbnail. An item whose file is missing already loses
 //! its record too. An item whose file cannot be deleted, or is refused
 //! (not a regular file, or not inside the library folder once symbolic
 //! links are resolved), stays in the Trash. See `delete_file`.
@@ -22,6 +22,7 @@ use std::{
 use glister_domain::{MediaItemId, RelativePath};
 use glister_library_store::{LibraryStore, StoreResult};
 use glister_media::ThumbnailCache;
+use glister_metadata_writer::sidecar_path;
 
 use crate::source::{item_id, thumbnail_key};
 
@@ -37,6 +38,9 @@ pub struct Emptied {
     pub refused: usize,
     /// Items kept in the Trash because their file could not be deleted.
     pub failed: usize,
+    /// Deleted items whose XMP sidecar stays: it could not be deleted, or
+    /// is not a regular file.
+    pub sidecars_kept: usize,
 }
 
 impl Emptied {
@@ -49,46 +53,86 @@ impl Emptied {
 /// What became of one item's file.
 #[derive(Debug, PartialEq, Eq)]
 enum FileDeletion {
-    Deleted,
-    /// There was no file to delete.
-    Missing,
+    /// The file is gone: deleted, or `missing` already. So is its XMP
+    /// sidecar, unless `sidecar_kept`.
+    Gone { missing: bool, sidecar_kept: bool },
     /// The path is not one Glister may delete: kept.
     Refused,
     /// Deleting it failed: kept.
     Failed,
 }
 
+/// What became of a file Glister may delete.
+enum Removal {
+    Deleted,
+    Missing,
+    /// Not a regular file: left alone.
+    NotRegular,
+    Failed,
+}
+
+/// Deletes `path` if it is a regular file, never following a symbolic
+/// link.
+fn remove_regular_file(path: &Path) -> Removal {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => {}
+        Ok(_) => return Removal::NotRegular,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Removal::Missing,
+        Err(_) => return Removal::Failed,
+    }
+    match fs::remove_file(path) {
+        Ok(()) => Removal::Deleted,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Removal::Missing,
+        Err(_) => Removal::Failed,
+    }
+}
+
 /// Deletes the file the library records at `stored`, relative to `root`,
-/// which must be canonical (absolute, without symbolic links), without
-/// ever following a path elsewhere: `stored` must be a plain relative path
-/// (no `..`, not absolute), the file a regular file (a symbolic link or a
-/// folder is refused, never followed or emptied), and the folder holding
-/// it inside `root` once its own symbolic links are resolved.
+/// which must be canonical (absolute, without symbolic links), then its
+/// XMP sidecar, without ever following a path elsewhere: `stored` must be
+/// a plain relative path (no `..`, not absolute), and the folder holding
+/// it inside `root` once its own symbolic links are resolved. Both files
+/// are deleted from that canonical folder, and only if they are regular
+/// files: a symbolic link or a folder is never followed or emptied.
+///
+/// The sidecar is `<file name>.xmp` (`photo.jpg.xmp`), the name Glister
+/// writes, and nothing else (not Lightroom's `photo.xmp`). It goes only
+/// once the file is gone; if it stays, the item is deleted all the same.
 fn delete_file(root: &Path, stored: &Path) -> FileDeletion {
     let Some(relative) = RelativePath::new(stored) else {
         return FileDeletion::Refused;
     };
     let path = relative.resolve(root);
-    match fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.file_type().is_file() => {}
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return FileDeletion::Refused;
+    };
+    let folder = match fs::canonicalize(folder) {
+        Ok(folder) if folder.starts_with(root) => folder,
         Ok(_) => return FileDeletion::Refused,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return FileDeletion::Missing,
+        // Its folder is gone, and the file and its sidecar with it.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return FileDeletion::Gone {
+                missing: true,
+                sidecar_kept: false,
+            };
+        }
         Err(_) => return FileDeletion::Failed,
+    };
+    let file = folder.join(name);
+    let missing = match remove_regular_file(&file) {
+        Removal::Deleted => false,
+        Removal::Missing => true,
+        Removal::NotRegular => return FileDeletion::Refused,
+        Removal::Failed => return FileDeletion::Failed,
+    };
+    let sidecar_kept = matches!(
+        remove_regular_file(&sidecar_path(&file)),
+        Removal::NotRegular | Removal::Failed
+    );
+    FileDeletion::Gone {
+        missing,
+        sidecar_kept,
     }
-    let folder = path.parent().map(fs::canonicalize);
-    match folder {
-        Some(Ok(folder)) if folder.starts_with(root) => {}
-        Some(Err(_)) => return FileDeletion::Failed,
-        _ => return FileDeletion::Refused,
-    }
-    match fs::remove_file(&path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return FileDeletion::Missing,
-        Err(_) => return FileDeletion::Failed,
-    }
-    // When Glister writes XMP sidecars, the item's sidecar goes here, once
-    // its file is gone: it describes nothing any more.
-    FileDeletion::Deleted
 }
 
 /// Deletes for good those of `items` that are in the Trash: their files
@@ -130,19 +174,22 @@ fn empty(
 ) -> Result<Emptied, String> {
     // Unavailable (an unmounted drive), every file would look missing.
     let root = canonical_root(root)?;
-    let (mut missing, mut refused, mut failed) = (0, 0, 0);
+    let mut emptied = Emptied::default();
     let deleted = delete_rows(&mut |_, stored| match delete_file(&root, stored) {
-        FileDeletion::Deleted => true,
-        FileDeletion::Missing => {
-            missing += 1;
+        FileDeletion::Gone {
+            missing,
+            sidecar_kept,
+        } => {
+            emptied.missing += usize::from(missing);
+            emptied.sidecars_kept += usize::from(sidecar_kept);
             true
         }
         FileDeletion::Refused => {
-            refused += 1;
+            emptied.refused += 1;
             false
         }
         FileDeletion::Failed => {
-            failed += 1;
+            emptied.failed += 1;
             false
         }
     })
@@ -154,12 +201,8 @@ fn empty(
     if thumbnails_kept > 0 {
         eprintln!("glister: {thumbnails_kept} cached thumbnails of deleted items stay");
     }
-    Ok(Emptied {
-        deleted,
-        missing,
-        refused,
-        failed,
-    })
+    emptied.deleted = deleted;
+    Ok(emptied)
 }
 
 fn canonical_root(root: &Path) -> Result<PathBuf, String> {
@@ -185,11 +228,12 @@ pub fn log(what: &str, emptied: &Emptied) {
         return;
     }
     eprintln!(
-        "glister: {what}: {} items deleted for good ({} of them already without their file); \
-         {} kept in the Trash: {} not a regular file inside the library folder, {} could not \
-         be deleted",
+        "glister: {what}: {} items deleted for good ({} of them already without their file, \
+         {} leaving their XMP sidecar); {} kept in the Trash: {} not a regular file inside the \
+         library folder, {} could not be deleted",
         emptied.deleted.len(),
         emptied.missing,
+        emptied.sidecars_kept,
         emptied.kept(),
         emptied.refused,
         emptied.failed,

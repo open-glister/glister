@@ -274,6 +274,7 @@ fn a_batch_deletes_what_it_can_and_keeps_the_rest() {
             missing: 1,
             refused: 1,
             failed: 1,
+            sidecars_kept: 0,
         }
     );
     assert!(library.root().join("locked/c.jpg").exists());
@@ -342,4 +343,101 @@ fn the_trash_empties_itself_thirty_days_after_by_the_clock_given() {
     .expect("emptied");
     assert_eq!(emptied.deleted, [future]);
     assert!(!root.join("future.jpg").exists());
+}
+
+#[test]
+fn a_photo_takes_its_sidecar_along_and_no_other_file() {
+    let mut library = Library::new();
+    let item = library.trashed_file("a.jpg");
+    let folder = library.root();
+    for name in [
+        "a.jpg.xmp",
+        "a.xmp",
+        "a.jpg.xmp.bak",
+        ".a.jpg.xmp.glister-tmp",
+    ] {
+        fs::write(folder.join(name), b"xmp").expect("sidecar");
+    }
+    // A photo already gone still takes its sidecar along.
+    let missing = library.trashed("b.jpg", NOW);
+    fs::write(folder.join("b.jpg.xmp"), b"xmp").expect("sidecar");
+
+    let emptied = library.delete(&[item, missing]).expect("deleted");
+
+    assert_eq!((emptied.deleted.len(), emptied.missing), (2, 1));
+    assert_eq!(emptied.sidecars_kept, 0);
+    assert!(!folder.join("a.jpg.xmp").exists());
+    assert!(!folder.join("b.jpg.xmp").exists());
+    // Lightroom's name and every other file stay.
+    for name in ["a.xmp", "a.jpg.xmp.bak", ".a.jpg.xmp.glister-tmp"] {
+        assert!(folder.join(name).exists(), "{name}");
+    }
+}
+
+#[test]
+fn a_sidecar_stays_with_a_photo_that_stays() {
+    let mut library = Library::new();
+    let root = library.root();
+    // Refused: the photo is a symbolic link.
+    fs::write(library.outside().join("target.jpg"), b"not ours").expect("target");
+    symlink(library.outside().join("target.jpg"), root.join("link.jpg")).expect("link");
+    fs::write(root.join("link.jpg.xmp"), b"xmp").expect("sidecar");
+    let link = library.trashed("link.jpg", NOW);
+    // Failed: its folder is read-only.
+    let locked = library.trashed_file("locked/a.jpg");
+    fs::write(root.join("locked/a.jpg.xmp"), b"xmp").expect("sidecar");
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o555)).expect("read-only");
+    let privileged = fs::write(root.join("locked/probe"), b"").is_ok();
+
+    let emptied = library.delete(&[link, locked]);
+
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o755)).expect("writable");
+    let emptied = emptied.expect("nothing deleted");
+    assert!(root.join("link.jpg.xmp").exists());
+    assert!(library.in_library(link));
+    if privileged {
+        return;
+    }
+    assert_eq!((emptied.refused, emptied.failed), (1, 1));
+    assert!(emptied.deleted.is_empty());
+    assert!(root.join("locked/a.jpg.xmp").exists());
+    assert!(library.in_library(locked));
+}
+
+#[test]
+fn a_sidecar_that_is_a_link_or_a_folder_is_left_alone() {
+    let mut library = Library::new();
+    let root = library.root();
+    let target = library.outside().join("a.xmp");
+    fs::write(&target, b"not ours").expect("target");
+    let linked = library.trashed_file("a.jpg");
+    symlink(&target, root.join("a.jpg.xmp")).expect("linked sidecar");
+    let folder = library.trashed_file("b.jpg");
+    fs::create_dir_all(root.join("b.jpg.xmp/inside")).expect("folder sidecar");
+
+    let emptied = library.delete(&[linked, folder]).expect("deleted");
+
+    // The photos and their records go all the same.
+    assert_eq!(emptied.deleted.len(), 2);
+    assert_eq!(emptied.sidecars_kept, 2);
+    assert!(!root.join("a.jpg").exists() && !root.join("b.jpg").exists());
+    assert!(target.exists());
+    assert!(fs::symlink_metadata(root.join("a.jpg.xmp")).is_ok());
+    assert!(root.join("b.jpg.xmp/inside").is_dir());
+}
+
+#[test]
+fn a_sidecar_that_cannot_be_deleted_leaves_the_photo_deleted() {
+    let mut library = Library::new();
+    // The longest name a folder takes: with ".xmp" added, the sidecar's is
+    // too long for the file system, and deleting it fails.
+    let name = format!("{}.jpg", "a".repeat(251));
+    let item = library.trashed_file(&name);
+
+    let emptied = library.delete(&[item]).expect("deleted");
+
+    assert_eq!(emptied.deleted, [item]);
+    assert_eq!(emptied.sidecars_kept, 1);
+    assert!(!library.root().join(&name).exists());
+    assert!(!library.in_library(item));
 }
