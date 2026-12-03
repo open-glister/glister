@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Face crops and sharp pictures for the People views, made from the
-//! originals off the GTK thread.
+//! Face crops for the People views, made from the originals off the GTK
+//! thread.
 //!
 //! A face crop is a square around the face, cut from the full-resolution
 //! decode (the thumbnails' own decoder, [`glister_media::decode_photo`]) so
@@ -48,16 +48,11 @@ pub struct Region {
     pub height: f32,
 }
 
-enum What {
-    /// A square crop around a face, cached under `key`.
-    Face { key: String, bounds: Region },
-    /// The whole picture, its longer edge at most `edge` pixels.
-    Picture { edge: u32 },
-}
-
 struct Request {
     path: PathBuf,
-    what: What,
+    /// The crop's key in the cache.
+    key: String,
+    bounds: Region,
     /// How many erasures preceded the request.
     erasures: u64,
     reply: async_channel::Sender<Option<Thumbnail>>,
@@ -122,12 +117,7 @@ impl FaceCrops {
             "face-{face}-{:.5}-{:.5}-{:.5}-{:.5}",
             bounds.x, bounds.y, bounds.width, bounds.height
         );
-        self.request(path, What::Face { key, bounds })
-    }
-
-    /// The photo at `path`, its longer edge at most `edge` pixels.
-    pub fn picture(&self, path: PathBuf, edge: u32) -> async_channel::Receiver<Option<Thumbnail>> {
-        self.request(path, What::Picture { edge })
+        self.request(path, key, bounds)
     }
 
     /// A handle that erases the cache, for another thread.
@@ -137,7 +127,12 @@ impl FaceCrops {
         }
     }
 
-    fn request(&self, path: PathBuf, what: What) -> async_channel::Receiver<Option<Thumbnail>> {
+    fn request(
+        &self,
+        path: PathBuf,
+        key: String,
+        bounds: Region,
+    ) -> async_channel::Receiver<Option<Thumbnail>> {
         let (reply, receiver) = async_channel::bounded(1);
         let erasures = self.shared.erasures.load(Ordering::SeqCst);
         self.shared
@@ -147,7 +142,8 @@ impl FaceCrops {
             .requests
             .push_back(Request {
                 path,
-                what,
+                key,
+                bounds,
                 erasures,
                 reply,
             });
@@ -199,13 +195,15 @@ pub fn delete(cache: &ThumbnailCache) -> Result<(), String> {
 
 impl Shared {
     fn render(&self, request: &Request) -> Option<Thumbnail> {
-        let (crop, key, fingerprint) = render(&self.cache, &request.path, &request.what)?;
-        if let Some((key, fingerprint)) = key.zip(fingerprint) {
-            let _writing = self.writing.lock().expect("crop writing");
-            // A crop that cannot be cached is made again next time.
-            if self.erasures.load(Ordering::SeqCst) == request.erasures {
-                let _ = self.cache.store(key, fingerprint, &crop);
-            }
+        let fingerprint = SourceFingerprint::of(&request.path).ok()?;
+        if let Some(cached) = self.cache.load(&request.key, fingerprint) {
+            return Some(cached);
+        }
+        let crop = render(&request.path, request.bounds)?;
+        let _writing = self.writing.lock().expect("crop writing");
+        // A crop that cannot be cached is made again next time.
+        if self.erasures.load(Ordering::SeqCst) == request.erasures {
+            let _ = self.cache.store(&request.key, fingerprint, &crop);
         }
         Some(crop)
     }
@@ -227,19 +225,8 @@ impl Shared {
     }
 }
 
-/// The crop or picture `what` of the photo at `path`, and the key and
-/// fingerprint to cache a new face crop under.
-fn render<'a>(
-    cache: &ThumbnailCache,
-    path: &std::path::Path,
-    what: &'a What,
-) -> Option<(Thumbnail, Option<&'a str>, Option<SourceFingerprint>)> {
-    let fingerprint = SourceFingerprint::of(path).ok()?;
-    if let What::Face { key, .. } = what
-        && let Some(cached) = cache.load(key, fingerprint)
-    {
-        return Some((cached, None, None));
-    }
+/// The square crop around the face in `bounds` of the photo at `path`.
+fn render(path: &std::path::Path, bounds: Region) -> Option<Thumbnail> {
     let image = match glister_media::decode_photo(path, &gtk::gio::Cancellable::new()) {
         Ok(image) => image,
         Err(ThumbnailError::Cancelled) => return None,
@@ -248,25 +235,9 @@ fn render<'a>(
             return None;
         }
     };
-    match what {
-        What::Face { key, bounds } => {
-            let (left, top, side) = face_square(image.width, image.height, *bounds);
-            let edge = side.min(FACE_EDGE);
-            let crop = resample(&image, (left, top, side, side), edge, edge);
-            Some((crop, Some(key.as_str()), Some(fingerprint)))
-        }
-        What::Picture { edge } => {
-            let scale = (f64::from(*edge) / f64::from(image.width.max(image.height))).min(1.0);
-            let side = |value: u32| ((f64::from(value) * scale).round() as u32).max(1);
-            let picture = resample(
-                &image,
-                (0, 0, image.width, image.height),
-                side(image.width),
-                side(image.height),
-            );
-            Some((picture, None, None))
-        }
-    }
+    let (left, top, side) = face_square(image.width, image.height, bounds);
+    let edge = side.min(FACE_EDGE);
+    Some(resample(&image, (left, top, side, side), edge, edge))
 }
 
 /// The square around a face, in pixels of a `width` by `height` picture:
@@ -403,14 +374,12 @@ mod tests {
             let (reply, _) = async_channel::bounded(1);
             Request {
                 path: photo.clone(),
-                what: What::Face {
-                    key: format!("face-{face}"),
-                    bounds: Region {
-                        x: 0.25,
-                        y: 0.25,
-                        width: 0.5,
-                        height: 0.5,
-                    },
+                key: format!("face-{face}"),
+                bounds: Region {
+                    x: 0.25,
+                    y: 0.25,
+                    width: 0.5,
+                    height: 0.5,
                 },
                 erasures: shared.erasures.load(Ordering::SeqCst),
                 reply,

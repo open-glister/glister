@@ -189,10 +189,6 @@ pub trait PeopleSource {
     /// cannot be made. Dropping the future cancels the request.
     fn face_image(&self, face: FaceRef) -> LocalFuture<Option<gdk::Texture>>;
 
-    /// The photo `item` whose longer edge is at most `edge` device pixels,
-    /// made from the original: sharper than its thumbnail.
-    fn picture(&self, item: ItemId, edge: u32) -> LocalFuture<Option<gdk::Texture>>;
-
     /// Stores `change`. Completes once stored, or with an error to show.
     fn change(&self, change: PeopleChange) -> LocalFuture<Result<(), String>>;
 }

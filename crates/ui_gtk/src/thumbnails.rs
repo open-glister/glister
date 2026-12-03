@@ -45,7 +45,7 @@ impl Default for ThumbnailCache {
 }
 
 impl ThumbnailCache {
-    fn with_budget(budget: usize) -> Self {
+    pub fn with_budget(budget: usize) -> Self {
         Self {
             entries: LruCache::new_unbounded(),
             bytes: 0,

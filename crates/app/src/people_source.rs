@@ -342,14 +342,6 @@ impl PeopleSource for StorePeople {
         Box::pin(async move { crop.recv().await.ok().flatten().map(texture) })
     }
 
-    fn picture(&self, item: ItemId, edge: u32) -> LocalFuture<Option<gdk::Texture>> {
-        let Some(path) = self.path(item) else {
-            return Box::pin(std::future::ready(None));
-        };
-        let picture = self.crops.picture(path, edge);
-        Box::pin(async move { picture.recv().await.ok().flatten().map(texture) })
-    }
-
     fn change(&self, change: PeopleChange) -> LocalFuture<Result<(), String>> {
         let drawn = matches!(change, PeopleChange::Draw { .. });
         let result = self.write(Write::Change(change));

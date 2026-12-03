@@ -29,7 +29,6 @@ use crate::{
         FaceInfo, FaceRef, GroupId, PeopleChange, PeopleOverview, PeopleSource, Person, PersonId,
         ScanStatus,
     },
-    photo_faces,
     sidebar::Sidebar,
     source::{ItemId, LibrarySource, LocalFuture, TimelineItem},
     timeline_view::TimelineView,
@@ -87,6 +86,9 @@ fn change_name(change: &PeopleChange) -> &'static str {
 /// Goes to a page.
 type Navigate = Box<dyn Fn(Page)>;
 
+/// Opens a photo, among others, in the viewer's faces mode.
+type OpenPhotos = Box<dyn Fn(Vec<ItemId>, ItemId)>;
+
 /// What the People pages share.
 pub struct PeopleContext {
     pub source: Rc<dyn PeopleSource>,
@@ -97,6 +99,7 @@ pub struct PeopleContext {
     /// The last overview read.
     pub overview: RefCell<PeopleOverview>,
     navigate: RefCell<Option<Navigate>>,
+    open_photos: RefCell<Option<OpenPhotos>>,
 }
 
 impl PeopleContext {
@@ -112,11 +115,24 @@ impl PeopleContext {
             pending_count: Cell::new(0),
             overview: RefCell::default(),
             navigate: RefCell::default(),
+            open_photos: RefCell::default(),
         })
     }
 
     pub fn set_navigate(&self, navigate: impl Fn(Page) + 'static) {
         self.navigate.replace(Some(Box::new(navigate)));
+    }
+
+    pub fn set_open_photos(&self, open: impl Fn(Vec<ItemId>, ItemId) + 'static) {
+        self.open_photos.replace(Some(Box::new(open)));
+    }
+
+    /// Shows the faces in the photo `item`, in the viewer, which moves on
+    /// through `photos`.
+    pub fn open_photo(&self, photos: Vec<ItemId>, item: ItemId) {
+        if let Some(open) = self.open_photos.borrow().as_ref() {
+            open(photos, item);
+        }
     }
 
     pub fn go(&self, page: Page) {
@@ -512,15 +528,23 @@ impl FaceGrid {
         view.add_css_class("face-grid");
         let weak_context = Rc::downgrade(context);
         let weak_store = store.downgrade();
-        view.connect_activate(move |view, position| {
+        view.connect_activate(move |_, position| {
             let (Some(context), Some(store)) = (weak_context.upgrade(), weak_store.upgrade())
             else {
                 return;
             };
-            if let Some(face) = store.item(position).and_downcast::<glib::BoxedAnyObject>() {
-                let item = face.borrow::<FaceInfo>().face.item;
-                photo_faces::open(&context, view.root().and_downcast_ref(), item);
-            }
+            let Some(face) = store.item(position).and_downcast::<glib::BoxedAnyObject>() else {
+                return;
+            };
+            let item = face.borrow::<FaceInfo>().face.item;
+            // The photos of the faces shown, in order, each once.
+            let mut seen = HashSet::new();
+            let photos = (0..store.n_items())
+                .filter_map(|position| store.item(position).and_downcast::<glib::BoxedAnyObject>())
+                .map(|face| face.borrow::<FaceInfo>().face.item)
+                .filter(|photo| seen.insert(*photo))
+                .collect();
+            context.open_photo(photos, item);
         });
         let scroller = gtk::ScrolledWindow::new();
         scroller.set_hscrollbar_policy(gtk::PolicyType::Never);

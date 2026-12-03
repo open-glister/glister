@@ -333,10 +333,6 @@ impl PeopleSource for FakePeople {
         ready(Some(texture.upcast()))
     }
 
-    fn picture(&self, _item: ItemId, _edge: u32) -> LocalFuture<Option<gdk::Texture>> {
-        ready(None)
-    }
-
     fn change(&self, change: PeopleChange) -> LocalFuture<Result<(), String>> {
         let hold = self.hold.borrow().clone();
         let changes = self.changes.clone();
@@ -482,6 +478,126 @@ fn a_change_waiting_for_the_database_leaves_the_window_usable() {
         .expect("the note");
     assert!(note.is_visible());
     assert!(label_shown(&root, "These 2 faces are Grace."));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// Presses Esc where nothing else takes it: the window's own shortcut.
+fn press_escape(window: &gtk::ApplicationWindow) {
+    let controllers = window.observe_controllers();
+    let escape = (0..controllers.n_items())
+        .filter_map(|position| {
+            controllers
+                .item(position)
+                .and_downcast::<gtk::ShortcutController>()
+        })
+        .flat_map(|controller| {
+            (0..controller.n_items())
+                .filter_map(|position| controller.item(position).and_downcast::<gtk::Shortcut>())
+                .collect::<Vec<_>>()
+        })
+        .find(|shortcut| {
+            shortcut
+                .trigger()
+                .is_some_and(|trigger| trigger.to_str() == "Escape")
+        })
+        .and_then(|shortcut| shortcut.action())
+        .expect("the window's Esc");
+    escape.activate(gtk::ShortcutActionFlags::empty(), window, None);
+    // Past the viewer's closing transition.
+    run_for(Duration::from_millis(300));
+}
+
+fn viewer_shown(root: &gtk::Widget) -> bool {
+    descendants::<crate::picture_view::PictureView>(root)
+        .iter()
+        .any(|view| view.is_drawable())
+}
+
+const FACES_HINT: &str = "Click a face to correct it. Drag across a face Glister missed to add it.";
+
+/// Opens the viewer on the first photo of the timeline shown.
+fn open_first_photo(root: &gtk::Widget) {
+    let view = descendants::<TimelineView>(root)
+        .into_iter()
+        .find(|view| view.is_drawable())
+        .expect("a timeline");
+    let index = view
+        .items()
+        .iter()
+        .position(|item| item.kind == crate::source::MediaKind::Photo)
+        .expect("a photo");
+    view.emit_by_name::<()>("item-activated", &[&(index as u32)]);
+    run_for(Duration::from_millis(100));
+    assert!(viewer_shown(root));
+}
+
+#[gtk::test]
+fn esc_goes_back_one_level_at_a_time() {
+    let items = generate_items(20, 7);
+    let people = Rc::new(FakePeople::new(&items));
+    let (window, root) = people_window(people);
+
+    // Faces mode, then the viewer, then the timeline it came from.
+    open_first_photo(&root);
+    descendants::<gtk::ToggleButton>(&root)
+        .into_iter()
+        .find(|button| button.tooltip_text().as_deref() == Some("Faces in this photo"))
+        .expect("the faces toggle")
+        .set_active(true);
+    run_for(Duration::from_millis(50));
+    assert!(label_shown(&root, FACES_HINT));
+    press_escape(&window);
+    assert!(!label_shown(&root, FACES_HINT));
+    assert!(viewer_shown(&root), "out of faces mode, still viewing");
+    press_escape(&window);
+    assert!(!viewer_shown(&root));
+    // Photos is a top level: Esc stays there.
+    press_escape(&window);
+    assert!(
+        descendants::<TimelineView>(&root)
+            .iter()
+            .any(|view| view.is_drawable())
+    );
+
+    // A person's photo, then the person, then everyone.
+    open_people(&root);
+    button_labelled(&root, "Ada").expect("Ada").emit_clicked();
+    run_for(Duration::from_millis(150));
+    open_first_photo(&root);
+    press_escape(&window);
+    assert!(!viewer_shown(&root));
+    assert!(label_shown(&root, "Rename…"), "back on Ada's page");
+    press_escape(&window);
+    assert!(label_shown(&root, "Ada") && !label_shown(&root, "Rename…"));
+    press_escape(&window);
+    assert!(label_shown(&root, "Ada"), "the overview is a top level");
+
+    // A face of a group opens its photo in faces mode; Esc returns to
+    // the group, then to everyone.
+    button_labelled(&root, "Grace?")
+        .expect("Grace?")
+        .emit_clicked();
+    run_for(Duration::from_millis(150));
+    let grid = descendants::<gtk::GridView>(&root)
+        .into_iter()
+        .find(|grid| grid.is_drawable() && grid.has_css_class("face-grid"))
+        .expect("the group's faces");
+    grid.emit_by_name::<()>("activate", &[&0u32]);
+    run_for(Duration::from_millis(100));
+    assert!(label_shown(&root, FACES_HINT));
+    press_escape(&window);
+    assert!(!viewer_shown(&root));
+    assert!(label_shown(&root, "Is this Grace?"));
+    press_escape(&window);
+    assert!(label_shown(&root, "Ada"));
+
+    // Settings returns where it was opened from.
+    WidgetExt::activate_action(&window, "win.settings", None).expect("settings");
+    run_for(Duration::from_millis(100));
+    assert!(!label_shown(&root, "Ada"));
+    press_escape(&window);
+    assert!(label_shown(&root, "Ada"));
     window.close();
     run_for(Duration::from_millis(50));
 }

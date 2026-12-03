@@ -1,0 +1,915 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! The viewer: one item at a time, at full size, over the whole window,
+//! as in mockup B. The frosted header floats over the picture and hides
+//! after a second without pointer movement; the filmstrip appears while
+//! the pointer is near the bottom edge, and the inspector on the ⓘ
+//! button. ← and → move through the items of the view it was opened from.
+//!
+//! Opening shows the item's thumbnail at once, growing from its tile,
+//! then the full-resolution picture replaces it as soon as it is decoded,
+//! off the GTK thread. The neighbours are decoded next, so that moving to
+//! one shows it at full resolution at once. Only the item and its two
+//! neighbours are kept; moving on cancels decodes nobody waits for.
+//!
+//! The faces mode lays each face's box and name over a photo, to correct
+//! them or draw a missed face; it is toggled from the header, or opened
+//! directly from a face.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use gtk::{gdk, glib, graphene, prelude::*};
+
+use crate::{
+    faces_mode::FacesMode,
+    format, frame_profile,
+    glass::{GlassFrame, Pane},
+    header::{HEADER_HEIGHT, icon_button, window_controls},
+    item_facts::ItemFacts,
+    layout::TileStyle,
+    notifications::Notifications,
+    people_pages::PeopleContext,
+    picture_view::PictureView,
+    source::{ItemId, LibrarySource, MediaKind, TimelineItem},
+    thumbnails::{self, ThumbnailCache},
+    tile::Tile,
+    timeline_view::TimelineView,
+};
+
+/// How long the header stays without pointer movement.
+const HEADER_IDLE: Duration = Duration::from_secs(1);
+
+/// How near the bottom edge the pointer brings up the filmstrip.
+const FILMSTRIP_ZONE: f64 = 120.0;
+
+/// A filmstrip thumbnail's size, as in the mockup.
+const SLOT_WIDTH: i32 = 58;
+const SLOT_HEIGHT: i32 = 44;
+const SLOT_GAP: i32 = 4;
+
+/// At most this many thumbnails in the filmstrip, the item in the middle.
+const MAX_SLOTS: usize = 21;
+
+/// The thumbnail shown until the full picture is decoded: the largest.
+const PREVIEW_EDGE: u32 = 512;
+
+/// The radii of the frosted panes, as their CSS draws them.
+const FILMSTRIP_RADIUS: f32 = 12.0;
+const INSPECTOR_RADIUS: f32 = 14.0;
+const PILL_RADIUS: f32 = 16.0;
+
+/// The inspector's width, and its distance from the window's edges.
+const INSPECTOR_WIDTH: i32 = 300;
+const PANE_MARGIN: i32 = 8;
+
+/// Memory for the viewer's own thumbnails: the filmstrip's and the
+/// neighbours' previews.
+const THUMBNAIL_BUDGET: usize = 48 * 1024 * 1024;
+
+/// What the filmstrip shows.
+struct Filmstrip {
+    widget: gtk::Box,
+    slots: Vec<Tile>,
+    /// How many slots are in use, an odd number, the item in the middle.
+    count: usize,
+}
+
+/// What a step to another item still has to report under --profile.
+struct Pending {
+    started: Instant,
+    what: &'static str,
+}
+
+#[derive(Default)]
+struct State {
+    open: bool,
+    items: Vec<TimelineItem>,
+    index: usize,
+    /// The way the last step went: +1 or -1.
+    direction: isize,
+    /// The timeline the viewer was opened from, to close back to it.
+    origin: Option<glib::WeakRef<TimelineView>>,
+    /// Opened straight into the faces mode: leaving it closes the viewer.
+    faces_only: bool,
+    /// Full pictures of the item and its neighbours.
+    pictures: HashMap<ItemId, gdk::Texture>,
+    decoding: HashMap<ItemId, glib::JoinHandle<()>>,
+    thumbnail_requests: HashMap<(ItemId, u32), glib::JoinHandle<()>>,
+    details: Option<glib::JoinHandle<()>>,
+    hide_header: Option<glib::SourceId>,
+    pointer: Option<(f64, f64)>,
+    /// The full picture of the item is still to be reported.
+    pending: Option<Pending>,
+}
+
+pub struct Viewer {
+    /// The viewer, to lay over the window's content; hidden while closed.
+    pub widget: GlassFrame,
+    source: Rc<dyn LibrarySource>,
+    picture: PictureView,
+    header: gtk::WindowHandle,
+    title: gtk::Label,
+    faces_button: gtk::ToggleButton,
+    info_button: gtk::ToggleButton,
+    filmstrip: RefCell<Filmstrip>,
+    inspector: gtk::Box,
+    facts: ItemFacts,
+    hint: gtk::Label,
+    video: gtk::Label,
+    notifications: Notifications,
+    faces: Option<Rc<FacesMode>>,
+    /// Whether People is on.
+    people_on: Cell<bool>,
+    thumbnails: RefCell<ThumbnailCache>,
+    state: RefCell<State>,
+    /// Called as the viewer starts closing.
+    closing: RefCell<Option<Box<dyn Fn()>>>,
+    /// Goes back one level: Esc and the back button.
+    back: RefCell<Option<Box<dyn Fn()>>>,
+}
+
+fn toggle(icon: &str, tooltip: &str) -> gtk::ToggleButton {
+    let button = gtk::ToggleButton::new();
+    button.set_icon_name(icon);
+    button.set_tooltip_text(Some(tooltip));
+    button.add_css_class("flat");
+    button.set_valign(gtk::Align::Center);
+    button.set_focus_on_click(false);
+    button
+}
+
+impl Viewer {
+    pub fn new(
+        source: Rc<dyn LibrarySource>,
+        people: Option<&Rc<PeopleContext>>,
+        notifications: &Notifications,
+    ) -> Rc<Self> {
+        let picture = PictureView::default();
+
+        let back = icon_button("go-previous-symbolic", "Back");
+        back.set_focus_on_click(false);
+        let title = gtk::Label::new(None);
+        title.add_css_class("header-title");
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        let faces_button = toggle("auth-face-symbolic", "Faces in this photo");
+        faces_button.set_visible(false);
+        let info_button = toggle("help-about-symbolic", "Information");
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        bar.add_css_class("glass-header");
+        bar.set_height_request(HEADER_HEIGHT);
+        bar.append(&window_controls(gtk::PackType::Start));
+        bar.append(&back);
+        bar.append(&title);
+        bar.append(&spacer);
+        bar.append(&faces_button);
+        bar.append(&info_button);
+        bar.append(&window_controls(gtk::PackType::End));
+        let header = gtk::WindowHandle::new();
+        header.set_child(Some(&bar));
+        header.set_valign(gtk::Align::Start);
+
+        let strip = gtk::Box::new(gtk::Orientation::Horizontal, SLOT_GAP);
+        strip.add_css_class("filmstrip");
+        strip.set_halign(gtk::Align::Center);
+        strip.set_valign(gtk::Align::End);
+        strip.set_margin_bottom(14);
+        strip.set_visible(false);
+
+        let facts = ItemFacts::new();
+        let inspector = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        inspector.add_css_class("viewer-inspector");
+        inspector.append(&facts.widget);
+        inspector.set_size_request(INSPECTOR_WIDTH, -1);
+        inspector.set_halign(gtk::Align::End);
+        inspector.set_valign(gtk::Align::Start);
+        inspector.set_margin_top(HEADER_HEIGHT + PANE_MARGIN);
+        inspector.set_margin_end(PANE_MARGIN);
+        inspector.set_visible(false);
+
+        let hint = gtk::Label::new(Some(
+            "Click a face to correct it. Drag across a face Glister missed to add it.",
+        ));
+        hint.add_css_class("viewer-pill");
+        hint.set_wrap(true);
+        hint.set_justify(gtk::Justification::Center);
+        hint.set_halign(gtk::Align::Center);
+        hint.set_valign(gtk::Align::End);
+        hint.set_margin_bottom(24);
+        hint.set_can_target(false);
+        hint.set_visible(false);
+
+        let video = gtk::Label::new(None);
+        video.add_css_class("viewer-pill");
+        video.set_halign(gtk::Align::Center);
+        video.set_valign(gtk::Align::Center);
+        video.set_can_target(false);
+        video.set_visible(false);
+
+        let widget = GlassFrame::new(&picture);
+        widget.add_css_class("viewer");
+        widget.add_pane(&header, Pane::Frosted { corner_radius: 0.0 });
+        for (pane, radius) in [
+            (strip.upcast_ref::<gtk::Widget>(), FILMSTRIP_RADIUS),
+            (inspector.upcast_ref(), INSPECTOR_RADIUS),
+            (hint.upcast_ref(), PILL_RADIUS),
+            (video.upcast_ref(), PILL_RADIUS),
+        ] {
+            widget.add_pane(
+                pane,
+                Pane::Frosted {
+                    corner_radius: radius,
+                },
+            );
+        }
+        widget.set_visible(false);
+
+        let viewer = Rc::new(Self {
+            widget,
+            source,
+            faces: people.map(|context| FacesMode::new(context, &picture)),
+            picture,
+            header,
+            title,
+            faces_button,
+            info_button,
+            filmstrip: RefCell::new(Filmstrip {
+                widget: strip,
+                slots: Vec::new(),
+                count: 0,
+            }),
+            inspector,
+            facts,
+            hint,
+            video,
+            notifications: notifications.clone(),
+            people_on: Cell::new(false),
+            thumbnails: RefCell::new(ThumbnailCache::with_budget(THUMBNAIL_BUDGET)),
+            state: RefCell::default(),
+            closing: RefCell::default(),
+            back: RefCell::default(),
+        });
+        viewer.connect_controls(&back);
+        viewer
+    }
+
+    /// `callback` runs as the viewer starts closing.
+    pub fn connect_closing(&self, callback: impl Fn() + 'static) {
+        self.closing.replace(Some(Box::new(callback)));
+    }
+
+    /// `callback` goes back one level, as Esc does.
+    pub fn connect_back(&self, callback: impl Fn() + 'static) {
+        self.back.replace(Some(Box::new(callback)));
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.state.borrow().open
+    }
+
+    fn connect_controls(self: &Rc<Self>, back: &gtk::Button) {
+        let weak = Rc::downgrade(self);
+        back.connect_clicked(move |_| {
+            if let Some(viewer) = weak.upgrade()
+                && let Some(back) = viewer.back.borrow().as_ref()
+            {
+                back();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.faces_button.connect_toggled(move |button| {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.set_faces(button.is_active());
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.info_button.connect_toggled(move |button| {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.inspector.set_visible(button.is_active());
+                viewer.show_details();
+            }
+        });
+        if let Some(faces) = &self.faces {
+            let faces = Rc::downgrade(faces);
+            self.picture.connect_box_drawn(move |bounds| {
+                if let Some(faces) = faces.upgrade() {
+                    faces.drawn(bounds);
+                }
+            });
+        }
+
+        let keys = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let Some(viewer) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if !modifiers.is_empty() {
+                return glib::Propagation::Proceed;
+            }
+            let last = viewer.state.borrow().items.len().saturating_sub(1);
+            match key {
+                gdk::Key::Left | gdk::Key::Page_Up => viewer.step(-1),
+                gdk::Key::Right | gdk::Key::Page_Down => viewer.step(1),
+                gdk::Key::Home => viewer.go_to(0),
+                gdk::Key::End => viewer.go_to(last),
+                _ => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
+        });
+        self.widget.add_controller(keys);
+
+        let motion = gtk::EventControllerMotion::new();
+        let weak = Rc::downgrade(self);
+        motion.connect_motion(move |_, x, y| {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.pointer_moved(x, y);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        motion.connect_leave(move |_| {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.set_filmstrip(false);
+            }
+        });
+        self.widget.add_controller(motion);
+    }
+
+    /// Opens `items` at `index`; from the timeline `origin`, if any, which
+    /// it grows from and closes back to. `faces` opens in the faces mode.
+    pub fn open(
+        self: &Rc<Self>,
+        items: Vec<TimelineItem>,
+        index: usize,
+        origin: Option<&TimelineView>,
+        faces: bool,
+    ) {
+        let Some(item) = items.get(index).cloned() else {
+            return;
+        };
+        let started = Instant::now();
+        glister_profiler::profile!("viewer: open requested");
+        let from = origin.and_then(|view| {
+            let (rect, texture) = view.picture_of(item.id)?;
+            let origin =
+                view.compute_point(&self.picture, &graphene::Point::new(rect.x(), rect.y()))?;
+            Some((
+                graphene::Rect::new(origin.x(), origin.y(), rect.width(), rect.height()),
+                texture,
+            ))
+        });
+        let (from, texture) = from.map_or((None, None), |(rect, texture)| (Some(rect), texture));
+        {
+            let mut state = self.state.borrow_mut();
+            state.open = true;
+            state.items = items;
+            state.index = index;
+            state.direction = 1;
+            state.origin = origin.map(ObjectExt::downgrade);
+            state.faces_only = faces;
+        }
+        if let Some(texture) = texture {
+            let edge = texture.width().max(texture.height()) as u32;
+            self.thumbnails.borrow_mut().insert(item.id, edge, texture);
+        }
+        self.widget.set_can_target(true);
+        self.widget.set_visible(true);
+        self.picture.grab_focus();
+        self.show_header();
+        self.show_current(started, "viewer: opened, full resolution");
+        self.picture.open_from(from);
+        frame_profile::next_paint(
+            &self.widget,
+            started,
+            "viewer: opened, first frame".to_owned(),
+        );
+        if faces {
+            self.faces_button.set_active(true);
+        }
+    }
+
+    /// Goes back one level: out of the faces mode, unless the viewer was
+    /// opened in it, else closed. Whether the viewer was open.
+    pub fn back(self: &Rc<Self>) -> bool {
+        let (open, faces_only) = {
+            let state = self.state.borrow();
+            (state.open, state.faces_only)
+        };
+        if !open {
+            return false;
+        }
+        if self.faces_button.is_active() && !faces_only {
+            self.faces_button.set_active(false);
+        } else {
+            self.close();
+        }
+        true
+    }
+
+    /// Closes the viewer, shrinking the picture back to its tile.
+    pub fn close(self: &Rc<Self>) {
+        let started = Instant::now();
+        let (id, origin) = {
+            let mut state = self.state.borrow_mut();
+            if !state.open {
+                return;
+            }
+            state.open = false;
+            let id = state.items.get(state.index).map(|item| item.id);
+            (id, state.origin.take().and_then(|origin| origin.upgrade()))
+        };
+        self.faces_button.set_active(false);
+        self.end_hide_timer();
+        self.header.set_visible(false);
+        self.set_filmstrip(false);
+        self.info_button.set_active(false);
+        self.video.set_visible(false);
+        self.widget.set_cursor(None);
+        // Events go to the window's content again at once.
+        self.widget.set_can_target(false);
+        let to = origin.zip(id).and_then(|(view, id)| {
+            view.reveal(id);
+            let (rect, _) = view.picture_of(id)?;
+            let origin =
+                view.compute_point(&self.picture, &graphene::Point::new(rect.x(), rect.y()))?;
+            Some(graphene::Rect::new(
+                origin.x(),
+                origin.y(),
+                rect.width(),
+                rect.height(),
+            ))
+        });
+        if let Some(closing) = self.closing.borrow().as_ref() {
+            closing();
+        }
+        let weak = Rc::downgrade(self);
+        self.picture.close_to(to, move || {
+            if let Some(viewer) = weak.upgrade()
+                && !viewer.is_open()
+            {
+                viewer.widget.set_visible(false);
+                viewer.forget();
+            }
+        });
+        frame_profile::next_paint(
+            &self.widget,
+            started,
+            "viewer: closed, first frame".to_owned(),
+        );
+    }
+
+    /// Drops what the viewer held for the items it showed.
+    fn forget(&self) {
+        let mut state = self.state.borrow_mut();
+        state.items = Vec::new();
+        state.pictures.clear();
+        for (_, task) in state.decoding.drain() {
+            task.abort();
+        }
+        for (_, task) in state.thumbnail_requests.drain() {
+            task.abort();
+        }
+        if let Some(task) = state.details.take() {
+            task.abort();
+        }
+        state.pending = None;
+        drop(state);
+        self.picture.show(1.0, None);
+    }
+
+    /// People was turned on or off.
+    pub fn set_people_enabled(self: &Rc<Self>, on: bool) {
+        self.people_on.set(on);
+        if !on {
+            self.faces_button.set_active(false);
+        }
+        if self.is_open() {
+            self.update_faces_button();
+        }
+    }
+
+    /// The item shown.
+    fn current(&self) -> Option<TimelineItem> {
+        let state = self.state.borrow();
+        state.items.get(state.index).cloned()
+    }
+
+    /// Moves `delta` items on, if there are any.
+    fn step(self: &Rc<Self>, delta: isize) {
+        let index = self.state.borrow().index;
+        self.state.borrow_mut().direction = delta.signum();
+        self.go_to(index.saturating_add_signed(delta));
+    }
+
+    fn go_to(self: &Rc<Self>, index: usize) {
+        let started = Instant::now();
+        {
+            let mut state = self.state.borrow_mut();
+            if !state.open || index >= state.items.len() || index == state.index {
+                return;
+            }
+            if state.direction == 0 {
+                state.direction = 1;
+            }
+            state.index = index;
+        }
+        self.show_current(started, "viewer: moved, full resolution");
+    }
+
+    /// Shows the item at the current index: its full picture if decoded,
+    /// else its thumbnail while it is.
+    fn show_current(self: &Rc<Self>, started: Instant, what: &'static str) {
+        let Some(item) = self.current() else {
+            return;
+        };
+        let captured = item.captured_at.civil();
+        self.title.set_label(&format!(
+            "{} · {}",
+            format::short_date(captured),
+            format::time_of_day(captured)
+        ));
+        match item.kind {
+            MediaKind::Video { duration } => {
+                self.video
+                    .set_label(&format!("▶  Video {}", format::duration(duration)));
+                self.video.set_visible(true);
+            }
+            MediaKind::Photo => self.video.set_visible(false),
+        }
+        self.update_faces_button();
+
+        let full = self.state.borrow().pictures.get(&item.id).cloned();
+        match full {
+            Some(texture) => {
+                self.picture.show(item.aspect_ratio, Some(texture));
+                self.state.borrow_mut().pending = None;
+                frame_profile::next_paint(&self.picture, started, format!("{what}, prefetched,"));
+            }
+            None => {
+                let preview = self.best_thumbnail(item.id);
+                if preview.is_none() {
+                    self.request_thumbnail(item.id, PREVIEW_EDGE);
+                }
+                self.picture.show(item.aspect_ratio, preview);
+                self.state.borrow_mut().pending = Some(Pending { started, what });
+                if item.kind == MediaKind::Photo {
+                    self.decode(item.id);
+                }
+            }
+        }
+        if self.faces_button.is_active()
+            && let Some(faces) = &self.faces
+        {
+            faces.show(item.id);
+        }
+        self.keep_near();
+        if self.state.borrow().pictures.contains_key(&item.id) || item.kind != MediaKind::Photo {
+            self.prefetch();
+        }
+        self.show_details();
+        self.bind_filmstrip();
+    }
+
+    /// The largest thumbnail of `id` at hand, if any.
+    fn best_thumbnail(&self, id: ItemId) -> Option<gdk::Texture> {
+        let mut cache = self.thumbnails.borrow_mut();
+        [PREVIEW_EDGE, 256, 128]
+            .into_iter()
+            .find_map(|edge| cache.get(id, edge))
+    }
+
+    /// Decodes the full picture of `id`, unless it is decoded or under way.
+    fn decode(self: &Rc<Self>, id: ItemId) {
+        let mut state = self.state.borrow_mut();
+        if state.pictures.contains_key(&id) || state.decoding.contains_key(&id) {
+            return;
+        }
+        let picture = self.source.picture(id);
+        let weak = Rc::downgrade(self);
+        let task = glib::spawn_future_local(async move {
+            let texture = picture.await;
+            if let Some(viewer) = weak.upgrade() {
+                viewer.decoded(id, texture);
+            }
+        });
+        state.decoding.insert(id, task);
+    }
+
+    fn decoded(self: &Rc<Self>, id: ItemId, texture: Option<gdk::Texture>) {
+        let current = {
+            let mut state = self.state.borrow_mut();
+            state.decoding.remove(&id);
+            if let Some(texture) = &texture {
+                state.pictures.insert(id, texture.clone());
+            }
+            state.items.get(state.index).map(|item| item.id) == Some(id)
+        };
+        if !current {
+            return;
+        }
+        if let Some(texture) = texture {
+            self.picture.sharpen(texture);
+            if let Some(pending) = self.state.borrow_mut().pending.take() {
+                frame_profile::next_paint(&self.picture, pending.started, pending.what.to_owned());
+            }
+        }
+        self.prefetch();
+    }
+
+    /// Decodes the neighbours, the next one in the way of travel first.
+    fn prefetch(self: &Rc<Self>) {
+        let neighbours: Vec<TimelineItem> = {
+            let state = self.state.borrow();
+            [state.direction, -state.direction]
+                .into_iter()
+                .filter_map(|delta| state.items.get(state.index.checked_add_signed(delta)?))
+                .cloned()
+                .collect()
+        };
+        for item in neighbours {
+            if self.best_thumbnail(item.id).is_none() {
+                self.request_thumbnail(item.id, PREVIEW_EDGE);
+            }
+            if item.kind == MediaKind::Photo {
+                self.decode(item.id);
+            }
+        }
+    }
+
+    /// Lets go of the pictures and decodes of items other than the one
+    /// shown and its neighbours.
+    fn keep_near(&self) {
+        let mut state = self.state.borrow_mut();
+        let index = state.index;
+        let near: Vec<ItemId> = (index.saturating_sub(1)..=index + 1)
+            .filter_map(|index| state.items.get(index).map(|item| item.id))
+            .collect();
+        state.pictures.retain(|id, _| near.contains(id));
+        state.decoding.retain(|id, task| {
+            let keep = near.contains(id);
+            if !keep {
+                task.abort();
+            }
+            keep
+        });
+    }
+
+    /// Asks for the thumbnail of `id` at `edge`, unless already asked.
+    fn request_thumbnail(self: &Rc<Self>, id: ItemId, edge: u32) {
+        let mut state = self.state.borrow_mut();
+        if state.thumbnail_requests.contains_key(&(id, edge)) {
+            return;
+        }
+        let thumbnail = self.source.thumbnail(id, edge);
+        let weak = Rc::downgrade(self);
+        let task = glib::spawn_future_local(async move {
+            let texture = thumbnail.await;
+            if let Some(viewer) = weak.upgrade() {
+                viewer.thumbnail_arrived(id, edge, texture);
+            }
+        });
+        state.thumbnail_requests.insert((id, edge), task);
+    }
+
+    fn thumbnail_arrived(&self, id: ItemId, edge: u32, texture: Option<gdk::Texture>) {
+        self.state
+            .borrow_mut()
+            .thumbnail_requests
+            .remove(&(id, edge));
+        let Some(texture) = texture else {
+            return;
+        };
+        self.thumbnails
+            .borrow_mut()
+            .insert(id, edge, texture.clone());
+        let (current, decoded) = {
+            let state = self.state.borrow();
+            (
+                state.items.get(state.index).map(|item| item.id) == Some(id),
+                state.pictures.contains_key(&id),
+            )
+        };
+        let larger = self
+            .picture
+            .texture()
+            .is_none_or(|shown| shown.width() < texture.width());
+        if current && !decoded && larger {
+            self.picture.sharpen(texture.clone());
+        }
+        for slot in &self.filmstrip.borrow().slots {
+            if slot.id() == Some(id) && slot.edge() == edge {
+                slot.show_thumbnail(Some(texture.clone()));
+            }
+        }
+    }
+
+    /// Turns the faces mode on or off.
+    fn set_faces(self: &Rc<Self>, on: bool) {
+        let Some(faces) = &self.faces else {
+            return;
+        };
+        let current = self.current().filter(|_| self.is_open());
+        match current {
+            Some(item) if on => {
+                self.set_filmstrip(false);
+                faces.show(item.id);
+                self.hint.set_visible(true);
+                // Notes go above the hint.
+                let (_, natural) = self.hint.preferred_size();
+                self.notifications
+                    .widget
+                    .set_margin_bottom(self.hint.margin_bottom() + natural.height() + 12);
+            }
+            _ => {
+                faces.hide();
+                self.hint.set_visible(false);
+                self.notifications.widget.set_margin_bottom(24);
+                self.state.borrow_mut().faces_only = false;
+            }
+        }
+    }
+
+    fn update_faces_button(&self) {
+        let photo = self
+            .current()
+            .is_some_and(|item| item.kind == MediaKind::Photo);
+        let available = self.faces.is_some() && self.people_on.get() && photo;
+        if !available {
+            self.faces_button.set_active(false);
+        }
+        self.faces_button.set_visible(available);
+    }
+
+    /// Reads the inspector's facts about the item, while it is shown.
+    fn show_details(self: &Rc<Self>) {
+        if let Some(task) = self.state.borrow_mut().details.take() {
+            task.abort();
+        }
+        let Some(item) = self.current().filter(|_| self.inspector.is_visible()) else {
+            return;
+        };
+        let details = self.source.details(item.id);
+        let weak = Rc::downgrade(self);
+        let task = glib::spawn_future_local(async move {
+            let details = details.await;
+            if let (Some(viewer), Some(details)) = (weak.upgrade(), details) {
+                viewer.state.borrow_mut().details = None;
+                if viewer
+                    .current()
+                    .is_some_and(|current| current.id == item.id)
+                {
+                    viewer.facts.show(&item, &details);
+                }
+            }
+        });
+        self.state.borrow_mut().details = Some(task);
+    }
+
+    /// The pointer moved to (`x`, `y`): the header comes back, and the
+    /// filmstrip near the bottom edge.
+    fn pointer_moved(self: &Rc<Self>, x: f64, y: f64) {
+        if !self.is_open() {
+            return;
+        }
+        // GTK repeats the pointer's position when what is under it
+        // changes, as when the header hides: that is no movement.
+        let moved = self.state.borrow_mut().pointer.replace((x, y)) != Some((x, y));
+        if moved {
+            self.show_header();
+        }
+        let near_bottom = y > f64::from(self.widget.height()) - FILMSTRIP_ZONE;
+        self.set_filmstrip(near_bottom && !self.faces_button.is_active());
+    }
+
+    /// Shows the header and the pointer, then hides them after a second
+    /// without movement, unless the pointer rests on the header.
+    fn show_header(self: &Rc<Self>) {
+        self.header.set_visible(true);
+        self.widget.set_cursor(None);
+        self.end_hide_timer();
+        let weak = Rc::downgrade(self);
+        let timer = glib::timeout_add_local_once(HEADER_IDLE, move || {
+            let Some(viewer) = weak.upgrade() else {
+                return;
+            };
+            viewer.state.borrow_mut().hide_header = None;
+            if !viewer.is_open() {
+                return;
+            }
+            let over_header = viewer
+                .state
+                .borrow()
+                .pointer
+                .is_some_and(|(_, y)| y < f64::from(HEADER_HEIGHT));
+            if over_header {
+                viewer.show_header();
+                return;
+            }
+            viewer.header.set_visible(false);
+            viewer.widget.set_cursor_from_name(Some("none"));
+        });
+        self.state.borrow_mut().hide_header = Some(timer);
+    }
+
+    fn end_hide_timer(&self) {
+        if let Some(timer) = self.state.borrow_mut().hide_header.take() {
+            timer.remove();
+        }
+    }
+
+    fn set_filmstrip(self: &Rc<Self>, shown: bool) {
+        let widget = self.filmstrip.borrow().widget.clone();
+        if widget.is_visible() == shown {
+            return;
+        }
+        widget.set_visible(shown);
+        if shown {
+            self.bind_filmstrip();
+        }
+    }
+
+    /// Fills the filmstrip with the items around the one shown.
+    fn bind_filmstrip(self: &Rc<Self>) {
+        let mut filmstrip = self.filmstrip.borrow_mut();
+        if !filmstrip.widget.is_visible() {
+            return;
+        }
+        let room = (self.widget.width() - 2 * 40).max(SLOT_WIDTH) / (SLOT_WIDTH + SLOT_GAP);
+        // An odd number, the item in the middle.
+        let count = ((room as usize).saturating_sub(1) | 1).clamp(1, MAX_SLOTS);
+        filmstrip.count = count;
+        while filmstrip.slots.len() < count {
+            let slot = Tile::default();
+            slot.set_size_request(SLOT_WIDTH, SLOT_HEIGHT);
+            let click = gtk::GestureClick::new();
+            let weak = Rc::downgrade(self);
+            let offset = filmstrip.slots.len();
+            click.connect_released(move |_, _, _, _| {
+                if let Some(viewer) = weak.upgrade() {
+                    viewer.slot_clicked(offset);
+                }
+            });
+            slot.add_controller(click);
+            filmstrip.widget.append(&slot);
+            filmstrip.slots.push(slot);
+        }
+        let (items, index) = {
+            let state = self.state.borrow();
+            let half = count / 2;
+            let items: Vec<Option<TimelineItem>> = (0..count)
+                .map(|slot| {
+                    (state.index + slot)
+                        .checked_sub(half)
+                        .and_then(|index| state.items.get(index).cloned())
+                })
+                .collect();
+            (items, half)
+        };
+        let edge = thumbnails::edge_for(SLOT_WIDTH as f32 * self.widget.scale_factor() as f32);
+        let mut wanted = Vec::new();
+        for (slot, (position, item)) in filmstrip.slots.iter().zip(items.iter().enumerate()) {
+            slot.set_visible(position < count && item.is_some());
+            let Some(item) = item else {
+                continue;
+            };
+            if position == index {
+                slot.add_css_class("current");
+            } else {
+                slot.remove_css_class("current");
+            }
+            if slot.id() == Some(item.id) && slot.edge() == edge {
+                continue;
+            }
+            slot.bind(item, TileStyle::Square);
+            slot.want(edge);
+            match self.thumbnails.borrow_mut().get(item.id, edge) {
+                Some(texture) => slot.show_thumbnail(Some(texture)),
+                None => wanted.push(item.id),
+            }
+        }
+        for slot in filmstrip.slots.iter().skip(count) {
+            slot.set_visible(false);
+        }
+        drop(filmstrip);
+        for id in wanted {
+            self.request_thumbnail(id, edge);
+        }
+    }
+
+    /// The filmstrip's slot `offset` was clicked: goes to its item.
+    fn slot_clicked(self: &Rc<Self>, offset: usize) {
+        let half = self.filmstrip.borrow().count / 2;
+        let index = self.state.borrow().index;
+        if let Some(target) = (index + offset).checked_sub(half) {
+            self.state.borrow_mut().direction = if offset > half { 1 } else { -1 };
+            self.go_to(target);
+        }
+    }
+}

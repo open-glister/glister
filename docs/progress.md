@@ -148,6 +148,30 @@
   69,987 places, 2.6 MB, an implicit k-d tree over unit-sphere points, so the antimeridian and
   poles need no special case; no place within 100 km gives `None`. Measured (release, balanced,
   on AC, load average 2.6–5.0): load 1.3–1.5 ms warm, lookup 0.2–0.44 µs median, 1.5 µs p99.
+- 2026-12-03: viewer (#8, branch `viewer`): a double-click or Enter on a tile opens
+  the picture inside the main window, growing from its tile under the frosted header; back, Esc,
+  ←/→, Home/End and a filmstrip (on hover near the bottom edge) move through the view it came from
+  (timeline order, or a person's photos). The header hides after 1 s; ⓘ shows the hover card's facts.
+  Fit by default, 100 % on double-click and Ctrl+scroll or pinch around the pointer, drag or scroll
+  to pan. Videos show their poster and duration. The cached thumbnail shows at once; two picture
+  threads decode the original with glycin, keep the current picture and its neighbours, and
+  prefetch the neighbours in the direction of travel once the current one has arrived. The
+  "Faces in this photo" dialog became the viewer's faces mode: the same boxes, names, menu and
+  drag-to-add over the full picture, with the hint over its bottom; a face card opens it directly.
+  Esc and every back button share one path: faces mode → viewer (or where it was opened from),
+  viewer → its view, person or group → People, Settings → the previous page; Photos and People
+  stay put; popovers and dialogs close first.
+  Measured (release, headless GNOME Shell 3440x1440@100, default 1400x900 window, synthetic
+  52,000 items, warm thumbnail cache, AC, balanced, load average 2.1–4.7 from other agents,
+  3 runs): open to first frame 3.4–3.9 ms, 11.6–15.8 ms on a run's first open; open to full
+  resolution 62–78 ms, 102–116 ms on a run's first open (budget 100); next/previous with the
+  neighbour prefetched 21–32 ms, 5–7 ms back to a picture already shown (budget 50); close to
+  first frame 3.0–3.8 ms. Decoding a 12.5 MP JPEG takes 41–99 ms on a picture thread. Each new
+  12.5 MP picture costs one 16–24 ms paint for its GPU upload, the same with premultiplied RGBA
+  or without mipmaps. Cross-review not run: Codex's usage limit was reached again.
+  Open: a screen-sized texture, with full size only when zooming, would cut that upload; the
+  video poster is the cached thumbnail, enlarged; Enter opens the hovered or last-clicked tile, as
+  the grid has no keyboard cursor yet.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

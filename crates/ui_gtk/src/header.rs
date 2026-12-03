@@ -41,7 +41,7 @@ pub struct Header {
 
 /// The desktop's window buttons for one side of the header, following
 /// its decoration layout; hidden when that side has none.
-fn window_controls(side: gtk::PackType) -> gtk::WindowControls {
+pub fn window_controls(side: gtk::PackType) -> gtk::WindowControls {
     let controls = gtk::WindowControls::new(side);
     controls.set_valign(gtk::Align::Center);
     controls
@@ -52,7 +52,7 @@ fn window_controls(side: gtk::PackType) -> gtk::WindowControls {
     controls
 }
 
-fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
+pub fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
     let button = gtk::Button::from_icon_name(icon);
     button.set_tooltip_text(Some(tooltip));
     button.add_css_class("flat");

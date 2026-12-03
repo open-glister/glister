@@ -3,11 +3,17 @@
 
 //! The main window: the sidebar and the page shown, with the frosted
 //! header and notes floating over their top and bottom. The pages are the
-//! timeline, People and its people and groups, and the settings; the
-//! header goes back.
+//! timeline, People and its people and groups, and the settings. The
+//! viewer opens over them, from a timeline or a face.
+//!
+//! Going back is one path, for Esc and the back buttons alike: out of the
+//! viewer's faces mode, out of the viewer, then to the previous page. On a
+//! page reached from the sidebar, there is nowhere to go back to. Popovers
+//! and dialogs take Esc first, to close themselves.
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::{Rc, Weak},
     time::{Duration, Instant},
 };
@@ -15,17 +21,18 @@ use std::{
 use gtk::{gio, glib, prelude::*};
 
 use crate::{
+    frame_profile,
     glass::{GlassFrame, Pane},
     header::{DEFAULT_STYLE, HEADER_HEIGHT, Header},
     notifications::{NOTE_RADIUS, Notifications},
     people_pages::{PeopleContext, PeoplePages},
     people_source::{GroupId, PeopleSource, PersonId},
-    photo_faces,
     scrubber::YearScrubber,
     settings_page::SettingsPage,
     sidebar::{Destination, Sidebar},
-    source::{LibrarySource, MediaKind, TimelineItem},
+    source::{ItemId, LibrarySource, MediaKind, TimelineItem},
     timeline_view::TimelineView,
+    viewer::Viewer,
 };
 
 /// Space between the header and the first row beneath it.
@@ -76,6 +83,9 @@ struct Navigation {
     timeline_controls: gtk::Box,
     sidebar: Rc<Sidebar>,
     people: Option<Rc<PeoplePages>>,
+    viewer: Rc<Viewer>,
+    /// The window's header, which the viewer's replaces while open.
+    header: gtk::Widget,
     current: Cell<Page>,
     history: RefCell<Vec<Page>>,
     /// Whether People is on.
@@ -99,9 +109,28 @@ impl Navigation {
         self.show(page);
     }
 
+    /// Goes back one level: Esc and every back button.
     fn back(self: &Rc<Self>) {
+        if self.viewer.back() {
+            return;
+        }
         let previous = self.history.borrow_mut().pop();
-        self.show(previous.unwrap_or(Page::Photos));
+        if let Some(page) = previous {
+            self.show(page);
+        }
+    }
+
+    /// Opens the viewer on `items` at `index`, from the timeline `origin`
+    /// if any; `faces` opens it in the faces mode.
+    fn open(
+        self: &Rc<Self>,
+        items: Vec<TimelineItem>,
+        index: usize,
+        origin: Option<&TimelineView>,
+        faces: bool,
+    ) {
+        self.header.set_visible(false);
+        self.viewer.open(items, index, origin, faces);
     }
 
     fn show(self: &Rc<Self>, page: Page) {
@@ -143,7 +172,11 @@ impl Navigation {
             page.name(),
             started.elapsed().as_secs_f64() * 1000.0
         );
-        profile_first_paint(&self.stack, page.name(), started);
+        frame_profile::next_paint(
+            &self.stack,
+            started,
+            format!("view: {} first painted", page.name()),
+        );
         if page.is_people() {
             self.refresh();
         }
@@ -184,6 +217,7 @@ impl Navigation {
     /// People was turned on or off, or deleted.
     fn set_enabled(self: &Rc<Self>, on: bool) {
         self.enabled.set(on);
+        self.viewer.set_people_enabled(on);
         let Some(people) = &self.people else {
             return;
         };
@@ -201,44 +235,26 @@ impl Navigation {
     }
 }
 
-/// Profiles the first frame painted after a page switch that started at
-/// `started`: the view-switch budget.
-fn profile_first_paint(widget: &impl IsA<gtk::Widget>, page: &'static str, started: Instant) {
-    let Some(clock) = widget.frame_clock() else {
-        return;
-    };
-    let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::default();
-    let own = Rc::clone(&handler);
-    handler.replace(Some(clock.connect_after_paint(move |clock| {
-        glister_profiler::profile!(
-            "view: {page} first painted after {:.1}ms",
-            started.elapsed().as_secs_f64() * 1000.0
-        );
-        if let Some(handler) = own.take() {
-            clock.disconnect(handler);
+/// Opens the viewer on an item of `view` when it is activated.
+fn open_on_activation(view: &TimelineView, navigation: Weak<Navigation>) {
+    view.connect_item_activated(move |view, index| {
+        if let Some(navigation) = navigation.upgrade() {
+            navigation.open(view.items(), index as usize, Some(view), false);
         }
-    })));
+    });
 }
 
 /// "Faces in this photo…" on a secondary click on a photo of `view`; the
 /// menu hangs from `host`, which holds the view.
-fn add_photo_menu(
-    view: &TimelineView,
-    host: &gtk::Box,
-    navigation: Weak<Navigation>,
-    context: Weak<PeopleContext>,
-) {
+fn add_photo_menu(view: &TimelineView, host: &gtk::Box, navigation: Weak<Navigation>) {
     let click = gtk::GestureClick::new();
     click.set_button(gtk::gdk::BUTTON_SECONDARY);
     let weak_view = view.downgrade();
     let host = host.downgrade();
     click.connect_pressed(move |gesture, _, x, y| {
-        let (Some(view), Some(host), Some(navigation), Some(context)) = (
-            weak_view.upgrade(),
-            host.upgrade(),
-            navigation.upgrade(),
-            context.upgrade(),
-        ) else {
+        let (Some(view), Some(host), Some(navigation)) =
+            (weak_view.upgrade(), host.upgrade(), navigation.upgrade())
+        else {
             return;
         };
         if !navigation.enabled.get() {
@@ -272,9 +288,16 @@ fn add_photo_menu(
             glib::idle_add_local_once(move || popover.unparent());
         });
         let shown = popover.clone();
-        faces.connect_clicked(move |button| {
+        let weak_view = view.downgrade();
+        let navigation = Rc::downgrade(&navigation);
+        faces.connect_clicked(move |_| {
             shown.popdown();
-            photo_faces::open(&context, button.root().and_downcast_ref(), item.id);
+            if let (Some(view), Some(navigation)) = (weak_view.upgrade(), navigation.upgrade()) {
+                let items = view.items();
+                if let Some(index) = items.iter().position(|shown| shown.id == item.id) {
+                    navigation.open(items, index, Some(&view), true);
+                }
+            }
         });
         popover.popup();
     });
@@ -320,12 +343,18 @@ pub fn build(
     stack.set_hexpand(true);
     stack.add_named(&photos, Some(Page::Photos.name()));
 
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    content.append(&sidebar.widget);
-    content.append(&stack);
+    let pages_and_sidebar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    pages_and_sidebar.append(&sidebar.widget);
+    pages_and_sidebar.append(&stack);
 
     let header = Header::new("Photos");
     let notifications = Notifications::new();
+    let context = people
+        .map(|people| PeopleContext::new(people, notifications.clone(), header.pending.clone()));
+    let viewer = Viewer::new(source.clone(), context.as_ref(), &notifications);
+    let content = gtk::Overlay::new();
+    content.set_child(Some(&pages_and_sidebar));
+    content.add_overlay(&viewer.widget);
     let frame = GlassFrame::new(&content);
     frame.add_pane(&header.widget, Pane::Frosted { corner_radius: 0.0 });
     frame.add_pane(
@@ -344,8 +373,6 @@ pub fn build(
 
     // The timeline's items, which a person's photos are taken from.
     let items: Rc<RefCell<Vec<TimelineItem>>> = Rc::default();
-    let context = people
-        .map(|people| PeopleContext::new(people, notifications.clone(), header.pending.clone()));
     let pages = context.as_ref().map(|context| {
         PeoplePages::new(
             Rc::clone(context),
@@ -365,6 +392,8 @@ pub fn build(
         timeline_controls: header.timeline_controls.clone(),
         sidebar: Rc::clone(&sidebar),
         people: pages.clone(),
+        viewer: Rc::clone(&viewer),
+        header: header.widget.clone().upcast(),
         current: Cell::new(Page::Photos),
         history: RefCell::default(),
         enabled: Cell::new(false),
@@ -377,19 +406,32 @@ pub fn build(
         stack.add_named(&pages.overview.widget, Some(Page::People.name()));
         stack.add_named(&person, Some("person"));
         stack.add_named(&pages.group.widget, Some(Page::Group(GroupId(0)).name()));
-        add_photo_menu(
-            &view,
-            &photos,
-            Rc::downgrade(&navigation),
-            Rc::downgrade(context),
-        );
-        add_photo_menu(
-            &pages.person.timeline,
-            &person,
-            Rc::downgrade(&navigation),
-            Rc::downgrade(context),
-        );
+        add_photo_menu(&view, &photos, Rc::downgrade(&navigation));
+        add_photo_menu(&pages.person.timeline, &person, Rc::downgrade(&navigation));
+        open_on_activation(&pages.person.timeline, Rc::downgrade(&navigation));
         timelines.push(pages.person.timeline.clone());
+
+        // A face opens its photo in the faces mode, among the photos of
+        // the faces around it.
+        let weak = Rc::downgrade(&navigation);
+        let all = Rc::clone(&items);
+        context.set_open_photos(move |ids, item| {
+            let Some(navigation) = weak.upgrade() else {
+                return;
+            };
+            let all = all.borrow();
+            let by_id: HashMap<ItemId, &TimelineItem> =
+                all.iter().map(|item| (item.id, item)).collect();
+            let photos: Vec<TimelineItem> = ids
+                .iter()
+                .filter_map(|id| by_id.get(id).map(|item| (*item).clone()))
+                .collect();
+            drop(by_id);
+            drop(all);
+            if let Some(index) = photos.iter().position(|photo| photo.id == item) {
+                navigation.open(photos, index, None, true);
+            }
+        });
 
         let weak = Rc::downgrade(&navigation);
         context.set_navigate(move |page| {
@@ -416,12 +458,35 @@ pub fn build(
         watch_people(&navigation, context, pages, &settings);
     }
 
+    open_on_activation(&view, Rc::downgrade(&navigation));
     let weak = Rc::downgrade(&navigation);
     header.back.connect_clicked(move |_| {
         if let Some(navigation) = weak.upgrade() {
             navigation.back();
         }
     });
+    let weak = Rc::downgrade(&navigation);
+    viewer.connect_back(move || {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.back();
+        }
+    });
+    let main_header = header.widget.clone();
+    viewer.connect_closing(move || main_header.set_visible(true));
+    // Esc goes back, after whatever has focus: a popover, a dialog or an
+    // entry takes it first.
+    let weak = Rc::downgrade(&navigation);
+    let escape = gtk::ShortcutController::new();
+    escape.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string("Escape"),
+        Some(gtk::CallbackAction::new(move |_, _| {
+            if let Some(navigation) = weak.upgrade() {
+                navigation.back();
+            }
+            glib::Propagation::Stop
+        })),
+    ));
+    window.add_controller(escape);
     let weak = Rc::downgrade(&navigation);
     sidebar.connect_activated(move |destination| {
         if let Some(navigation) = weak.upgrade() {

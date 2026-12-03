@@ -396,12 +396,40 @@ faceavatar {
     border: 1px solid alpha(@theme_fg_color, 0.08);
 }
 
-/* A face's box over its photo: black and white, which read on any
-   picture. */
-.photo-faces-page {
-    padding: 12px;
+/* The viewer's frosted panes (viewer.rs): the filmstrip, the inspector,
+   and the pills over the picture. Their radii match their panes. */
+.filmstrip {
+    padding: 6px;
+    border-radius: 12px;
+    background-color: alpha(@theme_bg_color, 0.62);
+    border: 1px solid alpha(@theme_fg_color, 0.10);
 }
 
+.filmstrip > tile {
+    border-radius: 4px;
+}
+
+.filmstrip > tile.current {
+    outline: 2px solid @glister_accent_bg_color;
+    outline-offset: 1px;
+}
+
+.viewer-inspector {
+    padding: 14px;
+    border-radius: 14px;
+    background-color: alpha(@theme_bg_color, 0.62);
+    border: 1px solid alpha(@theme_fg_color, 0.10);
+}
+
+.viewer-pill {
+    padding: 7px 16px;
+    border-radius: 16px;
+    background-color: alpha(@theme_bg_color, 0.62);
+    border: 1px solid alpha(@theme_fg_color, 0.10);
+}
+
+/* A face's box over its photo: black and white, which read on any
+   picture. */
 button.face-box {
     min-width: 0;
     min-height: 0;

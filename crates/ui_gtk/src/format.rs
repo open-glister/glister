@@ -37,6 +37,11 @@ pub fn long_date(date: CivilDateTime) -> String {
     format_date(date.year, date.month, date.day, "%A %-d %B %Y")
 }
 
+/// "Sat 28 Nov 2026".
+pub fn short_date(date: CivilDateTime) -> String {
+    format_date(date.year, date.month, date.day, "%a %-d %b %Y")
+}
+
 /// "14:15".
 pub fn time_of_day(date: CivilDateTime) -> String {
     format!("{:02}:{:02}", date.hour, date.minute)

@@ -175,6 +175,28 @@ fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
+/// Under --profile, reports `what` with the time from `started` to the
+/// end of the next frame `widget`'s window paints.
+pub fn next_paint(widget: &impl IsA<gtk::Widget>, started: Instant, what: String) {
+    if !glister_profiler::enabled() {
+        return;
+    }
+    let Some(clock) = widget.frame_clock() else {
+        return;
+    };
+    let handler: Rc<RefCell<Option<gtk::glib::SignalHandlerId>>> = Rc::default();
+    let own = Rc::clone(&handler);
+    handler.replace(Some(clock.connect_after_paint(move |clock| {
+        glister_profiler::profile!(
+            "{what} after {:.1}ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        if let Some(handler) = own.take() {
+            clock.disconnect(handler);
+        }
+    })));
+}
+
 /// Record the frame timing of `window` once it is realized. A no-op
 /// unless profiling is enabled.
 pub fn install(window: &gtk::ApplicationWindow) {

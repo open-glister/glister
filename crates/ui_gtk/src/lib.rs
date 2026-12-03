@@ -10,18 +10,20 @@
 
 pub mod demo;
 mod face_avatar;
+mod faces_mode;
 mod format;
 mod frame_profile;
 mod glass;
 mod header;
 mod hover_card;
+mod item_facts;
 pub mod layout;
 mod main_window;
 mod name_chooser;
 mod notifications;
 mod people_pages;
 pub mod people_source;
-mod photo_faces;
+mod picture_view;
 mod scrubber;
 mod settings_page;
 mod sidebar;
@@ -30,6 +32,7 @@ mod style;
 mod thumbnails;
 mod tile;
 mod timeline_view;
+mod viewer;
 #[cfg(test)]
 mod widget_tests;
 
