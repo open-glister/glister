@@ -51,6 +51,12 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             other => return Err(format!("test-library: unknown argument `{other}`")),
         }
     }
+    // `--out ""` must not mean the current directory; an absolute path also
+    // makes the messages below unambiguous.
+    if out.as_os_str().is_empty() {
+        return Err("--out needs a directory".to_owned());
+    }
+    let out = std::path::absolute(&out).map_err(|error| format!("{}: {error}", out.display()))?;
     prepare_output(&out)?;
     gstreamer::init().map_err(|error| format!("GStreamer: {error}"))?;
 
@@ -102,11 +108,18 @@ fn prepare_output(out: &Path) -> Result<(), String> {
     if out.join(MARKER).is_file() {
         fs::remove_dir_all(out)
             .map_err(|error| format!("cannot clear {}: {error}", out.display()))?;
-    } else if fs::read_dir(out).is_ok_and(|mut entries| entries.next().is_some()) {
-        return Err(format!(
-            "{} is not empty and is not a generated test library",
-            out.display()
-        ));
+    } else {
+        let is_empty = match fs::read_dir(out) {
+            Ok(mut entries) => entries.next().is_none(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(error) => return Err(format!("{}: {error}", out.display())),
+        };
+        if !is_empty {
+            return Err(format!(
+                "{} is not empty and is not a generated test library",
+                out.display()
+            ));
+        }
     }
     fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
     fs::write(out.join(MARKER), b"").map_err(|error| format!("{}: {error}", out.display()))
@@ -417,4 +430,31 @@ fn iso_time(time: CaptureTime) -> String {
         text.push_str(&format!("{sign}{:02}:{:02}", offset / 60, offset % 60));
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_output_path_is_refused() {
+        let args = ["--out".to_owned(), String::new()];
+        assert!(run(&args).is_err());
+    }
+
+    #[test]
+    fn only_generated_libraries_are_replaced() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let foreign = dir.path().join("photos");
+        fs::create_dir(&foreign).expect("mkdir");
+        fs::write(foreign.join("keep.jpg"), b"").expect("write");
+        assert!(prepare_output(&foreign).is_err());
+        assert!(foreign.join("keep.jpg").is_file());
+
+        let generated = dir.path().join("generated");
+        prepare_output(&generated).expect("new directory");
+        fs::write(generated.join("old.jpg"), b"").expect("write");
+        prepare_output(&generated).expect("regenerate");
+        assert!(!generated.join("old.jpg").exists());
+    }
 }

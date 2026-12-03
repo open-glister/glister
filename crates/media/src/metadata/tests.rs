@@ -182,6 +182,51 @@ fn mpf_alone_locates_the_gain_map() {
     assert!(container::is_jpeg_at(&mut reader, image.offset, image.length).expect("read"));
 }
 
+/// Rewrites the header segments before the scan data: drops the XMP
+/// `APP1`, and puts `extra` (a whole segment) right after SOI. MPF offsets
+/// are relative to the MPF segment, so they stay valid.
+fn without_xmp(jpeg: &[u8], extra: &[u8]) -> Vec<u8> {
+    let mut out = [&jpeg[..2], extra].concat();
+    let mut at = 2;
+    while jpeg[at + 1] != 0xDA {
+        let end = at + 2 + usize::from(u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]));
+        if !(jpeg[at + 1] == 0xE1
+            && jpeg[at + 4..end].starts_with(b"http://ns.adobe.com/xap/1.0/\0"))
+        {
+            out.extend_from_slice(&jpeg[at..end]);
+        }
+        at = end;
+    }
+    out.extend_from_slice(&jpeg[at..]);
+    out
+}
+
+#[test]
+fn iso_gain_map_needs_no_xmp() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut metadata = bare_metadata(ImageFormat::Jpeg);
+    metadata.capture_modes.ultra_hdr = true;
+    let bytes = synthetic::jpeg(&pixels(), 64, 48, &metadata, None).expect("encode");
+    let signature = b"urn:iso:std:iso:ts:21496:-1\0";
+    let mut iso = vec![0xFF, 0xE2];
+    iso.extend_from_slice(
+        &u16::try_from(2 + signature.len() + 4)
+            .expect("short")
+            .to_be_bytes(),
+    );
+    iso.extend_from_slice(signature);
+    iso.extend_from_slice(&[0, 0, 0, 0]);
+
+    // ISO 21496-1 marker and an MPF-indexed gain map, no XMP at all.
+    let iso_only = without_xmp(&bytes, &iso);
+    let read = read_photo_metadata(&write_fixture(&dir, "iso.jpg", &iso_only)).expect("read");
+    assert!(read.capture_modes.ultra_hdr);
+    // MPF alone (also used for stereo or depth images) proves nothing.
+    let mpf_only = without_xmp(&bytes, &[]);
+    let read = read_photo_metadata(&write_fixture(&dir, "mpf.jpg", &mpf_only)).expect("read");
+    assert!(!read.capture_modes.ultra_hdr);
+}
+
 #[test]
 fn xmp_element_form_and_legacy_micro_video() {
     let packet = format!(

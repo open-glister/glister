@@ -323,12 +323,11 @@ pub fn read_photo_metadata(path: &Path) -> Result<PhotoMetadata, MetadataError> 
     if matches!(format, ImageFormat::Heif | ImageFormat::Avif) {
         metadata.orientation = Orientation::Normal;
     }
-    if let Some(xmp) = &xmp {
-        if metadata.captured.is_none() {
-            metadata.captured = xmp.capture_time();
-        }
-        metadata.capture_modes = capture_modes(xmp, &jpeg, format, &mut reader, file_len)?;
+    if metadata.captured.is_none() {
+        metadata.captured = xmp.as_ref().and_then(Xmp::capture_time);
     }
+    // ISO 21496-1 gain maps need no XMP: the APP2 marker and MPF suffice.
+    metadata.capture_modes = capture_modes(xmp.as_ref(), &jpeg, format, &mut reader, file_len)?;
     Ok(metadata)
 }
 
@@ -527,23 +526,25 @@ const SEMANTIC_GAIN_MAP: &str = "GainMap";
 const SEMANTIC_MOTION_PHOTO: &str = "MotionPhoto";
 
 fn capture_modes(
-    xmp: &Xmp,
+    xmp: Option<&Xmp>,
     jpeg: &JpegFacts,
     format: ImageFormat,
     reader: &mut BufReader<File>,
     file_len: u64,
 ) -> io::Result<CaptureModes> {
     let mut modes = CaptureModes {
-        panorama: xmp.panorama_projection().is_some(),
+        panorama: xmp.is_some_and(|xmp| xmp.panorama_projection().is_some()),
         ..CaptureModes::default()
     };
     // Gain maps and motion videos are appended after a JPEG primary image.
     if format != ImageFormat::Jpeg {
         return Ok(modes);
     }
-    let items = container::locate_items(xmp.container_items(), file_len);
+    let items = xmp.map_or_else(Vec::new, |xmp| {
+        container::locate_items(xmp.container_items(), file_len)
+    });
 
-    if xmp.declares_gain_map() || jpeg.iso_gain_map {
+    if xmp.is_some_and(Xmp::declares_gain_map) || jpeg.iso_gain_map {
         for item in items
             .iter()
             .filter(|item| item.semantic == SEMANTIC_GAIN_MAP)
@@ -565,6 +566,9 @@ fn capture_modes(
         }
     }
 
+    let Some(xmp) = xmp else {
+        return Ok(modes);
+    };
     if xmp.declares_motion_photo() {
         for item in items
             .iter()

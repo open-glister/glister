@@ -70,7 +70,7 @@ fn renders_oriented_then_reads_back_from_the_cache() {
 
     let ticket = pool.request("photo", &source, MediaKind::Photo, 1000);
     let result = receive(&results);
-    assert_eq!(result.key, "photo");
+    assert_eq!((result.id, result.key.as_str()), (ticket.id(), "photo"));
     let image = result.outcome.expect("thumbnail");
     // 640 × 480 stored, displayed portrait, short edge 448.
     assert_eq!((image.width, image.height), (448, 597));
@@ -79,6 +79,7 @@ fn renders_oriented_then_reads_back_from_the_cache() {
     let bottom = &image.pixels[image.pixels.len() - 3..];
     assert!(top[0] > 150 && top[2] < 100, "top {top:?}");
     assert!(bottom[2] > 150 && bottom[0] < 100, "bottom {bottom:?}");
+    let first_id = ticket.id();
     drop(ticket);
 
     let fingerprint = SourceFingerprint::of(&source).expect("stat");
@@ -87,9 +88,13 @@ fn renders_oriented_then_reads_back_from_the_cache() {
         "stored in the cache"
     );
 
-    // A warm read, downscaled to the requested tile size.
-    let _ticket = pool.request("photo", &source, MediaKind::Photo, 100);
-    let image = receive(&results).outcome.expect("thumbnail");
+    // A warm read, downscaled to the requested tile size. Same key, new
+    // request: its own id tells its result from any stale one.
+    let ticket = pool.request("photo", &source, MediaKind::Photo, 100);
+    assert_ne!(ticket.id(), first_id);
+    let result = receive(&results);
+    assert_eq!(result.id, ticket.id());
+    let image = result.outcome.expect("thumbnail");
     assert_eq!((image.width, image.height), (100, 133));
 }
 
@@ -149,11 +154,13 @@ fn full_queues_drop_cancelled_then_oldest() {
         read_ready: Condvar::new(),
         render_ready: Condvar::new(),
         queue_capacity: 3,
+        next_id: AtomicU64::new(0),
         cache: ThumbnailCache::new(PathBuf::from("/nonexistent")),
         results: sender,
     };
     let request = |key: &str| {
         Arc::new(Request {
+            id: 0,
             key: key.to_owned(),
             source: PathBuf::new(),
             kind: MediaKind::Photo,

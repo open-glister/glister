@@ -16,7 +16,11 @@
 //!
 //! Cancellation is by ownership: dropping the ticket (the tile scrolled out
 //! of view and was unbound) cancels the request. A queued request is then
-//! skipped, a glycin decode in progress is aborted, and no result is sent.
+//! skipped, a glycin decode in progress is aborted, and no result is sent,
+//! except by a worker already waiting on a full result channel. So match
+//! each result's [`ThumbnailResult::id`] against the live ticket's
+//! [`ThumbnailTicket::id`], not just its key: a stale result for the same
+//! key (an older size, a since-edited source) must be ignored.
 //!
 //! Every queue is bounded. When a stage queue is full, cancelled entries are
 //! pruned and then the oldest request is dropped without a result: a caller
@@ -26,6 +30,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
@@ -78,6 +83,8 @@ impl Default for PoolConfig {
 /// One finished request.
 #[derive(Debug)]
 pub struct ThumbnailResult {
+    /// The [`ThumbnailTicket::id`] of the request this answers.
+    pub id: u64,
     pub key: String,
     pub outcome: Result<Thumbnail, ThumbnailError>,
 }
@@ -87,6 +94,11 @@ pub struct ThumbnailResult {
 pub struct ThumbnailTicket(Arc<Request>);
 
 impl ThumbnailTicket {
+    /// Unique within the pool; carried by the matching result.
+    pub fn id(&self) -> u64 {
+        self.0.id
+    }
+
     pub fn key(&self) -> &str {
         &self.0.key
     }
@@ -100,6 +112,7 @@ impl Drop for ThumbnailTicket {
 
 #[derive(Debug)]
 struct Request {
+    id: u64,
     key: String,
     source: PathBuf,
     kind: MediaKind,
@@ -133,6 +146,7 @@ struct Shared {
     read_ready: Condvar,
     render_ready: Condvar,
     queue_capacity: usize,
+    next_id: AtomicU64,
     cache: ThumbnailCache,
     results: async_channel::Sender<ThumbnailResult>,
 }
@@ -203,6 +217,7 @@ impl Shared {
         });
         self.results
             .send_blocking(ThumbnailResult {
+                id: request.id,
                 key: request.key.clone(),
                 outcome,
             })
@@ -266,6 +281,7 @@ impl ThumbnailPool {
             read_ready: Condvar::new(),
             render_ready: Condvar::new(),
             queue_capacity: config.queue_capacity.max(1),
+            next_id: AtomicU64::new(0),
             cache,
             results: sender,
         });
@@ -308,6 +324,7 @@ impl ThumbnailPool {
         size: u32,
     ) -> ThumbnailTicket {
         let request = Arc::new(Request {
+            id: self.shared.next_id.fetch_add(1, Ordering::Relaxed),
             key: key.into(),
             source: source.into(),
             kind,

@@ -2706,8 +2706,10 @@ dependencies = [
  "glister-media",
  "gstreamer",
  "gstreamer-app",
+ "gstreamer-video",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
