@@ -3,7 +3,7 @@
 
 //! The on-disk thumbnail cache.
 //!
-//! One JPEG per item at `<root>/v1/<2 hex>/<16 hex>.jpg`, named by a stable
+//! One JPEG per item at `<root>/v2/<2 hex>/<16 hex>.jpg`, named by a stable
 //! 64-bit FNV-1a hash of the caller's item key. An `APP15` segment records
 //! the key itself and the source fingerprint (size and modification time)
 //! the thumbnail was made from; a lookup whose key or fingerprint differs is
@@ -24,7 +24,7 @@ use crate::thumbnail::{self, Thumbnail, ThumbnailError};
 
 /// Bump when the size, format or quality changes: older thumbnails are then
 /// ignored (their directory can be deleted).
-const LAYOUT_VERSION: &str = "v1";
+const LAYOUT_VERSION: &str = "v2";
 const HEADER_SIGNATURE: &[u8] = b"GLISTER-THUMBNAIL\0";
 /// A cached thumbnail is about 50 KB; anything far larger is not ours.
 const MAX_CACHED_BYTES: u64 = 4 * 1024 * 1024;
@@ -225,6 +225,34 @@ mod tests {
         cache.remove("item-1").expect("remove");
         cache.remove("item-1").expect("removing twice is fine");
         assert!(cache.load("item-1", touched).is_none());
+    }
+
+    #[test]
+    fn a_stored_thumbnail_reads_back_as_written() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let cache = ThumbnailCache::new(dir.path().to_owned());
+        // A smooth gradient, which JPEG keeps within a few levels.
+        let (width, height) = (64u32, 48u32);
+        let pixels: Vec<u8> = (0..height)
+            .flat_map(|y| (0..width).flat_map(move |x| [x as u8 * 3, y as u8 * 4, 128]))
+            .collect();
+        let image = Thumbnail {
+            width,
+            height,
+            pixels,
+        };
+
+        cache.store("photo", FINGERPRINT, &image).expect("store");
+        let read = cache.load("photo", FINGERPRINT).expect("cached");
+
+        assert_eq!((read.width, read.height), (width, height));
+        let worst = image
+            .pixels
+            .iter()
+            .zip(&read.pixels)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max();
+        assert!(worst <= Some(12), "off by {worst:?}");
     }
 
     #[test]

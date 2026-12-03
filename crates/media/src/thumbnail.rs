@@ -7,8 +7,10 @@
 //! # Size and format (measured 2026-12-03)
 //!
 //! One cached size per item: **448 px on the short edge** (long edge capped
-//! at 4× that, for panoramas), **JPEG quality 75, 4:2:0, optimised Huffman
-//! tables**. Never upscaled.
+//! at 4× that, for panoramas), **JPEG quality 75, 4:2:0, standard Huffman
+//! tables**. Never upscaled. (With optimised tables, `jpeg-encoder` writes
+//! one scan per component, which `zune-jpeg` 0.5 decodes as black: the
+//! sizes below were measured with them, and are a few percent smaller.)
 //!
 //! Display need: grid tiles are 80 to 400 logical px tall at scale 1 or 2,
 //! i.e. 80 to 800 physical px. A tile needs the thumbnail's short edge to
@@ -222,7 +224,6 @@ fn resample(
 pub(crate) fn encode(image: &Thumbnail, header: Vec<u8>) -> Result<Vec<u8>, ThumbnailError> {
     let mut out = Vec::with_capacity(64 * 1024);
     let mut encoder = Encoder::new(&mut out, JPEG_QUALITY);
-    encoder.set_optimized_huffman_tables(true);
     let encode_error =
         |error: jpeg_encoder::EncodingError| ThumbnailError::Decode(error.to_string());
     encoder.add_app_segment(15, header).map_err(encode_error)?;
