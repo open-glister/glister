@@ -1934,6 +1934,20 @@ fn type_into(field: &gtk::SpinButton, text: &str) {
     run_for(Duration::from_millis(20));
 }
 
+/// Enter in `field`, as its own shortcut takes it before the spin button.
+fn press_enter_in(field: &gtk::SpinButton) {
+    let enter = field
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .find_map(|controller| controller.downcast::<gtk::ShortcutController>().ok())
+        .and_then(|controller| controller.item(0).and_downcast::<gtk::Shortcut>())
+        .and_then(|shortcut| shortcut.action())
+        .expect("the field's Enter");
+    enter.activate(gtk::ShortcutActionFlags::empty(), field, None);
+    run_for(Duration::from_millis(100));
+}
+
 fn click_button(root: &gtk::Widget, text: &str) {
     button_labelled(root, text)
         .expect("the button")
@@ -1974,16 +1988,7 @@ fn ctrl_shift_d_sets_the_year_of_a_selection_which_moves_and_stays_selected() {
     assert!(preview.ends_with(" 1990"), "{preview}");
     assert_eq!(date_field(&dialog, "Day").value() as u32, reference.day);
     // Enter confirms.
-    let enter = year
-        .observe_controllers()
-        .iter::<glib::Object>()
-        .flatten()
-        .find_map(|controller| controller.downcast::<gtk::ShortcutController>().ok())
-        .and_then(|controller| controller.item(0).and_downcast::<gtk::Shortcut>())
-        .and_then(|shortcut| shortcut.action())
-        .expect("the year's Enter");
-    enter.activate(gtk::ShortcutActionFlags::empty(), &year, None);
-    run_for(Duration::from_millis(100));
+    press_enter_in(&year);
 
     assert!(date_dialog(&window).is_none());
     assert_eq!(
@@ -2005,6 +2010,57 @@ fn ctrl_shift_d_sets_the_year_of_a_selection_which_moves_and_stays_selected() {
     assert_eq!(view.selection_count(), 3);
     assert!(view.vadjustment().expect("scrolls").value() < 1.0);
     assert!(label_shown(&root, "Changed the date of 3 photos"));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn an_empty_or_invalid_field_changes_nothing() {
+    let items = generate_items(20, 7);
+    let library = Rc::new(SmallLibrary::new(items.clone()));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    click(&view, 0, NONE);
+    assert!(press_shortcut(&window, "<Shift><Control>d"));
+    let dialog = date_dialog(&window)
+        .expect("the dialog")
+        .upcast::<gtk::Widget>();
+    let change = button_labelled(&dialog, "Change").expect("Change");
+    let year = date_field(&dialog, "Year");
+
+    // An empty year: Change is off, and neither it nor Enter does anything.
+    for text in ["", "0", "10000", "19x"] {
+        type_into(&year, text);
+        assert!(!change.is_sensitive(), "{text:?}");
+        assert!(label_starting(&dialog, "1 photo: ").is_none(), "{text:?}");
+        press_enter_in(&year);
+        click_button(&dialog, "Change");
+        assert!(date_dialog(&window).is_some(), "{text:?}");
+    }
+    assert!(library.date_changes.borrow().is_empty());
+
+    // So too for an empty hour, setting the date and time.
+    type_into(&year, "1990");
+    assert!(change.is_sensitive());
+    descendants::<gtk::ToggleButton>(&dialog)
+        .into_iter()
+        .find(|toggle| toggle.label().as_deref() == Some("Set"))
+        .expect("the Set mode")
+        .set_active(true);
+    let hours = date_field(&dialog, "Hours");
+    type_into(&hours, "");
+    assert!(!change.is_sensitive());
+    press_enter_in(&hours);
+    assert!(library.date_changes.borrow().is_empty());
+    type_into(&hours, "7");
+    press_enter_in(&hours);
+    assert!(date_dialog(&window).is_none());
+    let set = match library.date_changes.borrow().as_slice() {
+        [(_, DateChange::Set(set))] => Some(set.civil()),
+        _ => None,
+    }
+    .expect("one date set");
+    assert_eq!((set.year, set.hour), (1990, 7));
     window.close();
     run_for(Duration::from_millis(50));
 }

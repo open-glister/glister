@@ -16,7 +16,8 @@
 //! - Set: every item takes the date and time chosen.
 //!
 //! Dates stay full dates and times. A line under the fields shows what the
-//! reference becomes. The dialog opens in the way last used.
+//! reference becomes. While a field is empty or out of its range, Change
+//! and Enter do nothing. The dialog opens in the way last used.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -176,6 +177,10 @@ struct Fields {
     hour: gtk::SpinButton,
     minute: gtk::SpinButton,
     second: gtk::SpinButton,
+    /// While [`Fields::show`] writes them. Writing a field's text empties
+    /// it first, both steps signalling a change: what the fields hold is
+    /// read once all are written.
+    showing: Cell<bool>,
 }
 
 /// A field from `min` to `max`, `digits` wide.
@@ -185,6 +190,9 @@ fn field(name: &str, min: f64, max: f64, digits: i32) -> gtk::SpinButton {
     spin.set_numeric(true);
     spin.set_width_chars(digits + 1);
     spin.set_tooltip_text(Some(name));
+    // Leaving a field that holds no value in its range puts its last value
+    // back, rather than the nearest bound (an empty year would be 1).
+    spin.set_update_policy(gtk::SpinButtonUpdatePolicy::IfValid);
     if digits == 2 {
         // "08", as clocks and dates show it.
         spin.connect_output(|spin| {
@@ -195,14 +203,13 @@ fn field(name: &str, min: f64, max: f64, digits: i32) -> gtk::SpinButton {
     spin
 }
 
-/// The value typed in `spin`, kept within its range, even before Enter
-/// or leaving it makes it the spin button's value.
-fn typed(spin: &gtk::SpinButton) -> i32 {
+/// The whole number typed in `spin`, if it is within its range. The text,
+/// not the value: a spin button takes in what was typed only on Enter or
+/// when it loses the focus.
+fn typed(spin: &gtk::SpinButton) -> Option<i32> {
     let (min, max) = spin.range();
-    spin.text()
-        .trim()
-        .parse::<f64>()
-        .map_or(spin.value(), |value| value.clamp(min, max)) as i32
+    let value = spin.text().trim().parse::<i32>().ok()?;
+    (min..=max).contains(&f64::from(value)).then_some(value)
 }
 
 impl Fields {
@@ -214,6 +221,7 @@ impl Fields {
             hour: field("Hours", 0.0, 23.0, 2),
             minute: field("Minutes", 0.0, 59.0, 2),
             second: field("Seconds", 0.0, 59.0, 2),
+            showing: Cell::new(false),
         }
     }
 
@@ -228,21 +236,23 @@ impl Fields {
         ]
     }
 
-    /// The date and time typed, a day the month lacks taken as its last.
-    fn chosen(&self) -> CivilDateTime {
-        let (year, month) = (typed(&self.year), typed(&self.month) as u32);
-        CivilDateTime {
+    /// The date and time typed, a day the month lacks taken as its last;
+    /// `None` while a field is empty or out of its range.
+    fn chosen(&self) -> Option<CivilDateTime> {
+        let (year, month) = (typed(&self.year)?, typed(&self.month)? as u32);
+        Some(CivilDateTime {
             year,
             month,
-            day: (typed(&self.day) as u32).min(days_in_month(year, month)),
-            hour: typed(&self.hour) as u32,
-            minute: typed(&self.minute) as u32,
-            second: typed(&self.second) as u32,
-        }
+            day: (typed(&self.day)? as u32).min(days_in_month(year, month)),
+            hour: typed(&self.hour)? as u32,
+            minute: typed(&self.minute)? as u32,
+            second: typed(&self.second)? as u32,
+        })
     }
 
     /// Shows `date`, leaving alone a field already showing its value.
     fn show(&self, date: CivilDateTime) {
+        self.showing.set(true);
         let days = days_in_month(date.year, date.month);
         if self.day.range().1 != f64::from(days) {
             self.day.set_range(1.0, f64::from(days));
@@ -256,10 +266,11 @@ impl Fields {
             date.second as i32,
         ];
         for (spin, value) in self.all().into_iter().zip(values) {
-            if typed(spin) != value {
+            if typed(spin) != Some(value) {
                 spin.set_value(f64::from(value));
             }
         }
+        self.showing.set(false);
     }
 
     /// The date and time, as "1990 – 03 – 12   14 : 15 : 00".
@@ -362,21 +373,31 @@ pub fn open(
     let items = Rc::new(items);
     let refresh = Rc::new({
         let (fields, items, mode) = (Rc::clone(&fields), Rc::clone(&items), Rc::clone(&mode));
+        let confirm = confirm.clone();
         move || {
+            if fields.showing.get() {
+                return;
+            }
             let mode = mode.get();
-            if mode == Mode::Year {
+            if mode == Mode::Year
+                && let Some(year) = typed(&fields.year)
+            {
                 // Only the year is the user's: the rest is the reference's.
-                fields.show(with_year(reference, fields.chosen().year).civil());
+                fields.show(with_year(reference, year).civil());
             }
             let chosen = fields.chosen();
-            fields.show(chosen);
+            if let Some(chosen) = chosen {
+                fields.show(chosen);
+            }
             for spin in fields.all().into_iter().skip(1) {
                 spin.set_sensitive(mode != Mode::Year);
             }
             explanation.set_label(mode.explanation());
-            let change = change_for(mode, reference_id, chosen);
-            preview_line.set_label(&preview(&items, change));
-            let leap_day = leap_day_note(&items, change);
+            let change = chosen.map(|chosen| change_for(mode, reference_id, chosen));
+            confirm.set_sensitive(change.is_some());
+            preview_line
+                .set_label(&change.map_or_else(String::new, |change| preview(&items, change)));
+            let leap_day = change.and_then(|change| leap_day_note(&items, change));
             note.set_visible(leap_day.is_some());
             note.set_label(leap_day.as_deref().unwrap_or_default());
         }
@@ -405,10 +426,12 @@ pub fn open(
     let weak = dialog.downgrade();
     let confirming = Rc::clone(&fields);
     confirm.connect_clicked(move |_| {
-        for spin in confirming.all() {
-            spin.update();
-        }
-        let change = change_for(mode.get(), reference_id, confirming.chosen());
+        // Read from the text, as the preview: a spin button's update()
+        // would make an empty field its lowest value.
+        let Some(chosen) = confirming.chosen() else {
+            return;
+        };
+        let change = change_for(mode.get(), reference_id, chosen);
         if let Some(dialog) = weak.upgrade() {
             dialog.close();
         }
@@ -416,6 +439,7 @@ pub fn open(
     });
     // Enter in a field confirms: a spin button's own Enter would only take
     // in what was typed, and a second one activate the default button.
+    // While a field is not valid, Change does nothing, and Enter neither.
     for spin in fields.all() {
         let enter = gtk::ShortcutController::new();
         enter.set_propagation_phase(gtk::PropagationPhase::Capture);
