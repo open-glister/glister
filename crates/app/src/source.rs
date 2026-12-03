@@ -334,8 +334,13 @@ fn media_items(items: &[ItemId]) -> Vec<MediaItemId> {
         .collect()
 }
 
-fn item_id(item: MediaItemId) -> ItemId {
+pub(crate) fn item_id(item: MediaItemId) -> ItemId {
     ItemId(item.get() as u64)
+}
+
+/// The key of `item`'s thumbnail in the thumbnail cache.
+pub(crate) fn thumbnail_key(item: ItemId) -> String {
+    item.0.to_string()
 }
 
 /// The store's id of `album`; `None` for one it never gave.
@@ -409,7 +414,7 @@ impl LibrarySource for StoreSource {
             return Box::pin(std::future::ready(None));
         };
         let ticket = self.pool.request(
-            id.0.to_string(),
+            thumbnail_key(id),
             file.path.clone(),
             file.kind,
             short_edge(edge, file.aspect_ratio),
