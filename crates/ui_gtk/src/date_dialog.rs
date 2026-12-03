@@ -368,11 +368,17 @@ pub fn open(
     content.append(&note);
     dialog.set_child(Some(&content));
 
+    // The Change button's handler owns the fields. The handlers on the
+    // fields hold them, and the button, weakly: a strong reference there
+    // would be a cycle, and the closed dialog and its items never freed.
     let items = Rc::new(items);
     let refresh = Rc::new({
-        let (fields, items, mode) = (Rc::clone(&fields), Rc::clone(&items), Rc::clone(&mode));
-        let confirm = confirm.clone();
+        let (fields, items, mode) = (Rc::downgrade(&fields), Rc::clone(&items), Rc::clone(&mode));
+        let confirm = confirm.downgrade();
         move || {
+            let (Some(fields), Some(confirm)) = (fields.upgrade(), confirm.upgrade()) else {
+                return;
+            };
             if fields.showing.get() {
                 return;
             }
@@ -438,11 +444,13 @@ pub fn open(
     for spin in fields.all() {
         let enter = gtk::ShortcutController::new();
         enter.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let confirm = confirm.clone();
+        let confirm = confirm.downgrade();
         enter.add_shortcut(gtk::Shortcut::new(
             gtk::ShortcutTrigger::parse_string("Return|KP_Enter|ISO_Enter"),
             Some(gtk::CallbackAction::new(move |_, _| {
-                confirm.emit_clicked();
+                if let Some(confirm) = confirm.upgrade() {
+                    confirm.emit_clicked();
+                }
                 glib::Propagation::Stop
             })),
         ));

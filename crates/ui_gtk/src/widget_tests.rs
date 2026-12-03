@@ -2112,6 +2112,34 @@ fn typing_a_year_keeps_a_leap_day() {
 }
 
 #[gtk::test]
+fn a_closed_date_dialog_is_freed() {
+    let items = generate_items(20, 7);
+    let library = Rc::new(SmallLibrary::new(items));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    click(&view, 0, NONE);
+    // Closed by Cancel, then by Enter changing the date.
+    for confirm in [false, true] {
+        assert!(press_shortcut(&window, "<Shift><Control>d"));
+        let dialog = date_dialog(&window).expect("the dialog");
+        let year = date_field(dialog.upcast_ref(), "Year");
+        let (dialog_ref, year_ref) = (dialog.downgrade(), year.downgrade());
+        if confirm {
+            press_enter_in(&year);
+        } else {
+            click_button(dialog.upcast_ref(), "Cancel");
+        }
+        drop((dialog, year));
+        run_for(Duration::from_millis(100));
+        assert!(dialog_ref.upgrade().is_none(), "confirm: {confirm}");
+        assert!(year_ref.upgrade().is_none(), "confirm: {confirm}");
+    }
+    assert_eq!(library.date_changes.borrow().len(), 1);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
 fn the_viewer_sets_the_date_and_time_of_its_picture() {
     let items = generate_items(20, 7);
     let library = Rc::new(SmallLibrary::new(items.clone()));
