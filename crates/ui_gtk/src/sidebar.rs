@@ -2,7 +2,7 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! The sidebar: the library's views, devices, albums, tags, and people.
-//! Photos, Favourites, the albums and People work; the other rows are
+//! Photos, Favourites, the Trash, the albums and People work; the other rows are
 //! placeholders for what the plan puts there. People shows only while it
 //! is on.
 
@@ -74,6 +74,7 @@ fn new_row(icon: &str, name: &str, enabled: bool) -> Row {
 pub enum Destination {
     Photos,
     Favourites,
+    Trash,
     Album(AlbumId),
     /// "New album": not a page, but what makes one.
     NewAlbum,
@@ -87,6 +88,7 @@ pub struct Sidebar {
     photos: Row,
     videos: gtk::Label,
     favourites: Row,
+    trash: Row,
     /// One row per album, by name, above "New album".
     albums: RefCell<Vec<(AlbumId, gtk::ListBoxRow)>>,
     new_album: Row,
@@ -115,7 +117,7 @@ impl Sidebar {
             "Recently imported",
             false,
         );
-        row(&list, "user-trash-symbolic", "Trash", false);
+        let trash = row(&list, "user-trash-symbolic", "Trash", true);
         heading(&list, "Devices", None);
         row(&list, "phone-symbolic", "No device connected", false);
         heading(&list, "Albums", None);
@@ -139,6 +141,7 @@ impl Sidebar {
             photos,
             videos: videos.count,
             favourites,
+            trash,
             albums: RefCell::default(),
             new_album,
             people_heading,
@@ -181,6 +184,15 @@ impl Sidebar {
         self.videos.set_label(&thousands(videos));
     }
 
+    /// Shows how many items are in the Trash, if any.
+    pub fn set_trash_count(&self, count: usize) {
+        self.trash.count.set_label(&if count > 0 {
+            thousands(count)
+        } else {
+            String::new()
+        });
+    }
+
     /// Shows People, with how many people are named, or hides it.
     pub fn set_people(&self, people: Option<usize>) {
         self.people_heading.set_visible(people.is_some());
@@ -211,6 +223,8 @@ impl Sidebar {
                 Destination::Photos
             } else if *row == sidebar.favourites.row {
                 Destination::Favourites
+            } else if *row == sidebar.trash.row {
+                Destination::Trash
             } else if let Some(album) = album {
                 Destination::Album(album)
             } else if *row == sidebar.new_album.row {
@@ -229,6 +243,7 @@ impl Sidebar {
         let row = match destination {
             Some(Destination::Photos) => Some(self.photos.row.clone()),
             Some(Destination::Favourites) => Some(self.favourites.row.clone()),
+            Some(Destination::Trash) => Some(self.trash.row.clone()),
             Some(Destination::Album(album)) => self.album_row(album),
             Some(Destination::People) => Some(self.people.row.clone()),
             Some(Destination::NewAlbum) | None => None,

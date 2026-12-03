@@ -4,20 +4,23 @@
 //! The user interface's view of the library: the timeline and the hover
 //! card's facts from the library thread, thumbnails from the thumbnail
 //! pool, full pictures from the viewer's decoders, and the Shotwell import,
-//! favourites and albums on the library thread. Everything is awaited on
-//! the GTK main loop; nothing here blocks it.
+//! favourites, albums and the Trash on the library thread. Everything is
+//! awaited on the GTK main loop; nothing here blocks it.
+//!
+//! Once the library is open, after its first timeline, the Trash empties
+//! itself of the items trashed 30 days ago or more ([`trash::empty_expired`]).
 
 use std::{
     cell::RefCell,
     collections::HashMap,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use glister_domain::{MediaItemId, MediaKind};
 use glister_face_scanner::Scanner;
-use glister_library_store::{CaptureTimeChange, LibraryStore, StoreResult};
+use glister_library_store::{CaptureTimeChange, LibraryStore, StoreResult, TimelineEntry};
 use glister_media::{
     PaddedThumbnail, PoolConfig, Thumbnail, ThumbnailCache, ThumbnailError, ThumbnailPool,
     ThumbnailTicket,
@@ -36,6 +39,7 @@ use crate::{
     people_source::StorePeople,
     pictures::Pictures,
     sidecars::SidecarWriter,
+    trash,
 };
 
 /// How long the timeline waits after a change before it is read again, so
@@ -68,6 +72,10 @@ pub struct StoreSource {
     pool: ThumbnailPool,
     waiting: Waiting,
     pictures: Pictures,
+    /// The thumbnail cache, which deleting an item for good empties of it.
+    cache: ThumbnailCache,
+    /// What each item handed to the interface, in the timeline or the
+    /// Trash, is made from, until it is deleted for good.
     files: Rc<RefCell<HashMap<ItemId, ThumbnailFile>>>,
     /// Gets a message when the timeline changed; the indexer holds a
     /// sender once it runs.
@@ -86,7 +94,7 @@ pub struct StoreSource {
     scanner: RefCell<Weak<Scanner>>,
 }
 
-/// The timeline, with what each item's thumbnail is made from.
+/// The timeline or the Trash, with what each item's thumbnail is made from.
 type TimelineRead = Result<(Vec<TimelineItem>, HashMap<ItemId, ThumbnailFile>), String>;
 
 impl StoreSource {
@@ -95,7 +103,7 @@ impl StoreSource {
     /// library to import looked for at `shotwell`, first found first. Must
     /// be called on the GTK main thread.
     pub fn open(database: PathBuf, cache: ThumbnailCache, shotwell: Vec<PathBuf>) -> Self {
-        let (pool, results) = ThumbnailPool::new(cache, PoolConfig::default());
+        let (pool, results) = ThumbnailPool::new(cache.clone(), PoolConfig::default());
         let waiting = Waiting::default();
         // Hand each finished thumbnail to the request waiting for it, if
         // any: results are matched by ticket id, so a stale one is dropped.
@@ -110,12 +118,16 @@ impl StoreSource {
         });
         let (changed, changes) = async_channel::unbounded();
         let (library, first_timeline) = Library::open(database, read_timeline);
+        // After the first timeline, so the window never waits for it.
+        let expired = cache.clone();
+        drop(library.run(move |opened| empty_expired_trash(opened, &expired)));
         let sidecars = SidecarWriter::default();
         Self {
             library,
             pool,
             waiting,
             pictures: Pictures::new(),
+            cache,
             files: Rc::default(),
             changed,
             changes,
@@ -155,6 +167,33 @@ impl Drop for Pending {
     }
 }
 
+/// The current time, in Unix seconds.
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as i64)
+}
+
+/// Deletes for good the items trashed 30 days ago or more, and logs it.
+fn empty_expired_trash(opened: &mut Opened, cache: &ThumbnailCache) {
+    // A library without a root has no item, so none in the Trash.
+    let Some(root) = opened.root.clone() else {
+        return;
+    };
+    let started = Instant::now();
+    match trash::empty_expired(&mut opened.store, &root, cache, now_unix()) {
+        Ok(emptied) => {
+            trash::log("the Trash emptied itself after 30 days", &emptied);
+            glister_profiler::profile!(
+                "trash: {} expired items deleted in {:.1}ms",
+                emptied.deleted.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        Err(error) => eprintln!("glister: {error}"),
+    }
+}
+
 fn read_timeline(opened: &mut Opened) -> TimelineRead {
     let started = Instant::now();
     // A library gets its root with its first items.
@@ -166,6 +205,31 @@ fn read_timeline(opened: &mut Opened) -> TimelineRead {
         .timeline()
         .map_err(|error| format!("Cannot read the timeline: {error}"))?;
     let queried_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let read = with_files(&entries, &root);
+    glister_profiler::profile!(
+        "library: timeline read in {:.1}ms, {queried_ms:.1}ms of it querying",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    Ok(read)
+}
+
+fn read_trash(opened: &mut Opened) -> TimelineRead {
+    let Some(root) = opened.root.clone() else {
+        return Ok((Vec::new(), HashMap::new()));
+    };
+    let entries = opened
+        .store
+        .trash()
+        .map_err(|error| format!("Cannot read the Trash: {error}"))?;
+    Ok(with_files(&entries, &root))
+}
+
+/// The interface's items for `entries`, and what their thumbnails are made
+/// from, under the library's `root`.
+fn with_files(
+    entries: &[TimelineEntry],
+    root: &Path,
+) -> (Vec<TimelineItem>, HashMap<ItemId, ThumbnailFile>) {
     let mut files = HashMap::with_capacity(entries.len());
     let items = entries
         .iter()
@@ -174,7 +238,7 @@ fn read_timeline(opened: &mut Opened) -> TimelineRead {
             files.insert(
                 item.id,
                 ThumbnailFile {
-                    path: entry.path.resolve(&root),
+                    path: entry.path.resolve(root),
                     kind: match entry.kind {
                         MediaKind::Photo => glister_media::MediaKind::Photo,
                         MediaKind::Video => glister_media::MediaKind::Video,
@@ -185,11 +249,7 @@ fn read_timeline(opened: &mut Opened) -> TimelineRead {
             item
         })
         .collect();
-    glister_profiler::profile!(
-        "library: timeline read in {:.1}ms, {queried_ms:.1}ms of it querying",
-        started.elapsed().as_secs_f64() * 1000.0
-    );
-    Ok((items, files))
+    (items, files)
 }
 
 /// The first of `candidates` that is a file.
@@ -386,7 +446,9 @@ impl LibrarySource for StoreSource {
             let (items, thumbnail_files) = reading.recv().await.map_err(|_| {
                 "The library thread stopped before the timeline was ready.".to_owned()
             })??;
-            *files.borrow_mut() = thumbnail_files;
+            // Added to: the Trash's items stay, as an item read before
+            // does unless deleted for good.
+            files.borrow_mut().extend(thumbnail_files);
             // Files are read once the timeline is up, not before.
             if let Some(changed) = changed {
                 indexer.request(&library, &changed);
@@ -662,7 +724,63 @@ impl LibrarySource for StoreSource {
                     store.delete_album(album).map(|()| Vec::new())
                 })
             }
+            LibraryChange::MoveToTrash(items) => {
+                let items = media_items(&items);
+                self.with_store("move to the Trash", move |store| {
+                    store.move_to_trash(&items, now_unix()).map(ids)
+                })
+            }
+            LibraryChange::Restore(items) => {
+                let items = media_items(&items);
+                self.with_store("restore from the Trash", move |store| {
+                    store.restore_from_trash(&items).map(ids)
+                })
+            }
         }
+    }
+
+    fn trash(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {
+        let read = self.library.run(read_trash);
+        let files = Rc::clone(&self.files);
+        Box::pin(async move {
+            let (items, thumbnail_files) = read
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())??;
+            files.borrow_mut().extend(thumbnail_files);
+            Ok(items)
+        })
+    }
+
+    fn delete_for_good(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let items = media_items(&items);
+        let cache = self.cache.clone();
+        let deletion = self.library.run(move |opened| {
+            // A library without a root has no item to delete.
+            let Some(root) = opened.root.clone() else {
+                return Ok(trash::Emptied::default());
+            };
+            let emptied = trash::delete_for_good(&mut opened.store, &root, &cache, &items);
+            if let Ok(emptied) = &emptied
+                && emptied.kept() > 0
+            {
+                trash::log("Delete permanently", emptied);
+            }
+            emptied
+        });
+        let files = Rc::clone(&self.files);
+        Box::pin(async move {
+            let emptied = deletion
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())??;
+            let deleted: Vec<ItemId> = emptied.deleted.into_iter().map(item_id).collect();
+            let mut files = files.borrow_mut();
+            for item in &deleted {
+                files.remove(item);
+            }
+            Ok(deleted)
+        })
     }
 }
 
@@ -690,6 +808,17 @@ mod tests {
                 assert!(error.contains("not a database"), "{error}");
             })
             .expect("thread default context");
+    }
+
+    /// 2012-03-12 at noon.
+    const NOON: i64 = 1_331_553_600;
+
+    /// `item`, in the Trash since `trashed_at`.
+    fn trashed(item: glister_domain::MediaItem, trashed_at: i64) -> glister_domain::MediaItem {
+        glister_domain::MediaItem {
+            trashed_at_unix: Some(trashed_at),
+            ..item
+        }
     }
 
     fn photo(path: &str, captured: i64) -> glister_domain::MediaItem {
@@ -771,6 +900,68 @@ mod tests {
                 for picture in &pictures {
                     assert_eq!(std::fs::read(picture).expect("picture"), b"picture");
                 }
+            })
+            .expect("thread default context");
+    }
+
+    #[test]
+    fn the_trash_empties_itself_once_the_library_opens_then_on_demand() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).expect("root");
+        for name in ["expired.jpg", "recent.jpg", "kept.jpg"] {
+            std::fs::write(root.join(name), b"photo").expect("file");
+        }
+        let database = dir.path().join("library.db");
+        let ids = {
+            let mut store = LibraryStore::open(&database).expect("store");
+            store.set_library_root(&root).expect("root");
+            let expired = now_unix() - glister_domain::TRASH_RETENTION_SECONDS - 60;
+            store
+                .insert_items(&[
+                    trashed(photo("expired.jpg", NOON), expired),
+                    trashed(photo("recent.jpg", NOON), now_unix()),
+                    photo("kept.jpg", NOON),
+                ])
+                .expect("insert")
+        };
+        let [recent, kept] = [ids[1], ids[2]].map(item_id);
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let source = StoreSource::open(
+                    database,
+                    ThumbnailCache::new(dir.path().join("cache")),
+                    Vec::new(),
+                );
+                let timeline = context.block_on(source.timeline()).expect("timeline");
+                assert_eq!(
+                    timeline.iter().map(|item| item.id).collect::<Vec<_>>(),
+                    [kept]
+                );
+                // Read after the expired item went.
+                let trash = context.block_on(source.trash()).expect("trash");
+                assert_eq!(
+                    trash.iter().map(|item| item.id).collect::<Vec<_>>(),
+                    [recent]
+                );
+                assert!(!root.join("expired.jpg").exists());
+                assert!(source.files.borrow().contains_key(&recent));
+
+                context
+                    .block_on(source.change(LibraryChange::MoveToTrash(vec![kept])))
+                    .expect("moved");
+                context
+                    .block_on(source.change(LibraryChange::Restore(vec![kept])))
+                    .expect("restored");
+                // Not in the Trash: never deleted.
+                let deleted = context
+                    .block_on(source.delete_for_good(vec![recent, kept]))
+                    .expect("deleted");
+                assert_eq!(deleted, [recent]);
+                assert!(!root.join("recent.jpg").exists());
+                assert!(root.join("kept.jpg").exists());
+                assert!(!source.files.borrow().contains_key(&recent));
             })
             .expect("thread default context");
     }

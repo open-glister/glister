@@ -3,9 +3,9 @@
 
 //! The main window: the sidebar and the page shown, with the frosted
 //! header and notes floating over their top and bottom. The pages are the
-//! timeline, Favourites and the albums, People and its people and groups,
-//! the settings, and the Shotwell import, which an empty library opens. The
-//! viewer opens over them, from a timeline or a face.
+//! timeline, Favourites, the Trash and the albums, People and its people
+//! and groups, the settings, and the Shotwell import, which an empty
+//! library opens. The viewer opens over them, from a timeline or a face.
 //!
 //! Going back is one path, for Esc and the back buttons alike: out of the
 //! viewer's faces mode, out of the viewer, then to the previous page. On a
@@ -18,11 +18,15 @@
 //! while something is selected, and in the menu of a secondary click on a
 //! picture. "Change date and time…" and the favourite's heart also work on
 //! the picture the viewer shows, from its header, Ctrl+Shift+D or Ctrl+D.
-//! The window stores what they change through the source; favourites and
-//! albums show everywhere at once, without reading the timeline again.
+//! The window stores what they change, favourites, albums and the Trash,
+//! through the source, then shows the change everywhere without reading
+//! the timeline again. Delete moves the selection, or the picture viewed,
+//! to the Trash at once; in the Trash, it deletes for good, once
+//! confirmed, as GNOME Files does.
 
 use std::{
     cell::{Cell, RefCell},
+    cmp::Reverse,
     collections::{HashMap, HashSet},
     rc::{Rc, Weak},
     time::{Duration, Instant},
@@ -50,6 +54,7 @@ use crate::{
         Album, AlbumId, ItemId, LibraryChange, LibrarySource, LocalFuture, MediaKind, TimelineItem,
     },
     timeline_view::TimelineView,
+    trash,
     viewer::Viewer,
 };
 
@@ -71,6 +76,7 @@ const PEOPLE_READ_PAUSE: Duration = Duration::from_millis(500);
 pub enum Page {
     Photos,
     Favourites,
+    Trash,
     Album(AlbumId),
     People,
     Person(PersonId),
@@ -83,7 +89,7 @@ impl Page {
     fn name(self) -> &'static str {
         match self {
             Page::Photos => "photos",
-            Page::Favourites | Page::Album(_) => "collection",
+            Page::Favourites | Page::Trash | Page::Album(_) => "collection",
             Page::People => "people",
             Page::Person(_) => "person",
             Page::Group(_) => "group",
@@ -100,6 +106,7 @@ impl Page {
     fn collection(self) -> Option<Collection> {
         match self {
             Page::Favourites => Some(Collection::Favourites),
+            Page::Trash => Some(Collection::Trash),
             Page::Album(album) => Some(Collection::Album(album)),
             _ => None,
         }
@@ -110,6 +117,7 @@ impl Page {
         match self {
             Page::Photos => Some(Destination::Photos),
             Page::Favourites => Some(Destination::Favourites),
+            Page::Trash => Some(Destination::Trash),
             Page::Album(album) => Some(Destination::Album(album)),
             Page::Settings | Page::Import => None,
             Page::People | Page::Person(_) | Page::Group(_) => Some(Destination::People),
@@ -134,7 +142,9 @@ struct Navigation {
     photos: TimelineView,
     /// The timeline's items, which the other pages take theirs from.
     items: Rc<RefCell<Vec<TimelineItem>>>,
-    /// Favourites, or an album.
+    /// The items in the Trash, in the timeline's order.
+    trash: RefCell<Vec<TimelineItem>>,
+    /// Favourites, the Trash, or an album.
     collection: CollectionPage,
     /// Every album, by name, as last read.
     albums: RefCell<Vec<Album>>,
@@ -233,7 +243,7 @@ impl Navigation {
         let mut controls: Vec<gtk::Widget> = Vec::new();
         let title = match (page, &self.people) {
             (Page::Photos, _) => "Photos".to_owned(),
-            (Page::Favourites | Page::Album(_), _) => self.collection_title(page),
+            (Page::Favourites | Page::Trash | Page::Album(_), _) => self.collection_title(page),
             (Page::Settings, _) => "Settings".to_owned(),
             (Page::Import, _) => {
                 actions = self.import.header_items();
@@ -287,10 +297,11 @@ impl Navigation {
         self.refresh_collection();
     }
 
-    /// The title of Favourites or an album's page.
+    /// The title of Favourites, the Trash or an album's page.
     fn collection_title(&self, page: Page) -> String {
         match page {
             Page::Album(album) => self.album_name(album).unwrap_or_default(),
+            Page::Trash => "Trash".to_owned(),
             _ => "Favourites".to_owned(),
         }
     }
@@ -304,11 +315,21 @@ impl Navigation {
     }
 
     /// Shows the pictures of the collection shown, if one is: the
-    /// favourites among the timeline's items, or the album's, read again.
+    /// favourites among the timeline's items, the Trash's, or the album's,
+    /// read again.
     fn refresh_collection(self: &Rc<Self>) {
         let page = self.current.get();
         let started = Instant::now();
         match page {
+            Page::Trash => {
+                let trash = self.trash.borrow().clone();
+                let count = trash.len();
+                self.collection.show(trash);
+                glister_profiler::profile!(
+                    "trash: {count} items shown in {:.2}ms",
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+            }
             Page::Favourites => {
                 let favourites: Vec<TimelineItem> = self
                     .items
@@ -446,7 +467,12 @@ impl Navigation {
     /// `ids` are now favourites, or no longer: every timeline, the viewer
     /// and Favourites show it.
     fn favourites_changed(self: &Rc<Self>, ids: &HashSet<ItemId>, favourite: bool) {
-        for item in self.items.borrow_mut().iter_mut() {
+        for item in self
+            .items
+            .borrow_mut()
+            .iter_mut()
+            .chain(self.trash.borrow_mut().iter_mut())
+        {
             if ids.contains(&item.id) {
                 item.favourite = favourite;
             }
@@ -543,6 +569,198 @@ impl Navigation {
             navigation.notifications.show(&note);
             navigation.refresh_collection();
         });
+    }
+
+    /// Reads the Trash again, for the sidebar and the Trash's page.
+    fn read_trash(self: &Rc<Self>) -> LocalFuture<()> {
+        let source = self.source.clone();
+        let navigation = Rc::downgrade(self);
+        Box::pin(async move {
+            let result = source.trash().await;
+            let Some(navigation) = navigation.upgrade() else {
+                return;
+            };
+            match result {
+                Ok(trash) => {
+                    navigation.set_trash(trash);
+                    navigation.refresh_collection();
+                }
+                Err(error) => navigation.notifications.show(&error),
+            }
+        })
+    }
+
+    /// The Trash holds `trash` now; the sidebar counts it.
+    fn set_trash(&self, trash: Vec<TimelineItem>) {
+        self.sidebar.set_trash_count(trash.len());
+        self.trash.replace(trash);
+    }
+
+    /// The timeline's items changed: Photos, its counts and the collection
+    /// shown follow them.
+    fn timeline_changed(self: &Rc<Self>) {
+        let items = self.items.borrow().clone();
+        let videos = items
+            .iter()
+            .filter(|item| matches!(item.kind, MediaKind::Video { .. }))
+            .count();
+        self.sidebar.set_counts(items.len() - videos, videos);
+        self.photos.set_items(items);
+        self.refresh_collection();
+    }
+
+    /// Moves `items` to the Trash, then out of every other view, the
+    /// viewer's included. Nothing asks first: they can come back.
+    fn move_to_trash(self: &Rc<Self>, items: Vec<TimelineItem>) {
+        if items.is_empty() {
+            return;
+        }
+        let started = Instant::now();
+        let ids = items.iter().map(|item| item.id).collect();
+        self.store(LibraryChange::MoveToTrash(ids), move |navigation, moved| {
+            // Those already in the Trash, or gone, are not moved.
+            let gone: HashSet<ItemId> = moved.into_iter().collect();
+            let items: Vec<TimelineItem> = items
+                .into_iter()
+                .filter(|item| gone.contains(&item.id))
+                .collect();
+            if items.is_empty() {
+                return;
+            }
+            navigation
+                .items
+                .borrow_mut()
+                .retain(|item| !gone.contains(&item.id));
+            let mut trash = navigation.trash.take();
+            merge(&mut trash, &items);
+            navigation.set_trash(trash);
+            navigation.timeline_changed();
+            // A person's photos are read again with People; until then,
+            // these leave them too.
+            if let Some(people) = &navigation.people {
+                let person = &people.person.timeline;
+                let theirs = person.items();
+                if theirs.iter().any(|item| gone.contains(&item.id)) {
+                    person.set_items(
+                        theirs
+                            .into_iter()
+                            .filter(|item| !gone.contains(&item.id))
+                            .collect(),
+                    );
+                }
+            }
+            navigation.viewer.remove(&gone);
+            navigation.refresh();
+            navigation.update_selection();
+            navigation.notifications.show(&format!(
+                "Moved {} to the Trash.",
+                albums::items_text(&items)
+            ));
+            glister_profiler::profile!(
+                "trash: {} items moved in {:.2}ms",
+                items.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        });
+    }
+
+    /// Takes `items` out of the Trash, back into the timeline and the
+    /// pages that show them.
+    fn restore(self: &Rc<Self>, items: Vec<TimelineItem>) {
+        if items.is_empty() {
+            return;
+        }
+        let started = Instant::now();
+        let ids = items.iter().map(|item| item.id).collect();
+        self.store(LibraryChange::Restore(ids), move |navigation, restored| {
+            let back: HashSet<ItemId> = restored.into_iter().collect();
+            let items: Vec<TimelineItem> = items
+                .into_iter()
+                .filter(|item| back.contains(&item.id))
+                .collect();
+            if items.is_empty() {
+                return;
+            }
+            merge(&mut navigation.items.borrow_mut(), &items);
+            let mut trash = navigation.trash.take();
+            trash.retain(|item| !back.contains(&item.id));
+            navigation.set_trash(trash);
+            navigation.timeline_changed();
+            navigation.refresh();
+            navigation.update_selection();
+            navigation
+                .notifications
+                .show(&format!("Restored {}.", albums::items_text(&items)));
+            glister_profiler::profile!(
+                "trash: {} items restored in {:.2}ms",
+                items.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        });
+    }
+
+    /// Deletes `items`, which are in the Trash, for good once confirmed;
+    /// `all`, they are the whole Trash. Those whose file could not be
+    /// deleted stay in it, and the note says so.
+    fn delete_for_good(self: &Rc<Self>, items: Vec<TimelineItem>, all: bool) {
+        if items.is_empty() {
+            return;
+        }
+        let parent = self.stack.root().and_downcast::<gtk::Window>();
+        let source = self.source.clone();
+        let navigation = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            if !trash::confirm_delete(parent, &items, all).await {
+                return;
+            }
+            let started = Instant::now();
+            let result = source
+                .delete_for_good(items.iter().map(|item| item.id).collect())
+                .await;
+            let Some(navigation) = navigation.upgrade() else {
+                return;
+            };
+            let deleted: HashSet<ItemId> = match result {
+                Ok(deleted) => deleted.into_iter().collect(),
+                Err(error) => {
+                    navigation.notifications.show(&error);
+                    return;
+                }
+            };
+            let (gone, kept): (Vec<TimelineItem>, Vec<TimelineItem>) = items
+                .into_iter()
+                .partition(|item| deleted.contains(&item.id));
+            let mut remaining = navigation.trash.take();
+            remaining.retain(|item| !deleted.contains(&item.id));
+            navigation.set_trash(remaining);
+            navigation.refresh_collection();
+            navigation.viewer.remove(&deleted);
+            navigation.update_selection();
+            navigation
+                .notifications
+                .show(&trash::deleted_note(&gone, &kept));
+            glister_profiler::profile!(
+                "trash: {} items deleted for good, {} kept, in {:.2}ms",
+                gone.len(),
+                kept.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        });
+    }
+
+    /// Delete in the viewer: the picture shown goes to the Trash, or, in
+    /// the Trash, is deleted for good once confirmed. Whether one is shown.
+    fn delete_shown(self: &Rc<Self>) -> bool {
+        let Some(item) = self.viewer.shown() else {
+            return false;
+        };
+        let trashed = self.trash.borrow().iter().any(|known| known.id == item.id);
+        if trashed {
+            self.delete_for_good(vec![item], false);
+        } else {
+            self.move_to_trash(vec![item]);
+        }
+        true
     }
 
     /// Asks for a new album's name, from the sidebar's "New album", then
@@ -673,6 +891,7 @@ impl Navigation {
             single: view.single_selected().map(|(_, item)| item),
             favourites: view.selected_favourites(),
             album: view == self.collection.timeline && matches!(self.current.get(), Page::Album(_)),
+            trash: view == self.collection.timeline && self.current.get() == Page::Trash,
             people: self.enabled.get(),
         });
         self.selection.update(selected.as_ref());
@@ -715,6 +934,9 @@ impl Navigation {
                     self.remove_from_album(album, &view.selected_items());
                 }
             }
+            Action::MoveToTrash => self.move_to_trash(view.selected_items()),
+            Action::Restore => self.restore(view.selected_items()),
+            Action::DeleteForGood => self.delete_for_good(view.selected_items(), false),
         }
     }
 
@@ -794,6 +1016,25 @@ fn changed_text(items: &[TimelineItem], changed: &[ItemId]) -> Option<String> {
         .cloned()
         .collect();
     (!items.is_empty()).then(|| albums::items_text(&items))
+}
+
+/// Adds `added` to `items`, in place of any with the same id, keeping the
+/// timeline's order: newest first, then the highest id first, as the
+/// library orders them.
+fn merge(items: &mut Vec<TimelineItem>, added: &[TimelineItem]) {
+    let ids: HashSet<ItemId> = added.iter().map(|item| item.id).collect();
+    items.retain(|item| !ids.contains(&item.id));
+    items.extend_from_slice(added);
+    items.sort_by_key(|item| Reverse((item.captured_at, item.id)));
+}
+
+/// Whether the focus of `window` is in a text field, where shortcuts that
+/// edit text (Ctrl+A, Delete) belong to the field.
+fn typing(window: &gtk::Widget) -> bool {
+    window
+        .root()
+        .and_then(|root| root.focus())
+        .is_some_and(|focus| focus.is::<gtk::Editable>())
 }
 
 /// Opens the viewer on an item of `view` when it is activated.
@@ -945,6 +1186,7 @@ pub fn build(
         viewer: Rc::clone(&viewer),
         photos: view.clone(),
         items: Rc::clone(&items),
+        trash: RefCell::default(),
         collection,
         albums: RefCell::default(),
         selection: SelectionActions::new({
@@ -989,12 +1231,20 @@ pub fn build(
         }
     });
     let weak = Rc::downgrade(&navigation);
+    navigation.collection.empty_trash.connect_clicked(move |_| {
+        if let Some(navigation) = weak.upgrade() {
+            let trash = navigation.trash.borrow().clone();
+            navigation.delete_for_good(trash, true);
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
     viewer.connect_favourite(move |item, favourite| {
         if let Some(navigation) = weak.upgrade() {
             navigation.set_favourite(vec![item], favourite);
         }
     });
     glib::spawn_future_local(navigation.read_albums());
+    glib::spawn_future_local(navigation.read_trash());
     let weak_viewer = Rc::downgrade(&viewer);
     let weak = Rc::downgrade(&navigation);
     let settings = SettingsPage::new(
@@ -1155,13 +1405,9 @@ pub fn build(
     select_all.add_shortcut(gtk::Shortcut::new(
         gtk::ShortcutTrigger::parse_string("<Control>a"),
         Some(gtk::CallbackAction::new(move |window, _| {
-            let in_text = window
-                .root()
-                .and_then(|root| root.focus())
-                .is_some_and(|focus| focus.is::<gtk::Editable>());
             match weak.upgrade() {
                 Some(navigation)
-                    if !in_text && navigation.selection.activate(Action::SelectAll) =>
+                    if !typing(window) && navigation.selection.activate(Action::SelectAll) =>
                 {
                     glib::Propagation::Stop
                 }
@@ -1178,11 +1424,7 @@ pub fn build(
     favourite.add_shortcut(gtk::Shortcut::new(
         gtk::ShortcutTrigger::parse_string("<Control>d"),
         Some(gtk::CallbackAction::new(move |window, _| {
-            let in_text = window
-                .root()
-                .and_then(|root| root.focus())
-                .is_some_and(|focus| focus.is::<gtk::Editable>());
-            let Some(navigation) = weak.upgrade().filter(|_| !in_text) else {
+            let Some(navigation) = weak.upgrade().filter(|_| !typing(window)) else {
                 return glib::Propagation::Proceed;
             };
             let done = if navigation.viewer.is_open() {
@@ -1199,12 +1441,38 @@ pub fn build(
         })),
     ));
     window.add_controller(favourite);
+    // Delete moves the selection, or the picture viewed, to the Trash; in
+    // the Trash, it deletes them for good, once confirmed.
+    let weak = Rc::downgrade(&navigation);
+    let delete = gtk::ShortcutController::new();
+    delete.set_propagation_phase(gtk::PropagationPhase::Capture);
+    delete.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string("Delete"),
+        Some(gtk::CallbackAction::new(move |window, _| {
+            let Some(navigation) = weak.upgrade().filter(|_| !typing(window)) else {
+                return glib::Propagation::Proceed;
+            };
+            let done = if navigation.viewer.is_open() {
+                navigation.delete_shown()
+            } else {
+                navigation.selection.activate(Action::MoveToTrash)
+                    || navigation.selection.activate(Action::DeleteForGood)
+            };
+            if done {
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        })),
+    ));
+    window.add_controller(delete);
     let weak = Rc::downgrade(&navigation);
     sidebar.connect_activated(move |destination| {
         if let Some(navigation) = weak.upgrade() {
             match destination {
                 Destination::Photos => navigation.go_top(Page::Photos),
                 Destination::Favourites => navigation.go_top(Page::Favourites),
+                Destination::Trash => navigation.go_top(Page::Trash),
                 Destination::Album(album) => navigation.go_top(Page::Album(album)),
                 Destination::NewAlbum => navigation.new_album(),
                 Destination::People => navigation.go_top(Page::People),
@@ -1260,21 +1528,15 @@ pub fn build(
                     break;
                 }
             };
-            let videos = timeline
-                .iter()
-                .filter(|item| matches!(item.kind, MediaKind::Video { .. }))
-                .count();
-            sidebar.set_counts(timeline.len() - videos, videos);
             let count = timeline.len();
-            items.replace(timeline.clone());
-            view.set_items(timeline);
+            items.replace(timeline);
             // The other pages take their pictures from the timeline: they
             // follow it.
             if let Some(navigation) = weak.upgrade() {
                 if navigation.current.get().is_people() {
                     navigation.refresh();
                 }
-                navigation.refresh_collection();
+                navigation.timeline_changed();
             }
             glister_profiler::profile_mark!(origin, "timeline: {count} items received");
             if std::mem::take(&mut first) && count == 0 {

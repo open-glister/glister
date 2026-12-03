@@ -2,8 +2,8 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! What the user interface needs from a library: the timeline rows, the
-//! facts the hover card shows, thumbnails, full pictures, albums, and the
-//! user's changes to favourites and albums. The
+//! facts the hover card shows, thumbnails, full pictures, albums, the
+//! Trash, and the user's changes to favourites, albums and the Trash. The
 //! application implements [`LibrarySource`] over the library store, the
 //! thumbnail cache and the originals;
 //! `glister --demo` runs the interface over a synthetic library.
@@ -37,8 +37,8 @@ pub struct Album {
 }
 
 /// A change the user makes to the library, over a set of items at once.
-/// Favourites and albums live in the library database only: no change is
-/// written to the files.
+/// Favourites, albums and the Trash live in the library database only: no
+/// change is written to the files, nor deletes one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LibraryChange {
     /// These items become favourites, or stop being ones.
@@ -61,6 +61,11 @@ pub enum LibraryChange {
     },
     /// The album goes; its items stay in the library.
     DeleteAlbum(AlbumId),
+    /// These items go to the Trash: out of every view but the Trash's,
+    /// their files untouched.
+    MoveToTrash(Vec<ItemId>),
+    /// These items leave the Trash, back where they were.
+    Restore(Vec<ItemId>),
 }
 
 /// Whether an item is a photo or a video.
@@ -349,6 +354,15 @@ pub trait LibrarySource {
     /// timeline is not read again for it: the interface shows the change
     /// itself.
     fn change(&self, change: LibraryChange) -> LocalFuture<Result<Vec<ItemId>, String>>;
+
+    /// The items in the Trash, newest first, as the timeline orders them.
+    fn trash(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>>;
+
+    /// Deletes for good those of `items` that are in the Trash: their
+    /// files, then the library's records of them. Completes with the items
+    /// deleted; the others stay in the Trash (their file could not be
+    /// deleted, or is not one the library may delete).
+    fn delete_for_good(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>>;
 }
 
 #[cfg(test)]

@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Favourites, or an album: some of the library's pictures in the timeline
-//! layout, newest first. One page serves them all, as the person page
-//! serves every person; while the collection is empty, it says how to fill
-//! it instead.
+//! Favourites, the Trash, or an album: some of the library's pictures in
+//! the timeline layout, newest first. One page serves them all, as the
+//! person page serves every person; while the collection is empty, it says
+//! how to fill it instead.
 //!
-//! An album's own actions, Rename and Delete, sit in the header after the
-//! selection's ([`CollectionPage::header_items`]); the main window does
-//! what they ask.
+//! An album's own actions, Rename and Delete, and the Trash's, Empty
+//! Trash, sit in the header after the selection's
+//! ([`CollectionPage::header_items`]); the main window does what they ask.
 
 use std::rc::Rc;
 
@@ -24,6 +24,8 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Collection {
     Favourites,
+    /// The items deleted, until the Trash is emptied.
+    Trash,
     Album(crate::source::AlbumId),
 }
 
@@ -36,6 +38,7 @@ pub struct CollectionPage {
     empty_hint: gtk::Label,
     pub rename: gtk::Button,
     pub delete: gtk::Button,
+    pub empty_trash: gtk::Button,
     shown: std::cell::Cell<Option<Collection>>,
 }
 
@@ -72,6 +75,7 @@ impl CollectionPage {
             empty_hint,
             rename: gtk::Button::with_label("Rename…"),
             delete: gtk::Button::with_label("Delete album…"),
+            empty_trash: gtk::Button::with_label("Empty Trash…"),
             shown: std::cell::Cell::new(None),
         }
     }
@@ -95,6 +99,11 @@ impl CollectionPage {
                     "This album is empty",
                     "Select photos or videos in Photos, then choose “Add to album…”.",
                 ),
+                Some(Collection::Trash) => (
+                    "The Trash is empty",
+                    "Photos and videos you delete wait here for 30 days, then are deleted \
+                     for good.",
+                ),
                 _ => (
                     "No favourites yet",
                     "Select photos or videos and click the heart, or press Ctrl+D, \
@@ -104,6 +113,7 @@ impl CollectionPage {
             self.empty_title.set_label(title);
             self.empty_hint.set_label(hint);
         }
+        self.empty_trash.set_sensitive(!items.is_empty());
         self.widget.set_visible_child_name(if items.is_empty() {
             "empty"
         } else {
@@ -113,16 +123,18 @@ impl CollectionPage {
     }
 
     /// The page's actions, for the header: `selection`'s, then an album's
-    /// own.
+    /// or the Trash's own.
     pub fn header_items(&self, selection: Vec<HeaderItem>) -> Vec<HeaderItem> {
+        let own = match self.shown.get() {
+            Some(Collection::Album(_)) => vec![&self.rename, &self.delete],
+            Some(Collection::Trash) => vec![&self.empty_trash],
+            _ => Vec::new(),
+        };
         let mut items = selection;
-        if matches!(self.shown.get(), Some(Collection::Album(_))) {
-            items.extend(
-                [&self.rename, &self.delete]
-                    .into_iter()
-                    .map(|button| HeaderItem::Button(button.clone())),
-            );
-        }
+        items.extend(
+            own.into_iter()
+                .map(|button| HeaderItem::Button(button.clone())),
+        );
         items
     }
 }

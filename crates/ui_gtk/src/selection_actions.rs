@@ -4,7 +4,8 @@
 //! What can be done with the selection of the timeline shown: one list,
 //! [`Action::ALL`], which feeds both the header (while something is
 //! selected) and the pictures' context menu: open, mark as favourites,
-//! add to an album or take out of the album shown, select.
+//! add to an album or take out of the album shown, move to the Trash (or,
+//! in the Trash, restore or delete for good), select.
 //!
 //! Each action is a window action, `selection.<name>`, enabled while it
 //! applies to the selection: the menu hides the others, and so does the
@@ -31,6 +32,9 @@ pub enum Action {
     RemoveFavourite,
     AddToAlbum,
     RemoveFromAlbum,
+    MoveToTrash,
+    Restore,
+    DeleteForGood,
     SelectAll,
     SelectNone,
 }
@@ -47,7 +51,7 @@ enum InHeader {
 
 /// The menu's section of the actions on the selection itself: their icons
 /// come first in the header, next to the count.
-const SELECTION_SECTION: u8 = 2;
+const SELECTION_SECTION: u8 = 3;
 
 /// The selection an action may apply to.
 pub struct Selected {
@@ -61,13 +65,15 @@ pub struct Selected {
     pub favourites: usize,
     /// Whether the timeline shown is an album's.
     pub album: bool,
+    /// Whether the timeline shown is the Trash.
+    pub trash: bool,
     /// Whether People is on.
     pub people: bool,
 }
 
 impl Action {
     /// Every action, in the menu's order; the header keeps it.
-    pub const ALL: [Action; 9] = [
+    pub const ALL: [Action; 12] = [
         Action::Open,
         Action::Faces,
         Action::ChangeDate,
@@ -75,6 +81,9 @@ impl Action {
         Action::RemoveFavourite,
         Action::AddToAlbum,
         Action::RemoveFromAlbum,
+        Action::MoveToTrash,
+        Action::Restore,
+        Action::DeleteForGood,
         Action::SelectAll,
         Action::SelectNone,
     ];
@@ -88,6 +97,9 @@ impl Action {
             Action::RemoveFavourite => "remove-favourite",
             Action::AddToAlbum => "add-to-album",
             Action::RemoveFromAlbum => "remove-from-album",
+            Action::MoveToTrash => "move-to-trash",
+            Action::Restore => "restore",
+            Action::DeleteForGood => "delete-for-good",
             Action::SelectAll => "select-all",
             Action::SelectNone => "select-none",
         }
@@ -102,13 +114,16 @@ impl Action {
             Action::RemoveFavourite => "Remove from favourites",
             Action::AddToAlbum => "Add to album…",
             Action::RemoveFromAlbum => "Remove from album",
+            Action::MoveToTrash => "Move to Trash",
+            Action::Restore => "Restore",
+            Action::DeleteForGood => "Delete permanently…",
             Action::SelectAll => "Select all",
             Action::SelectNone => "Select none",
         }
     }
 
-    /// The menu's section: opening the pictures, organising them, then
-    /// the selection itself.
+    /// The menu's section: opening the pictures, organising them, the
+    /// Trash, then the selection itself.
     fn section(self) -> u8 {
         match self {
             Action::Open | Action::Faces | Action::ChangeDate => 0,
@@ -116,6 +131,7 @@ impl Action {
             | Action::RemoveFavourite
             | Action::AddToAlbum
             | Action::RemoveFromAlbum => 1,
+            Action::MoveToTrash | Action::Restore | Action::DeleteForGood => 2,
             Action::SelectAll | Action::SelectNone => SELECTION_SECTION,
         }
     }
@@ -128,9 +144,12 @@ impl Action {
             | Action::Faces
             | Action::ChangeDate
             | Action::AddToAlbum
-            | Action::RemoveFromAlbum => InHeader::Label,
+            | Action::RemoveFromAlbum
+            | Action::Restore
+            | Action::DeleteForGood => InHeader::Label,
             Action::AddFavourite => InHeader::Icon("glister-heart-outline-symbolic"),
             Action::RemoveFavourite => InHeader::Icon("glister-heart-filled-symbolic"),
+            Action::MoveToTrash => InHeader::Icon("user-trash-symbolic"),
             Action::SelectAll => InHeader::No,
             Action::SelectNone => InHeader::Icon("window-close-symbolic"),
         }
@@ -147,22 +166,27 @@ impl Action {
         }
     }
 
-    /// Whether the action applies to `selected`.
+    /// Whether the action applies to `selected`. In the Trash, a picture
+    /// can only be opened, restored or deleted for good.
     pub fn applies(self, selected: &Selected) -> bool {
+        let organised = selected.count > 0 && !selected.trash;
+        let trashed = selected.count > 0 && selected.trash;
         match self {
             Action::Open => selected.single.is_some(),
             Action::Faces => {
                 selected.people
+                    && !selected.trash
                     && selected
                         .single
                         .as_ref()
                         .is_some_and(|item| item.kind == MediaKind::Photo)
             }
-            Action::ChangeDate => selected.count > 0,
-            Action::AddFavourite => selected.favourites < selected.count,
-            Action::RemoveFavourite => selected.count > 0 && selected.favourites == selected.count,
-            Action::AddToAlbum => selected.count > 0,
-            Action::RemoveFromAlbum => selected.album && selected.count > 0,
+            Action::ChangeDate => organised,
+            Action::AddFavourite => organised && selected.favourites < selected.count,
+            Action::RemoveFavourite => organised && selected.favourites == selected.count,
+            Action::AddToAlbum | Action::MoveToTrash => organised,
+            Action::RemoveFromAlbum => organised && selected.album,
+            Action::Restore | Action::DeleteForGood => trashed,
             Action::SelectAll => selected.count < selected.total,
             Action::SelectNone => selected.count > 0,
         }
@@ -309,6 +333,7 @@ mod tests {
             single,
             favourites: 0,
             album: false,
+            trash: false,
             people,
         }
     }
@@ -341,18 +366,20 @@ mod tests {
                 ChangeDate,
                 AddFavourite,
                 AddToAlbum,
+                MoveToTrash,
                 SelectAll,
                 SelectNone
             ]
         );
         // Faces needs People, and a photo.
         assert_eq!(
-            applying(&selected(1, photo, false)),
+            applying(&selected(1, photo.clone(), false)),
             [
                 Open,
                 ChangeDate,
                 AddFavourite,
                 AddToAlbum,
+                MoveToTrash,
                 SelectAll,
                 SelectNone
             ]
@@ -364,17 +391,46 @@ mod tests {
                 ChangeDate,
                 AddFavourite,
                 AddToAlbum,
+                MoveToTrash,
                 SelectAll,
                 SelectNone
             ]
         );
         assert_eq!(
             applying(&selected(3, None, true)),
-            [ChangeDate, AddFavourite, AddToAlbum, SelectAll, SelectNone]
+            [
+                ChangeDate,
+                AddFavourite,
+                AddToAlbum,
+                MoveToTrash,
+                SelectAll,
+                SelectNone
+            ]
         );
         assert_eq!(
             applying(&selected(10, None, true)),
-            [ChangeDate, AddFavourite, AddToAlbum, SelectNone]
+            [
+                ChangeDate,
+                AddFavourite,
+                AddToAlbum,
+                MoveToTrash,
+                SelectNone
+            ]
+        );
+        // In the Trash: open, restore or delete for good.
+        assert_eq!(
+            applying(&Selected {
+                trash: true,
+                ..selected(1, photo, true)
+            }),
+            [Open, Restore, DeleteForGood, SelectAll, SelectNone]
+        );
+        assert_eq!(
+            applying(&Selected {
+                trash: true,
+                ..selected(0, None, true)
+            }),
+            [SelectAll]
         );
     }
 

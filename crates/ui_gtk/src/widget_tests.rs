@@ -14,7 +14,7 @@ use std::{
 use gtk::{gdk, glib, glib::translate::IntoGlib, prelude::*};
 
 use crate::{
-    demo::{MemoryAlbums, details_for, generate_items},
+    demo::{MemoryAlbums, MemoryTrash, details_for, generate_items},
     face_avatar::FaceAvatar,
     header_actions::HeaderActions,
     layout::TileStyle,
@@ -35,8 +35,6 @@ use crate::{
 /// dates, which it records.
 struct SmallLibrary {
     items: Vec<TimelineItem>,
-    /// Whether it also holds items in the Trash.
-    trash: bool,
     /// The timeline as last changed.
     current: RefCell<Vec<TimelineItem>>,
     date_changes: RefCell<Vec<(Vec<ItemId>, DateChange)>>,
@@ -53,8 +51,13 @@ struct SmallLibrary {
     /// The import's last step waits for a message here, when set.
     import_gate: Option<async_channel::Receiver<()>>,
     albums: MemoryAlbums,
+    trash: MemoryTrash,
     /// Every change stored, in order.
     changes: RefCell<Vec<LibraryChange>>,
+    /// Every deletion for good asked for, in order.
+    deletions: RefCell<Vec<Vec<ItemId>>>,
+    /// Items whose file cannot be deleted: they stay in the Trash.
+    undeletable: RefCell<Vec<ItemId>>,
 }
 
 impl SmallLibrary {
@@ -63,7 +66,6 @@ impl SmallLibrary {
             current: RefCell::new(items.clone()),
             date_changes: RefCell::default(),
             items,
-            trash: false,
             delivered: Cell::new(false),
             details_delay: Cell::new(None),
             blurred_fill: Cell::new(true),
@@ -72,7 +74,10 @@ impl SmallLibrary {
             reloads: async_channel::unbounded(),
             import_gate: None,
             albums: MemoryAlbums::default(),
+            trash: MemoryTrash::default(),
             changes: RefCell::default(),
+            deletions: RefCell::default(),
+            undeletable: RefCell::default(),
         }
     }
 }
@@ -116,7 +121,9 @@ impl LibrarySource for SmallLibrary {
     }
 
     fn is_empty(&self) -> LocalFuture<Result<bool, String>> {
-        Box::pin(std::future::ready(Ok(self.items.is_empty() && !self.trash)))
+        Box::pin(std::future::ready(Ok(
+            self.items.is_empty() && self.trash.is_empty()
+        )))
     }
 
     fn viewer_blurred_fill(&self) -> LocalFuture<Result<bool, String>> {
@@ -210,7 +217,27 @@ impl LibrarySource for SmallLibrary {
 
     fn change(&self, change: LibraryChange) -> LocalFuture<Result<Vec<ItemId>, String>> {
         self.changes.borrow_mut().push(change.clone());
-        Box::pin(std::future::ready(self.albums.change(change)))
+        let changed = match change {
+            LibraryChange::MoveToTrash(_) | LibraryChange::Restore(_) => {
+                Ok(self.trash.change(&change))
+            }
+            _ => self.albums.change(change),
+        };
+        Box::pin(std::future::ready(changed))
+    }
+
+    fn trash(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {
+        Box::pin(std::future::ready(Ok(self.trash.items(&self.items))))
+    }
+
+    fn delete_for_good(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        self.deletions.borrow_mut().push(items.clone());
+        let undeletable = self.undeletable.borrow();
+        let deletable = items
+            .into_iter()
+            .filter(|item| !undeletable.contains(item))
+            .collect();
+        Box::pin(std::future::ready(Ok(self.trash.delete(deletable))))
     }
 }
 
@@ -1717,6 +1744,7 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Add to favourites",
             "Change date and time…",
             "Ctrl+D",
+            "Move to Trash",
             "Select all",
             "Select none",
             "Shift+Ctrl+D"
@@ -1734,6 +1762,7 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Change date and time…",
             "Ctrl+D",
             "Faces in this photo…",
+            "Move to Trash",
             "Open",
             "Select all",
             "Select none",
@@ -1920,8 +1949,10 @@ fn the_menu_opens_the_import_which_esc_leaves() {
 
 #[gtk::test]
 fn a_library_with_only_trashed_items_stays_on_photos() {
-    let mut library = SmallLibrary::new(Vec::new());
-    library.trash = true;
+    let library = SmallLibrary::new(Vec::new());
+    library
+        .trash
+        .change(&LibraryChange::MoveToTrash(vec![ItemId(1)]));
     let (window, root) = small_window(Rc::new(library));
     run_for(Duration::from_millis(100));
     assert_eq!(header_title(&root), "Photos");
@@ -2537,6 +2568,277 @@ fn an_album_is_made_filled_renamed_and_deleted_without_its_pictures() {
     assert_eq!(sidebar_albums(&root), ["Beach"]);
     assert_eq!(shown_timeline(&root), view, "back to Photos");
     assert_eq!(view.item_count(), 20);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// The count the sidebar shows on its row labelled `name`.
+fn sidebar_count(root: &gtk::Widget, name: &str) -> String {
+    let row = descendants::<gtk::ListBoxRow>(root)
+        .into_iter()
+        .find(|row| {
+            row.has_css_class("sidebar-row")
+                && descendants::<gtk::Label>(row.upcast_ref())
+                    .iter()
+                    .any(|label| label.label() == name)
+        })
+        .expect("the row");
+    descendants::<gtk::Label>(row.upcast_ref())
+        .into_iter()
+        .find(|label| label.has_css_class("sidebar-count"))
+        .expect("its count")
+        .label()
+        .to_string()
+}
+
+fn ids_of(view: &TimelineView) -> Vec<ItemId> {
+    view.items().iter().map(|item| item.id).collect()
+}
+
+#[gtk::test]
+fn delete_moves_the_selection_to_the_trash_and_out_of_every_view() {
+    let mut items = items_without_favourites(20);
+    let photo_indices: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.kind == crate::source::MediaKind::Photo)
+        .map(|(index, _)| index)
+        .take(3)
+        .collect();
+    for &index in &photo_indices {
+        items[index].favourite = true;
+    }
+    let ids: Vec<ItemId> = photo_indices.iter().map(|&index| items[index].id).collect();
+    let library = Rc::new(SmallLibrary::new(items));
+    library.albums.create("Trip".to_owned(), ids.clone());
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    assert_eq!(sidebar_count(&root, "Trash"), "");
+
+    // Two selected go at once, without a question.
+    click(&view, photo_indices[0], NONE);
+    click(&view, photo_indices[1], CTRL);
+    assert!(press_shortcut(&window, "Delete"));
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::MoveToTrash(ids[..2].to_vec()))
+    );
+    assert!(label_shown(&root, "Moved 2 photos to the Trash."));
+    assert_eq!(view.item_count(), 18);
+    assert!(!ids_of(&view).contains(&ids[0]) && !ids_of(&view).contains(&ids[1]));
+    assert_eq!(view.selection_count(), 0);
+    assert_eq!(sidebar_count(&root, "Photos"), "17");
+    assert_eq!(sidebar_count(&root, "Trash"), "2");
+
+    // Nor are they among the favourites, or in their album.
+    choose_in_sidebar(&root, "Favourites");
+    assert_eq!(ids_of(&shown_timeline(&root)), [ids[2]]);
+    choose_in_sidebar(&root, "Trip");
+    assert_eq!(ids_of(&shown_timeline(&root)), [ids[2]]);
+
+    // The Trash shows them, in the timeline's order, and the header
+    // button does the same as the key.
+    choose_in_sidebar(&root, "Trash");
+    let trash = shown_timeline(&root);
+    assert_eq!(ids_of(&trash), ids[..2]);
+    assert!(header_button(&root, "Empty Trash…").is_some_and(|button| button.is_sensitive()));
+
+    // Restored, one is back where it was, a favourite still.
+    click(&trash, 0, NONE);
+    assert!(button_labelled(&root, "Move to Trash").is_none());
+    header_button(&root, "Restore")
+        .expect("Restore")
+        .emit_clicked();
+    run_for(Duration::from_millis(50));
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::Restore(vec![ids[0]]))
+    );
+    assert!(label_shown(&root, "Restored 1 photo."));
+    assert_eq!(ids_of(&trash), [ids[1]]);
+    assert_eq!(sidebar_count(&root, "Trash"), "1");
+    choose_in_sidebar(&root, "Favourites");
+    assert_eq!(ids_of(&shown_timeline(&root)), [ids[0], ids[2]]);
+    choose_in_sidebar(&root, "Photos");
+    assert_eq!(view.item_count(), 19);
+    assert_eq!(view.items()[photo_indices[0]].id, ids[0]);
+
+    // From the header too.
+    click(&view, photo_indices[2], NONE);
+    button_labelled(&root, "Move to Trash")
+        .expect("the header's Trash")
+        .emit_clicked();
+    run_for(Duration::from_millis(50));
+    assert_eq!(sidebar_count(&root, "Trash"), "2");
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn deleting_for_good_asks_with_a_count_and_keeps_what_it_cannot_delete() {
+    let items = items_without_favourites(20);
+    let photos: Vec<ItemId> = items
+        .iter()
+        .filter(|item| item.kind == crate::source::MediaKind::Photo)
+        .map(|item| item.id)
+        .take(3)
+        .collect();
+    let library = Rc::new(SmallLibrary::new(items));
+    library
+        .trash
+        .change(&LibraryChange::MoveToTrash(photos.clone()));
+    let (window, root) = small_window(Rc::clone(&library));
+    assert_eq!(sidebar_count(&root, "Trash"), "3");
+    choose_in_sidebar(&root, "Trash");
+    let trash = shown_timeline(&root);
+    assert_eq!(ids_of(&trash), photos);
+
+    // Delete asks first; Cancel deletes nothing.
+    click(&trash, 0, NONE);
+    assert!(press_shortcut(&window, "Delete"));
+    run_for(Duration::from_millis(100));
+    let (dialog, cancel) = dialog_button("Permanently delete 1 photo?", "Cancel");
+    assert!(label_shown(
+        dialog.upcast_ref(),
+        "Their files will be deleted from disk for good. This cannot be undone."
+    ));
+    cancel.emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert!(library.deletions.borrow().is_empty());
+    assert_eq!(trash.item_count(), 3);
+
+    header_button(&root, "Delete permanently…")
+        .expect("Delete permanently")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    dialog_button("Permanently delete 1 photo?", "Delete")
+        .1
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert_eq!(*library.deletions.borrow(), [vec![photos[0]]]);
+    assert!(label_shown(&root, "Deleted 1 photo for good."));
+    assert_eq!(ids_of(&trash), photos[1..]);
+    assert_eq!(sidebar_count(&root, "Trash"), "2");
+
+    // Emptying names the count; a file that cannot go stays.
+    library.undeletable.borrow_mut().push(photos[2]);
+    header_button(&root, "Empty Trash…")
+        .expect("Empty Trash")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    let (dialog, empty) = dialog_button("Empty the Trash?", "Empty Trash");
+    assert!(label_shown(
+        dialog.upcast_ref(),
+        "The 2 photos in the Trash will be deleted from disk for good. This cannot be undone."
+    ));
+    empty.emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert!(label_shown(
+        &root,
+        "Deleted 1 photo for good. 1 photo could not be deleted and stays in the Trash."
+    ));
+    assert_eq!(ids_of(&trash), [photos[2]]);
+
+    // Once it can, the Trash is empty, and says what it is for.
+    library.undeletable.borrow_mut().clear();
+    header_button(&root, "Empty Trash…")
+        .expect("Empty Trash")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    dialog_button("Empty the Trash?", "Empty Trash")
+        .1
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert!(label_shown(&root, "The Trash is empty"));
+    assert_eq!(sidebar_count(&root, "Trash"), "");
+    assert!(header_button(&root, "Empty Trash…").is_some_and(|button| !button.is_sensitive()));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn delete_in_the_viewer_moves_on_to_the_next_picture() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let all = ids_of(&view);
+    let moved = || library.changes.borrow().last().cloned();
+    let trashed = |item: ItemId| Some(LibraryChange::MoveToTrash(vec![item]));
+
+    // From the second item, Delete takes it, then the one after it.
+    view.emit_by_name::<()>("item-activated", &[&1u32]);
+    run_for(Duration::from_millis(100));
+    assert!(press_shortcut(&window, "Delete"));
+    assert_eq!(moved(), trashed(all[1]));
+    assert!(viewer_shown(&root));
+    assert!(press_shortcut(&window, "Delete"));
+    assert_eq!(moved(), trashed(all[2]));
+
+    // At the end, the one before.
+    press_escape(&window);
+    let last = view.item_count() as u32 - 1;
+    view.emit_by_name::<()>("item-activated", &[&last]);
+    run_for(Duration::from_millis(100));
+    assert!(press_shortcut(&window, "Delete"));
+    assert_eq!(moved(), trashed(all[19]));
+    assert!(press_shortcut(&window, "Delete"));
+    assert_eq!(moved(), trashed(all[18]));
+    press_escape(&window);
+    assert_eq!(view.item_count(), 16);
+
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn delete_in_the_viewer_of_the_trash_deletes_for_good_once_confirmed() {
+    let items = items_without_favourites(20);
+    let only = items
+        .iter()
+        .find(|item| item.kind == crate::source::MediaKind::Photo)
+        .expect("a photo")
+        .id;
+    let library = Rc::new(SmallLibrary::new(items));
+    library
+        .trash
+        .change(&LibraryChange::MoveToTrash(vec![only]));
+    let (window, root) = small_window(Rc::clone(&library));
+    choose_in_sidebar(&root, "Trash");
+    shown_timeline(&root).emit_by_name::<()>("item-activated", &[&0u32]);
+    run_for(Duration::from_millis(100));
+
+    assert!(press_shortcut(&window, "Delete"));
+    run_for(Duration::from_millis(100));
+    dialog_button("Permanently delete 1 photo?", "Delete")
+        .1
+        .emit_clicked();
+    // Past the viewer's closing transition: nothing is left to show.
+    run_for(Duration::from_millis(400));
+
+    assert_eq!(*library.deletions.borrow(), [vec![only]]);
+    assert!(!viewer_shown(&root));
+    assert!(label_shown(&root, "The Trash is empty"));
+    assert!(library.changes.borrow().is_empty(), "nothing moved");
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_person_loses_the_photos_moved_to_the_trash() {
+    let items = generate_items(20, 7);
+    let people = Rc::new(FakePeople::new(&items));
+    let (window, root) = people_window(Rc::clone(&people));
+    open_people(&root);
+    button_labelled(&root, "Ada").expect("Ada").emit_clicked();
+    run_for(Duration::from_millis(150));
+    let theirs = shown_timeline(&root);
+    assert_eq!(theirs.item_count(), 2);
+
+    click(&theirs, 0, NONE);
+    assert!(press_shortcut(&window, "Delete"));
+    run_for(Duration::from_millis(100));
+
+    assert_eq!(theirs.item_count(), 1);
     window.close();
     run_for(Duration::from_millis(50));
 }

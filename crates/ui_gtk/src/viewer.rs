@@ -19,7 +19,8 @@
 //!
 //! The header's heart, centred with "Change date and time…", marks the
 //! item as a favourite or not; its filled or outlined shape says which it
-//! is.
+//! is. Delete moves the item to the Trash (the main window does it); the
+//! viewer then shows the next one.
 
 use std::{
     cell::{Cell, RefCell},
@@ -334,6 +335,42 @@ impl Viewer {
             favourite(item.id, !item.favourite);
         }
         true
+    }
+
+    /// The item shown, while open.
+    pub fn shown(&self) -> Option<TimelineItem> {
+        self.current().filter(|_| self.is_open())
+    }
+
+    /// The items `ids` left the view the viewer shows (moved to the Trash,
+    /// or out of it): in place of the item shown, it shows the next one,
+    /// or the previous at the end, and it closes once none is left.
+    pub fn remove(self: &Rc<Self>, ids: &HashSet<ItemId>) {
+        let (shown_left, none_left) = {
+            let mut state = self.state.borrow_mut();
+            if !state.open {
+                return;
+            }
+            let index = state.index;
+            let before = state.items[..index.min(state.items.len())]
+                .iter()
+                .filter(|item| ids.contains(&item.id))
+                .count();
+            let shown_left = state
+                .items
+                .get(index)
+                .is_some_and(|item| ids.contains(&item.id));
+            state.items.retain(|item| !ids.contains(&item.id));
+            state.index = (index - before).min(state.items.len().saturating_sub(1));
+            (shown_left, state.items.is_empty())
+        };
+        if none_left {
+            self.close();
+        } else if shown_left {
+            self.show_current(Instant::now(), "viewer: moved, full resolution", false);
+        } else {
+            self.bind_filmstrip();
+        }
     }
 
     /// The items `ids` are now favourites, or no longer.

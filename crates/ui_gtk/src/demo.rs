@@ -13,6 +13,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
     f32::consts::TAU,
     sync::{Arc, Condvar, Mutex, OnceLock},
     thread,
@@ -424,6 +425,7 @@ pub struct DemoSource {
     /// The viewer's blurred fill, for this run only.
     blurred_fill: Cell<bool>,
     albums: MemoryAlbums,
+    trash: MemoryTrash,
 }
 
 /// Albums kept in memory, for one run: the demo's, and the tests'.
@@ -464,10 +466,11 @@ impl MemoryAlbums {
 
     /// Applies `change`; returns the items it changed. Favourites need
     /// nothing, as the timeline is never read again: all of them count as
-    /// changed.
+    /// changed. The Trash's changes are [`MemoryTrash`]'s: none here.
     pub fn change(&self, change: LibraryChange) -> Result<Vec<ItemId>, String> {
         let id = match &change {
             LibraryChange::Favourite { items, .. } => return Ok(items.clone()),
+            LibraryChange::MoveToTrash(_) | LibraryChange::Restore(_) => return Ok(Vec::new()),
             LibraryChange::AddToAlbum { album, .. }
             | LibraryChange::RemoveFromAlbum { album, .. }
             | LibraryChange::RenameAlbum { album, .. }
@@ -481,7 +484,9 @@ impl MemoryAlbums {
         let (album, held) = &mut albums[index];
         let mut changed = Vec::new();
         match change {
-            LibraryChange::Favourite { .. } => {}
+            LibraryChange::Favourite { .. }
+            | LibraryChange::MoveToTrash(_)
+            | LibraryChange::Restore(_) => {}
             LibraryChange::AddToAlbum { items, .. } => {
                 for item in items {
                     if !held.contains(&item) {
@@ -503,6 +508,59 @@ impl MemoryAlbums {
             }
         }
         Ok(changed)
+    }
+}
+
+/// The Trash kept in memory, for one run: the demo's, and the tests'.
+/// Deleting an item for good only forgets it: there is no file.
+#[derive(Default)]
+pub(crate) struct MemoryTrash {
+    trashed: RefCell<HashSet<ItemId>>,
+}
+
+impl MemoryTrash {
+    /// The items of `library` in the Trash, in its order.
+    pub fn items(&self, library: &[TimelineItem]) -> Vec<TimelineItem> {
+        let trashed = self.trashed.borrow();
+        library
+            .iter()
+            .filter(|item| trashed.contains(&item.id))
+            .cloned()
+            .collect()
+    }
+
+    /// Applies `change`, if it moves items to the Trash or out of it;
+    /// returns the items it changed.
+    pub fn change(&self, change: &LibraryChange) -> Vec<ItemId> {
+        let mut trashed = self.trashed.borrow_mut();
+        match change {
+            LibraryChange::MoveToTrash(items) => items
+                .iter()
+                .copied()
+                .filter(|item| trashed.insert(*item))
+                .collect(),
+            LibraryChange::Restore(items) => items
+                .iter()
+                .copied()
+                .filter(|item| trashed.remove(item))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether nothing is in the Trash.
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.trashed.borrow().is_empty()
+    }
+
+    /// Deletes for good those of `items` in the Trash; returns them.
+    pub fn delete(&self, items: Vec<ItemId>) -> Vec<ItemId> {
+        let mut trashed = self.trashed.borrow_mut();
+        items
+            .into_iter()
+            .filter(|item| trashed.remove(item))
+            .collect()
     }
 }
 
@@ -538,6 +596,7 @@ impl DemoSource {
             queue,
             blurred_fill: Cell::new(true),
             albums: MemoryAlbums::default(),
+            trash: MemoryTrash::default(),
         }
     }
 
@@ -657,7 +716,23 @@ impl LibrarySource for DemoSource {
     }
 
     fn change(&self, change: LibraryChange) -> LocalFuture<Result<Vec<ItemId>, String>> {
-        Box::pin(std::future::ready(self.albums.change(change)))
+        let changed = match change {
+            LibraryChange::MoveToTrash(_) | LibraryChange::Restore(_) => {
+                Ok(self.trash.change(&change))
+            }
+            _ => self.albums.change(change),
+        };
+        Box::pin(std::future::ready(changed))
+    }
+
+    fn trash(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {
+        // Nothing is in the Trash before the library is generated.
+        let library = self.items.get().map_or(&[][..], Vec::as_slice);
+        Box::pin(std::future::ready(Ok(self.trash.items(library))))
+    }
+
+    fn delete_for_good(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        Box::pin(std::future::ready(Ok(self.trash.delete(items))))
     }
 }
 
