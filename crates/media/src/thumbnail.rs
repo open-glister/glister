@@ -171,8 +171,8 @@ pub(crate) fn decode_in_sandbox(
     })
 }
 
-/// The whole file when it starts like a JPEG; `None` after reading only
-/// its first bytes otherwise.
+/// The whole file when it starts like a JPEG and is at most
+/// [`jpeg::MAX_BYTES`]; `None` after reading only its first bytes otherwise.
 fn read_if_jpeg(path: &Path) -> Result<Option<Vec<u8>>, ThumbnailError> {
     let mut file = std::fs::File::open(path)?;
     let mut head = [0; 3];
@@ -180,7 +180,11 @@ fn read_if_jpeg(path: &Path) -> Result<Option<Vec<u8>>, ThumbnailError> {
         return Ok(None);
     }
     let mut bytes = head.to_vec();
-    file.read_to_end(&mut bytes)?;
+    // One byte past the limit tells an oversized file, even a growing one.
+    file.take(jpeg::MAX_BYTES + 1 - 3).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > jpeg::MAX_BYTES {
+        return Ok(None);
+    }
     Ok(Some(bytes))
 }
 

@@ -42,7 +42,7 @@
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use jpeg_decoder::{Decoder, PixelFormat};
+use jpeg_decoder::{CodingProcess, Decoder, PixelFormat};
 
 use crate::metadata::{self, Orientation};
 use crate::thumbnail::{Thumbnail, fit, resample};
@@ -51,6 +51,10 @@ use crate::thumbnail::{Thumbnail, fit, resample};
 /// and keeps one decode here under 1 GB: a progressive JPEG holds all its
 /// DCT coefficients, 6 bytes per pixel at worst (4:4:4).
 const MAX_PIXELS: u64 = 1 << 27;
+/// Larger files go to glycin, so a JPEG with a huge trailing payload is
+/// never read whole into memory. Camera JPEGs, Motion Photos included, stay
+/// well under it.
+pub(crate) const MAX_BYTES: u64 = 64 << 20;
 
 /// Whether `bytes` start like a JPEG file (SOI then a marker).
 pub(crate) fn is_jpeg(bytes: &[u8]) -> bool {
@@ -76,7 +80,11 @@ fn decode_unchecked(bytes: &[u8], short_edge: u32) -> Option<Thumbnail> {
     decoder.read_info().ok()?;
     let info = decoder.info()?;
     let (width, height) = (u32::from(info.width), u32::from(info.height));
-    if info.pixel_format != PixelFormat::RGB24 || u64::from(width) * u64::from(height) > MAX_PIXELS
+    // Lossless JPEGs also report RGB24, but jpeg-decoder does not scale
+    // them: a scaled decode would keep only the start of the image.
+    if info.pixel_format != PixelFormat::RGB24
+        || info.coding_process == CodingProcess::Lossless
+        || u64::from(width) * u64::from(height) > MAX_PIXELS
     {
         return None;
     }
