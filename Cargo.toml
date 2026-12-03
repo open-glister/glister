@@ -20,7 +20,7 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
-gtk = { package = "gtk4", version = "0.10", features = ["v4_18"] }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
 
 [workspace.lints.rust]
 # `deny` rather than `forbid` so two audited sites can opt in via
