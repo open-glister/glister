@@ -139,10 +139,17 @@ impl LibrarySource for SmallLibrary {
     ) -> LocalFuture<Result<Vec<(ItemId, LocalDateTime)>, String>> {
         self.date_changes.borrow_mut().push((ids.clone(), change));
         let mut items = self.current.borrow().clone();
+        let reference = match change {
+            DateChange::Shift { reference, .. } => items
+                .iter()
+                .find(|item| item.id == reference)
+                .map_or(LocalDateTime(0), |item| item.captured_at),
+            _ => LocalDateTime(0),
+        };
         let mut changed = Vec::new();
         for item in &mut items {
             if ids.contains(&item.id) {
-                item.captured_at = crate::date_dialog::moved(change, item.captured_at);
+                item.captured_at = crate::date_dialog::moved(change, reference, item.captured_at);
                 changed.push((item.id, item.captured_at));
             }
         }

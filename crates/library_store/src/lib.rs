@@ -75,6 +75,8 @@ pub enum StoreError {
     MachinePassChangedUserFacts,
     /// A capture time's year outside 1 to 9999.
     YearOutOfRange(i32),
+    /// A change names an item that no longer exists.
+    UnknownItem(i64),
 }
 
 impl std::fmt::Display for StoreError {
@@ -110,6 +112,7 @@ impl std::fmt::Display for StoreError {
                 f.write_str("a face scan tried to change a user correction; nothing was stored")
             }
             Self::YearOutOfRange(year) => write!(f, "the year {year} is not between 1 and 9999"),
+            Self::UnknownItem(id) => write!(f, "item {id} no longer exists"),
         }
     }
 }

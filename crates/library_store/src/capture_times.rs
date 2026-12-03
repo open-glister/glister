@@ -5,7 +5,9 @@
 //! old prints scanned years later carry the scan's date.
 //!
 //! A change starts from each item's timeline time: its capture time, or
-//! its import time when it has none. Every item gets a full wall-clock
+//! its import time when it has none. A shift is read from one of them as
+//! it is when the change is written, so that the item reading its file
+//! meanwhile does not skew it. Every item gets a full wall-clock
 //! date and time, marked as set in Glister ([`EditedFacts`]); its UTC
 //! offset stays as it was, and an item without one keeps none. The whole
 //! set is written in one transaction, by two statements however many
@@ -15,7 +17,7 @@ use std::{collections::HashMap, rc::Rc};
 
 use glister_domain::{CaptureTime, LocalDateTime, MediaItemId};
 use rusqlite::{
-    params,
+    OptionalExtension, params,
     types::{Type, Value},
 };
 
@@ -29,9 +31,12 @@ use crate::{
 pub enum CaptureTimeChange {
     /// Every item gets this date and time.
     Set(LocalDateTime),
-    /// Every item moves by this many seconds, so the set keeps its order
-    /// and spacing.
-    Shift { seconds: i64 },
+    /// The item `reference` takes the time `to`, and every item moves by
+    /// as much, so the set keeps its order and spacing.
+    Shift {
+        reference: MediaItemId,
+        to: LocalDateTime,
+    },
     /// Every item gets this year, from 1 to 9999, and keeps its month, day
     /// and time of day. 29 February becomes 28 February in a common year.
     Year(i32),
@@ -70,7 +75,8 @@ fn year_of(seconds: i64) -> i32 {
     year.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
-/// The new `captured_local` of a row, in SQL, from `?2`. `COALESCE(...)`
+/// The new `captured_local` of a row, in SQL, from `?2`: the time set,
+/// the seconds a shift moves by, or the year. `COALESCE(...)`
 /// is the timeline time. A year is added to the date as SQLite counts
 /// years, with `floor` turning a 29 February that does not exist into
 /// the 28th rather than 1 March.
@@ -91,7 +97,8 @@ impl LibraryStore {
     /// Changes the capture time of the items `ids` as `change` says, in
     /// one transaction, and marks it set in Glister: reading the file or
     /// importing from Shotwell again never replaces it. Ids of items that
-    /// no longer exist are skipped. If any item would leave the years 1 to
+    /// no longer exist are skipped, but a shift whose reference no longer
+    /// exists changes nothing. If any item would leave the years 1 to
     /// 9999, nothing changes. Returns each item changed, in no particular
     /// order.
     pub fn change_capture_times(
@@ -99,15 +106,30 @@ impl LibraryStore {
         ids: &[MediaItemId],
         change: CaptureTimeChange,
     ) -> StoreResult<Vec<CaptureTimeChanged>> {
-        let parameter = match change {
-            CaptureTimeChange::Set(time) => time.seconds(),
-            CaptureTimeChange::Shift { seconds } => seconds,
-            CaptureTimeChange::Year(year) if YEARS.contains(&year) => i64::from(year),
-            CaptureTimeChange::Year(year) => return Err(StoreError::YearOutOfRange(year)),
-        };
+        if let CaptureTimeChange::Year(year) = change
+            && !YEARS.contains(&year)
+        {
+            return Err(StoreError::YearOutOfRange(year));
+        }
         let ids: Rc<Vec<Value>> = Rc::new(ids.iter().map(|id| Value::from(id.get())).collect());
         let marks = EditedFacts::CAPTURE_TIME.union(EditedFacts::CAPTURE_TIME_IN_GLISTER);
         let transaction = self.connection.transaction()?;
+        let parameter = match change {
+            CaptureTimeChange::Set(time) => time.seconds(),
+            CaptureTimeChange::Shift { reference, to } => {
+                let from: Option<i64> = transaction
+                    .query_row(
+                        "SELECT COALESCE(captured_local, imported_at_unix) \
+                         FROM media_items WHERE id = ?1",
+                        [reference.get()],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let from = from.ok_or(StoreError::UnknownItem(reference.get()))?;
+                to.seconds() - from
+            }
+            CaptureTimeChange::Year(year) => i64::from(year),
+        };
         let mut previous = HashMap::new();
         {
             let mut before = transaction.prepare(

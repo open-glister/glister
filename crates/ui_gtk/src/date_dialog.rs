@@ -83,23 +83,25 @@ pub fn with_year(time: LocalDateTime, year: i32) -> LocalDateTime {
     })
 }
 
-/// Where `change` takes an item at `time`, as the library does.
-pub fn moved(change: DateChange, time: LocalDateTime) -> LocalDateTime {
+/// Where `change` takes an item at `time`, as the library does, the
+/// shift's reference being at `reference`.
+pub fn moved(change: DateChange, reference: LocalDateTime, time: LocalDateTime) -> LocalDateTime {
     match change {
         DateChange::Set(chosen) => chosen,
-        DateChange::Shift { seconds } => LocalDateTime(time.0 + seconds),
+        DateChange::Shift { to, .. } => LocalDateTime(time.0 + to.0 - reference.0),
         DateChange::Year(year) => with_year(time, year),
     }
 }
 
 /// The change `mode` makes with `chosen` in the fields, `reference` being
-/// the first item's time.
-pub fn change_for(mode: Mode, reference: LocalDateTime, chosen: CivilDateTime) -> DateChange {
+/// the first item.
+pub fn change_for(mode: Mode, reference: ItemId, chosen: CivilDateTime) -> DateChange {
     let time = LocalDateTime::from_civil(chosen);
     match mode {
         Mode::Year => DateChange::Year(chosen.year),
         Mode::Shift => DateChange::Shift {
-            seconds: time.0 - reference.0,
+            reference,
+            to: time,
         },
         Mode::Set => DateChange::Set(time),
     }
@@ -122,7 +124,7 @@ pub fn preview(items: &[TimelineItem], change: DateChange) -> String {
     };
     let (from, to) = (
         reference.captured_at.civil(),
-        moved(change, reference.captured_at).civil(),
+        moved(change, reference.captured_at, reference.captured_at).civil(),
     );
     let (from_time, to_time) = (format::time_of_day(from), format::time_of_day(to));
     let shown = |date, time: &str| {
@@ -287,7 +289,8 @@ pub fn open(
     mode: Rc<Cell<Mode>>,
     on_change: impl Fn(Vec<ItemId>, DateChange) + 'static,
 ) {
-    let Some(reference) = items.first().map(|item| item.captured_at) else {
+    let Some((reference_id, reference)) = items.first().map(|item| (item.id, item.captured_at))
+    else {
         return;
     };
     let dialog = gtk::Window::builder()
@@ -363,7 +366,7 @@ pub fn open(
                 spin.set_sensitive(mode != Mode::Year);
             }
             explanation.set_label(mode.explanation());
-            let change = change_for(mode, reference, chosen);
+            let change = change_for(mode, reference_id, chosen);
             preview_line.set_label(&preview(&items, change));
             let leap_day = leap_day_note(&items, change);
             note.set_visible(leap_day.is_some());
@@ -397,7 +400,7 @@ pub fn open(
         for spin in confirming.all() {
             spin.update();
         }
-        let change = change_for(mode.get(), reference, confirming.chosen());
+        let change = change_for(mode.get(), reference_id, confirming.chosen());
         if let Some(dialog) = weak.upgrade() {
             dialog.close();
         }
@@ -488,18 +491,28 @@ mod tests {
         let reference = at(2012, 3, 12, 14, 15);
         let chosen = at(1990, 6, 1, 9, 0);
         assert_eq!(
-            change_for(Mode::Year, reference, chosen.civil()),
+            change_for(Mode::Year, ItemId(1), chosen.civil()),
             DateChange::Year(1990)
         );
         assert_eq!(
-            change_for(Mode::Set, reference, chosen.civil()),
+            change_for(Mode::Set, ItemId(1), chosen.civil()),
             DateChange::Set(chosen)
         );
-        let shift = change_for(Mode::Shift, reference, chosen.civil());
-        assert_eq!(moved(shift, reference), chosen);
+        let shift = change_for(Mode::Shift, ItemId(1), chosen.civil());
+        assert_eq!(
+            shift,
+            DateChange::Shift {
+                reference: ItemId(1),
+                to: chosen
+            }
+        );
+        assert_eq!(moved(shift, reference, reference), chosen);
         // Another item keeps its distance to the reference.
         let earlier = LocalDateTime(reference.0 - 3600);
-        assert_eq!(moved(shift, earlier), LocalDateTime(chosen.0 - 3600));
+        assert_eq!(
+            moved(shift, reference, earlier),
+            LocalDateTime(chosen.0 - 3600)
+        );
     }
 
     #[test]
@@ -537,10 +550,11 @@ mod tests {
         );
         assert_eq!(leap_day_note(&items, DateChange::Year(1992)), None);
         assert_eq!(leap_day_note(&items[..1], DateChange::Year(1990)), None);
-        assert_eq!(
-            leap_day_note(&items, DateChange::Shift { seconds: 60 }),
-            None
-        );
+        let shift = DateChange::Shift {
+            reference: ItemId(1),
+            to: at(1990, 3, 12, 14, 15),
+        };
+        assert_eq!(leap_day_note(&items, shift), None);
     }
 
     #[test]

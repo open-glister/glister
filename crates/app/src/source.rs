@@ -443,17 +443,25 @@ impl LibrarySource for StoreSource {
         ids: Vec<ItemId>,
         change: DateChange,
     ) -> LocalFuture<Result<Vec<(ItemId, LocalDateTime)>, String>> {
+        let media_id = |id: ItemId| MediaItemId::new(i64::try_from(id.0).ok()?);
         let change = match change {
             DateChange::Set(time) => {
                 CaptureTimeChange::Set(glister_domain::LocalDateTime::from_seconds(time.0))
             }
-            DateChange::Shift { seconds } => CaptureTimeChange::Shift { seconds },
+            DateChange::Shift { reference, to } => {
+                let Some(reference) = media_id(reference) else {
+                    return Box::pin(std::future::ready(Err(
+                        "Cannot change the dates: no such item.".to_owned(),
+                    )));
+                };
+                CaptureTimeChange::Shift {
+                    reference,
+                    to: glister_domain::LocalDateTime::from_seconds(to.0),
+                }
+            }
             DateChange::Year(year) => CaptureTimeChange::Year(year),
         };
-        let ids: Vec<MediaItemId> = ids
-            .iter()
-            .filter_map(|id| MediaItemId::new(i64::try_from(id.0).ok()?))
-            .collect();
+        let ids: Vec<MediaItemId> = ids.into_iter().filter_map(media_id).collect();
         let started = Instant::now();
         let write = self
             .library

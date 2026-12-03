@@ -1457,11 +1457,17 @@ fn setting_a_date_gives_every_item_it_and_keeps_each_offset() {
 #[test]
 fn shifting_keeps_the_order_and_spacing_from_the_timeline_time() {
     let (mut store, ids) = dated_photos();
-    let back =
-        wall_clock(1990, 3, 12, 18, 30).seconds() - wall_clock(2012, 3, 12, 18, 30).seconds();
+    let to = wall_clock(1990, 3, 12, 18, 30);
+    let back = to.seconds() - wall_clock(2012, 3, 12, 18, 30).seconds();
 
     store
-        .change_capture_times(&ids, CaptureTimeChange::Shift { seconds: back })
+        .change_capture_times(
+            &ids,
+            CaptureTimeChange::Shift {
+                reference: ids[0],
+                to,
+            },
+        )
         .expect("shift");
 
     assert_eq!(
@@ -1487,6 +1493,62 @@ fn shifting_keeps_the_order_and_spacing_from_the_timeline_time() {
         .map(|entry| entry.id)
         .collect();
     assert_eq!(timeline, [ids[2], ids[0], ids[1]]);
+}
+
+#[test]
+fn a_shift_starts_from_the_reference_as_it_is_when_written() {
+    let (mut store, ids) = dated_photos();
+    // The dialog showed the undated photo at its import time; meanwhile,
+    // reading its file found it was taken on 2013-05-01 at 10:00.
+    let found = wall_clock(2013, 5, 1, 10, 0);
+    store
+        .connection
+        .execute(
+            "UPDATE media_items SET captured_local = ?1 WHERE id = ?2",
+            params![found.seconds(), ids[2].get()],
+        )
+        .expect("read meanwhile");
+    let to = wall_clock(1990, 1, 1, 10, 0);
+
+    store
+        .change_capture_times(
+            &ids,
+            CaptureTimeChange::Shift {
+                reference: ids[2],
+                to,
+            },
+        )
+        .expect("shift");
+
+    // The reference took the time chosen, and the others moved by as much.
+    assert_eq!(
+        item_of(&store, ids[2]).captured.map(|time| time.local),
+        Some(to)
+    );
+    let moved = to.seconds() - found.seconds();
+    assert_eq!(
+        item_of(&store, ids[0]).captured,
+        Some(captured_at(
+            LocalDateTime::from_seconds(wall_clock(2012, 3, 12, 18, 30).seconds() + moved),
+            Some(9)
+        ))
+    );
+
+    // A reference gone meanwhile: nothing changes.
+    let before: Vec<_> = ids.iter().map(|id| store.item(*id)).collect();
+    let gone = MediaItemId::new(999_999).expect("an id");
+    assert_eq!(
+        store.change_capture_times(
+            &ids,
+            CaptureTimeChange::Shift {
+                reference: gone,
+                to
+            }
+        ),
+        Err(StoreError::UnknownItem(999_999))
+    );
+    let after: Vec<_> = ids.iter().map(|id| store.item(*id)).collect();
+    assert_eq!(after, before);
 }
 
 #[test]
@@ -1573,16 +1635,20 @@ fn a_shift_past_year_1_or_9999_changes_nothing() {
     let before: Vec<_> = ids.iter().map(|id| store.item(*id)).collect();
     // The first to 0001-01-01 05:00 takes the second, 9 h 30 min earlier,
     // to the year 0.
-    let back = wall_clock(1, 1, 1, 5, 0).seconds() - wall_clock(2012, 3, 12, 18, 30).seconds();
-    // The undated one, at its import time, to 10000-01-01 (jiff's
-    // timestamps end on 30 December 9999: a day is added to it).
-    const DAY: i64 = 86_400;
-    let forward =
-        wall_clock(9999, 12, 30, 12, 0).seconds() + DAY - wall_clock(2014, 5, 31, 12, 0).seconds();
+    let back = CaptureTimeChange::Shift {
+        reference: ids[0],
+        to: wall_clock(1, 1, 1, 5, 0),
+    };
+    // The undated one to 10000-01-01 12:00, past jiff's last timestamp,
+    // takes the others to 9997.
+    let forward = CaptureTimeChange::Shift {
+        reference: ids[2],
+        to: LocalDateTime::from_seconds(253_402_300_800 + 12 * 3600),
+    };
 
-    for (seconds, year) in [(back, 0), (forward, 10_000)] {
+    for (change, year) in [(back, 0), (forward, 10_000)] {
         assert_eq!(
-            store.change_capture_times(&ids, CaptureTimeChange::Shift { seconds }),
+            store.change_capture_times(&ids, change),
             Err(StoreError::YearOutOfRange(year))
         );
     }

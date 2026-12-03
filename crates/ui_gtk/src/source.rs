@@ -122,9 +122,13 @@ fn civil_from_days(days: i64) -> (i32, u32, u32) {
 pub enum DateChange {
     /// Every item gets this date and time.
     Set(LocalDateTime),
-    /// Every item moves by this many seconds, so the set keeps its order
-    /// and spacing.
-    Shift { seconds: i64 },
+    /// The item `reference` takes the time `to`, and every item moves by
+    /// as much, so the set keeps its order and spacing. The library reads
+    /// the reference's time as it is when it writes the change.
+    Shift {
+        reference: ItemId,
+        to: LocalDateTime,
+    },
     /// Every item gets this year and keeps its month, day and time of day.
     /// 29 February becomes 28 February in a common year.
     Year(i32),
