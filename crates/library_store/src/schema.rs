@@ -358,7 +358,10 @@ CREATE TABLE albums_v9 (
     name TEXT NOT NULL CHECK (name <> '')
 );
 
-INSERT INTO albums_v9 (id, name) SELECT id, name FROM albums;
+-- Nothing wrote albums before, but an empty name must not stop the library
+-- from opening: it gets a plain one.
+INSERT INTO albums_v9 (id, name)
+SELECT id, COALESCE(NULLIF(name, ''), 'Album') FROM albums;
 
 CREATE TABLE album_items_v9 (
     album_id INTEGER NOT NULL REFERENCES albums_v9 (id) ON DELETE CASCADE,

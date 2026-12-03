@@ -443,7 +443,7 @@ mod tests {
             .execute_batch(
                 "INSERT INTO media_items (kind, relative_path, file_size, mime_type, \
                     imported_at_unix) VALUES (0, X'612E6A7067', 10, 'image/jpeg', 0);
-                 INSERT INTO albums (id, name) VALUES (1, 'One'), (3, 'Three');
+                 INSERT INTO albums (id, name) VALUES (1, 'One'), (2, ''), (3, 'Three');
                  INSERT INTO album_items (album_id, item_id) VALUES (3, 1);",
             )
             .expect("insert");
@@ -455,7 +455,11 @@ mod tests {
                 .query_row(sql, [], |row| row.get(0))
                 .expect("read")
         };
-        assert_eq!(read("SELECT COUNT(*) FROM albums"), 2);
+        assert_eq!(read("SELECT COUNT(*) FROM albums"), 3);
+        let unnamed: String = connection
+            .query_row("SELECT name FROM albums WHERE id = 2", [], |row| row.get(0))
+            .expect("the unnamed album");
+        assert_eq!(unnamed, "Album", "an empty name gets a plain one");
         assert_eq!(
             read("SELECT album_id FROM album_items WHERE item_id = 1"),
             3
