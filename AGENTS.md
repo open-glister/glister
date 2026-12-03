@@ -41,7 +41,8 @@ code and plan disagree, raise it instead of silently picking one.
   card (with an arrow pointing at the thumbnail) shows the capture date and key
   facts. Show capture-mode badges only when the file proves them.
 - Dense, keyboard-friendly, predictable behaviour.
-- Hover card arrow: use the GTK popover's native arrow; drop it if it renders badly.
+- Hover card arrow: GTK places the popover's arrow; `GlassPopover` draws card and arrow as one
+  frosted shape, because GTK's own arrow node cannot be frosted.
 - Viewer bonus: hide the header after 1 s without pointer movement.
 - Sidebar: Library, Devices, Albums, Tags; People (faces) arrives with local AI.
 
