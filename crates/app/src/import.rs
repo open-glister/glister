@@ -82,14 +82,22 @@ pub struct FilesRead {
 }
 
 /// Read the files the library at `database` has not read yet, as the
-/// window does in the background, and store what they say.
+/// window does in the background, and store what they say. A library with
+/// none, such as one an empty import left without a root, reads nothing.
 pub fn read_new_files(database: &Path) -> Result<FilesRead, String> {
     let mut store = LibraryStore::open(database).map_err(|error| error.to_string())?;
+    let unread = store.unread_files().map_err(|error| error.to_string())?;
+    let kept = |store: &LibraryStore| store.edit_counts().map_err(|error| error.to_string());
+    if unread.is_empty() {
+        return Ok(FilesRead {
+            kept: kept(&store)?,
+            ..FilesRead::default()
+        });
+    }
     let root = store
         .library_root()
         .map_err(|error| error.to_string())?
         .ok_or("the library has no root yet")?;
-    let unread = store.unread_files().map_err(|error| error.to_string())?;
     let zone = TimeZone::system();
     let mut read = 0;
     for batch in unread.chunks(INDEX_BATCH) {
@@ -102,7 +110,7 @@ pub fn read_new_files(database: &Path) -> Result<FilesRead, String> {
     Ok(FilesRead {
         read,
         not_found: unread.len() - read,
-        kept: store.edit_counts().map_err(|error| error.to_string())?,
+        kept: kept(&store)?,
     })
 }
 
@@ -188,5 +196,18 @@ mod tests {
             LibraryStore::open(&database).expect("store").library_root(),
             Ok(Some(right))
         );
+    }
+
+    #[test]
+    fn an_empty_first_import_reads_nothing() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let shotwell = dir.path().join("photo.db");
+        write_synthetic_shotwell_db(&shotwell, &SyntheticShotwellLibrary::default())
+            .expect("Shotwell db");
+        let database = dir.path().join("library.db");
+
+        import(&database, Some(dir.path()), &shotwell).expect("import");
+
+        assert_eq!(read_new_files(&database), Ok(FilesRead::default()));
     }
 }
