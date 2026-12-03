@@ -19,3 +19,11 @@
   At integration: file-derived facts (capture time with offset, camera, size) must come from the
   media reader, not Shotwell; Shotwell supplies only events, tags, flags, edits. Re-runs must not
   overwrite file-derived values.
+
+## Later: README and website screenshots
+- Agents take the screenshots themselves, never from the maintainer's library.
+- Build a showcase library from public-domain or CC0 photos only (for example Wikimedia Commons
+  public-domain/CC0 files, or other explicitly CC0 sources), keeping a `docs/showcase-sources.md` with
+  each file's source URL and licence. Avoid licences with extra conditions (Unsplash, Pexels) so the
+  screenshots can ship with the GPL repository and website without doubt.
+- Do it once the real-file pipeline (import, thumbnails, viewer) is merged.
