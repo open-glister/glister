@@ -321,6 +321,30 @@
   again. An empty first `--import-shotwell` succeeds. The import page opens by itself only when the
   library has no item at all, Trash included.
 
+- 2026-12-03 (branch `sidecars`, #27 sidecar part): edited capture times go to an XMP sidecar,
+  `photo.jpg.xmp` (darktable, digiKam and Immich's name; `photo.xmp` would be ambiguous for
+  RAW+JPEG pairs), as `exif:DateTimeOriginal` and `photoshop:DateCreated` (MWG), with the UTC
+  offset when known. The original is never opened for writing. New crate
+  `glister-metadata-writer`. An existing sidecar is edited as text at byte ranges found with
+  roxmltree, and a malformed one, or one in a form it does not edit, is refused and left as it
+  is. The replace goes through a temporary file in the same folder, `fsync`, a check that the
+  sidecar did not change (one retry), `rename` (no-clobber for a new one) and an `fsync` of the
+  folder. It refuses symbolic links, hard links, another owner and folders outside the root.
+  Schema v10 records what each sidecar was last written with: an edited capture time that
+  differs is due, so a write lost to a crash happens at the next start. A writer thread runs
+  after a date change and after each indexer run. A failed write stays due but waits for the
+  next start; it logs counts only. Reading a file reads its sidecar too: a sidecar date that
+  differs from the file's and from what Glister last wrote there fills in a capture time the
+  library holds no edit for, over the file and a Shotwell import (a lost database can be
+  rebuilt). An edit the library holds stays, and a stale mirror never overrides a newer
+  Shotwell correction that is compared with the file again. Measured (release, ext4 NVMe,
+  balanced, on AC, load average 10-12 from other builds): a year set on 5,000 items 11 ms,
+  their 5,000 sidecars 3.0 s in the background.
+  Not done: removing Glister's date from a sidecar (undo, #16), title and comment (`dc:title`
+  and `dc:description` are language alternatives, a form `xmp_text` does not edit yet), copying
+  the sidecar's xattrs and ACLs on replace, deleting the sidecar with its file when the Trash is
+  emptied (the Trash branch left the place marked in `delete_file`).
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
