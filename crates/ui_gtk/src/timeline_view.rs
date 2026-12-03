@@ -119,6 +119,9 @@ struct State {
     spare_headers: Vec<SectionHeader>,
     /// The item under the pointer.
     hovered: Option<u32>,
+    /// The item last clicked or opened, which Enter opens when the
+    /// pointer is on none.
+    current: Option<u32>,
     /// The thumbnails being fetched, by item and size: those of the tiles
     /// in view, then the next screenful's.
     requests: HashMap<(ItemId, u32), Request>,
@@ -263,7 +266,14 @@ mod imp {
 
         fn signals() -> &'static [glib::subclass::Signal] {
             static SIGNALS: OnceLock<Vec<glib::subclass::Signal>> = OnceLock::new();
-            SIGNALS.get_or_init(|| vec![glib::subclass::Signal::builder("layout-changed").build()])
+            SIGNALS.get_or_init(|| {
+                vec![
+                    glib::subclass::Signal::builder("layout-changed").build(),
+                    glib::subclass::Signal::builder("item-activated")
+                        .param_types([u32::static_type()])
+                        .build(),
+                ]
+            })
         }
 
         fn constructed(&self) {
@@ -286,6 +296,47 @@ mod imp {
                 }
             });
             view.add_controller(motion);
+
+            // A double click or Enter opens an item.
+            view.set_focusable(true);
+            let click = gtk::GestureClick::new();
+            let weak = view.downgrade();
+            click.connect_pressed(move |gesture, presses, x, y| {
+                let Some(view) = weak.upgrade() else {
+                    return;
+                };
+                view.grab_focus();
+                let Some((index, _, _)) = view.index_at(x as f32, y as f32) else {
+                    return;
+                };
+                view.imp().state.borrow_mut().current = Some(index);
+                if presses == 2 {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    view.activate_item(index);
+                }
+            });
+            view.add_controller(click);
+            let keys = gtk::EventControllerKey::new();
+            let weak = view.downgrade();
+            keys.connect_key_pressed(move |_, key, _, _| {
+                let Some(view) = weak.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
+                if !matches!(
+                    key,
+                    gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
+                ) {
+                    return glib::Propagation::Proceed;
+                }
+                let state = view.imp().state.borrow();
+                let Some(index) = state.hovered.or(state.current) else {
+                    return glib::Propagation::Proceed;
+                };
+                drop(state);
+                view.activate_item(index);
+                glib::Propagation::Stop
+            });
+            view.add_controller(keys);
         }
 
         fn dispose(&self) {
@@ -386,6 +437,7 @@ impl TimelineView {
             Some((anchor, state.items.get(index as usize)?.id))
         });
         state.release_all();
+        state.current = None;
         state.aspects = items.iter().map(|item| item.aspect_ratio).collect();
         state.sections = group_by_month(&items);
         state.pending_anchor = anchored.and_then(|(anchor, id)| {
@@ -458,6 +510,94 @@ impl TimelineView {
             }
             None
         });
+    }
+
+    /// `callback` gets the index of each item opened, by a double click or
+    /// Enter.
+    pub fn connect_item_activated(&self, callback: impl Fn(&Self, u32) + 'static) {
+        self.connect_local("item-activated", false, move |values| {
+            if let (Some(view), Some(index)) = (
+                values.first().and_then(|value| value.get::<Self>().ok()),
+                values.get(1).and_then(|value| value.get::<u32>().ok()),
+            ) {
+                callback(&view, index);
+            }
+            None
+        });
+    }
+
+    /// Opens the item at `index`: its card goes, as it opens over it.
+    fn activate_item(&self, index: u32) {
+        self.end_hover();
+        self.imp().state.borrow_mut().current = Some(index);
+        self.emit_by_name::<()>("item-activated", &[&index]);
+    }
+
+    /// The items shown, in order.
+    pub fn items(&self) -> Vec<TimelineItem> {
+        self.imp().state.borrow().items.clone()
+    }
+
+    /// Where the picture of `id` is in the view, whether in view or not,
+    /// and the thumbnail its tile shows, if any.
+    pub fn picture_of(&self, id: ItemId) -> Option<(graphene::Rect, Option<gdk::Texture>)> {
+        let state = self.imp().state.borrow();
+        let index = state.items.iter().position(|item| item.id == id)? as u32;
+        let rect = self.tile_rect(&state, index)?;
+        let offset = self.vadjustment_value();
+        let picture = rect.contain(state.aspects[index as usize]);
+        let texture = state.tiles.get(&index).and_then(Tile::texture);
+        Some((
+            graphene::Rect::new(
+                picture.x + SIDE_PADDING,
+                picture.y - offset,
+                picture.width,
+                picture.height,
+            ),
+            texture,
+        ))
+    }
+
+    /// Scrolls the tile of `id` into the middle of the view, unless it is
+    /// in view already.
+    pub fn reveal(&self, id: ItemId) {
+        let imp = self.imp();
+        let state = imp.state.borrow();
+        let Some(rect) = state
+            .items
+            .iter()
+            .position(|item| item.id == id)
+            .and_then(|index| self.tile_rect(&state, index as u32))
+        else {
+            return;
+        };
+        drop(state);
+        let Some(adjustment) = imp.vadjustment.borrow().clone() else {
+            return;
+        };
+        let (value, page) = (adjustment.value() as f32, adjustment.page_size() as f32);
+        let top_inset = imp.top_inset.get();
+        if rect.y < value + top_inset || rect.y + rect.height > value + page {
+            // The middle of the band below the header.
+            let middle = (top_inset + page) / 2.0;
+            adjustment.set_value(f64::from(rect.y + rect.height / 2.0 - middle));
+        }
+    }
+
+    /// The tile of the item at `index`, in timeline coordinates.
+    fn tile_rect(&self, state: &State, index: u32) -> Option<Rect> {
+        let layout = state.layout.as_ref()?;
+        let rows = layout.rows();
+        // The last row starting at or before the item: its tile row, as a
+        // month's header shares its first item.
+        let row = rows.get(
+            rows.partition_point(|row| row.first <= index)
+                .checked_sub(1)?,
+        )?;
+        layout
+            .tiles(row, &state.aspects)
+            .find(|(item, _)| *item == index)
+            .map(|(_, rect)| rect)
     }
 
     /// Lay the timeline out for `width` if anything changed, keeping the

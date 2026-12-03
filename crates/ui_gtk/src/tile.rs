@@ -168,6 +168,11 @@ impl Tile {
         }
     }
 
+    /// The thumbnail shown, if any.
+    pub fn texture(&self) -> Option<gdk::Texture> {
+        self.imp().texture.borrow().clone()
+    }
+
     /// The thumbnail size the tile wants.
     pub fn edge(&self) -> u32 {
         self.imp().edge.get()
