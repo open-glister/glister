@@ -62,6 +62,16 @@ Privacy is a feature, like performance.
 
 ## Library and Files
 
+- Two management modes, as in Sustain, chosen in Settings and said plainly in
+  the UI:
+  - "Don't touch my files" (default): files stay where they are; Glister never
+    moves or renames them. Metadata edits are still mirrored into the files.
+  - "Keep my library organised": Glister arranges files into the Year/Month/Day
+    structure under the library root, moving them with hard links (no copy,
+    never overwriting), after a filesystem preflight; it refuses filesystems
+    that cannot do this safely. Any file move gets the Fable review tier.
+  - In both modes, new imports (phone, SD card, folder) are copied into the
+    library root in the Year/Month/Day structure.
 - SQLite is the source of truth for every value the library holds.
 - Metadata changes are mirrored into the file's EXIF/XMP: write to a temporary
   file and atomically replace, never edit in place. Formats that cannot be
