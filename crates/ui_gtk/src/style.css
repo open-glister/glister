@@ -51,11 +51,6 @@ scrubber {
     color: @theme_fg_color;
 }
 
-/* The desktop's window buttons keep their round shape. */
-.glass-header windowcontrols > button {
-    border-radius: 9999px;
-}
-
 .glass-header button.flat {
     background-color: transparent;
 }
@@ -66,6 +61,29 @@ scrubber {
 
 .glass-header button:active,
 .glass-header button:checked {
+    background-color: alpha(@theme_fg_color, 0.18);
+}
+
+/* The window buttons: the theme draws their round shape on the icon,
+   inside a wider button, so the glass fill goes on the icon and the
+   button itself stays bare. */
+.glass-header windowcontrols > button,
+.glass-header windowcontrols > button:hover,
+.glass-header windowcontrols > button:active {
+    background-color: transparent;
+}
+
+.glass-header windowcontrols > button > image {
+    background-image: none;
+    background-color: alpha(@theme_fg_color, 0.08);
+    box-shadow: none;
+}
+
+.glass-header windowcontrols > button:hover > image {
+    background-color: alpha(@theme_fg_color, 0.14);
+}
+
+.glass-header windowcontrols > button:active > image {
     background-color: alpha(@theme_fg_color, 0.18);
 }
 
