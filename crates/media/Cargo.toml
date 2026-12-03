@@ -12,6 +12,41 @@ name = "glister_media"
 path = "src/lib.rs"
 
 [dependencies]
+# Bounded result channel the GTK main loop can await.
+async-channel = "2"
+# Resampling of decoded originals and of cached thumbnails (SIMD, pure Rust).
+fast_image_resize = "6.2"
+# Blocks a worker thread on glycin's async API; glycin already depends on it.
+futures-lite = "2.7"
+gio = "0.22"
+# Sandboxed decoding of originals: they are untrusted input.
+glycin = "4.0.5"
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = "0.25"
+# Container header dimensions, including HEIF/AVIF `ispe`.
+imagesize = { version = "0.15", default-features = false, features = ["bmp", "gif", "heif", "jpeg", "jxl", "png", "tiff", "webp"] }
+# Encodes cached thumbnails (pure Rust, SIMD).
+jpeg-encoder = { version = "0.7", features = ["simd"] }
+# EXIF reader for JPEG, PNG, TIFF, HEIF/AVIF and WebP (pure Rust).
+kamadak-exif = "0.6.2"
+# Namespace-aware XMP parsing (pure Rust).
+roxmltree = "0.21"
+tempfile = "3.27"
+# Decodes our own cached thumbnails in process (pure Rust, SIMD).
+zune-jpeg = "0.5.15"
+
+# Only for the `synthetic` writers.
+flate2 = { version = "1.1", optional = true }
+png = { version = "0.18", optional = true }
+
+[features]
+# Synthetic photo writers for `cargo xtask test-library` and the tests.
+synthetic = ["dep:flate2", "dep:png"]
+
+[dev-dependencies]
+flate2 = "1.1"
+png = "0.18"
 
 [lints]
 workspace = true

@@ -3,10 +3,23 @@ name = "xtask"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "Glister workspace automation: synthetic test library"
 license.workspace = true
 publish.workspace = true
 
+# Build tooling, not a shipped `glister-*` crate and not linked into any
+# binary.
+
+[[bin]]
+name = "xtask"
+path = "src/main.rs"
+
 [dependencies]
+glister-media = { path = "../crates/media", features = ["synthetic"] }
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [lints]
 workspace = true

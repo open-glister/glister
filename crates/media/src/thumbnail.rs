@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! Thumbnails: decode an original, orient it, downscale it, encode the
+//! cached copy, and read cached copies back.
+//!
+//! # Size and format (measured 2026-12-03)
+//!
+//! One cached size per item: **448 px on the short edge** (long edge capped
+//! at 4× that, for panoramas), **JPEG quality 75, 4:2:0, optimised Huffman
+//! tables**. Never upscaled.
+//!
+//! Display need: grid tiles are 80 to 400 logical px tall at scale 1 or 2,
+//! i.e. 80 to 800 physical px. A tile needs the thumbnail's short edge to
+//! cover it (Square crops to it, Mosaic rows set the height, Whole fits the
+//! long edge). Budget: 1.5 to 3 GB for 50,000 photos, so 30 to 60 KB each.
+//!
+//! Bytes per thumbnail, measured on the 24 Kodak PC suite photographs
+//! (natural content; the synthetic library compresses far better and would
+//! flatter every format), 3:2 aspect:
+//!
+//! | short edge | JPEG q75 | JPEG q80 | WebP q75 | AVIF q50 |
+//! |-----------:|---------:|---------:|---------:|---------:|
+//! |     256 px |  18.9 KB |  21.7 KB |  14.9 KB |        — |
+//! |     384 px |  39.4 KB |  45.3 KB |  30.2 KB |  17.9 KB |
+//! |     448 px |  51.6 KB |  59.4 KB |  38.7 KB |        — |
+//! |     512 px |  66.0 KB |  76.2 KB |  49.1 KB |  29.4 KB |
+//!
+//! Decoding one 448 px thumbnail in process: JPEG (`zune-jpeg`) 0.31 ms,
+//! WebP (`image-webp`, the pure-Rust decoder) 5.0 ms; through one ImageMagick
+//! harness, WebP (libwebp) costs 2.7× JPEG and AVIF (dav1d) 4.8×. JPEG wins:
+//! a full screen of the smallest tiles (about 800) decodes in about 0.25 s
+//! of CPU, and WebP's 25 % saving does not pay for a 3 to 16× slower read.
+//! AVIF also encodes about 30× slower.
+//!
+//! 448 px at q75 costs 51.6 KB, so **2.6 GB for 50,000 photos**, inside the
+//! budget; 512 px would cost 3.3 GB. It covers every tile size at scale 1
+//! and tiles up to 224 logical px at scale 2; larger HiDPI tiles are
+//! upscaled by up to 1.8×. Covering 800 px tiles would need about 190 KB per
+//! item (9.5 GB): out of budget, so a larger on-demand tier is left for when
+//! the viewer needs one. Reads are downscaled to the tile size requested,
+//! so small tiles never upload 448 px textures (800 tiles × 1 MB of RGBA
+//! would exhaust a small iGPU heap).
+
+use std::borrow::Cow;
+use std::path::Path;
+
+use fast_image_resize as resize;
+use gio::prelude::CancellableExt;
+use glycin::{Loader, MainContextSelector, MemoryFormat, MemoryFormatSelection};
+use jpeg_encoder::{ColorType, Encoder};
+use zune_jpeg::zune_core::colorspace::ColorSpace;
+use zune_jpeg::zune_core::options::DecoderOptions;
+
+/// Short edge of every cached thumbnail, in pixels.
+pub const THUMBNAIL_SHORT_EDGE: u32 = 448;
+/// Panoramas keep at most this many short edges of width.
+const MAX_ASPECT: u32 = 4;
+const JPEG_QUALITY: u8 = 75;
+/// Transparent pixels are flattened onto this neutral grey, readable on
+/// both light and dark themes.
+const BACKDROP: u8 = 0x80;
+
+/// RGB8 pixels, rows packed (`stride == width * 3`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Thumbnail {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub enum ThumbnailError {
+    Io(std::io::Error),
+    /// The original could not be decoded (glycin or GStreamer message).
+    Decode(String),
+    Cancelled,
+}
+
+impl std::fmt::Display for ThumbnailError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "cannot read file: {error}"),
+            Self::Decode(message) => write!(f, "cannot decode: {message}"),
+            Self::Cancelled => f.write_str("cancelled"),
+        }
+    }
+}
+
+impl std::error::Error for ThumbnailError {}
+
+impl From<std::io::Error> for ThumbnailError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// Scales `(width, height)` so the short edge is at most `short_edge` and
+/// the long edge at most `MAX_ASPECT` short edges. Never upscales.
+pub fn fit(width: u32, height: u32, short_edge: u32) -> (u32, u32) {
+    let (short, long) = (width.min(height).max(1), width.max(height).max(1));
+    let scale = (f64::from(short_edge) / f64::from(short))
+        .min(f64::from(short_edge * MAX_ASPECT) / f64::from(long))
+        .min(1.0);
+    let scaled = |side: u32| ((f64::from(side) * scale).round() as u32).max(1);
+    (scaled(width), scaled(height))
+}
+
+/// Decodes an untrusted original in a glycin sandbox, applies its
+/// orientation, and downscales it to the cached thumbnail size.
+pub(crate) fn render_photo(
+    path: &Path,
+    cancellable: &gio::Cancellable,
+) -> Result<Thumbnail, ThumbnailError> {
+    let mut loader = Loader::new(gio::File::for_path(path));
+    loader
+        // Glycin's own loop thread; the default would pick the GTK main
+        // context once the application runs one.
+        .main_context_selector(MainContextSelector::Managed)
+        .accepted_memory_formats(MemoryFormatSelection::R8g8b8 | MemoryFormatSelection::R8g8b8a8)
+        .cancellable(cancellable.clone());
+    let decode = async {
+        let mut image = loader.load().await?;
+        let details = image.details();
+        let (width, height) = fit(details.width(), details.height(), THUMBNAIL_SHORT_EDGE);
+        // Loaders may honour the scale hint (SVG, some HEIF); most decode
+        // full size and the frame is downscaled below.
+        image
+            .specific_frame(glycin::FrameRequest::new().scale(width, height))
+            .await
+    };
+    let frame = futures_lite::future::block_on(decode).map_err(|error| {
+        if cancellable.is_cancelled() {
+            ThumbnailError::Cancelled
+        } else {
+            ThumbnailError::Decode(error.to_string())
+        }
+    })?;
+
+    let (width, height) = (frame.width(), frame.height());
+    let (stride, row_bytes) = (frame.stride() as usize, width as usize * 3);
+    let buffer = frame.buf_slice();
+    let rgb: Cow<'_, [u8]> = match frame.memory_format() {
+        MemoryFormat::R8g8b8 if stride == row_bytes => {
+            Cow::Borrowed(&buffer[..row_bytes * height as usize])
+        }
+        MemoryFormat::R8g8b8 => Cow::Owned(
+            buffer
+                .chunks(stride)
+                .take(height as usize)
+                .flat_map(|row| &row[..row_bytes])
+                .copied()
+                .collect(),
+        ),
+        MemoryFormat::R8g8b8a8 => Cow::Owned(flatten_alpha(buffer, width as usize, stride, height)),
+        other => {
+            return Err(ThumbnailError::Decode(format!(
+                "unexpected memory format {other:?}"
+            )));
+        }
+    };
+    let (target_width, target_height) = fit(width, height, THUMBNAIL_SHORT_EDGE);
+    Ok(resample(&rgb, width, height, target_width, target_height))
+}
+
+/// Straight (non-premultiplied) RGBA over [`BACKDROP`].
+fn flatten_alpha(buffer: &[u8], width: usize, stride: usize, height: u32) -> Vec<u8> {
+    let mut rgb = Vec::with_capacity(width * height as usize * 3);
+    for row in buffer.chunks(stride).take(height as usize) {
+        for pixel in row[..width * 4].chunks_exact(4) {
+            let alpha = u16::from(pixel[3]);
+            for &channel in &pixel[..3] {
+                let blended =
+                    (u16::from(channel) * alpha + u16::from(BACKDROP) * (255 - alpha)) / 255;
+                rgb.push(blended as u8);
+            }
+        }
+    }
+    rgb
+}
+
+/// Resamples to `width × height`; a copy when the size is unchanged.
+pub(crate) fn downscale(image: &Thumbnail, width: u32, height: u32) -> Thumbnail {
+    resample(&image.pixels, image.width, image.height, width, height)
+}
+
+/// Lanczos 3 resampling of packed RGB8 rows.
+fn resample(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    target_width: u32,
+    target_height: u32,
+) -> Thumbnail {
+    if (target_width, target_height) == (width, height) {
+        return Thumbnail {
+            width,
+            height,
+            pixels: pixels.to_vec(),
+        };
+    }
+    let source = resize::images::ImageRef::new(width, height, pixels, resize::PixelType::U8x3)
+        .expect("pixel buffer matches its dimensions");
+    let mut target =
+        resize::images::Image::new(target_width, target_height, resize::PixelType::U8x3);
+    resize::Resizer::new()
+        .resize(
+            &source,
+            &mut target,
+            &resize::ResizeOptions::new()
+                .resize_alg(resize::ResizeAlg::Convolution(resize::FilterType::Lanczos3)),
+        )
+        .expect("same pixel type on both sides");
+    Thumbnail {
+        width: target_width,
+        height: target_height,
+        pixels: target.into_vec(),
+    }
+}
+
+/// Encodes a cached thumbnail; `header` goes in an `APP15` segment.
+pub(crate) fn encode(image: &Thumbnail, header: Vec<u8>) -> Result<Vec<u8>, ThumbnailError> {
+    let mut out = Vec::with_capacity(64 * 1024);
+    let mut encoder = Encoder::new(&mut out, JPEG_QUALITY);
+    encoder.set_optimized_huffman_tables(true);
+    let encode_error =
+        |error: jpeg_encoder::EncodingError| ThumbnailError::Decode(error.to_string());
+    encoder.add_app_segment(15, header).map_err(encode_error)?;
+    let side =
+        |value: u32| u16::try_from(value).map_err(|_| ThumbnailError::Decode("too large".into()));
+    encoder
+        .encode(
+            &image.pixels,
+            side(image.width)?,
+            side(image.height)?,
+            ColorType::Rgb,
+        )
+        .map_err(encode_error)?;
+    Ok(out)
+}
+
+/// Decodes one of our own cached thumbnails: trusted, so in process.
+pub(crate) fn decode(jpeg: &[u8]) -> Option<Thumbnail> {
+    let options = DecoderOptions::default()
+        .jpeg_set_out_colorspace(ColorSpace::RGB)
+        .set_max_width(usize::from(u16::MAX))
+        .set_max_height(usize::from(u16::MAX));
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(std::io::Cursor::new(jpeg), options);
+    let pixels = decoder.decode().ok()?;
+    let info = decoder.info()?;
+    let (width, height) = (u32::from(info.width), u32::from(info.height));
+    (pixels.len() == width as usize * height as usize * 3).then_some(Thumbnail {
+        width,
+        height,
+        pixels,
+    })
+}

@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+use std::path::PathBuf;
+
+use super::*;
+use crate::synthetic;
+
+/// Stands in for an MP4: detection only checks the `ftyp` box.
+const FAKE_MP4: &[u8] = b"\0\0\0\x18ftypmp42\0\0\0\0isommp42 rest of the video";
+
+fn full_metadata() -> PhotoMetadata {
+    PhotoMetadata {
+        format: ImageFormat::Jpeg,
+        width: 64,
+        height: 48,
+        orientation: Orientation::Rotate90,
+        captured: Some(CaptureTime {
+            year: 2026,
+            month: 11,
+            day: 28,
+            hour: 14,
+            minute: 15,
+            second: 22,
+            nanosecond: 123_000_000,
+            utc_offset_minutes: Some(60),
+        }),
+        camera_make: Some("Google".into()),
+        camera_model: Some("Pixel 9 Pro".into()),
+        lens: Some("Pixel 9 Pro back camera 6.9mm f/1.68".into()),
+        f_number: Some(1.68),
+        exposure_time: Some(ExposureTime {
+            numerator: 1,
+            denominator: 640,
+        }),
+        iso: Some(50),
+        focal_length_mm: Some(6.9),
+        focal_length_35mm: Some(24),
+        gps: Some(GpsPosition {
+            latitude: 48.858_37,
+            longitude: -2.294_48,
+            altitude_m: Some(-12.5),
+        }),
+        capture_modes: CaptureModes::default(),
+    }
+}
+
+fn bare_metadata(format: ImageFormat) -> PhotoMetadata {
+    PhotoMetadata {
+        format,
+        width: 64,
+        height: 48,
+        orientation: Orientation::Normal,
+        captured: None,
+        camera_make: None,
+        camera_model: None,
+        lens: None,
+        f_number: None,
+        exposure_time: None,
+        iso: None,
+        focal_length_mm: None,
+        focal_length_35mm: None,
+        gps: None,
+        capture_modes: CaptureModes::default(),
+    }
+}
+
+fn pixels() -> Vec<u8> {
+    (0..64 * 48)
+        .flat_map(|index| [(index % 64 * 4) as u8, (index / 64 * 5) as u8, 128])
+        .collect()
+}
+
+fn write_fixture(dir: &tempfile::TempDir, name: &str, bytes: &[u8]) -> PathBuf {
+    let path = dir.path().join(name);
+    std::fs::write(&path, bytes).expect("write fixture");
+    path
+}
+
+/// GPS goes through degrees/minutes/seconds rationals: compare within
+/// 1/10,000 arc second.
+fn assert_round_trip(read: PhotoMetadata, mut expected: PhotoMetadata) {
+    let (read_gps, expected_gps) = (read.gps, expected.gps.take());
+    assert_eq!(PhotoMetadata { gps: None, ..read }, expected);
+    match (read_gps, expected_gps) {
+        (Some(read), Some(expected)) => {
+            assert!((read.latitude - expected.latitude).abs() < 1e-7, "{read:?}");
+            assert!(
+                (read.longitude - expected.longitude).abs() < 1e-7,
+                "{read:?}"
+            );
+            assert_eq!(read.altitude_m, expected.altitude_m);
+        }
+        (read, expected) => assert_eq!(read, expected),
+    }
+}
+
+#[test]
+fn jpeg_exif_round_trip() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let expected = full_metadata();
+    let bytes = synthetic::jpeg(&pixels(), 64, 48, &expected, None).expect("encode");
+    let read = read_photo_metadata(&write_fixture(&dir, "a.jpg", &bytes)).expect("read");
+    assert_eq!(read.display_size(), (48, 64));
+    assert_round_trip(read, expected);
+}
+
+#[test]
+fn png_and_tiff_round_trip_with_xmp_panorama() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    for format in [ImageFormat::Png, ImageFormat::Tiff] {
+        let mut expected = PhotoMetadata {
+            format,
+            ..full_metadata()
+        };
+        expected.capture_modes.panorama = true;
+        let bytes = match format {
+            ImageFormat::Png => synthetic::png(&pixels(), 64, 48, &expected),
+            _ => synthetic::tiff(&pixels(), 64, 48, &expected),
+        }
+        .expect("encode");
+        let read = read_photo_metadata(&write_fixture(&dir, "a.img", &bytes)).expect("read");
+        assert_round_trip(read, expected);
+    }
+}
+
+#[test]
+fn missing_date_and_fields_stay_none() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let expected = bare_metadata(ImageFormat::Jpeg);
+    let bytes = synthetic::jpeg(&pixels(), 64, 48, &expected, None).expect("encode");
+    let read = read_photo_metadata(&write_fixture(&dir, "a.jpg", &bytes)).expect("read");
+    assert_eq!(read, expected);
+}
+
+#[test]
+fn ultra_hdr_and_motion_photo_are_detected() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut expected = full_metadata();
+    expected.capture_modes = CaptureModes {
+        ultra_hdr: true,
+        motion_photo: true,
+        panorama: false,
+    };
+    let bytes = synthetic::jpeg(&pixels(), 64, 48, &expected, Some(FAKE_MP4)).expect("encode");
+    let read = read_photo_metadata(&write_fixture(&dir, "a.jpg", &bytes)).expect("read");
+    assert_round_trip(read, expected);
+}
+
+#[test]
+fn declared_modes_without_payload_get_no_badge() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut metadata = bare_metadata(ImageFormat::Jpeg);
+    metadata.capture_modes.motion_photo = true;
+    let bytes = synthetic::jpeg(&pixels(), 64, 48, &metadata, Some(FAKE_MP4)).expect("encode");
+    // A naive rewrite keeps the XMP but drops the appended video.
+    let stripped = &bytes[..bytes.len() - FAKE_MP4.len()];
+    let read = read_photo_metadata(&write_fixture(&dir, "a.jpg", stripped)).expect("read");
+    assert!(!read.capture_modes.motion_photo);
+
+    let mut metadata = bare_metadata(ImageFormat::Jpeg);
+    metadata.capture_modes.ultra_hdr = true;
+    let mut bytes = synthetic::jpeg(&pixels(), 64, 48, &metadata, None).expect("encode");
+    let read = read_photo_metadata(&write_fixture(&dir, "b.jpg", &bytes)).expect("read");
+    assert!(read.capture_modes.ultra_hdr);
+    // Truncate the gain map: neither the directory nor MPF locate a JPEG.
+    bytes.truncate(bytes.len() - 10);
+    let read = read_photo_metadata(&write_fixture(&dir, "c.jpg", &bytes)).expect("read");
+    assert!(!read.capture_modes.ultra_hdr);
+}
+
+#[test]
+fn mpf_alone_locates_the_gain_map() {
+    let mut metadata = bare_metadata(ImageFormat::Jpeg);
+    metadata.capture_modes.ultra_hdr = true;
+    let bytes = synthetic::jpeg(&pixels(), 64, 48, &metadata, None).expect("encode");
+    let mut reader = std::io::Cursor::new(&bytes);
+    let facts = container::scan_jpeg(&mut reader).expect("scan");
+    assert_eq!(facts.mpf_secondary_images.len(), 1, "{facts:?}");
+    let image = facts.mpf_secondary_images[0];
+    assert_eq!(image.offset + image.length, bytes.len() as u64);
+    assert!(container::is_jpeg_at(&mut reader, image.offset, image.length).expect("read"));
+}
+
+#[test]
+fn xmp_element_form_and_legacy_micro_video() {
+    let packet = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+        <rdf:Description xmlns:Camera="{NS_GCAMERA}" xmlns:pano="{NS_GPANO}" xmlns:exif="{NS_EXIF}">
+          <Camera:MicroVideo>1</Camera:MicroVideo>
+          <Camera:MicroVideoOffset>4242</Camera:MicroVideoOffset>
+          <pano:ProjectionType>cylindrical</pano:ProjectionType>
+          <exif:DateTimeOriginal>2019-07-14T22:05:09.5-04:00</exif:DateTimeOriginal>
+        </rdf:Description></rdf:RDF></x:xmpmeta>"#,
+        NS_GCAMERA = xmp::NS_GCAMERA,
+        NS_GPANO = xmp::NS_GPANO,
+        NS_EXIF = xmp::NS_EXIF,
+    );
+    let xmp = Xmp::parse(packet.as_bytes()).expect("parse");
+    assert_eq!(xmp.micro_video_offset(), Some(4242));
+    assert_eq!(xmp.panorama_projection(), Some("cylindrical"));
+    assert_eq!(
+        xmp.capture_time(),
+        Some(CaptureTime {
+            year: 2019,
+            month: 7,
+            day: 14,
+            hour: 22,
+            minute: 5,
+            second: 9,
+            nanosecond: 500_000_000,
+            utc_offset_minutes: Some(-240),
+        })
+    );
+}
+
+#[test]
+fn container_items_in_element_form_are_located_from_the_end() {
+    let packet = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+        <rdf:Description xmlns:Container="{NS_CONTAINER}" xmlns:Item="{NS_ITEM}">
+          <Container:Directory><rdf:Seq>
+            <rdf:li rdf:parseType="Resource"><Container:Item rdf:parseType="Resource">
+              <Item:Semantic>Primary</Item:Semantic><Item:Mime>image/jpeg</Item:Mime>
+            </Container:Item></rdf:li>
+            <rdf:li rdf:parseType="Resource"><Container:Item rdf:parseType="Resource">
+              <Item:Semantic>GainMap</Item:Semantic><Item:Length>100</Item:Length>
+            </Container:Item></rdf:li>
+            <rdf:li rdf:parseType="Resource"><Container:Item rdf:parseType="Resource">
+              <Item:Semantic>MotionPhoto</Item:Semantic><Item:Length>300</Item:Length>
+              <Item:Padding>4</Item:Padding>
+            </Container:Item></rdf:li>
+          </rdf:Seq></Container:Directory>
+        </rdf:Description></rdf:RDF></x:xmpmeta>"#,
+        NS_CONTAINER = xmp::NS_CONTAINER,
+        NS_ITEM = xmp::NS_ITEM,
+    );
+    let xmp = Xmp::parse(packet.as_bytes()).expect("parse");
+    let located = container::locate_items(xmp.container_items(), 1000);
+    assert_eq!(
+        located,
+        [
+            container::TrailingItem {
+                semantic: "GainMap",
+                offset: 596,
+                length: 100
+            },
+            container::TrailingItem {
+                semantic: "MotionPhoto",
+                offset: 696,
+                length: 300
+            },
+        ]
+    );
+}
+
+#[test]
+fn xmp_dates_without_time_or_with_junk_are_rejected() {
+    for text in [
+        "2019-07-14",
+        "2019-07-14T25:00",
+        "2019-07-14T10:00+5",
+        "0000-00-00T00:00",
+    ] {
+        assert_eq!(xmp::parse_date_time(text), None, "{text}");
+    }
+    assert_eq!(
+        xmp::parse_date_time("2019-07-14T10:00Z").map(|time| time.utc_offset_minutes),
+        Some(Some(0))
+    );
+}
+
+#[test]
+fn non_images_are_rejected() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = write_fixture(&dir, "a.txt", b"definitely not an image");
+    assert!(matches!(
+        read_photo_metadata(&path),
+        Err(MetadataError::UnsupportedFormat)
+    ));
+}

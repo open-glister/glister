@@ -1,0 +1,590 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! Photo metadata: the facts the library and the hover card need, read from
+//! EXIF, XMP and the container itself, without decoding any pixels.
+//!
+//! # Reader choice
+//!
+//! - EXIF: `kamadak-exif`, the mature pure-Rust reader. It reads JPEG, PNG
+//!   (`eXIf`), TIFF, HEIF/AVIF and WebP. `gufo` (glycin's own metadata crate)
+//!   needs the whole file in memory and has no HEIF support; `nom-exif` adds
+//!   video containers we do not need here.
+//! - XMP: no pure-Rust crate reads XMP from all these containers, so
+//!   [`container`] locates the packet (JPEG `APP1`, PNG `iTXt`, TIFF tag 700)
+//!   and `roxmltree` parses it namespace-aware: prefixes vary between writers,
+//!   namespace URIs do not.
+//! - Pixel dimensions: `imagesize` reads them from the container header
+//!   (JPEG `SOF`, PNG `IHDR`, TIFF IFD0, HEIF/AVIF `ispe`), never from the
+//!   EXIF `PixelXDimension` that editors leave stale.
+//!
+//! Files are untrusted input. Every parser is pure Rust and every read is
+//! bounded, so a hostile file can at worst yield an error or missing fields.
+//!
+//! # Capture modes
+//!
+//! A badge is set only when the file proves it: the mode is declared in the
+//! metadata AND the payload it describes is physically present at the place
+//! the metadata says. A file rewritten by a naive tool can keep the XMP
+//! declaration while dropping the appended gain map or video; such a file
+//! gets no badge.
+//!
+//! # Known gaps
+//!
+//! - XMP is not read from HEIF/AVIF/WebP (their EXIF is), so HEIF capture
+//!   modes are not detected. The reference library has no HEIF file.
+//! - Extended XMP (JPEG `APP1` continuation packets) is ignored; Ultra HDR and
+//!   Motion Photo declarations live in the main packet.
+//! - Compressed PNG `iTXt` XMP is ignored (rare; writers store it plain).
+
+mod container;
+pub(crate) mod xmp;
+
+use std::fs::File;
+use std::io::{self, BufReader, Seek, SeekFrom};
+use std::path::Path;
+
+use exif::{Exif, In, Tag, Value};
+
+use container::JpegFacts;
+use xmp::Xmp;
+
+/// Container format of a photo, as sniffed from its first bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageFormat {
+    Jpeg,
+    Png,
+    Tiff,
+    Heif,
+    Avif,
+    Webp,
+    Bmp,
+    Gif,
+    Jxl,
+}
+
+/// EXIF orientation (TIFF tag 274): how stored pixels must be transformed
+/// for display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Orientation {
+    #[default]
+    Normal,
+    FlipHorizontal,
+    Rotate180,
+    FlipVertical,
+    Transpose,
+    /// Rotate 90° clockwise for display.
+    Rotate90,
+    Transverse,
+    /// Rotate 270° clockwise (90° counter-clockwise) for display.
+    Rotate270,
+}
+
+impl Orientation {
+    /// Maps the EXIF value 1 to 8; anything else is invalid.
+    pub fn from_exif(value: u32) -> Option<Self> {
+        Some(match value {
+            1 => Self::Normal,
+            2 => Self::FlipHorizontal,
+            3 => Self::Rotate180,
+            4 => Self::FlipVertical,
+            5 => Self::Transpose,
+            6 => Self::Rotate90,
+            7 => Self::Transverse,
+            8 => Self::Rotate270,
+            _ => return None,
+        })
+    }
+
+    pub fn exif_value(self) -> u16 {
+        match self {
+            Self::Normal => 1,
+            Self::FlipHorizontal => 2,
+            Self::Rotate180 => 3,
+            Self::FlipVertical => 4,
+            Self::Transpose => 5,
+            Self::Rotate90 => 6,
+            Self::Transverse => 7,
+            Self::Rotate270 => 8,
+        }
+    }
+
+    /// Whether displaying the image swaps its width and height.
+    pub fn swaps_dimensions(self) -> bool {
+        matches!(
+            self,
+            Self::Transpose | Self::Rotate90 | Self::Transverse | Self::Rotate270
+        )
+    }
+}
+
+/// Local wall-clock capture time as recorded by the camera, with its UTC
+/// offset when the file states one (EXIF `OffsetTimeOriginal`, XMP time
+/// zone designator). Without an offset the instant is unknown; it is never
+/// guessed from the machine's time zone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaptureTime {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub nanosecond: u32,
+    /// Offset from UTC in minutes, east positive.
+    pub utc_offset_minutes: Option<i16>,
+}
+
+impl CaptureTime {
+    /// Validates the calendar fields; cameras write `0000:00:00 00:00:00`
+    /// when their clock was never set.
+    fn validated(self) -> Option<Self> {
+        let valid = (1..=9999).contains(&self.year)
+            && (1..=12).contains(&self.month)
+            && (1..=31).contains(&self.day)
+            && self.hour < 24
+            && self.minute < 60
+            && self.second < 61
+            && self.nanosecond < 1_000_000_000
+            && self
+                .utc_offset_minutes
+                .is_none_or(|offset| (-18 * 60..=18 * 60).contains(&offset));
+        valid.then_some(self)
+    }
+}
+
+/// Exposure time as the exact rational the camera wrote (`1/640` s).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExposureTime {
+    pub numerator: u32,
+    pub denominator: u32,
+}
+
+impl ExposureTime {
+    pub fn seconds(self) -> f64 {
+        f64::from(self.numerator) / f64::from(self.denominator)
+    }
+}
+
+/// WGS 84 position in decimal degrees.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GpsPosition {
+    pub latitude: f64,
+    pub longitude: f64,
+    /// Metres above sea level (negative below).
+    pub altitude_m: Option<f64>,
+}
+
+/// Capture modes the file proves (see the module documentation).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CaptureModes {
+    /// Ultra HDR: a gain map declared by XMP `hdrgm` or an ISO 21496-1
+    /// marker, and found as a secondary JPEG (GContainer directory or MPF).
+    pub ultra_hdr: bool,
+    /// Google Motion Photo: declared by XMP `GCamera`, with the MP4 found
+    /// where the GContainer directory (or legacy `MicroVideoOffset`) puts it.
+    pub motion_photo: bool,
+    /// Panorama or photo sphere: XMP `GPano:ProjectionType` is present.
+    pub panorama: bool,
+}
+
+/// Everything read from one photo.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PhotoMetadata {
+    pub format: ImageFormat,
+    /// Stored pixel dimensions, before orientation. For HEIF/AVIF these are
+    /// already the displayed dimensions (the container's `irot` applies).
+    pub width: u32,
+    pub height: u32,
+    pub orientation: Orientation,
+    pub captured: Option<CaptureTime>,
+    pub camera_make: Option<String>,
+    pub camera_model: Option<String>,
+    pub lens: Option<String>,
+    pub f_number: Option<f64>,
+    pub exposure_time: Option<ExposureTime>,
+    pub iso: Option<u32>,
+    pub focal_length_mm: Option<f64>,
+    pub focal_length_35mm: Option<u16>,
+    pub gps: Option<GpsPosition>,
+    pub capture_modes: CaptureModes,
+}
+
+impl PhotoMetadata {
+    /// Dimensions as displayed, after applying the orientation.
+    pub fn display_size(&self) -> (u32, u32) {
+        if self.orientation.swaps_dimensions() {
+            (self.height, self.width)
+        } else {
+            (self.width, self.height)
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum MetadataError {
+    Io(io::Error),
+    /// Not a recognised image container, or its header is truncated.
+    UnsupportedFormat,
+}
+
+impl std::fmt::Display for MetadataError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "cannot read file: {error}"),
+            Self::UnsupportedFormat => f.write_str("unsupported or truncated image"),
+        }
+    }
+}
+
+impl std::error::Error for MetadataError {}
+
+impl From<io::Error> for MetadataError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// Upper bound on a TIFF read whole for its EXIF: TIFF IFDs may point
+/// anywhere in the file, so it is read entirely.
+const MAX_TIFF_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Reads the metadata of one photo. A missing or corrupt EXIF/XMP block is
+/// not an error: the affected fields are `None`.
+pub fn read_photo_metadata(path: &Path) -> Result<PhotoMetadata, MetadataError> {
+    let file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    let mut reader = BufReader::new(file);
+
+    let image_type =
+        imagesize::reader_type(&mut reader).map_err(|_| MetadataError::UnsupportedFormat)?;
+    let format = image_format(image_type).ok_or(MetadataError::UnsupportedFormat)?;
+    reader.seek(SeekFrom::Start(0))?;
+    let size = image_type
+        .reader_size(&mut reader)
+        .map_err(|_| MetadataError::UnsupportedFormat)?;
+    reader.seek(SeekFrom::Start(0))?;
+
+    let mut jpeg = JpegFacts::default();
+    let (exif, xmp_packet) = match format {
+        ImageFormat::Jpeg => {
+            jpeg = container::scan_jpeg(&mut reader)?;
+            (jpeg.exif.take().and_then(parse_exif), jpeg.xmp.take())
+        }
+        ImageFormat::Png => {
+            let png = container::scan_png(&mut reader)?;
+            (png.exif.and_then(parse_exif), png.xmp)
+        }
+        ImageFormat::Tiff => {
+            if file_len > MAX_TIFF_BYTES {
+                (None, None)
+            } else {
+                let mut data = Vec::with_capacity(file_len as usize);
+                io::Read::read_to_end(&mut reader, &mut data)?;
+                let exif = parse_exif(data);
+                let xmp = exif.as_ref().and_then(tiff_xmp);
+                (exif, xmp)
+            }
+        }
+        ImageFormat::Heif | ImageFormat::Avif | ImageFormat::Webp => (
+            exif::Reader::new()
+                .continue_on_error(true)
+                .read_from_container(&mut reader)
+                .or_else(|error| error.distill_partial_result(|_| {}))
+                .ok(),
+            None,
+        ),
+        ImageFormat::Bmp | ImageFormat::Gif | ImageFormat::Jxl => (None, None),
+    };
+    let xmp = xmp_packet.as_deref().and_then(Xmp::parse);
+
+    let mut metadata = PhotoMetadata {
+        format,
+        width: u32::try_from(size.width).map_err(|_| MetadataError::UnsupportedFormat)?,
+        height: u32::try_from(size.height).map_err(|_| MetadataError::UnsupportedFormat)?,
+        orientation: Orientation::Normal,
+        captured: None,
+        camera_make: None,
+        camera_model: None,
+        lens: None,
+        f_number: None,
+        exposure_time: None,
+        iso: None,
+        focal_length_mm: None,
+        focal_length_35mm: None,
+        gps: None,
+        capture_modes: CaptureModes::default(),
+    };
+    if let Some(exif) = &exif {
+        apply_exif(&mut metadata, exif);
+    }
+    // HEIF/AVIF orientation is the container's `irot`/`imir`, already folded
+    // into the dimensions; the EXIF copy is informative only (ISO 23008-12).
+    if matches!(format, ImageFormat::Heif | ImageFormat::Avif) {
+        metadata.orientation = Orientation::Normal;
+    }
+    if let Some(xmp) = &xmp {
+        if metadata.captured.is_none() {
+            metadata.captured = xmp.capture_time();
+        }
+        metadata.capture_modes = capture_modes(xmp, &jpeg, format, &mut reader, file_len)?;
+    }
+    Ok(metadata)
+}
+
+fn image_format(image_type: imagesize::ImageType) -> Option<ImageFormat> {
+    use imagesize::{Compression, ImageType};
+    Some(match image_type {
+        ImageType::Jpeg => ImageFormat::Jpeg,
+        ImageType::Png => ImageFormat::Png,
+        ImageType::Tiff => ImageFormat::Tiff,
+        ImageType::Heif(Compression::Av1) => ImageFormat::Avif,
+        ImageType::Heif(_) => ImageFormat::Heif,
+        ImageType::Webp => ImageFormat::Webp,
+        ImageType::Bmp => ImageFormat::Bmp,
+        ImageType::Gif => ImageFormat::Gif,
+        ImageType::Jxl => ImageFormat::Jxl,
+        _ => return None,
+    })
+}
+
+fn parse_exif(tiff: Vec<u8>) -> Option<Exif> {
+    exif::Reader::new()
+        .continue_on_error(true)
+        .read_raw(tiff)
+        .or_else(|error| error.distill_partial_result(|_| {}))
+        .ok()
+}
+
+/// TIFF stores its XMP packet in IFD0 tag 700 (XMP part 3, 1.2.2).
+fn tiff_xmp(exif: &Exif) -> Option<Vec<u8>> {
+    let field = exif.get_field(Tag(exif::Context::Tiff, 700), In::PRIMARY)?;
+    match &field.value {
+        Value::Byte(bytes) | Value::Undefined(bytes, _) => Some(bytes.clone()),
+        _ => None,
+    }
+}
+
+fn apply_exif(metadata: &mut PhotoMetadata, exif: &Exif) {
+    let field = |tag| exif.get_field(tag, In::PRIMARY).map(|field| &field.value);
+
+    metadata.orientation = field(Tag::Orientation)
+        .and_then(|value| value.get_uint(0))
+        .and_then(Orientation::from_exif)
+        .unwrap_or_default();
+    metadata.captured = capture_time(
+        exif,
+        Tag::DateTimeOriginal,
+        Tag::OffsetTimeOriginal,
+        Tag::SubSecTimeOriginal,
+    )
+    .or_else(|| {
+        capture_time(
+            exif,
+            Tag::DateTimeDigitized,
+            Tag::OffsetTimeDigitized,
+            Tag::SubSecTimeDigitized,
+        )
+    });
+    metadata.camera_make = field(Tag::Make).and_then(ascii);
+    metadata.camera_model = field(Tag::Model).and_then(ascii);
+    metadata.lens = field(Tag::LensModel).and_then(ascii);
+    metadata.f_number = field(Tag::FNumber).and_then(positive_rational);
+    metadata.exposure_time = field(Tag::ExposureTime).and_then(|value| match value {
+        Value::Rational(rationals) => rationals
+            .first()
+            .filter(|rational| rational.num > 0 && rational.denom > 0)
+            .map(|rational| ExposureTime {
+                numerator: rational.num,
+                denominator: rational.denom,
+            }),
+        _ => None,
+    });
+    metadata.iso = field(Tag::PhotographicSensitivity)
+        .and_then(|value| value.get_uint(0))
+        .filter(|&iso| iso > 0);
+    metadata.focal_length_mm = field(Tag::FocalLength).and_then(positive_rational);
+    metadata.focal_length_35mm = field(Tag::FocalLengthIn35mmFilm)
+        .and_then(|value| value.get_uint(0))
+        .and_then(|mm| u16::try_from(mm).ok())
+        .filter(|&mm| mm > 0);
+    metadata.gps = gps_position(exif);
+}
+
+fn capture_time(
+    exif: &Exif,
+    date_tag: Tag,
+    offset_tag: Tag,
+    subsec_tag: Tag,
+) -> Option<CaptureTime> {
+    let Value::Ascii(strings) = &exif.get_field(date_tag, In::PRIMARY)?.value else {
+        return None;
+    };
+    let mut date_time = exif::DateTime::from_ascii(strings.first()?).ok()?;
+    if let Some(field) = exif.get_field(offset_tag, In::PRIMARY)
+        && let Value::Ascii(strings) = &field.value
+        && let Some(offset) = strings.first()
+    {
+        // A malformed or blank offset leaves the time zone unknown.
+        let _ = date_time.parse_offset(offset);
+    }
+    if let Some(field) = exif.get_field(subsec_tag, In::PRIMARY)
+        && let Value::Ascii(strings) = &field.value
+        && let Some(subsec) = strings.first()
+    {
+        let _ = date_time.parse_subsec(subsec);
+    }
+    CaptureTime {
+        year: date_time.year,
+        month: date_time.month,
+        day: date_time.day,
+        hour: date_time.hour,
+        minute: date_time.minute,
+        second: date_time.second,
+        nanosecond: date_time.nanosecond.unwrap_or(0),
+        utc_offset_minutes: date_time.offset,
+    }
+    .validated()
+}
+
+fn ascii(value: &Value) -> Option<String> {
+    let Value::Ascii(strings) = value else {
+        return None;
+    };
+    let text = String::from_utf8_lossy(strings.first()?);
+    let text = text.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+fn positive_rational(value: &Value) -> Option<f64> {
+    match value {
+        Value::Rational(rationals) => rationals
+            .first()
+            .filter(|rational| rational.denom > 0)
+            .map(|rational| rational.to_f64())
+            .filter(|&number| number > 0.0),
+        _ => None,
+    }
+}
+
+fn gps_position(exif: &Exif) -> Option<GpsPosition> {
+    let field = |tag| exif.get_field(tag, In::PRIMARY).map(|field| &field.value);
+    // `V` means the receiver had no fix: the coordinates are meaningless.
+    if field(Tag::GPSStatus).and_then(ascii).as_deref() == Some("V") {
+        return None;
+    }
+    let latitude = degrees(field(Tag::GPSLatitude)?)?;
+    let longitude = degrees(field(Tag::GPSLongitude)?)?;
+    let latitude = match field(Tag::GPSLatitudeRef).and_then(ascii)?.as_str() {
+        "N" => latitude,
+        "S" => -latitude,
+        _ => return None,
+    };
+    let longitude = match field(Tag::GPSLongitudeRef).and_then(ascii)?.as_str() {
+        "E" => longitude,
+        "W" => -longitude,
+        _ => return None,
+    };
+    if !(-90.0..=90.0).contains(&latitude) || !(-180.0..=180.0).contains(&longitude) {
+        return None;
+    }
+    let altitude_m = match field(Tag::GPSAltitude) {
+        Some(Value::Rational(rationals)) => rationals
+            .first()
+            .filter(|rational| rational.denom > 0)
+            .map(|rational| {
+                let below_sea_level =
+                    field(Tag::GPSAltitudeRef).and_then(|value| value.get_uint(0)) == Some(1);
+                if below_sea_level {
+                    -rational.to_f64()
+                } else {
+                    rational.to_f64()
+                }
+            }),
+        _ => None,
+    };
+    Some(GpsPosition {
+        latitude,
+        longitude,
+        altitude_m,
+    })
+}
+
+/// Degrees, minutes and seconds as three rationals.
+fn degrees(value: &Value) -> Option<f64> {
+    let Value::Rational(parts) = value else {
+        return None;
+    };
+    if parts.len() < 3 || parts.iter().take(3).any(|part| part.denom == 0) {
+        return None;
+    }
+    Some(parts[0].to_f64() + parts[1].to_f64() / 60.0 + parts[2].to_f64() / 3600.0)
+}
+
+/// Google's GContainer item semantics and the magic bytes their payloads
+/// start with.
+const SEMANTIC_GAIN_MAP: &str = "GainMap";
+const SEMANTIC_MOTION_PHOTO: &str = "MotionPhoto";
+
+fn capture_modes(
+    xmp: &Xmp,
+    jpeg: &JpegFacts,
+    format: ImageFormat,
+    reader: &mut BufReader<File>,
+    file_len: u64,
+) -> io::Result<CaptureModes> {
+    let mut modes = CaptureModes {
+        panorama: xmp.panorama_projection().is_some(),
+        ..CaptureModes::default()
+    };
+    // Gain maps and motion videos are appended after a JPEG primary image.
+    if format != ImageFormat::Jpeg {
+        return Ok(modes);
+    }
+    let items = container::locate_items(xmp.container_items(), file_len);
+
+    if xmp.declares_gain_map() || jpeg.iso_gain_map {
+        for item in items
+            .iter()
+            .filter(|item| item.semantic == SEMANTIC_GAIN_MAP)
+        {
+            if container::is_jpeg_at(reader, item.offset, item.length)? {
+                modes.ultra_hdr = true;
+                break;
+            }
+        }
+        if !modes.ultra_hdr {
+            for image in &jpeg.mpf_secondary_images {
+                if image.offset + image.length <= file_len
+                    && container::is_jpeg_at(reader, image.offset, image.length)?
+                {
+                    modes.ultra_hdr = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if xmp.declares_motion_photo() {
+        for item in items
+            .iter()
+            .filter(|item| item.semantic == SEMANTIC_MOTION_PHOTO)
+        {
+            if container::is_mp4_at(reader, item.offset, item.length)? {
+                modes.motion_photo = true;
+                break;
+            }
+        }
+    }
+    // Legacy Motion Photo (v0): the MP4 is the last `MicroVideoOffset` bytes.
+    if !modes.motion_photo
+        && let Some(length) = xmp.micro_video_offset()
+        && length <= file_len
+    {
+        modes.motion_photo = container::is_mp4_at(reader, file_len - length, length)?;
+    }
+    Ok(modes)
+}
+
+#[cfg(test)]
+mod tests;

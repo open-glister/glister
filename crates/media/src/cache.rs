@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! The on-disk thumbnail cache.
+//!
+//! One JPEG per item at `<root>/v1/<2 hex>/<16 hex>.jpg`, named by a stable
+//! 64-bit FNV-1a hash of the caller's item key. An `APP15` segment records
+//! the key itself and the source fingerprint (size and modification time)
+//! the thumbnail was made from; a lookup whose key or fingerprint differs is
+//! a miss, and the new render replaces the file. One file per item means an
+//! edited original never leaves an orphan behind.
+//!
+//! Writes go to a temporary file in the same directory, then are renamed
+//! over the target, so readers see the old or the new thumbnail, never a
+//! partial one. They are not fsynced: after a crash a damaged file fails to
+//! parse or decode and is simply rendered again.
+
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use crate::thumbnail::{self, Thumbnail, ThumbnailError};
+
+/// Bump when the size, format or quality changes: older thumbnails are then
+/// ignored (their directory can be deleted).
+const LAYOUT_VERSION: &str = "v1";
+const HEADER_SIGNATURE: &[u8] = b"GLISTER-THUMBNAIL\0";
+/// A cached thumbnail is about 50 KB; anything far larger is not ours.
+const MAX_CACHED_BYTES: u64 = 4 * 1024 * 1024;
+
+/// What identifies one version of a source file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceFingerprint {
+    pub size: u64,
+    /// Modification time in nanoseconds since the Unix epoch.
+    pub mtime_ns: i64,
+}
+
+impl SourceFingerprint {
+    pub fn of(path: &Path) -> io::Result<Self> {
+        let metadata = fs::metadata(path)?;
+        Ok(Self {
+            size: metadata.len(),
+            mtime_ns: metadata
+                .mtime()
+                .saturating_mul(1_000_000_000)
+                .saturating_add(metadata.mtime_nsec()),
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ThumbnailCache {
+    root: PathBuf,
+}
+
+impl ThumbnailCache {
+    pub fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    /// `$XDG_CACHE_HOME/glister/thumbnails` (`~/.cache/glister/thumbnails`).
+    pub fn in_user_cache() -> Self {
+        Self::new(
+            gio::glib::user_cache_dir()
+                .join("glister")
+                .join("thumbnails"),
+        )
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Where the thumbnail for `key` lives.
+    pub fn path_for(&self, key: &str) -> PathBuf {
+        let hash = format!("{:016x}", fnv1a64(key.as_bytes()));
+        self.root
+            .join(LAYOUT_VERSION)
+            .join(&hash[..2])
+            .join(format!("{hash}.jpg"))
+    }
+
+    /// The cached thumbnail for `key`, if it was made from exactly this
+    /// version of the source.
+    pub fn load(&self, key: &str, fingerprint: SourceFingerprint) -> Option<Thumbnail> {
+        let path = self.path_for(key);
+        let file = fs::File::open(path).ok()?;
+        if file.metadata().ok()?.len() > MAX_CACHED_BYTES {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        io::Read::read_to_end(&mut io::Read::take(file, MAX_CACHED_BYTES), &mut bytes).ok()?;
+        // Our encoder always ends with EOI: without it the file was cut short
+        // (a crash before the data reached the disk) and would decode grey.
+        if !bytes.ends_with(&[0xFF, 0xD9]) || read_header(&bytes)? != header(key, fingerprint) {
+            return None;
+        }
+        thumbnail::decode(&bytes)
+    }
+
+    /// Atomically writes (or replaces) the thumbnail for `key`.
+    pub fn store(
+        &self,
+        key: &str,
+        fingerprint: SourceFingerprint,
+        image: &Thumbnail,
+    ) -> Result<(), ThumbnailError> {
+        let jpeg = thumbnail::encode(image, header(key, fingerprint))?;
+        let path = self.path_for(key);
+        let directory = path.parent().expect("cache paths have a parent");
+        fs::create_dir_all(directory)?;
+        let mut temporary = tempfile::Builder::new()
+            .prefix(".tmp-")
+            .tempfile_in(directory)?;
+        temporary.write_all(&jpeg)?;
+        temporary.persist(&path).map_err(|error| error.error)?;
+        Ok(())
+    }
+
+    /// Forgets `key` (its item left the library).
+    pub fn remove(&self, key: &str) -> io::Result<()> {
+        match fs::remove_file(self.path_for(key)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
+    }
+}
+
+/// FNV-1a, 64 bits: stable forever, unlike the standard library's hasher.
+/// Collisions only cost a re-render, because the key is stored and checked.
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xCBF2_9CE4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3)
+    })
+}
+
+/// `APP15` payload: signature, size, mtime, key.
+fn header(key: &str, fingerprint: SourceFingerprint) -> Vec<u8> {
+    let mut header = Vec::with_capacity(HEADER_SIGNATURE.len() + 16 + key.len());
+    header.extend_from_slice(HEADER_SIGNATURE);
+    header.extend_from_slice(&fingerprint.size.to_be_bytes());
+    header.extend_from_slice(&fingerprint.mtime_ns.to_be_bytes());
+    header.extend_from_slice(key.as_bytes());
+    header
+}
+
+/// The `APP15` payload of a cached thumbnail, found before its scan data.
+fn read_header(jpeg: &[u8]) -> Option<Vec<u8>> {
+    let mut at = 2;
+    if jpeg.get(..2)? != [0xFF, 0xD8] {
+        return None;
+    }
+    loop {
+        let marker = *jpeg.get(at + 1)?;
+        if *jpeg.get(at)? != 0xFF || marker == 0xDA {
+            return None;
+        }
+        let length = usize::from(u16::from_be_bytes([*jpeg.get(at + 2)?, *jpeg.get(at + 3)?]));
+        let payload = jpeg.get(at + 4..at + 2 + length)?;
+        if marker == 0xEF && payload.starts_with(HEADER_SIGNATURE) {
+            return Some(payload.to_vec());
+        }
+        at += 2 + length;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FINGERPRINT: SourceFingerprint = SourceFingerprint {
+        size: 1234,
+        mtime_ns: 1_700_000_000_123_456_789,
+    };
+
+    fn image() -> Thumbnail {
+        Thumbnail {
+            width: 32,
+            height: 24,
+            pixels: (0..32 * 24 * 3).map(|index| (index % 251) as u8).collect(),
+        }
+    }
+
+    fn files(directory: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(directory).expect("read dir").flatten() {
+            if entry.path().is_dir() {
+                found.extend(files(&entry.path()));
+            } else {
+                found.push(entry.path());
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn keyed_by_item_and_fingerprint() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let cache = ThumbnailCache::new(dir.path().to_path_buf());
+        cache.store("item-1", FINGERPRINT, &image()).expect("store");
+
+        let loaded = cache.load("item-1", FINGERPRINT).expect("hit");
+        assert_eq!((loaded.width, loaded.height), (32, 24));
+        assert!(cache.load("item-2", FINGERPRINT).is_none());
+        // An edited source (new size or mtime) invalidates the thumbnail.
+        let resized = SourceFingerprint {
+            size: 1235,
+            ..FINGERPRINT
+        };
+        let touched = SourceFingerprint {
+            mtime_ns: FINGERPRINT.mtime_ns + 1,
+            ..FINGERPRINT
+        };
+        assert!(cache.load("item-1", resized).is_none());
+        assert!(cache.load("item-1", touched).is_none());
+
+        // The new render replaces the old file in place.
+        cache.store("item-1", touched, &image()).expect("store");
+        assert!(cache.load("item-1", touched).is_some());
+        assert!(cache.load("item-1", FINGERPRINT).is_none());
+        assert_eq!(files(dir.path()), [cache.path_for("item-1")]);
+
+        cache.remove("item-1").expect("remove");
+        cache.remove("item-1").expect("removing twice is fine");
+        assert!(cache.load("item-1", touched).is_none());
+    }
+
+    #[test]
+    fn a_file_under_another_key_is_a_miss() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let cache = ThumbnailCache::new(dir.path().to_path_buf());
+        cache.store("a", FINGERPRINT, &image()).expect("store");
+        // As if "b" hashed to the same name: the stored key tells them apart.
+        let target = cache.path_for("b");
+        fs::create_dir_all(target.parent().expect("parent")).expect("mkdir");
+        fs::rename(cache.path_for("a"), &target).expect("rename");
+        assert!(cache.load("b", FINGERPRINT).is_none());
+    }
+
+    #[test]
+    fn writes_are_atomic_and_damage_is_a_miss() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let cache = ThumbnailCache::new(dir.path().to_path_buf());
+        let path = cache.path_for("item");
+        // A temporary file left by a crash does not disturb anything.
+        fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        let stale = path.with_file_name(".tmp-crashed");
+        fs::write(&stale, b"partial").expect("write");
+
+        cache.store("item", FINGERPRINT, &image()).expect("store");
+        let mut names = files(dir.path());
+        names.sort();
+        let mut expected = vec![path.clone(), stale];
+        expected.sort();
+        assert_eq!(names, expected, "only the target and the old leftover");
+
+        // A truncated thumbnail (power loss without fsync) is a miss.
+        let bytes = fs::read(&path).expect("read");
+        fs::write(&path, &bytes[..bytes.len() / 2]).expect("truncate");
+        assert!(cache.load("item", FINGERPRINT).is_none());
+        fs::write(&path, b"").expect("empty");
+        assert!(cache.load("item", FINGERPRINT).is_none());
+    }
+
+    #[test]
+    fn hash_is_stable() {
+        // FNV-1a test vectors: file names must never change between builds.
+        assert_eq!(fnv1a64(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a64(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fnv1a64(b"foobar"), 0x8594_4171_f739_67e8);
+    }
+}

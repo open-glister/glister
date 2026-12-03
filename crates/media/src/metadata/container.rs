@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! Container walking: finds the EXIF and XMP blocks of JPEG and PNG files,
+//! the MPF image index, and checks that appended payloads really exist.
+//!
+//! Only metadata segments are read into memory, each bounded by its format
+//! (JPEG segments are at most 64 KiB); image data is skipped with seeks.
+
+use std::io::{self, Read, Seek, SeekFrom};
+
+use super::xmp::ContainerItem;
+
+/// XMP packet signature of a JPEG `APP1` segment (XMP part 3, 1.1.3).
+const JPEG_XMP_SIGNATURE: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+const JPEG_EXIF_SIGNATURE: &[u8] = b"Exif\0\0";
+/// Multi-Picture Format `APP2` signature (CIPA DC-007).
+const JPEG_MPF_SIGNATURE: &[u8] = b"MPF\0";
+/// ISO 21496-1 gain map `APP2` signature, as written by libultrahdr.
+const JPEG_ISO_GAIN_MAP_SIGNATURE: &[u8] = b"urn:iso:std:iso:ts:21496:-1\0";
+
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+const PNG_XMP_KEYWORD: &[u8] = b"XML:com.adobe.xmp";
+/// PNG metadata chunks larger than this are skipped, not read.
+const PNG_MAX_METADATA_CHUNK: u32 = 4 * 1024 * 1024;
+
+/// What the segments of a JPEG primary image say before its scan data.
+#[derive(Debug, Default)]
+pub(super) struct JpegFacts {
+    /// TIFF-structured EXIF, without the `Exif\0\0` prefix.
+    pub(super) exif: Option<Vec<u8>>,
+    pub(super) xmp: Option<Vec<u8>>,
+    pub(super) iso_gain_map: bool,
+    /// Images after the first in the MPF index, with absolute offsets.
+    pub(super) mpf_secondary_images: Vec<FileRange>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct PngFacts {
+    pub(super) exif: Option<Vec<u8>>,
+    pub(super) xmp: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FileRange {
+    pub(super) offset: u64,
+    pub(super) length: u64,
+}
+
+/// A GContainer directory item placed at its physical location.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct TrailingItem<'a> {
+    pub(super) semantic: &'a str,
+    pub(super) offset: u64,
+    pub(super) length: u64,
+}
+
+/// Walks the JPEG markers up to the first scan. A truncated file keeps
+/// what was found before the end.
+pub(super) fn scan_jpeg<R: Read + Seek>(reader: &mut R) -> io::Result<JpegFacts> {
+    let mut facts = JpegFacts::default();
+    tolerate_truncation(walk_jpeg(reader, &mut facts))?;
+    Ok(facts)
+}
+
+fn tolerate_truncation(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(()),
+        other => other,
+    }
+}
+
+fn walk_jpeg<R: Read + Seek>(reader: &mut R, facts: &mut JpegFacts) -> io::Result<()> {
+    let mut soi = [0; 2];
+    reader.read_exact(&mut soi)?;
+    if soi != [0xFF, 0xD8] {
+        return Ok(());
+    }
+    loop {
+        let mut byte = [0; 1];
+        reader.read_exact(&mut byte)?;
+        if byte[0] != 0xFF {
+            // Not a marker: the stream is corrupt; keep what was found.
+            return Ok(());
+        }
+        let mut marker = 0xFF;
+        while marker == 0xFF {
+            reader.read_exact(&mut byte)?;
+            marker = byte[0];
+        }
+        match marker {
+            // Start of scan or end of image: no metadata follows.
+            0xDA | 0xD9 => return Ok(()),
+            // Standalone markers carry no length.
+            0x01 | 0xD0..=0xD7 => continue,
+            _ => {}
+        }
+        let mut length = [0; 2];
+        reader.read_exact(&mut length)?;
+        let payload_length = u64::from(u16::from_be_bytes(length)).saturating_sub(2);
+        let payload_offset = reader.stream_position()?;
+        match marker {
+            0xE1 | 0xE2 => {
+                let mut payload = vec![0; payload_length as usize];
+                reader.read_exact(&mut payload)?;
+                if marker == 0xE1 {
+                    if facts.exif.is_none()
+                        && let Some(exif) = payload.strip_prefix(JPEG_EXIF_SIGNATURE)
+                    {
+                        facts.exif = Some(exif.to_vec());
+                    } else if facts.xmp.is_none()
+                        && let Some(xmp) = payload.strip_prefix(JPEG_XMP_SIGNATURE)
+                    {
+                        facts.xmp = Some(xmp.to_vec());
+                    }
+                } else if let Some(mpf) = payload.strip_prefix(JPEG_MPF_SIGNATURE) {
+                    let tiff_offset = payload_offset + JPEG_MPF_SIGNATURE.len() as u64;
+                    facts.mpf_secondary_images = mpf_secondary_images(mpf, tiff_offset);
+                } else if payload.starts_with(JPEG_ISO_GAIN_MAP_SIGNATURE) {
+                    facts.iso_gain_map = true;
+                }
+            }
+            _ => {
+                reader.seek(SeekFrom::Start(payload_offset + payload_length))?;
+            }
+        }
+    }
+}
+
+/// MPF index (CIPA DC-007 5.2): a TIFF header, an IFD with the `MPEntry`
+/// tag (0xB002), and 16-byte entries whose offsets are relative to the TIFF
+/// header. Entry 0 is the primary image itself.
+fn mpf_secondary_images(tiff: &[u8], tiff_offset: u64) -> Vec<FileRange> {
+    const MP_ENTRY: u16 = 0xB002;
+    const MP_ENTRY_SIZE: usize = 16;
+
+    let read_u16 = |data: &[u8], at: usize, little: bool| -> Option<u16> {
+        let bytes: [u8; 2] = data.get(at..at + 2)?.try_into().ok()?;
+        Some(if little {
+            u16::from_le_bytes(bytes)
+        } else {
+            u16::from_be_bytes(bytes)
+        })
+    };
+    let read_u32 = |data: &[u8], at: usize, little: bool| -> Option<u32> {
+        let bytes: [u8; 4] = data.get(at..at + 4)?.try_into().ok()?;
+        Some(if little {
+            u32::from_le_bytes(bytes)
+        } else {
+            u32::from_be_bytes(bytes)
+        })
+    };
+
+    let parse = || -> Option<Vec<FileRange>> {
+        let little = match tiff.get(0..4)? {
+            b"II*\0" => true,
+            b"MM\0*" => false,
+            _ => return None,
+        };
+        let ifd = read_u32(tiff, 4, little)? as usize;
+        let count = read_u16(tiff, ifd, little)? as usize;
+        let entry = (0..count)
+            .map(|index| ifd + 2 + index * 12)
+            .find(|&at| read_u16(tiff, at, little) == Some(MP_ENTRY))?;
+        let byte_count = read_u32(tiff, entry + 4, little)? as usize;
+        let data_offset = read_u32(tiff, entry + 8, little)? as usize;
+        let entries = tiff.get(data_offset..data_offset.checked_add(byte_count)?)?;
+        Some(
+            entries
+                .chunks_exact(MP_ENTRY_SIZE)
+                .skip(1)
+                .filter_map(|entry| {
+                    let length = u64::from(read_u32(entry, 4, little)?);
+                    let offset = u64::from(read_u32(entry, 8, little)?);
+                    (length > 0 && offset > 0).then_some(FileRange {
+                        offset: tiff_offset + offset,
+                        length,
+                    })
+                })
+                .collect(),
+        )
+    };
+    parse().unwrap_or_default()
+}
+
+/// Walks PNG chunks for `eXIf` and the XMP `iTXt` chunk. A truncated file
+/// keeps what was found before the end.
+pub(super) fn scan_png<R: Read + Seek>(reader: &mut R) -> io::Result<PngFacts> {
+    let mut facts = PngFacts::default();
+    tolerate_truncation(walk_png(reader, &mut facts))?;
+    Ok(facts)
+}
+
+fn walk_png<R: Read + Seek>(reader: &mut R, facts: &mut PngFacts) -> io::Result<()> {
+    let mut signature = [0; 8];
+    reader.read_exact(&mut signature)?;
+    if signature != PNG_SIGNATURE {
+        return Ok(());
+    }
+    loop {
+        let mut header = [0; 8];
+        reader.read_exact(&mut header)?;
+        let length = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+        let kind = &header[4..8];
+        if kind == b"IEND" {
+            return Ok(());
+        }
+        let wanted =
+            (kind == b"eXIf" && facts.exif.is_none()) || (kind == b"iTXt" && facts.xmp.is_none());
+        if wanted && length <= PNG_MAX_METADATA_CHUNK {
+            let mut data = vec![0; length as usize];
+            reader.read_exact(&mut data)?;
+            if kind == b"eXIf" {
+                facts.exif = Some(data);
+            } else {
+                facts.xmp = png_xmp(&data);
+            }
+            // Skip the CRC.
+            reader.seek(SeekFrom::Current(4))?;
+        } else {
+            reader.seek(SeekFrom::Current(i64::from(length) + 4))?;
+        }
+    }
+}
+
+/// `iTXt`: keyword, NUL, compression flag, method, language, NUL,
+/// translated keyword, NUL, text. Only uncompressed XMP is read.
+fn png_xmp(data: &[u8]) -> Option<Vec<u8>> {
+    let rest = data.strip_prefix(PNG_XMP_KEYWORD)?.strip_prefix(b"\0")?;
+    let (&compressed, rest) = rest.split_first()?;
+    if compressed != 0 {
+        return None;
+    }
+    let rest = rest.get(1..)?;
+    let language_end = rest.iter().position(|&byte| byte == 0)?;
+    let rest = &rest[language_end + 1..];
+    let translated_end = rest.iter().position(|&byte| byte == 0)?;
+    Some(rest[translated_end + 1..].to_vec())
+}
+
+/// Places GContainer directory items: everything after the primary item is
+/// appended to the file in directory order, each item followed by its
+/// padding, so the items are located by walking back from the end.
+pub(super) fn locate_items(items: &[ContainerItem], file_len: u64) -> Vec<TrailingItem<'_>> {
+    let mut located = Vec::new();
+    let mut cursor = file_len;
+    for item in items.iter().skip(1).rev() {
+        let Some(start) = (item.length > 0)
+            .then(|| cursor.checked_sub(item.padding)?.checked_sub(item.length))
+            .flatten()
+        else {
+            break;
+        };
+        located.push(TrailingItem {
+            semantic: &item.semantic,
+            offset: start,
+            length: item.length,
+        });
+        cursor = start;
+    }
+    located.reverse();
+    located
+}
+
+/// Whether a JPEG stream (SOI followed by a marker) starts at `offset`.
+pub(super) fn is_jpeg_at<R: Read + Seek>(
+    reader: &mut R,
+    offset: u64,
+    length: u64,
+) -> io::Result<bool> {
+    Ok(length >= 4 && read_at::<_, 3>(reader, offset)? == Some([0xFF, 0xD8, 0xFF]))
+}
+
+/// Whether an ISO BMFF file (an `ftyp` box first) starts at `offset`.
+pub(super) fn is_mp4_at<R: Read + Seek>(
+    reader: &mut R,
+    offset: u64,
+    length: u64,
+) -> io::Result<bool> {
+    Ok(length >= 8 && read_at::<_, 4>(reader, offset + 4)? == Some(*b"ftyp"))
+}
+
+fn read_at<R: Read + Seek, const N: usize>(
+    reader: &mut R,
+    offset: u64,
+) -> io::Result<Option<[u8; N]>> {
+    reader.seek(SeekFrom::Start(offset))?;
+    let mut bytes = [0; N];
+    match reader.read_exact(&mut bytes) {
+        Ok(()) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
+        Err(error) => Err(error),
+    }
+}

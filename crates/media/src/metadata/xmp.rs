@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! XMP packet reading: simple properties (in attribute or element form) and
+//! the GContainer directory, matched by namespace URI.
+
+use super::CaptureTime;
+
+const NS_RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+const NS_X: &str = "adobe:ns:meta/";
+pub(crate) const NS_XMP: &str = "http://ns.adobe.com/xap/1.0/";
+pub(crate) const NS_EXIF: &str = "http://ns.adobe.com/exif/1.0/";
+pub(crate) const NS_PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
+/// Adobe gain map namespace used by Ultra HDR.
+pub(crate) const NS_HDRGM: &str = "http://ns.adobe.com/hdr-gain-map/1.0/";
+pub(crate) const NS_GCAMERA: &str = "http://ns.google.com/photos/1.0/camera/";
+pub(crate) const NS_GPANO: &str = "http://ns.google.com/photos/1.0/panorama/";
+pub(crate) const NS_CONTAINER: &str = "http://ns.google.com/photos/1.0/container/";
+pub(crate) const NS_ITEM: &str = "http://ns.google.com/photos/1.0/container/item/";
+
+/// XMP packets are small; anything larger is not parsed.
+const MAX_PACKET_BYTES: usize = 4 * 1024 * 1024;
+const MAX_NODES: u32 = 100_000;
+
+/// One `Container:Item` of a GContainer directory, in directory order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ContainerItem {
+    pub(crate) semantic: String,
+    pub(crate) mime: String,
+    pub(crate) length: u64,
+    pub(crate) padding: u64,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Xmp {
+    /// `(namespace URI, local name, value)` of every simple property.
+    properties: Vec<(String, String, String)>,
+    items: Vec<ContainerItem>,
+}
+
+impl Xmp {
+    pub(crate) fn parse(packet: &[u8]) -> Option<Self> {
+        if packet.len() > MAX_PACKET_BYTES {
+            return None;
+        }
+        let text = std::str::from_utf8(packet).ok()?;
+        let text = text.trim_end_matches(|c: char| c == '\0' || c.is_whitespace());
+        let options = roxmltree::ParsingOptions {
+            allow_dtd: false,
+            nodes_limit: MAX_NODES,
+            ..roxmltree::ParsingOptions::default()
+        };
+        let document = roxmltree::Document::parse_with_options(text, options).ok()?;
+
+        let mut xmp = Xmp::default();
+        for node in document.descendants().filter(roxmltree::Node::is_element) {
+            for attribute in node.attributes() {
+                if let Some(namespace) = attribute.namespace()
+                    && namespace != NS_RDF
+                    && namespace != NS_X
+                {
+                    xmp.properties.push((
+                        namespace.to_owned(),
+                        attribute.name().to_owned(),
+                        attribute.value().to_owned(),
+                    ));
+                }
+            }
+            let name = node.tag_name();
+            if let Some(namespace) = name.namespace()
+                && namespace != NS_RDF
+                && !node.children().any(|child| child.is_element())
+                && let Some(text) = node.text()
+                && !text.trim().is_empty()
+            {
+                xmp.properties.push((
+                    namespace.to_owned(),
+                    name.name().to_owned(),
+                    text.trim().to_owned(),
+                ));
+            }
+            if name.namespace() == Some(NS_CONTAINER) && name.name() == "Item" {
+                xmp.items.push(container_item(node));
+            }
+        }
+        Some(xmp)
+    }
+
+    fn property(&self, namespace: &str, name: &str) -> Option<&str> {
+        self.properties
+            .iter()
+            .find(|(ns, local, _)| ns == namespace && local == name)
+            .map(|(_, _, value)| value.as_str())
+    }
+
+    pub(crate) fn container_items(&self) -> &[ContainerItem] {
+        &self.items
+    }
+
+    /// Ultra HDR primary images declare the gain map version.
+    pub(crate) fn declares_gain_map(&self) -> bool {
+        self.property(NS_HDRGM, "Version").is_some()
+    }
+
+    pub(crate) fn declares_motion_photo(&self) -> bool {
+        self.property(NS_GCAMERA, "MotionPhoto") == Some("1")
+    }
+
+    /// Legacy Motion Photo (`MicroVideo`): the video is the last N bytes.
+    pub(crate) fn micro_video_offset(&self) -> Option<u64> {
+        if self.property(NS_GCAMERA, "MicroVideo") != Some("1") {
+            return None;
+        }
+        self.property(NS_GCAMERA, "MicroVideoOffset")?
+            .parse()
+            .ok()
+            .filter(|&offset| offset > 0)
+    }
+
+    pub(crate) fn panorama_projection(&self) -> Option<&str> {
+        self.property(NS_GPANO, "ProjectionType")
+    }
+
+    /// Capture time from XMP, for files without the EXIF fields (PNG often):
+    /// `exif:DateTimeOriginal`, then `photoshop:DateCreated`, then
+    /// `xmp:CreateDate`. Date-only values are rejected rather than read as
+    /// midnight.
+    pub(crate) fn capture_time(&self) -> Option<CaptureTime> {
+        [
+            (NS_EXIF, "DateTimeOriginal"),
+            (NS_PHOTOSHOP, "DateCreated"),
+            (NS_XMP, "CreateDate"),
+        ]
+        .into_iter()
+        .find_map(|(namespace, name)| parse_date_time(self.property(namespace, name)?))
+    }
+}
+
+/// `Item:*` values may be attributes of `Container:Item` or child elements.
+fn container_item(node: roxmltree::Node<'_, '_>) -> ContainerItem {
+    let mut item = ContainerItem::default();
+    let mut set = |name: &str, value: &str| match name {
+        "Semantic" => item.semantic = value.trim().to_owned(),
+        "Mime" => item.mime = value.trim().to_owned(),
+        "Length" => item.length = value.trim().parse().unwrap_or(0),
+        "Padding" => item.padding = value.trim().parse().unwrap_or(0),
+        _ => {}
+    };
+    for descendant in node.descendants().filter(roxmltree::Node::is_element) {
+        for attribute in descendant.attributes() {
+            if attribute.namespace() == Some(NS_ITEM) {
+                set(attribute.name(), attribute.value());
+            }
+        }
+        if descendant.tag_name().namespace() == Some(NS_ITEM)
+            && let Some(text) = descendant.text()
+        {
+            set(descendant.tag_name().name(), text);
+        }
+    }
+    item
+}
+
+/// ISO 8601 as XMP uses it: `YYYY-MM-DDThh:mm[:ss[.s+]][Z|±hh:mm]`.
+pub(crate) fn parse_date_time(text: &str) -> Option<CaptureTime> {
+    let text = text.trim();
+    let number = |range: std::ops::Range<usize>| -> Option<u32> {
+        let digits = text.get(range)?;
+        digits
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| digits.parse().ok())?
+    };
+    let separators_ok = text.get(4..5) == Some("-")
+        && text.get(7..8) == Some("-")
+        && text.get(10..11) == Some("T")
+        && text.get(13..14) == Some(":");
+    if !separators_ok {
+        return None;
+    }
+    let mut time = CaptureTime {
+        year: number(0..4)? as u16,
+        month: number(5..7)? as u8,
+        day: number(8..10)? as u8,
+        hour: number(11..13)? as u8,
+        minute: number(14..16)? as u8,
+        second: 0,
+        nanosecond: 0,
+        utc_offset_minutes: None,
+    };
+    let mut rest = &text[16..];
+    if let Some(seconds) = rest.strip_prefix(':') {
+        let digits = seconds.get(0..2)?;
+        if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        time.second = digits.parse().ok()?;
+        rest = &seconds[2..];
+        if let Some(fraction) = rest.strip_prefix('.') {
+            let length = fraction.bytes().take_while(u8::is_ascii_digit).count();
+            if length == 0 {
+                return None;
+            }
+            let digits = &fraction[..length.min(9)];
+            let scale = 10_u32.pow(9 - digits.len() as u32);
+            time.nanosecond = digits.parse::<u32>().ok()? * scale;
+            rest = &fraction[length..];
+        }
+    }
+    time.utc_offset_minutes = match rest {
+        "" => None,
+        "Z" => Some(0),
+        _ => {
+            let sign = match rest.get(0..1)? {
+                "+" => 1,
+                "-" => -1,
+                _ => return None,
+            };
+            if rest.len() != 6 || rest.get(3..4) != Some(":") {
+                return None;
+            }
+            let hours: i16 = rest.get(1..3)?.parse().ok()?;
+            let minutes: i16 = rest.get(4..6)?.parse().ok()?;
+            Some(sign * (hours * 60 + minutes))
+        }
+    };
+    time.validated()
+}
