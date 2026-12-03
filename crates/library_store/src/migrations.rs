@@ -11,7 +11,7 @@ use crate::{
     StoreError, StoreResult,
     schema::{
         SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
-        SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL,
+        SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL, SCHEMA_V10_SQL,
     },
 };
 
@@ -67,9 +67,14 @@ const MIGRATIONS: &[Migration] = &[
         description: "albums: ids never reused, names never empty",
         sql: SCHEMA_V9_SQL,
     },
+    Migration {
+        version: 10,
+        description: "what each item's XMP sidecar holds",
+        sql: SCHEMA_V10_SQL,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 9;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 10;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -499,6 +504,54 @@ mod tests {
     #[test]
     fn a_version_7_library_keeps_its_albums_through_every_upgrade() {
         albums_upgrade_from(7);
+    }
+
+    /// Items with an edited capture time, from version `from` on, are due
+    /// in their sidecars once upgraded; the others are not.
+    fn sidecars_due_after_upgrade_from(from: u32) {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, from).expect("old version");
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
+                    imported_at_unix, captured_local, edited) \
+                    VALUES (1, 0, X'61', 10, 'image/jpeg', 0, 100, 1), \
+                           (2, 0, X'62', 10, 'image/jpeg', 0, 200, 0);",
+            )
+            .expect("insert");
+
+        let store = crate::LibraryStore::from_connection(connection).expect("upgrade");
+
+        let due: Vec<i64> = store
+            .sidecars_due()
+            .expect("due")
+            .iter()
+            .map(|due| due.id.get())
+            .collect();
+        assert_eq!(due, [1]);
+        assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
+    }
+
+    #[test]
+    fn a_version_9_library_has_its_edited_capture_times_due_in_sidecars() {
+        sidecars_due_after_upgrade_from(9);
+    }
+
+    #[test]
+    fn a_version_7_library_upgrades_all_the_way_with_no_sidecar_due() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 7).expect("version 7");
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (kind, relative_path, file_size, mime_type, \
+                    imported_at_unix, captured_local) VALUES (0, X'61', 10, 'image/jpeg', 0, 100);",
+            )
+            .expect("insert");
+
+        let store = crate::LibraryStore::from_connection(connection).expect("upgrade");
+
+        assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
+        assert_eq!(store.sidecars_due(), Ok(Vec::new()));
     }
 
     #[test]

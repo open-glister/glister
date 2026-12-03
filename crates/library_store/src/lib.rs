@@ -26,6 +26,7 @@ mod organisation;
 mod people;
 mod schema;
 mod shotwell;
+mod sidecars;
 
 pub use albums::AlbumSummary;
 pub use capture_times::{CaptureTimeChange, CaptureTimeChanged};
@@ -38,6 +39,7 @@ pub use people::{FaceDetails, FaceInPhoto, GroupSummary, PersonSummary};
 pub use shotwell::{
     ShotwellBatch, ShotwellEvent, ShotwellItem, ShotwellMergeCounts, ShotwellSourceId, ShotwellTag,
 };
+pub use sidecars::SidecarDue;
 
 pub type StoreResult<T> = Result<T, StoreError>;
 

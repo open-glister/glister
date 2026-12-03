@@ -2015,3 +2015,77 @@ fn an_album_needs_a_name_and_a_failed_creation_stores_nothing() {
     ));
     assert_eq!(store.albums().expect("albums")[0].name, "A");
 }
+
+#[test]
+fn edited_capture_times_are_due_in_sidecars_until_written() {
+    let (mut store, ids) = dated_photos();
+    assert_eq!(store.sidecars_due().expect("due"), []);
+    let time = wall_clock(1990, 7, 14, 10, 0);
+
+    store
+        .change_capture_times(&ids[..2], CaptureTimeChange::Set(time))
+        .expect("change");
+
+    let due = store.sidecars_due().expect("due");
+    assert_eq!(
+        due,
+        [
+            SidecarDue {
+                id: ids[0],
+                path: RelativePath::new("tokyo.jpg").expect("path"),
+                captured: captured_at(time, Some(9)),
+            },
+            SidecarDue {
+                id: ids[1],
+                path: RelativePath::new("scan.jpg").expect("path"),
+                captured: captured_at(time, None),
+            },
+        ]
+    );
+
+    // Written, then changed again before the second write is recorded.
+    store
+        .record_sidecars(&[(ids[0], due[0].captured), (ids[1], due[1].captured)])
+        .expect("record");
+    assert_eq!(store.sidecars_due().expect("due"), []);
+    store
+        .change_capture_times(
+            &ids[1..2],
+            CaptureTimeChange::Shift {
+                reference: ids[1],
+                to: wall_clock(1990, 7, 14, 10, 1),
+            },
+        )
+        .expect("change");
+    store
+        .record_sidecars(&[(ids[1], due[1].captured)])
+        .expect("record the older write");
+
+    let due = store.sidecars_due().expect("due");
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].id, ids[1]);
+    assert_eq!(
+        due[0].captured,
+        captured_at(wall_clock(1990, 7, 14, 10, 1), None)
+    );
+}
+
+#[test]
+fn a_capture_time_corrected_in_shotwell_is_due_in_its_sidecar() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    store
+        .merge_shotwell(&corrected_in_shotwell(), Path::new("/shotwell"))
+        .expect("merge");
+    let a = path_id(&store, "a.jpg");
+    assert_eq!(store.sidecars_due().expect("due"), []);
+
+    // The file holds another time: Shotwell's is the user's correction.
+    store
+        .record_file_facts(&[(a, read_facts())], &TimeZone::UTC)
+        .expect("first read");
+
+    let due = store.sidecars_due().expect("due");
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].id, a);
+    assert_eq!(Some(due[0].captured), item_of(&store, a).captured);
+}

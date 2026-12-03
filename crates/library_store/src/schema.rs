@@ -380,3 +380,13 @@ ALTER TABLE album_items_v9 RENAME TO album_items;
 
 CREATE INDEX album_items_item ON album_items (item_id);
 "#;
+
+/// Migration 10: what each item's XMP sidecar holds.
+pub(crate) const SCHEMA_V10_SQL: &str = r#"
+-- The capture time last written to the item's XMP sidecar, or read from
+-- it, with its UTC offset. An item whose edited capture time differs is
+-- due a write: a change not yet written (Glister stopped, or the write
+-- failed) is found again at the next start.
+ALTER TABLE media_items ADD COLUMN sidecar_captured_local INTEGER;
+ALTER TABLE media_items ADD COLUMN sidecar_captured_utc_offset INTEGER;
+"#;
