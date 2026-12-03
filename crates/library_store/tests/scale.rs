@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! The queries at the reference scale: 48,000 photos and 2,000 videos.
+//!
+//! Prints its timings. Run it in release to read meaningful numbers:
+//! `cargo test --release -p glister-library-store --test scale -- --nocapture`.
+//! Only a release build checks the timeline budget.
+
+use std::time::{Duration, Instant};
+
+use glister_domain::{
+    CaptureFacts, CaptureTime, Event, LocalDateTime, MediaItem, MediaKind, Orientation, PixelSize,
+    RelativePath, Tag,
+};
+use glister_library_store::LibraryStore;
+
+const PHOTOS: usize = 48_000;
+const VIDEOS: usize = 2_000;
+const TIMELINE_BUDGET: Duration = Duration::from_millis(100);
+
+fn synthetic_item(index: usize) -> MediaItem {
+    let kind = if index.is_multiple_of(25) {
+        MediaKind::Video
+    } else {
+        MediaKind::Photo
+    };
+    // Twenty years of pictures, one every ~3.5 hours, a few without date.
+    let local = 1_170_000_000 + index as i64 * 12_600;
+    let captured = (!index.is_multiple_of(20)).then_some(CaptureTime {
+        local: LocalDateTime::from_seconds(local),
+        utc_offset: None,
+    });
+    MediaItem {
+        kind,
+        path: RelativePath::new(format!("{}/IMG_{index:06}", index / 1000)).expect("path"),
+        file_size: 3_000_000,
+        mime_type: if kind == MediaKind::Video {
+            "video/mp4"
+        } else {
+            "image/jpeg"
+        }
+        .to_owned(),
+        captured,
+        imported_at_unix: local + 86_400,
+        pixel_size: PixelSize::new(4000, 3000),
+        orientation: if index.is_multiple_of(7) {
+            Orientation::Rotate90
+        } else {
+            Orientation::Normal
+        },
+        video_duration: (kind == MediaKind::Video).then_some(Duration::from_secs(30)),
+        favourite: index.is_multiple_of(100),
+        trashed_at_unix: index.is_multiple_of(1000).then_some(local),
+        title: None,
+        comment: None,
+        event: None,
+        facts: CaptureFacts::default(),
+    }
+}
+
+fn best_of<T>(runs: usize, mut query: impl FnMut() -> T) -> (Duration, T) {
+    let mut best = Duration::MAX;
+    let mut result = None;
+    for _ in 0..runs {
+        let started = Instant::now();
+        let value = query();
+        best = best.min(started.elapsed());
+        result = Some(value);
+    }
+    (best, result.expect("at least one run"))
+}
+
+#[test]
+fn the_queries_hold_at_fifty_thousand_items() {
+    let folder = std::env::temp_dir().join(format!("glister-scale-{}", std::process::id()));
+    let mut store = LibraryStore::open(folder.join("library.sqlite")).expect("store");
+    let items: Vec<_> = (0..PHOTOS + VIDEOS).map(synthetic_item).collect();
+
+    let started = Instant::now();
+    let ids = store.insert_items(&items).expect("insert");
+    let insert = started.elapsed();
+
+    for chunk in ids.chunks(40) {
+        let event = store
+            .insert_event(&Event {
+                name: None,
+                key_item: Some(chunk[0]),
+            })
+            .expect("event");
+        store
+            .set_items_event(Some(event), chunk)
+            .expect("fill event");
+    }
+    for (index, tag_ids) in ids.chunks(ids.len().div_ceil(30)).enumerate() {
+        let tag = store
+            .insert_tag(&Tag {
+                name: format!("tag {index}"),
+            })
+            .expect("tag");
+        store.tag_items(tag, tag_ids).expect("tag items");
+    }
+
+    let (timeline, entries) = best_of(5, || store.timeline().expect("timeline"));
+    let (months, month_counts) = best_of(5, || store.month_counts().expect("months"));
+    let (events, event_summaries) = best_of(5, || store.events().expect("events"));
+    let (tags, tag_summaries) = best_of(5, || store.tags().expect("tags"));
+    let (detail, item) = best_of(5, || store.item(ids[12_345]).expect("item"));
+
+    println!(
+        "{} items: insert {insert:?}, timeline {timeline:?}, months {months:?} \
+         ({} months), events {events:?} ({} events), tags {tags:?}, item {detail:?}",
+        items.len(),
+        month_counts.len(),
+        event_summaries.len(),
+    );
+    let trashed = items
+        .iter()
+        .filter(|item| item.trashed_at_unix.is_some())
+        .count();
+    assert_eq!(entries.len(), items.len() - trashed);
+    assert!(entries.windows(2).all(|pair| pair[0].time >= pair[1].time));
+    assert_eq!(
+        month_counts
+            .iter()
+            .map(|month| (month.photos + month.videos) as usize)
+            .sum::<usize>(),
+        entries.len()
+    );
+    assert_eq!(event_summaries.len(), 1250);
+    assert_eq!(tag_summaries.len(), 30);
+    assert_eq!(item.map(|item| item.path), Some(items[12_345].path.clone()));
+    if !cfg!(debug_assertions) {
+        assert!(
+            timeline < TIMELINE_BUDGET,
+            "the timeline took {timeline:?}, over {TIMELINE_BUDGET:?}"
+        );
+    }
+    drop(store);
+    std::fs::remove_dir_all(folder).expect("clean up");
+}

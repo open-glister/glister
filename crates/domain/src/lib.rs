@@ -2,3 +2,21 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! Domain model: media items, events, albums, tags. No GTK, no I/O.
+//!
+//! The library owns its files: every item lives under one library root and
+//! is known by its path relative to it.
+
+#![forbid(unsafe_code)]
+
+mod id;
+mod item;
+mod organisation;
+mod time;
+
+pub use id::{AlbumId, EventId, MediaItemId, TagId};
+pub use item::{
+    CaptureFacts, CaptureModes, GeoPoint, MediaItem, MediaKind, Orientation, PixelSize,
+    RelativePath, TRASH_RETENTION_SECONDS, displayed_aspect_ratio,
+};
+pub use organisation::{Album, Event, Tag};
+pub use time::{CaptureTime, LocalDateTime, UtcOffset};

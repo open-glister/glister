@@ -2,3 +2,119 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! SQLite library database: schema, migrations, queries.
+//!
+//! [`LibraryStore`] owns one connection. Reads take `&self`; writes that
+//! span several statements take `&mut self` and run in one transaction.
+//! Every query is sized for the full library (50,000+ items): none runs per
+//! row.
+
+#![forbid(unsafe_code)]
+
+use std::path::Path;
+
+use rusqlite::Connection;
+
+mod codec;
+mod items;
+mod migrations;
+mod organisation;
+mod schema;
+mod shotwell;
+
+pub use items::{MonthCount, TimelineEntry};
+pub use organisation::{EventSummary, TagSummary};
+pub use shotwell::{
+    ShotwellBatch, ShotwellEvent, ShotwellItem, ShotwellMergeCounts, ShotwellSourceId, ShotwellTag,
+};
+
+pub type StoreResult<T> = Result<T, StoreError>;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StoreError {
+    Database(String),
+    /// The database was written by a newer Glister.
+    DatabaseAhead {
+        current: u32,
+        supported: u32,
+    },
+    /// The file holds tables but no schema version: not a Glister library.
+    UnversionedDatabaseNotEmpty,
+    MigrationFailed {
+        version: u32,
+        description: &'static str,
+        detail: String,
+    },
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Database(detail) => write!(f, "library database error: {detail}"),
+            Self::DatabaseAhead { current, supported } => write!(
+                f,
+                "the library database is at schema version {current}, newer than this \
+                 build's {supported}"
+            ),
+            Self::UnversionedDatabaseNotEmpty => {
+                f.write_str("the file holds tables but is not a Glister library")
+            }
+            Self::MigrationFailed {
+                version,
+                description,
+                detail,
+            } => write!(f, "migration {version} ({description}) failed: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Database(error.to_string())
+    }
+}
+
+#[derive(Debug)]
+pub struct LibraryStore {
+    connection: Connection,
+}
+
+impl LibraryStore {
+    /// Open the library database at `path`, creating it and its parent
+    /// folder if needed, and bring it to the current schema.
+    pub fn open(path: impl AsRef<Path>) -> StoreResult<Self> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| StoreError::Database(error.to_string()))?;
+        }
+        Self::from_connection(Connection::open(path)?)
+    }
+
+    /// A library that lives in memory, for tests.
+    pub fn open_in_memory() -> StoreResult<Self> {
+        Self::from_connection(Connection::open_in_memory()?)
+    }
+
+    fn from_connection(mut connection: Connection) -> StoreResult<Self> {
+        // SQLite keeps `:memory:` databases out of WAL silently, so tests
+        // need no special case. `foreign_keys` is per connection and must
+        // be set outside a transaction.
+        connection.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA foreign_keys = ON;",
+        )?;
+        migrations::apply_pending(&mut connection)?;
+        Ok(Self { connection })
+    }
+
+    /// The schema version of the open database.
+    pub fn schema_version(&self) -> StoreResult<u32> {
+        migrations::user_version(&self.connection)
+    }
+}
+
+#[cfg(test)]
+mod tests;

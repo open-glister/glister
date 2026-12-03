@@ -1,0 +1,505 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+use std::time::Duration;
+
+use glister_domain::{
+    CaptureFacts, CaptureModes, CaptureTime, Event, GeoPoint, LocalDateTime, MediaItem,
+    MediaItemId, MediaKind, Orientation, PixelSize, RelativePath, Tag, UtcOffset,
+};
+
+use super::*;
+
+/// 2026-11-28 00:00:00 on the wall clock.
+const NOV_28_2026: i64 = 1_795_824_000;
+const DAY: i64 = 24 * 3600;
+
+fn photo(path: &str, captured_local: Option<i64>) -> MediaItem {
+    MediaItem {
+        kind: MediaKind::Photo,
+        path: RelativePath::new(path).expect("relative path"),
+        file_size: 3_400_000,
+        mime_type: "image/jpeg".to_owned(),
+        captured: captured_local.map(|seconds| CaptureTime {
+            local: LocalDateTime::from_seconds(seconds),
+            utc_offset: None,
+        }),
+        imported_at_unix: NOV_28_2026 + 10 * DAY,
+        pixel_size: PixelSize::new(4000, 3000),
+        orientation: Orientation::Normal,
+        video_duration: None,
+        favourite: false,
+        trashed_at_unix: None,
+        title: None,
+        comment: None,
+        event: None,
+        facts: CaptureFacts::default(),
+    }
+}
+
+fn video(path: &str, captured_local: i64) -> MediaItem {
+    MediaItem {
+        kind: MediaKind::Video,
+        mime_type: "video/mp4".to_owned(),
+        pixel_size: PixelSize::new(1920, 1080),
+        video_duration: Some(Duration::from_millis(12_345)),
+        ..photo(path, Some(captured_local))
+    }
+}
+
+fn store_with(items: &[MediaItem]) -> (LibraryStore, Vec<MediaItemId>) {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    let ids = store.insert_items(items).expect("insert");
+    (store, ids)
+}
+
+#[test]
+fn a_new_library_is_empty_and_current() {
+    let store = LibraryStore::open_in_memory().expect("store");
+
+    assert_eq!(store.schema_version(), Ok(1));
+    assert_eq!(store.timeline(), Ok(Vec::new()));
+    assert_eq!(store.month_counts(), Ok(Vec::new()));
+    assert_eq!(store.events(), Ok(Vec::new()));
+    assert_eq!(store.tags(), Ok(Vec::new()));
+}
+
+#[test]
+fn a_library_file_uses_wal_and_reopens() {
+    let folder = std::env::temp_dir().join(format!("glister-store-{}", std::process::id()));
+    let path = folder.join("nested").join("library.sqlite");
+    let id = {
+        let mut store = LibraryStore::open(&path).expect("create");
+        let mode: String = store
+            .connection
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .expect("journal mode");
+        assert_eq!(mode, "wal");
+        let foreign_keys: bool = store
+            .connection
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+            .expect("foreign keys");
+        assert!(foreign_keys);
+        store.insert_items(&[photo("a.jpg", None)]).expect("insert")[0]
+    };
+
+    let reopened = LibraryStore::open(&path).expect("reopen");
+
+    assert_eq!(reopened.schema_version(), Ok(1));
+    assert!(reopened.item(id).expect("read").is_some());
+    drop(reopened);
+    std::fs::remove_dir_all(folder).expect("clean up");
+}
+
+#[test]
+fn an_item_round_trips_every_field() {
+    let item = MediaItem {
+        captured: Some(CaptureTime {
+            local: LocalDateTime::from_seconds(NOV_28_2026 + 14 * 3600 + 15 * 60),
+            utc_offset: UtcOffset::from_seconds(3600),
+        }),
+        orientation: Orientation::Rotate270,
+        favourite: true,
+        trashed_at_unix: Some(NOV_28_2026 + 20 * DAY),
+        title: Some("Title".to_owned()),
+        comment: Some("Comment".to_owned()),
+        facts: CaptureFacts {
+            camera_make: Some("Google".to_owned()),
+            camera_model: Some("Pixel 9 Pro".to_owned()),
+            lens: Some("Main".to_owned()),
+            f_number: Some(1.68),
+            exposure_time_seconds: Some(1.0 / 640.0),
+            iso: Some(50),
+            focal_length_mm: Some(6.9),
+            focal_length_35mm: Some(24),
+            location: GeoPoint::new(48.8566, 2.3522),
+            modes: CaptureModes::ULTRA_HDR.union(CaptureModes::MOTION_PHOTO),
+        },
+        ..photo("2026/11/28/PXL_20261128_141522.jpg", None)
+    };
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    let event = store
+        .insert_event(&Event {
+            name: Some("Trip".to_owned()),
+            key_item: None,
+        })
+        .expect("event");
+    let item = MediaItem {
+        event: Some(event),
+        ..item
+    };
+
+    let id = store
+        .insert_items(std::slice::from_ref(&item))
+        .expect("insert")[0];
+
+    assert_eq!(store.item(id), Ok(Some(item)));
+    assert_eq!(
+        store.item(MediaItemId::new(id.get() + 1).expect("id")),
+        Ok(None)
+    );
+}
+
+#[test]
+fn a_failed_batch_inserts_nothing() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+
+    let result = store.insert_items(&[photo("same.jpg", None), photo("same.jpg", None)]);
+
+    assert!(matches!(result, Err(StoreError::Database(_))));
+    assert_eq!(store.timeline(), Ok(Vec::new()));
+}
+
+#[test]
+fn the_timeline_is_newest_first_and_skips_the_trash() {
+    let mut rotated = photo("rotated.jpg", Some(NOV_28_2026 + 3 * DAY));
+    rotated.orientation = Orientation::Rotate90;
+    rotated.favourite = true;
+    let mut trashed = photo("trashed.jpg", Some(NOV_28_2026 + 5 * DAY));
+    trashed.trashed_at_unix = Some(NOV_28_2026 + 6 * DAY);
+    let mut unknown_size = photo("unknown-size.png", Some(NOV_28_2026 - DAY));
+    unknown_size.pixel_size = None;
+    // No capture time: placed at its import time, 10 days after the 28th.
+    let undated = photo("undated.jpg", None);
+    let items = [
+        photo("first-of-two.jpg", Some(NOV_28_2026)),
+        photo("second-of-two.jpg", Some(NOV_28_2026)),
+        rotated,
+        trashed,
+        video("clip.mp4", NOV_28_2026 + DAY),
+        unknown_size,
+        undated,
+    ];
+    let (store, ids) = store_with(&items);
+
+    let timeline = store.timeline().expect("timeline");
+
+    let order: Vec<_> = timeline.iter().map(|entry| entry.id).collect();
+    // Items of the same second: the later id first.
+    assert_eq!(order, [ids[6], ids[2], ids[4], ids[1], ids[0], ids[5]]);
+    let rotated = &timeline[1];
+    assert_eq!(rotated.aspect_ratio, 3000.0 / 4000.0);
+    assert!(rotated.favourite);
+    assert_eq!(rotated.kind, MediaKind::Photo);
+    let clip = &timeline[2];
+    assert_eq!(clip.kind, MediaKind::Video);
+    assert_eq!(clip.video_duration, Some(Duration::from_millis(12_345)));
+    assert_eq!(clip.aspect_ratio, 1920.0 / 1080.0);
+    assert_eq!(timeline[5].aspect_ratio, 1.0);
+    assert_eq!(timeline[0].time.seconds(), NOV_28_2026 + 10 * DAY);
+}
+
+#[test]
+fn the_timeline_walks_its_index_without_sorting() {
+    let store = LibraryStore::open_in_memory().expect("store");
+    let sql = format!("EXPLAIN QUERY PLAN {}", items::TIMELINE_SQL);
+    let mut statement = store.connection.prepare(&sql).expect("prepare");
+    let plan: Vec<String> = statement
+        .query_map([], |row| row.get(3))
+        .expect("plan")
+        .collect::<rusqlite::Result<_>>()
+        .expect("plan rows");
+
+    assert!(
+        plan.iter()
+            .any(|step| step.contains("media_items_timeline")),
+        "{plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|step| step.contains("TEMP B-TREE")),
+        "{plan:?}"
+    );
+}
+
+#[test]
+fn months_count_photos_and_videos_newest_first() {
+    let mut trashed = photo("trashed.jpg", Some(NOV_28_2026));
+    trashed.trashed_at_unix = Some(NOV_28_2026);
+    let items = [
+        photo("nov-a.jpg", Some(NOV_28_2026)),
+        // 23:59:59 on 30 November stays in November.
+        photo("nov-b.jpg", Some(NOV_28_2026 + 3 * DAY - 1)),
+        video("nov.mp4", NOV_28_2026 + DAY),
+        trashed,
+        // Undated, imported 8 December.
+        photo("undated.jpg", None),
+        photo("2020.jpg", Some(1_580_000_000)),
+    ];
+    let (store, _) = store_with(&items);
+
+    assert_eq!(
+        store.month_counts(),
+        Ok(vec![
+            MonthCount {
+                year: 2026,
+                month: 12,
+                photos: 1,
+                videos: 0,
+            },
+            MonthCount {
+                year: 2026,
+                month: 11,
+                photos: 2,
+                videos: 1,
+            },
+            MonthCount {
+                year: 2020,
+                month: 1,
+                photos: 1,
+                videos: 0,
+            },
+        ])
+    );
+}
+
+#[test]
+fn events_list_their_counts_key_and_span() {
+    let mut trashed = photo("trashed.jpg", Some(NOV_28_2026 + 9 * DAY));
+    trashed.trashed_at_unix = Some(NOV_28_2026);
+    let items = [
+        photo("old-a.jpg", Some(NOV_28_2026 - 30 * DAY)),
+        photo("old-b.jpg", Some(NOV_28_2026 - 29 * DAY)),
+        photo("new.jpg", Some(NOV_28_2026)),
+        trashed,
+        photo("loose.jpg", Some(NOV_28_2026)),
+    ];
+    let (mut store, ids) = store_with(&items);
+    let old = store
+        .insert_event(&Event {
+            name: None,
+            key_item: Some(ids[1]),
+        })
+        .expect("old event");
+    let new = store
+        .insert_event(&Event {
+            name: Some("Named".to_owned()),
+            key_item: Some(ids[2]),
+        })
+        .expect("new event");
+    let empty = store
+        .insert_event(&Event {
+            name: None,
+            key_item: None,
+        })
+        .expect("empty event");
+    store
+        .set_items_event(Some(old), &ids[0..2])
+        .expect("fill old");
+    store
+        .set_items_event(Some(new), &ids[2..4])
+        .expect("fill new");
+
+    let events = store.events().expect("events");
+
+    assert_eq!(
+        events,
+        [
+            EventSummary {
+                id: new,
+                name: Some("Named".to_owned()),
+                key_item: Some(ids[2]),
+                item_count: 1,
+                first: Some(LocalDateTime::from_seconds(NOV_28_2026)),
+                last: Some(LocalDateTime::from_seconds(NOV_28_2026)),
+            },
+            EventSummary {
+                id: old,
+                name: None,
+                key_item: Some(ids[1]),
+                item_count: 2,
+                first: Some(LocalDateTime::from_seconds(NOV_28_2026 - 30 * DAY)),
+                last: Some(LocalDateTime::from_seconds(NOV_28_2026 - 29 * DAY)),
+            },
+            EventSummary {
+                id: empty,
+                name: None,
+                key_item: None,
+                item_count: 0,
+                first: None,
+                last: None,
+            },
+        ]
+    );
+    assert_eq!(
+        store.item(ids[0]).expect("item").map(|item| item.event),
+        Some(Some(old))
+    );
+}
+
+#[test]
+fn tags_list_their_counts_by_name() {
+    let mut trashed = photo("trashed.jpg", None);
+    trashed.trashed_at_unix = Some(NOV_28_2026);
+    let (mut store, ids) = store_with(&[photo("a.jpg", None), photo("b.jpg", None), trashed]);
+    let zebra = store
+        .insert_tag(&Tag {
+            name: "zebra".to_owned(),
+        })
+        .expect("zebra");
+    let apple = store
+        .insert_tag(&Tag {
+            name: "Apple".to_owned(),
+        })
+        .expect("apple");
+    let unused = store
+        .insert_tag(&Tag {
+            name: "unused".to_owned(),
+        })
+        .expect("unused");
+    store.tag_items(zebra, &ids).expect("tag zebra");
+    store.tag_items(zebra, &ids[0..1]).expect("tag zebra again");
+    store.tag_items(apple, &ids[1..2]).expect("tag apple");
+
+    assert_eq!(
+        store.tags(),
+        Ok(vec![
+            TagSummary {
+                id: apple,
+                name: "Apple".to_owned(),
+                item_count: 1,
+            },
+            TagSummary {
+                id: unused,
+                name: "unused".to_owned(),
+                item_count: 0,
+            },
+            TagSummary {
+                id: zebra,
+                name: "zebra".to_owned(),
+                item_count: 2,
+            },
+        ])
+    );
+}
+
+fn shotwell_photo(id: i64, path: &str) -> ShotwellItem {
+    ShotwellItem {
+        source: ShotwellSourceId {
+            kind: MediaKind::Photo,
+            id,
+        },
+        item: photo(path, Some(NOV_28_2026)),
+        shotwell_event: Some(1),
+        flags: 0,
+        rating: 0,
+        transformations: None,
+    }
+}
+
+fn shotwell_batch() -> ShotwellBatch {
+    let mut edited = shotwell_photo(2, "b.jpg");
+    edited.transformations = Some("[adjustments]\nexposure=0.5\n".to_owned());
+    ShotwellBatch {
+        items: vec![shotwell_photo(1, "a.jpg"), edited],
+        events: vec![ShotwellEvent {
+            id: 1,
+            name: None,
+            key: Some(ShotwellSourceId {
+                kind: MediaKind::Photo,
+                id: 2,
+            }),
+        }],
+        tags: vec![ShotwellTag {
+            name: "tag".to_owned(),
+            members: vec![ShotwellSourceId {
+                kind: MediaKind::Photo,
+                id: 1,
+            }],
+        }],
+    }
+}
+
+#[test]
+fn merging_shotwell_again_updates_instead_of_duplicating() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    let first = store
+        .merge_shotwell(&shotwell_batch())
+        .expect("first merge");
+    assert_eq!(
+        first,
+        ShotwellMergeCounts {
+            items_inserted: 2,
+            events_inserted: 1,
+            tags_created: 1,
+            tag_links_added: 1,
+            ..ShotwellMergeCounts::default()
+        }
+    );
+    let mut renamed = shotwell_batch();
+    renamed.items[0].item.favourite = true;
+    renamed.events[0].name = Some("Renamed".to_owned());
+
+    let second = store.merge_shotwell(&renamed).expect("second merge");
+
+    assert_eq!(
+        second,
+        ShotwellMergeCounts {
+            items_updated: 2,
+            events_updated: 1,
+            ..ShotwellMergeCounts::default()
+        }
+    );
+    let timeline = store.timeline().expect("timeline");
+    assert_eq!(timeline.len(), 2);
+    let events = store.events().expect("events");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].name.as_deref(), Some("Renamed"));
+    assert_eq!(events[0].item_count, 2);
+    assert_eq!(events[0].key_item, Some(timeline[0].id));
+    assert_eq!(store.tags().expect("tags")[0].item_count, 1);
+    assert_eq!(timeline.iter().filter(|entry| entry.favourite).count(), 1);
+    let transformations: String = store
+        .connection
+        .query_row(
+            "SELECT transformations FROM shotwell_items WHERE shotwell_id = 2",
+            [],
+            |row| row.get(0),
+        )
+        .expect("transformations");
+    assert_eq!(transformations, "[adjustments]\nexposure=0.5\n");
+}
+
+#[test]
+fn a_merge_keeps_the_trash_date_and_what_glister_deleted() {
+    let mut batch = shotwell_batch();
+    batch.items[0].item.trashed_at_unix = Some(1_000);
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    store.merge_shotwell(&batch).expect("first merge");
+    let deleted = store.timeline().expect("timeline")[0].id;
+    store
+        .connection
+        .execute("DELETE FROM media_items WHERE id = ?1", [deleted.get()])
+        .expect("delete");
+    store
+        .connection
+        .execute("DELETE FROM events", [])
+        .expect("delete events");
+    batch.items[0].item.trashed_at_unix = Some(2_000);
+
+    let counts = store.merge_shotwell(&batch).expect("second merge");
+
+    assert_eq!(counts.items_updated, 1);
+    assert_eq!(counts.items_deleted_in_glister, 1);
+    assert_eq!(counts.events_deleted_in_glister, 1);
+    assert_eq!(store.timeline().expect("timeline").len(), 0);
+    let trashed_at: i64 = store
+        .connection
+        .query_row(
+            "SELECT trashed_at_unix FROM media_items WHERE trashed_at_unix IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("trashed item");
+    assert_eq!(trashed_at, 1_000);
+}
+
+#[test]
+fn a_merge_skips_a_path_already_in_the_library() {
+    let (mut store, _) = store_with(&[photo("a.jpg", None)]);
+
+    let counts = store.merge_shotwell(&shotwell_batch()).expect("merge");
+
+    assert_eq!(counts.items_path_taken, 1);
+    assert_eq!(counts.items_inserted, 1);
+    assert_eq!(store.timeline().expect("timeline").len(), 2);
+}

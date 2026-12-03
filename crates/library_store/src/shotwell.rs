@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! Merging a Shotwell library into this one.
+//!
+//! The `glister_shotwell_import` crate reads the Shotwell database and hands
+//! the result here as one [`ShotwellBatch`], merged in one transaction. A
+//! merge is idempotent: each Shotwell item and event is remembered by its
+//! Shotwell id, so merging again updates what an earlier merge added.
+//!
+//! On a new merge, Shotwell's values replace the ones stored, with these
+//! exceptions:
+//!
+//! - the file path, which Glister owns once the item is in the library;
+//! - capture facts Shotwell does not record (camera, lens, exposure), and
+//!   the location when Shotwell has none;
+//! - the time an item entered the Trash, kept while Shotwell still has it
+//!   in its trash;
+//! - tag memberships, only ever added, never removed;
+//! - items and events deleted in Glister, which stay deleted.
+
+use std::collections::HashMap;
+
+use glister_domain::{EventId, MediaItem, MediaItemId, MediaKind, PixelSize, UtcOffset};
+use rusqlite::{OptionalExtension, Transaction, params};
+
+use crate::{
+    LibraryStore, StoreResult,
+    codec::{insert_item, kind_to_db, path_to_db},
+};
+
+/// A row of Shotwell's `PhotoTable` (kind [`MediaKind::Photo`]) or
+/// `VideoTable` (kind [`MediaKind::Video`]).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ShotwellSourceId {
+    pub kind: MediaKind,
+    pub id: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShotwellItem {
+    pub source: ShotwellSourceId,
+    /// The item as Shotwell describes it. Its `event` is ignored:
+    /// `shotwell_event` decides it.
+    pub item: MediaItem,
+    /// The Shotwell `EventTable` id of its event.
+    pub shotwell_event: Option<i64>,
+    /// Shotwell's `flags`, `rating` and `transformations`, kept verbatim.
+    pub flags: i64,
+    pub rating: i64,
+    pub transformations: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ShotwellEvent {
+    pub id: i64,
+    pub name: Option<String>,
+    pub key: Option<ShotwellSourceId>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ShotwellTag {
+    pub name: String,
+    pub members: Vec<ShotwellSourceId>,
+}
+
+/// Everything one Shotwell import merges. Event keys and tag members
+/// that are not among `items` are ignored.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShotwellBatch {
+    pub items: Vec<ShotwellItem>,
+    pub events: Vec<ShotwellEvent>,
+    pub tags: Vec<ShotwellTag>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ShotwellMergeCounts {
+    pub items_inserted: u32,
+    pub items_updated: u32,
+    /// Imported before, then deleted in Glister: left deleted.
+    pub items_deleted_in_glister: u32,
+    /// Not imported: another library item already has the path.
+    pub items_path_taken: u32,
+    pub events_inserted: u32,
+    pub events_updated: u32,
+    pub events_deleted_in_glister: u32,
+    pub tags_created: u32,
+    pub tag_links_added: u32,
+}
+
+impl LibraryStore {
+    /// Merge `batch` in one transaction: all of it, or nothing.
+    pub fn merge_shotwell(&mut self, batch: &ShotwellBatch) -> StoreResult<ShotwellMergeCounts> {
+        let mut counts = ShotwellMergeCounts::default();
+        let transaction = self.connection.transaction()?;
+        let events = merge_events(&transaction, &batch.events, &mut counts)?;
+        let items = merge_items(&transaction, &batch.items, &events, &mut counts)?;
+        set_event_keys(&transaction, &batch.events, &events, &items)?;
+        merge_tags(&transaction, &batch.tags, &items, &mut counts)?;
+        transaction.commit()?;
+        Ok(counts)
+    }
+}
+
+/// What the mapping table says about a Shotwell row: `None` if it was never
+/// imported, `Some(None)` if it was and Glister has deleted it since.
+type Mapped = Option<Option<i64>>;
+
+fn merge_events(
+    transaction: &Transaction<'_>,
+    events: &[ShotwellEvent],
+    counts: &mut ShotwellMergeCounts,
+) -> rusqlite::Result<HashMap<i64, EventId>> {
+    let mut lookup =
+        transaction.prepare("SELECT event_id FROM shotwell_events WHERE shotwell_id = ?1")?;
+    let mut update = transaction.prepare("UPDATE events SET name = ?2 WHERE id = ?1")?;
+    let mut insert = transaction.prepare("INSERT INTO events (name) VALUES (?1)")?;
+    let mut remember = transaction
+        .prepare("INSERT INTO shotwell_events (shotwell_id, event_id) VALUES (?1, ?2)")?;
+    let mut merged = HashMap::with_capacity(events.len());
+    for event in events {
+        let mapped: Mapped = lookup.query_row([event.id], |row| row.get(0)).optional()?;
+        let id = match mapped {
+            Some(Some(id)) => {
+                update.execute(params![id, event.name])?;
+                counts.events_updated += 1;
+                id
+            }
+            Some(None) => {
+                counts.events_deleted_in_glister += 1;
+                continue;
+            }
+            None => {
+                insert.execute([&event.name])?;
+                let id = transaction.last_insert_rowid();
+                remember.execute([event.id, id])?;
+                counts.events_inserted += 1;
+                id
+            }
+        };
+        merged.insert(
+            event.id,
+            EventId::new(id).expect("SQLite rowids are positive"),
+        );
+    }
+    Ok(merged)
+}
+
+fn merge_items(
+    transaction: &Transaction<'_>,
+    items: &[ShotwellItem],
+    events: &HashMap<i64, EventId>,
+    counts: &mut ShotwellMergeCounts,
+) -> rusqlite::Result<HashMap<ShotwellSourceId, MediaItemId>> {
+    let mut lookup = transaction.prepare(
+        "SELECT item_id FROM shotwell_items WHERE shotwell_kind = ?1 AND shotwell_id = ?2",
+    )?;
+    let mut path_taken = transaction
+        .prepare("SELECT EXISTS (SELECT 1 FROM media_items WHERE relative_path = ?1)")?;
+    let mut update_item = transaction.prepare(
+        "UPDATE media_items SET \
+            file_size = ?2, mime_type = ?3, captured_local = ?4, captured_utc_offset = ?5, \
+            imported_at_unix = ?6, width = ?7, height = ?8, orientation = ?9, \
+            video_duration_ms = ?10, favourite = ?11, \
+            trashed_at_unix = CASE WHEN ?12 IS NULL THEN NULL \
+                                   ELSE COALESCE(trashed_at_unix, ?12) END, \
+            title = ?13, comment = ?14, event_id = ?15, \
+            latitude = COALESCE(?16, latitude), longitude = COALESCE(?17, longitude) \
+         WHERE id = ?1",
+    )?;
+    let mut remember = transaction.prepare(
+        "INSERT INTO shotwell_items \
+            (shotwell_kind, shotwell_id, item_id, flags, rating, transformations) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+         ON CONFLICT (shotwell_kind, shotwell_id) DO UPDATE SET \
+            flags = excluded.flags, rating = excluded.rating, \
+            transformations = excluded.transformations",
+    )?;
+    let mut merged = HashMap::with_capacity(items.len());
+    for shotwell in items {
+        let source = shotwell.source;
+        let event = shotwell
+            .shotwell_event
+            .and_then(|shotwell_event| events.get(&shotwell_event).copied());
+        let mapped: Mapped = lookup
+            .query_row(params![kind_to_db(source.kind), source.id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let id = match mapped {
+            Some(Some(id)) => {
+                let item = &shotwell.item;
+                let location = item.facts.location;
+                update_item.execute(params![
+                    id,
+                    item.file_size as i64,
+                    item.mime_type,
+                    item.captured.map(|captured| captured.local.seconds()),
+                    item.captured
+                        .and_then(|captured| captured.utc_offset)
+                        .map(UtcOffset::seconds),
+                    item.imported_at_unix,
+                    item.pixel_size.map(PixelSize::width),
+                    item.pixel_size.map(PixelSize::height),
+                    item.orientation.exif(),
+                    item.video_duration
+                        .map(|duration| duration.as_millis() as i64),
+                    item.favourite,
+                    item.trashed_at_unix,
+                    item.title,
+                    item.comment,
+                    event.map(EventId::get),
+                    location.map(|location| location.latitude),
+                    location.map(|location| location.longitude),
+                ])?;
+                counts.items_updated += 1;
+                MediaItemId::new(id).expect("SQLite rowids are positive")
+            }
+            Some(None) => {
+                counts.items_deleted_in_glister += 1;
+                continue;
+            }
+            None => {
+                if path_taken.query_row([path_to_db(&shotwell.item.path)], |row| row.get(0))? {
+                    counts.items_path_taken += 1;
+                    continue;
+                }
+                let item = MediaItem {
+                    event,
+                    ..shotwell.item.clone()
+                };
+                counts.items_inserted += 1;
+                insert_item(transaction, &item)?
+            }
+        };
+        remember.execute(params![
+            kind_to_db(source.kind),
+            source.id,
+            id.get(),
+            shotwell.flags,
+            shotwell.rating,
+            shotwell.transformations,
+        ])?;
+        merged.insert(source, id);
+    }
+    Ok(merged)
+}
+
+fn set_event_keys(
+    transaction: &Transaction<'_>,
+    events: &[ShotwellEvent],
+    merged_events: &HashMap<i64, EventId>,
+    items: &HashMap<ShotwellSourceId, MediaItemId>,
+) -> rusqlite::Result<()> {
+    let mut update = transaction.prepare("UPDATE events SET key_item_id = ?2 WHERE id = ?1")?;
+    for event in events {
+        if let Some(id) = merged_events.get(&event.id) {
+            let key = event.key.and_then(|key| items.get(&key).copied());
+            update.execute(params![id.get(), key.map(MediaItemId::get)])?;
+        }
+    }
+    Ok(())
+}
+
+fn merge_tags(
+    transaction: &Transaction<'_>,
+    tags: &[ShotwellTag],
+    items: &HashMap<ShotwellSourceId, MediaItemId>,
+    counts: &mut ShotwellMergeCounts,
+) -> rusqlite::Result<()> {
+    let mut create =
+        transaction.prepare("INSERT INTO tags (name) VALUES (?1) ON CONFLICT (name) DO NOTHING")?;
+    let mut lookup = transaction.prepare("SELECT id FROM tags WHERE name = ?1")?;
+    let mut link = transaction.prepare(
+        "INSERT INTO item_tags (tag_id, item_id) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+    )?;
+    for tag in tags {
+        counts.tags_created += create.execute([&tag.name])? as u32;
+        let id: i64 = lookup.query_row([&tag.name], |row| row.get(0))?;
+        for member in &tag.members {
+            if let Some(item) = items.get(member) {
+                counts.tag_links_added += link.execute([id, item.get()])? as u32;
+            }
+        }
+    }
+    Ok(())
+}

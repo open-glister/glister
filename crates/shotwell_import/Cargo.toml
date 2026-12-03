@@ -11,7 +11,15 @@ publish.workspace = true
 name = "glister_shotwell_import"
 path = "src/lib.rs"
 
+[features]
+# `synthetic`: write synthetic Shotwell databases, for test libraries.
+synthetic = []
+
 [dependencies]
+glister-domain = { path = "../domain" }
+glister-library-store = { path = "../library_store" }
+jiff = "1.1.0"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 
 [lints]
 workspace = true

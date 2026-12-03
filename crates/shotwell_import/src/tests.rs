@@ -1,0 +1,434 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU32, Ordering},
+    time::Duration,
+};
+
+use glister_domain::{GeoPoint, MediaItem, MediaItemId, MediaKind, Orientation, PixelSize};
+use glister_library_store::{LibraryStore, TagSummary};
+
+use super::*;
+use crate::synthetic::{
+    SyntheticEvent, SyntheticPhoto, SyntheticShotwellLibrary, SyntheticTag, SyntheticVideo,
+    photo_source_id, video_source_id, write_synthetic_shotwell_db,
+};
+
+const ROOT: &str = "/home/user/Pictures/Library";
+/// 2024-06-15 12:00:00 UTC: 14:00 in Paris (summer time).
+const JUNE_NOON_UTC: i64 = 1_718_452_800;
+/// 2024-01-15 12:00:00 UTC: 13:00 in Paris.
+const JANUARY_NOON_UTC: i64 = 1_705_320_000;
+
+/// A scratch folder, removed when dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "glister-shotwell-{}-{}-{name}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).expect("scratch folder");
+        Self(path)
+    }
+
+    fn shotwell(&self, library: &SyntheticShotwellLibrary) -> PathBuf {
+        let path = self.0.join("photo.db");
+        write_synthetic_shotwell_db(&path, library).expect("synthetic Shotwell database");
+        path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn options() -> ImportOptions {
+    ImportOptions {
+        library_root: PathBuf::from(ROOT),
+        time_zone: TimeZone::get("Europe/Paris").expect("the system time zone database"),
+    }
+}
+
+fn in_root(path: &str) -> String {
+    format!("{ROOT}/{path}")
+}
+
+fn import(shotwell: &Path, store: &mut LibraryStore) -> ImportSummary {
+    import_shotwell(shotwell, store, &options()).expect("import")
+}
+
+fn all_items(store: &LibraryStore) -> Vec<(MediaItemId, MediaItem)> {
+    store
+        .timeline()
+        .expect("timeline")
+        .into_iter()
+        .map(|entry| {
+            (
+                entry.id,
+                store.item(entry.id).expect("item").expect("exists"),
+            )
+        })
+        .collect()
+}
+
+fn item_at(store: &LibraryStore, path: &str) -> MediaItem {
+    all_items(store)
+        .into_iter()
+        .map(|(_, item)| item)
+        .find(|item| item.path.as_path() == Path::new(path))
+        .expect("an item at the path")
+}
+
+/// Two events, three photos, a video, two tags, and a photo outside the
+/// library root.
+fn sample_library() -> SyntheticShotwellLibrary {
+    let mut summer = SyntheticPhoto::new(1, in_root("2024/06/15/summer.jpg"));
+    summer.event_id = 10;
+    summer.orientation = 6;
+    summer.title = Some("Title".to_owned());
+    summer.comment = Some("Comment".to_owned());
+    summer.gps = Some((48.8566, 2.3522));
+    summer.transformations = Some("[straighten]\nangle=1.5\n".to_owned());
+    let mut winter = SyntheticPhoto::new(2, in_root("2024/01/15/winter.png"));
+    winter.event_id = 10;
+    winter.exposure_time = Some(JANUARY_NOON_UTC);
+    winter.file_format = 2;
+    let mut undated = SyntheticPhoto::new(3, in_root("scans/undated.tif"));
+    undated.event_id = 11;
+    undated.exposure_time = None;
+    undated.file_format = 3;
+    let mut clip = SyntheticVideo::new(4, in_root("2024/06/15/clip.MOV"));
+    clip.event_id = 11;
+    clip.clip_duration = 12.5;
+    let mut elsewhere = SyntheticPhoto::new(5, "/home/user/Elsewhere/outside.jpg");
+    elsewhere.event_id = 12;
+    SyntheticShotwellLibrary {
+        photos: vec![summer, winter, undated, elsewhere],
+        videos: vec![clip],
+        events: vec![
+            SyntheticEvent {
+                id: 10,
+                name: Some("Holidays".to_owned()),
+                primary_source_id: Some(photo_source_id(2)),
+                primary_photo_id: -1,
+            },
+            SyntheticEvent {
+                id: 11,
+                name: None,
+                primary_source_id: Some(video_source_id(4)),
+                primary_photo_id: -1,
+            },
+            SyntheticEvent {
+                id: 12,
+                name: None,
+                primary_source_id: Some(photo_source_id(5)),
+                primary_photo_id: -1,
+            },
+        ],
+        tags: vec![
+            SyntheticTag {
+                id: 1,
+                name: "family".to_owned(),
+                source_ids: vec![photo_source_id(1), video_source_id(4), photo_source_id(5)],
+            },
+            SyntheticTag {
+                id: 2,
+                name: "/places/Paris".to_owned(),
+                // A bare photo id, as early Shotwell versions stored it.
+                source_ids: vec!["2".to_owned()],
+            },
+        ],
+    }
+}
+
+#[test]
+fn an_import_maps_items_events_and_tags() {
+    let scratch = Scratch::new("maps");
+    let shotwell = scratch.shotwell(&sample_library());
+    let mut store = LibraryStore::open_in_memory().expect("store");
+
+    let summary = import(&shotwell, &mut store);
+
+    assert_eq!(
+        summary,
+        ImportSummary {
+            photos_read: 4,
+            videos_read: 1,
+            events_read: 3,
+            tags_read: 2,
+            skipped_outside_root: 1,
+            events_without_items: 1,
+            with_edits: 1,
+            merged: ShotwellMergeCounts {
+                items_inserted: 4,
+                events_inserted: 2,
+                tags_created: 2,
+                tag_links_added: 3,
+                ..ShotwellMergeCounts::default()
+            },
+            ..ImportSummary::default()
+        }
+    );
+
+    let summer = item_at(&store, "2024/06/15/summer.jpg");
+    assert_eq!(summer.kind, MediaKind::Photo);
+    assert_eq!(summer.mime_type, "image/jpeg");
+    assert_eq!(summer.file_size, 3_400_000);
+    let captured = summer.captured.expect("capture time");
+    assert_eq!(captured.local.seconds(), JUNE_NOON_UTC + 2 * 3600);
+    assert_eq!(captured.utc_offset, None);
+    assert_eq!(summer.imported_at_unix, 1_718_539_200);
+    assert_eq!(summer.pixel_size, PixelSize::new(4000, 3000));
+    assert_eq!(summer.orientation, Orientation::Rotate90);
+    assert_eq!(summer.displayed_aspect_ratio(), 0.75);
+    assert_eq!(summer.title.as_deref(), Some("Title"));
+    assert_eq!(summer.comment.as_deref(), Some("Comment"));
+    assert_eq!(summer.facts.location, GeoPoint::new(48.8566, 2.3522));
+    assert!(!summer.favourite);
+    assert_eq!(summer.trashed_at_unix, None);
+
+    let winter = item_at(&store, "2024/01/15/winter.png");
+    assert_eq!(winter.mime_type, "image/png");
+    assert_eq!(
+        winter.captured.map(|captured| captured.local.seconds()),
+        Some(JANUARY_NOON_UTC + 3600)
+    );
+    assert_eq!(winter.facts.location, None);
+
+    let undated = item_at(&store, "scans/undated.tif");
+    assert_eq!(undated.mime_type, "image/tiff");
+    assert_eq!(undated.captured, None);
+
+    let clip = item_at(&store, "2024/06/15/clip.MOV");
+    assert_eq!(clip.kind, MediaKind::Video);
+    assert_eq!(clip.mime_type, "video/quicktime");
+    assert_eq!(clip.video_duration, Some(Duration::from_millis(12_500)));
+    assert_eq!(clip.pixel_size, PixelSize::new(1920, 1080));
+
+    let events = store.events().expect("events");
+    assert_eq!(events.len(), 2);
+    let holidays = events
+        .iter()
+        .find(|event| event.name.as_deref() == Some("Holidays"))
+        .expect("holidays");
+    assert_eq!(holidays.item_count, 2);
+    assert_eq!(summer.event, Some(holidays.id));
+    assert_eq!(winter.event, Some(holidays.id));
+    let unnamed = events
+        .iter()
+        .find(|event| event.name.is_none())
+        .expect("unnamed event");
+    assert_eq!(unnamed.item_count, 2);
+    assert_eq!(clip.event, Some(unnamed.id));
+    let ids: Vec<_> = all_items(&store);
+    let id_of = |path: &str| {
+        ids.iter()
+            .find(|(_, item)| item.path.as_path() == Path::new(path))
+            .map(|(id, _)| *id)
+    };
+    assert_eq!(holidays.key_item, id_of("2024/01/15/winter.png"));
+    assert_eq!(unnamed.key_item, id_of("2024/06/15/clip.MOV"));
+
+    let tags = store.tags().expect("tags");
+    let counts: Vec<_> = tags
+        .iter()
+        .map(
+            |TagSummary {
+                 name, item_count, ..
+             }| (name.as_str(), *item_count),
+        )
+        .collect();
+    assert_eq!(counts, [("/places/Paris", 1), ("family", 2)]);
+}
+
+#[test]
+fn flags_and_ratings_follow_shotwell() {
+    let photo = |id: i64, flags: i64, rating: i64| {
+        let mut photo = SyntheticPhoto::new(id, in_root(&format!("p{id}.jpg")));
+        photo.flags = flags;
+        photo.rating = rating;
+        photo
+    };
+    let video = |id: i64, flags: i64| {
+        let mut video = SyntheticVideo::new(id, in_root(&format!("v{id}.mp4")));
+        video.flags = flags;
+        video
+    };
+    let library = SyntheticShotwellLibrary {
+        photos: vec![
+            photo(1, flags::photo::TRASH, 0),
+            photo(2, flags::photo::FLAGGED, 0),
+            photo(3, flags::photo::FAVORITE, 0),
+            photo(4, 0, flags::RATING_FIVE),
+            photo(5, flags::photo::HIDDEN, 0),
+            photo(6, flags::photo::OFFLINE, flags::RATING_REJECTED),
+            photo(7, 0, 4),
+        ],
+        videos: vec![
+            video(1, flags::video::TRASH),
+            video(2, flags::video::FLAGGED),
+            video(3, flags::video::OFFLINE),
+        ],
+        ..SyntheticShotwellLibrary::default()
+    };
+    let scratch = Scratch::new("flags");
+    let shotwell = scratch.shotwell(&library);
+    let mut store = LibraryStore::open_in_memory().expect("store");
+
+    let summary = import(&shotwell, &mut store);
+
+    assert_eq!(summary.trashed, 2);
+    assert_eq!(summary.favourites, 4);
+    assert_eq!(summary.hidden, 2);
+    assert_eq!(summary.offline, 2);
+    // Trashed items leave the timeline but stay in the library.
+    let visible: Vec<_> = all_items(&store)
+        .into_iter()
+        .map(|(_, item)| item.path.as_path().to_owned())
+        .collect();
+    assert_eq!(visible.len(), 8);
+    assert!(!visible.contains(&PathBuf::from("p1.jpg")));
+    assert!(!visible.contains(&PathBuf::from("v1.mp4")));
+    let favourites: Vec<_> = ["p2.jpg", "p3.jpg", "p4.jpg", "v2.mp4"]
+        .iter()
+        .map(|path| item_at(&store, path).favourite)
+        .collect();
+    assert_eq!(favourites, [true; 4]);
+    assert!(!item_at(&store, "p7.jpg").favourite);
+    assert!(!item_at(&store, "p5.jpg").favourite);
+}
+
+#[test]
+fn a_second_import_updates_instead_of_duplicating() {
+    let scratch = Scratch::new("rerun");
+    let mut library = sample_library();
+    let shotwell = scratch.shotwell(&library);
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    import(&shotwell, &mut store);
+    let first_timeline = store.timeline().expect("timeline");
+
+    library.photos[0].flags = flags::photo::FLAGGED;
+    library.photos[1].title = Some("New title".to_owned());
+    std::fs::remove_file(&shotwell).expect("remove");
+    let shotwell = scratch.shotwell(&library);
+    let summary = import(&shotwell, &mut store);
+
+    assert_eq!(
+        summary.merged,
+        ShotwellMergeCounts {
+            items_updated: 4,
+            events_updated: 2,
+            ..ShotwellMergeCounts::default()
+        }
+    );
+    let timeline = store.timeline().expect("timeline");
+    assert_eq!(
+        timeline.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+        first_timeline
+            .iter()
+            .map(|entry| entry.id)
+            .collect::<Vec<_>>()
+    );
+    assert!(item_at(&store, "2024/06/15/summer.jpg").favourite);
+    assert_eq!(
+        item_at(&store, "2024/01/15/winter.png").title.as_deref(),
+        Some("New title")
+    );
+    assert_eq!(store.events().expect("events").len(), 2);
+    let tag_counts: Vec<_> = store
+        .tags()
+        .expect("tags")
+        .iter()
+        .map(|tag| tag.item_count)
+        .collect();
+    assert_eq!(tag_counts, [1, 2]);
+}
+
+#[test]
+fn the_shotwell_database_is_never_written() {
+    // `?`, `#` and `%` in the folder name exercise the URI escaping.
+    let scratch = Scratch::new("read only ?#%");
+    let shotwell = scratch.shotwell(&sample_library());
+    let before = std::fs::read(&shotwell).expect("read");
+    let modified = std::fs::metadata(&shotwell)
+        .and_then(|metadata| metadata.modified())
+        .expect("mtime");
+    let mut store = LibraryStore::open_in_memory().expect("store");
+
+    import(&shotwell, &mut store);
+    import(&shotwell, &mut store);
+
+    assert_eq!(std::fs::read(&shotwell).expect("read again"), before);
+    assert_eq!(
+        std::fs::metadata(&shotwell)
+            .and_then(|metadata| metadata.modified())
+            .expect("mtime again"),
+        modified
+    );
+    let mut names: Vec<_> = std::fs::read_dir(&scratch.0)
+        .expect("list")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["photo.db"]);
+}
+
+#[test]
+fn a_missing_or_foreign_database_is_reported() {
+    let scratch = Scratch::new("foreign");
+    let mut store = LibraryStore::open_in_memory().expect("store");
+
+    let missing = import_shotwell(&scratch.0.join("absent.db"), &mut store, &options());
+    assert!(matches!(missing, Err(ImportError::Shotwell(_))));
+    assert!(!scratch.0.join("absent.db").exists());
+
+    let foreign = scratch.0.join("foreign.db");
+    rusqlite::Connection::open(&foreign)
+        .and_then(|connection| connection.execute_batch("CREATE TABLE other (id INTEGER);"))
+        .expect("foreign database");
+    let result = import_shotwell(&foreign, &mut store, &options());
+    assert!(matches!(result, Err(ImportError::Shotwell(_))));
+
+    let relative = ImportOptions {
+        library_root: PathBuf::from("Pictures"),
+        ..options()
+    };
+    assert_eq!(
+        import_shotwell(&foreign, &mut store, &relative),
+        Err(ImportError::LibraryRootNotAbsolute(PathBuf::from(
+            "Pictures"
+        )))
+    );
+}
+
+#[test]
+fn a_legacy_event_key_is_a_photo_id() {
+    let mut photo = SyntheticPhoto::new(7, in_root("a.jpg"));
+    photo.event_id = 1;
+    let library = SyntheticShotwellLibrary {
+        photos: vec![photo],
+        events: vec![SyntheticEvent {
+            id: 1,
+            name: None,
+            primary_source_id: None,
+            primary_photo_id: 7,
+        }],
+        ..SyntheticShotwellLibrary::default()
+    };
+    let scratch = Scratch::new("legacy-key");
+    let shotwell = scratch.shotwell(&library);
+    let mut store = LibraryStore::open_in_memory().expect("store");
+
+    import(&shotwell, &mut store);
+
+    let id = store.timeline().expect("timeline")[0].id;
+    assert_eq!(store.events().expect("events")[0].key_item, Some(id));
+}

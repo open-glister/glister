@@ -12,6 +12,8 @@ name = "glister_library_store"
 path = "src/lib.rs"
 
 [dependencies]
+glister-domain = { path = "../domain" }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 
 [lints]
 workspace = true

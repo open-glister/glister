@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! Media items: batched inserts, details, the timeline and its months.
+
+use std::time::Duration;
+
+use glister_domain::{LocalDateTime, MediaItem, MediaItemId, MediaKind, displayed_aspect_ratio};
+use rusqlite::{OptionalExtension, params};
+
+use crate::{
+    LibraryStore, StoreResult,
+    codec::{
+        duration_from_db, id_from_db, insert_item, item_columns, item_from_row, kind_from_db,
+        orientation_from_db, pixel_size_from_db,
+    },
+};
+
+/// One thumbnail of the timeline: just what the grid lays out and badges.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimelineEntry {
+    pub id: MediaItemId,
+    /// [`MediaItem::timeline_time`]: the capture time, or the import time
+    /// for an item without one.
+    pub time: LocalDateTime,
+    pub kind: MediaKind,
+    /// [`MediaItem::displayed_aspect_ratio`].
+    pub aspect_ratio: f32,
+    pub video_duration: Option<Duration>,
+    pub favourite: bool,
+}
+
+/// How many photos and videos the timeline holds for one month.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MonthCount {
+    pub year: i32,
+    /// 1 to 12.
+    pub month: u8,
+    pub photos: u32,
+    pub videos: u32,
+}
+
+/// The ORDER BY and WHERE repeat the `media_items_timeline` index exactly,
+/// so SQLite walks the index instead of sorting.
+pub(crate) const TIMELINE_SQL: &str = "SELECT id, COALESCE(captured_local, imported_at_unix), kind, width, height, \
+            orientation, video_duration_ms, favourite \
+     FROM media_items \
+     WHERE trashed_at_unix IS NULL \
+     ORDER BY COALESCE(captured_local, imported_at_unix) DESC, id DESC";
+
+impl LibraryStore {
+    /// Insert `items` in one transaction: all of them, or none if one
+    /// fails. Returns their ids in the same order.
+    pub fn insert_items(&mut self, items: &[MediaItem]) -> StoreResult<Vec<MediaItemId>> {
+        let transaction = self.connection.transaction()?;
+        let ids = items
+            .iter()
+            .map(|item| insert_item(&transaction, item))
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        transaction.commit()?;
+        Ok(ids)
+    }
+
+    /// Everything the library knows about one item, trashed or not.
+    pub fn item(&self, id: MediaItemId) -> StoreResult<Option<MediaItem>> {
+        Ok(self
+            .connection
+            .prepare_cached(concat!(
+                "SELECT ",
+                item_columns!(),
+                " FROM media_items WHERE id = ?1"
+            ))?
+            .query_row([id.get()], item_from_row)
+            .optional()?)
+    }
+
+    /// Every item not in the Trash, newest first: by timeline time, then
+    /// by id, so items taken the same second keep a stable order.
+    pub fn timeline(&self) -> StoreResult<Vec<TimelineEntry>> {
+        let mut statement = self.connection.prepare_cached(TIMELINE_SQL)?;
+        let entries = statement
+            .query_map([], |row| {
+                Ok(TimelineEntry {
+                    id: id_from_db(row, 0, MediaItemId::new)?,
+                    time: LocalDateTime::from_seconds(row.get(1)?),
+                    kind: kind_from_db(row, 2)?,
+                    aspect_ratio: displayed_aspect_ratio(
+                        pixel_size_from_db(row, 3)?,
+                        orientation_from_db(row, 5)?,
+                    ),
+                    video_duration: duration_from_db(row, 6)?,
+                    favourite: row.get(7)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(entries)
+    }
+
+    /// Photo and video counts per month of the timeline, newest first.
+    /// Months without items are absent.
+    pub fn month_counts(&self) -> StoreResult<Vec<MonthCount>> {
+        // Timeline times are wall-clock seconds, which `unixepoch` reads
+        // back as the same calendar date.
+        let mut statement = self.connection.prepare_cached(
+            "SELECT CAST(strftime('%Y%m', COALESCE(captured_local, imported_at_unix), \
+                                 'unixepoch') AS INTEGER) AS year_month, \
+                    SUM(kind = 0), SUM(kind = 1) \
+             FROM media_items \
+             WHERE trashed_at_unix IS NULL \
+             GROUP BY year_month \
+             ORDER BY year_month DESC",
+        )?;
+        let counts = statement
+            .query_map(params![], |row| {
+                let year_month: i32 = row.get(0)?;
+                Ok(MonthCount {
+                    year: year_month / 100,
+                    month: (year_month % 100) as u8,
+                    photos: row.get(1)?,
+                    videos: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(counts)
+    }
+}

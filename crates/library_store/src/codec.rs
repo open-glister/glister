@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! Conversions between domain values and their SQLite columns.
+
+use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::PathBuf, time::Duration};
+
+use glister_domain::{
+    CaptureFacts, CaptureModes, CaptureTime, EventId, GeoPoint, LocalDateTime, MediaItem,
+    MediaItemId, MediaKind, Orientation, PixelSize, RelativePath, UtcOffset,
+};
+use rusqlite::{Connection, Row, params, types::Type};
+
+/// Every `media_items` column but `id`, in the order [`item_from_row`]
+/// reads and [`insert_item`] binds them.
+macro_rules! item_columns {
+    () => {
+        "kind, relative_path, file_size, mime_type, captured_local, captured_utc_offset, \
+         imported_at_unix, width, height, orientation, video_duration_ms, favourite, \
+         trashed_at_unix, title, comment, event_id, camera_make, camera_model, lens, f_number, \
+         exposure_time_seconds, iso, focal_length_mm, focal_length_35mm, latitude, longitude, \
+         capture_modes"
+    };
+}
+pub(crate) use item_columns;
+
+pub(crate) const fn kind_to_db(kind: MediaKind) -> i64 {
+    match kind {
+        MediaKind::Photo => 0,
+        MediaKind::Video => 1,
+    }
+}
+
+pub(crate) fn kind_from_db(row: &Row<'_>, index: usize) -> rusqlite::Result<MediaKind> {
+    match row.get::<_, i64>(index)? {
+        0 => Ok(MediaKind::Photo),
+        1 => Ok(MediaKind::Video),
+        value => Err(rusqlite::Error::IntegralValueOutOfRange(index, value)),
+    }
+}
+
+pub(crate) fn path_to_db(path: &RelativePath) -> &[u8] {
+    path.as_path().as_os_str().as_bytes()
+}
+
+pub(crate) fn id_from_db<T>(
+    row: &Row<'_>,
+    index: usize,
+    new: fn(i64) -> Option<T>,
+) -> rusqlite::Result<T> {
+    let value = row.get(index)?;
+    new(value).ok_or(rusqlite::Error::IntegralValueOutOfRange(index, value))
+}
+
+pub(crate) fn optional_id_from_db<T>(
+    row: &Row<'_>,
+    index: usize,
+    new: fn(i64) -> Option<T>,
+) -> rusqlite::Result<Option<T>> {
+    row.get::<_, Option<i64>>(index)?
+        .map(|value| new(value).ok_or(rusqlite::Error::IntegralValueOutOfRange(index, value)))
+        .transpose()
+}
+
+pub(crate) fn pixel_size_from_db(
+    row: &Row<'_>,
+    width_index: usize,
+) -> rusqlite::Result<Option<PixelSize>> {
+    let width: Option<u32> = row.get(width_index)?;
+    let height: Option<u32> = row.get(width_index + 1)?;
+    Ok(width
+        .zip(height)
+        .and_then(|(width, height)| PixelSize::new(width, height)))
+}
+
+pub(crate) fn orientation_from_db(row: &Row<'_>, index: usize) -> rusqlite::Result<Orientation> {
+    let value: u16 = row.get(index)?;
+    Orientation::from_exif(value).ok_or(rusqlite::Error::IntegralValueOutOfRange(
+        index,
+        value.into(),
+    ))
+}
+
+pub(crate) fn duration_from_db(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<Duration>> {
+    row.get::<_, Option<i64>>(index)?
+        .map(|millis| {
+            u64::try_from(millis)
+                .map(Duration::from_millis)
+                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, millis))
+        })
+        .transpose()
+}
+
+fn u64_from_db(row: &Row<'_>, index: usize) -> rusqlite::Result<u64> {
+    let value: i64 = row.get(index)?;
+    u64::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, value))
+}
+
+fn duration_to_db(duration: Option<Duration>) -> Option<i64> {
+    duration.map(|duration| duration.as_millis() as i64)
+}
+
+/// A whole `media_items` row selected as [`item_columns!`].
+pub(crate) fn item_from_row(row: &Row<'_>) -> rusqlite::Result<MediaItem> {
+    let path_bytes: Vec<u8> = row.get(1)?;
+    let path =
+        RelativePath::new(PathBuf::from(OsStr::from_bytes(&path_bytes))).ok_or_else(|| {
+            rusqlite::Error::FromSqlConversionFailure(
+                1,
+                Type::Blob,
+                "the stored path is not a plain relative path".into(),
+            )
+        })?;
+    let captured = row
+        .get::<_, Option<i64>>(4)?
+        .map(|local| -> rusqlite::Result<CaptureTime> {
+            let utc_offset = row
+                .get::<_, Option<i32>>(5)?
+                .map(|seconds| {
+                    UtcOffset::from_seconds(seconds)
+                        .ok_or(rusqlite::Error::IntegralValueOutOfRange(5, seconds.into()))
+                })
+                .transpose()?;
+            Ok(CaptureTime {
+                local: LocalDateTime::from_seconds(local),
+                utc_offset,
+            })
+        })
+        .transpose()?;
+    let latitude: Option<f64> = row.get(24)?;
+    let longitude: Option<f64> = row.get(25)?;
+    Ok(MediaItem {
+        kind: kind_from_db(row, 0)?,
+        path,
+        file_size: u64_from_db(row, 2)?,
+        mime_type: row.get(3)?,
+        captured,
+        imported_at_unix: row.get(6)?,
+        pixel_size: pixel_size_from_db(row, 7)?,
+        orientation: orientation_from_db(row, 9)?,
+        video_duration: duration_from_db(row, 10)?,
+        favourite: row.get(11)?,
+        trashed_at_unix: row.get(12)?,
+        title: row.get(13)?,
+        comment: row.get(14)?,
+        event: optional_id_from_db(row, 15, EventId::new)?,
+        facts: CaptureFacts {
+            camera_make: row.get(16)?,
+            camera_model: row.get(17)?,
+            lens: row.get(18)?,
+            f_number: row.get(19)?,
+            exposure_time_seconds: row.get(20)?,
+            iso: row.get(21)?,
+            focal_length_mm: row.get(22)?,
+            focal_length_35mm: row.get(23)?,
+            location: latitude
+                .zip(longitude)
+                .and_then(|(latitude, longitude)| GeoPoint::new(latitude, longitude)),
+            modes: CaptureModes::from_bits(row.get(26)?),
+        },
+    })
+}
+
+/// Insert `item` as a new row.
+pub(crate) fn insert_item(
+    connection: &Connection,
+    item: &MediaItem,
+) -> rusqlite::Result<MediaItemId> {
+    let mut statement = connection.prepare_cached(concat!(
+        "INSERT INTO media_items (",
+        item_columns!(),
+        ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
+         ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)"
+    ))?;
+    let facts = &item.facts;
+    statement.execute(params![
+        kind_to_db(item.kind),
+        path_to_db(&item.path),
+        item.file_size as i64,
+        item.mime_type,
+        item.captured.map(|captured| captured.local.seconds()),
+        item.captured
+            .and_then(|captured| captured.utc_offset)
+            .map(UtcOffset::seconds),
+        item.imported_at_unix,
+        item.pixel_size.map(PixelSize::width),
+        item.pixel_size.map(PixelSize::height),
+        item.orientation.exif(),
+        duration_to_db(item.video_duration),
+        item.favourite,
+        item.trashed_at_unix,
+        item.title,
+        item.comment,
+        item.event.map(EventId::get),
+        facts.camera_make,
+        facts.camera_model,
+        facts.lens,
+        facts.f_number,
+        facts.exposure_time_seconds,
+        facts.iso,
+        facts.focal_length_mm,
+        facts.focal_length_35mm,
+        facts.location.map(|location| location.latitude),
+        facts.location.map(|location| location.longitude),
+        facts.modes.bits(),
+    ])?;
+    Ok(MediaItemId::new(connection.last_insert_rowid()).expect("SQLite rowids are positive"))
+}

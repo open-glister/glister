@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! Ordered schema migrations. Each advances `PRAGMA user_version` by one,
+//! in its own transaction. Never edit, reorder or merge an applied
+//! migration: append a new one.
+
+use rusqlite::Connection;
+
+use crate::{StoreError, StoreResult, schema::SCHEMA_V1_SQL};
+
+struct Migration {
+    version: u32,
+    description: &'static str,
+    sql: &'static str,
+}
+
+const MIGRATIONS: &[Migration] = &[Migration {
+    version: 1,
+    description: "initial schema",
+    sql: SCHEMA_V1_SQL,
+}];
+
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+const _: () = {
+    assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
+    let mut index = 0;
+    while index < MIGRATIONS.len() {
+        assert!(MIGRATIONS[index].version == index as u32 + 1);
+        index += 1;
+    }
+};
+
+/// Bring the database to the current schema version.
+pub(crate) fn apply_pending(connection: &mut Connection) -> StoreResult<()> {
+    let current = user_version(connection)?;
+    if current > CURRENT_SCHEMA_VERSION {
+        return Err(StoreError::DatabaseAhead {
+            current,
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+    if current == 0 && has_tables(connection)? {
+        return Err(StoreError::UnversionedDatabaseNotEmpty);
+    }
+    for migration in MIGRATIONS.iter().filter(|m| m.version > current) {
+        let failed = |error: rusqlite::Error| StoreError::MigrationFailed {
+            version: migration.version,
+            description: migration.description,
+            detail: error.to_string(),
+        };
+        let transaction = connection.transaction().map_err(failed)?;
+        transaction.execute_batch(migration.sql).map_err(failed)?;
+        transaction
+            .pragma_update(None, "user_version", migration.version)
+            .map_err(failed)?;
+        transaction.commit().map_err(failed)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn user_version(connection: &Connection) -> StoreResult<u32> {
+    Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
+}
+
+fn has_tables(connection: &Connection) -> StoreResult<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema \
+         WHERE type = 'table' AND name NOT LIKE 'sqlite_%')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tables(connection: &Connection) -> Vec<String> {
+        let mut statement = connection
+            .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+            .expect("prepare");
+        statement
+            .query_map([], |row| row.get(0))
+            .expect("query")
+            .collect::<rusqlite::Result<_>>()
+            .expect("tables")
+    }
+
+    #[test]
+    fn a_fresh_database_gets_every_migration() {
+        let mut connection = Connection::open_in_memory().expect("open");
+
+        apply_pending(&mut connection).expect("migrate");
+
+        assert_eq!(user_version(&connection), Ok(CURRENT_SCHEMA_VERSION));
+        assert_eq!(
+            tables(&connection),
+            [
+                "album_items",
+                "albums",
+                "events",
+                "item_tags",
+                "media_items",
+                "shotwell_events",
+                "shotwell_items",
+                "tags",
+            ]
+        );
+        let violations: i64 = connection
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .expect("foreign key check");
+        assert_eq!(violations, 0);
+    }
+
+    #[test]
+    fn migrating_twice_changes_nothing() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_pending(&mut connection).expect("first");
+        let before = tables(&connection);
+
+        apply_pending(&mut connection).expect("second");
+
+        assert_eq!(tables(&connection), before);
+        assert_eq!(user_version(&connection), Ok(CURRENT_SCHEMA_VERSION));
+    }
+
+    #[test]
+    fn a_database_from_a_newer_build_is_refused() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        connection
+            .pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION + 1)
+            .expect("set version");
+
+        assert_eq!(
+            apply_pending(&mut connection),
+            Err(StoreError::DatabaseAhead {
+                current: CURRENT_SCHEMA_VERSION + 1,
+                supported: CURRENT_SCHEMA_VERSION,
+            })
+        );
+    }
+
+    #[test]
+    fn an_unversioned_database_with_tables_is_refused() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        connection
+            .execute_batch("CREATE TABLE PhotoTable (id INTEGER PRIMARY KEY);")
+            .expect("create");
+
+        assert_eq!(
+            apply_pending(&mut connection),
+            Err(StoreError::UnversionedDatabaseNotEmpty)
+        );
+    }
+}
