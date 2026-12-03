@@ -18,7 +18,10 @@ code and plan disagree, raise it instead of silently picking one.
 
 - Language: Rust
 - UI toolkit: GTK4
-- Image decoding: glycin
+- Image decoding: glycin. One exception, for grid thumbnails only: plain JPEGs
+  (baseline or progressive, 8-bit RGB, at most 2^27 pixels and 64 MiB) decode
+  in process with `jpeg-decoder` (no unsafe code) at a reduced DCT scale;
+  everything else goes to glycin's sandbox.
 - Video playback: GStreamer, hardware decoding
 - Database: SQLite, explicit migrations
 - Target platform: Linux on Debian, Wayland-first
