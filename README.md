@@ -8,7 +8,7 @@ A photo and video library for Linux, built in Rust and GTK4.
 > I've used Shotwell ever since I left macOS. It served me alright for years: I never really enjoyed it, but it did the job.
 > These days its performance just isn't bearable anymore, and fixing that doesn't seem to be on anyone's list.
 > So I'm doing for photos what I did for iTunes with [Sustain](https://github.com/open-sustain/sustain).
-> Glister won't try to do everything. It's meant to be your everyday family photo library, done right.
+> Glister won't try to do everything. It's meant to be my (and maybe your) everyday family photo library, done right.
 
 Picture first: frosted glass chrome, a fast timeline over tens of thousands of
 photos, imports from your phone that never freeze the window, and a library
