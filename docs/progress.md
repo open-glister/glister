@@ -273,16 +273,16 @@
   Deleting for good always asks with a count, Cancel the default, and runs on the library
   thread (`app/src/trash.rs`): per item, the file (a regular file under the canonical library
   root only, never a symbolic link, a folder or a stored path with `..`), then the record in the
-  same transaction, then its thumbnail; a missing file loses its record, a refused or failed one
-  stays in the Trash and the note counts it. After the first timeline read, items trashed 30
+  same transaction (chunks of 256, one transaction each), then its thumbnail; a missing file
+  loses its record, a refused or failed one stays in the Trash and the note counts it. After the first timeline read, items trashed 30
   days or more ago go the same way; a Trash date in the future counts as just trashed, and a
   clock set back deletes nothing. Landmarks (release, demo 50,000 items, Xvfb, AC, balanced,
   load average 2–11 from another agent's build): `trash: 50000 items moved` 6.3–8.8 ms,
   `restored` 8.6–10.6 ms, `deleted for good` 14.4 ms (the demo's in-memory source), `trash:
   50000 items shown` 0.9–1.1 ms, collection first paint 25–26 ms. Not done: undo (#16), the
-  freedesktop trash, XMP sidecars (a marked place in `delete_file`), a trash button in the
-  viewer, Live/Motion companions (not modelled). A Shotwell re-import un-trashes items Shotwell
-  does not have in its own trash.
+  freedesktop trash, a trash button in the viewer, Live/Motion companions (not modelled).
+  Since sidecars (#27): the file's `<file name>.xmp` goes after the file, from the same
+  canonical folder and only as a regular file; one that stays does not keep the item.
 
 - 2026-12-03: values corrected in Shotwell are kept (#49, branch `shotwell-import`). Schema v8
   (`media_items.edited`): capture time, place, title and comment each carry a "set by the user"
