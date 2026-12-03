@@ -8,8 +8,10 @@
 //!
 //! Emptying deletes the files for good. The store never touches a file:
 //! the caller deletes each one, and the store then deletes the rows of
-//! the items whose file is gone, all in one transaction, so no other
-//! connection can restore an item between its file and its row.
+//! the items whose file is gone. It works in chunks of [`DELETE_CHUNK`]
+//! items, one transaction each, so no other connection can restore an
+//! item between its file and its row, and none waits on the write lock
+//! for longer than a chunk takes.
 
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
 
@@ -21,6 +23,11 @@ use crate::{
     codec::id_from_db,
     items::{TimelineEntry, id_array, timeline_entry},
 };
+
+/// How many items one transaction deletes for good: emptying holds the
+/// write lock while it deletes their files, so other writers (the face
+/// scanner, People, an import) wait at most that long.
+const DELETE_CHUNK: usize = 256;
 
 /// The Trash in timeline order, as [`crate::items::TIMELINE_SQL`] orders
 /// the timeline.
@@ -44,19 +51,21 @@ fn changed_items(
     Ok(changed)
 }
 
-/// Deletes for good the items `sql` selects (their id and stored path),
-/// within `transaction`: each file through `delete_file`, then the rows of
-/// those whose file is gone. Returns those rows' items.
-fn delete_selected(
+/// Deletes for good those of `items` that are in the Trash, within
+/// `transaction`: each file through `delete_file`, then the rows of those
+/// whose file is gone. Returns those rows' items.
+fn delete_chunk(
     transaction: &Transaction<'_>,
-    sql: &str,
-    parameters: impl rusqlite::Params,
+    items: &[MediaItemId],
     mut delete_file: impl FnMut(MediaItemId, &Path) -> bool,
 ) -> StoreResult<Vec<MediaItemId>> {
     let selected: Vec<(MediaItemId, Vec<u8>)> = {
-        let mut statement = transaction.prepare_cached(sql)?;
+        let mut statement = transaction.prepare_cached(
+            "SELECT id, relative_path FROM media_items \
+             WHERE trashed_at_unix IS NOT NULL AND id IN rarray(?1)",
+        )?;
         statement
-            .query_map(parameters, |row| {
+            .query_map([id_array(items)], |row| {
                 Ok((id_from_db(row, 0, MediaItemId::new)?, row.get(1)?))
             })?
             .collect::<rusqlite::Result<_>>()?
@@ -118,26 +127,23 @@ impl LibraryStore {
     /// `delete_file` gets the item and its path relative to the library
     /// root, as stored, and returns whether the file is gone (deleted, or
     /// missing already); the rows of those items are then deleted, in the
-    /// same transaction, and the others stay in the Trash. Returns the
-    /// items deleted.
+    /// same transaction as their chunk's files, and the others stay in the
+    /// Trash. Returns the items deleted.
     ///
-    /// If the transaction fails after some files were deleted, their items
-    /// stay in the Trash with their files missing, and the next emptying
-    /// removes them.
+    /// If a transaction fails after some of its files were deleted, their
+    /// items stay in the Trash with their files missing, and the next
+    /// emptying removes them; earlier chunks stay deleted.
     pub fn delete_from_trash(
         &mut self,
         items: &[MediaItemId],
-        delete_file: impl FnMut(MediaItemId, &Path) -> bool,
+        mut delete_file: impl FnMut(MediaItemId, &Path) -> bool,
     ) -> StoreResult<Vec<MediaItemId>> {
-        let transaction = self.connection.transaction()?;
-        let deleted = delete_selected(
-            &transaction,
-            "SELECT id, relative_path FROM media_items \
-             WHERE trashed_at_unix IS NOT NULL AND id IN rarray(?1)",
-            [id_array(items)],
-            delete_file,
-        )?;
-        transaction.commit()?;
+        let mut deleted = Vec::new();
+        for chunk in items.chunks(DELETE_CHUNK) {
+            let transaction = self.connection.transaction()?;
+            deleted.extend(delete_chunk(&transaction, chunk, &mut delete_file)?);
+            transaction.commit()?;
+        }
         Ok(deleted)
     }
 
@@ -152,15 +158,17 @@ impl LibraryStore {
         now_unix: i64,
         delete_file: impl FnMut(MediaItemId, &Path) -> bool,
     ) -> StoreResult<Vec<MediaItemId>> {
-        let transaction = self.connection.transaction()?;
-        let deleted = delete_selected(
-            &transaction,
-            "SELECT id, relative_path FROM media_items WHERE trashed_at_unix <= ?1",
-            [now_unix.saturating_sub(TRASH_RETENTION_SECONDS)],
-            delete_file,
-        )?;
-        transaction.commit()?;
-        Ok(deleted)
+        let due = {
+            let mut statement = self
+                .connection
+                .prepare_cached("SELECT id FROM media_items WHERE trashed_at_unix <= ?1")?;
+            statement
+                .query_map([now_unix.saturating_sub(TRASH_RETENTION_SECONDS)], |row| {
+                    id_from_db(row, 0, MediaItemId::new)
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        self.delete_from_trash(&due, delete_file)
     }
 }
 

@@ -319,3 +319,37 @@ fn an_item_whose_file_stays_stays_in_the_trash_with_its_date() {
     assert_eq!(sorted(deleted), [2]);
     assert_eq!(trashed_at(&store, 1), Some(NOW - TRASH_RETENTION_SECONDS));
 }
+
+#[test]
+fn a_large_trash_is_deleted_chunk_by_chunk_and_keeps_what_fails_in_any() {
+    let total = DELETE_CHUNK as u64 * 2 + 88;
+    let mut store = library(total);
+    let all: Vec<MediaItemId> = (1..=total as i64).map(id).collect();
+    store.move_to_trash(&all, NOW).expect("moved");
+    // One failure in the second chunk, one in the third.
+    let failing = [id(DELETE_CHUNK as i64 + 7), id(total as i64)];
+    let mut asked = 0;
+
+    let deleted = store
+        .delete_from_trash(&all, |item, _| {
+            asked += 1;
+            !failing.contains(&item)
+        })
+        .expect("deleted");
+
+    assert_eq!(asked, total);
+    assert_eq!(deleted.len() as u64, total - 2);
+    assert_eq!(ids(store.trash()), [total as i64, DELETE_CHUNK as i64 + 7]);
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM media_items"), 2);
+
+    // The Trash emptying itself goes through the same chunks.
+    let mut store = library(total);
+    store
+        .move_to_trash(&all, NOW - TRASH_RETENTION_SECONDS)
+        .expect("moved");
+    let deleted = store
+        .empty_expired_trash(NOW, |item, _| item != failing[1])
+        .expect("emptied");
+    assert_eq!(deleted.len() as u64, total - 1);
+    assert_eq!(ids(store.trash()), [total as i64]);
+}
