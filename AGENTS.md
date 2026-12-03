@@ -38,6 +38,9 @@ code and plan disagree, raise it instead of silently picking one.
   colour. No theme picker. Every CSS colour works in both themes.
 - The viewer shows one picture at full size. The filmstrip appears only on
   hover near the bottom edge, and the inspector only on the ⓘ button.
+- Around the picture, the viewer fills the empty space with a blur of the
+  picture's adjacent colours. A setting turns it off for the plain theme
+  background.
 - Grid: size slider plus Square, Whole and Mosaic thumbnail styles. An info card
   (with an arrow pointing at the thumbnail) shows the capture date and key
   facts, only when the pointer lingers on a selected picture; anything else
