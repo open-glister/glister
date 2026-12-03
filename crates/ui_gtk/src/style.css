@@ -184,9 +184,10 @@ scrubber {
     opacity: 0.7;
 }
 
-/* Month headers. */
+/* Month headers: the title sits as far from the left edge as from the
+   pictures below it (the grid's own side gap included); the counts mirror it. */
 .section-header {
-    padding: 0 0 7px 0;
+    padding: 0 7px 7px 7px;
 }
 
 .section-title {
