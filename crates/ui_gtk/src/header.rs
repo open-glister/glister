@@ -2,9 +2,10 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! The frosted header floating over the top of the window: the sidebar
-//! toggle, the view's title, the thumbnail style and size, and the
-//! desktop's own window buttons. It is also the handle that moves the
-//! window.
+//! toggle, a back button, the view's title, the view's own controls (the
+//! thumbnail style and size for timelines), changes waiting to be stored,
+//! the main menu, and the desktop's own window buttons. It is also the
+//! handle that moves the window.
 
 use gtk::prelude::*;
 
@@ -24,6 +25,15 @@ pub const DEFAULT_STYLE: TileStyle = TileStyle::Mosaic;
 pub struct Header {
     pub widget: gtk::WindowHandle,
     pub sidebar_toggle: gtk::ToggleButton,
+    pub back: gtk::Button,
+    pub title: gtk::Label,
+    /// The page's own controls.
+    pub actions: gtk::Box,
+    /// The style and size of timeline thumbnails.
+    pub timeline_controls: gtk::Box,
+    /// Spins while changes wait to be stored.
+    pub pending: gtk::Spinner,
+    pub menu: gtk::MenuButton,
     /// The style buttons, one per style.
     pub styles: Vec<(TileStyle, gtk::ToggleButton)>,
     pub tile_size: gtk::Scale,
@@ -68,8 +78,12 @@ impl Header {
         sidebar_toggle.add_css_class("flat");
         sidebar_toggle.set_valign(gtk::Align::Center);
 
+        let back = icon_button("go-previous-symbolic", "Back");
+        back.set_visible(false);
+
         let title = gtk::Label::new(Some(title));
         title.add_css_class("header-title");
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
 
         let switch = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         switch.add_css_class("linked");
@@ -117,15 +131,35 @@ impl Header {
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
 
+        let timeline_controls = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        timeline_controls.append(&switch);
+        timeline_controls.append(&size);
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let pending = gtk::Spinner::new();
+        pending.set_tooltip_text(Some("Storing changes"));
+        pending.set_visible(false);
+
+        let menu_model = gtk::gio::Menu::new();
+        menu_model.append(Some("Settings"), Some("win.settings"));
+        let menu = gtk::MenuButton::new();
+        menu.set_icon_name("open-menu-symbolic");
+        menu.set_tooltip_text(Some("Main menu"));
+        menu.set_menu_model(Some(&menu_model));
+        menu.add_css_class("flat");
+        menu.set_valign(gtk::Align::Center);
+
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         bar.add_css_class("glass-header");
         bar.set_height_request(HEADER_HEIGHT);
         bar.append(&window_controls(gtk::PackType::Start));
         bar.append(&sidebar_toggle);
+        bar.append(&back);
         bar.append(&title);
         bar.append(&spacer);
-        bar.append(&switch);
-        bar.append(&size);
+        bar.append(&pending);
+        bar.append(&actions);
+        bar.append(&timeline_controls);
+        bar.append(&menu);
         bar.append(&window_controls(gtk::PackType::End));
 
         let widget = gtk::WindowHandle::new();
@@ -134,6 +168,12 @@ impl Header {
         Self {
             widget,
             sidebar_toggle,
+            back,
+            title,
+            actions,
+            timeline_controls,
+            pending,
+            menu,
             styles,
             tile_size,
         }

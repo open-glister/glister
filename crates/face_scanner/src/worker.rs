@@ -23,6 +23,8 @@ pub(crate) enum Event {
     WorkerGone {
         worker: u32,
     },
+    /// The application asks the scanner to look for work again.
+    Rescan,
     /// The application asks the scanner to stop.
     Stop,
 }

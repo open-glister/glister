@@ -2,8 +2,8 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! The sidebar: the library's views, devices, albums, tags, and people.
-//! Only Photos works yet; the other rows are placeholders for what the
-//! plan puts there.
+//! Photos and People work; the other rows are placeholders for what the
+//! plan puts there. People shows only while it is on.
 
 use gtk::prelude::*;
 
@@ -16,7 +16,7 @@ struct Row {
     count: gtk::Label,
 }
 
-fn heading(list: &gtk::ListBox, title: &str, note: Option<&str>) {
+fn heading(list: &gtk::ListBox, title: &str, note: Option<&str>) -> gtk::ListBoxRow {
     let label = gtk::Label::new(Some(title));
     label.add_css_class("sidebar-heading");
     label.set_xalign(0.0);
@@ -33,6 +33,7 @@ fn heading(list: &gtk::ListBox, title: &str, note: Option<&str>) {
     row.set_selectable(false);
     row.set_can_focus(false);
     list.append(&row);
+    row
 }
 
 fn row(list: &gtk::ListBox, icon: &str, name: &str, enabled: bool) -> Row {
@@ -56,11 +57,21 @@ fn row(list: &gtk::ListBox, icon: &str, name: &str, enabled: bool) -> Row {
     Row { row, count }
 }
 
+/// The rows that lead somewhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Destination {
+    Photos,
+    People,
+}
+
 /// The sidebar, and the labels counting what the library holds.
 pub struct Sidebar {
     pub widget: gtk::ScrolledWindow,
-    photos: gtk::Label,
+    list: gtk::ListBox,
+    photos: Row,
     videos: gtk::Label,
+    people_heading: gtk::ListBoxRow,
+    people: Row,
 }
 
 impl Sidebar {
@@ -91,8 +102,10 @@ impl Sidebar {
         row(&list, "list-add-symbolic", "New album", false);
         heading(&list, "Tags", None);
         row(&list, "user-bookmarks-symbolic", "No tags yet", false);
-        heading(&list, "People", Some("later"));
-        row(&list, "avatar-default-symbolic", "Faces", false);
+        let people_heading = heading(&list, "People", None);
+        let people = row(&list, "avatar-default-symbolic", "People", true);
+        people_heading.set_visible(false);
+        people.row.set_visible(false);
         list.select_row(Some(&photos.row));
 
         let widget = gtk::ScrolledWindow::new();
@@ -102,15 +115,52 @@ impl Sidebar {
         widget.set_child(Some(&list));
         Self {
             widget,
-            photos: photos.count,
+            list,
+            photos,
             videos: videos.count,
+            people_heading,
+            people,
         }
     }
 
     /// Show how many photos and videos the library holds.
     pub fn set_counts(&self, photos: usize, videos: usize) {
-        self.photos.set_label(&thousands(photos));
+        self.photos.count.set_label(&thousands(photos));
         self.videos.set_label(&thousands(videos));
+    }
+
+    /// Shows People, with how many people are named, or hides it.
+    pub fn set_people(&self, people: Option<usize>) {
+        self.people_heading.set_visible(people.is_some());
+        self.people.row.set_visible(people.is_some());
+        // No count until someone is named.
+        self.people.count.set_label(
+            &people
+                .filter(|&count| count > 0)
+                .map(thousands)
+                .unwrap_or_default(),
+        );
+    }
+
+    /// Calls `activated` when a row that leads somewhere is chosen.
+    pub fn connect_activated(&self, activated: impl Fn(Destination) + 'static) {
+        let (photos, people) = (self.photos.row.clone(), self.people.row.clone());
+        self.list.connect_row_activated(move |_, row| {
+            if *row == photos {
+                activated(Destination::Photos);
+            } else if *row == people {
+                activated(Destination::People);
+            }
+        });
+    }
+
+    /// Marks where the window is.
+    pub fn select(&self, destination: Option<Destination>) {
+        match destination {
+            Some(Destination::Photos) => self.list.select_row(Some(&self.photos.row)),
+            Some(Destination::People) => self.list.select_row(Some(&self.people.row)),
+            None => self.list.unselect_all(),
+        }
     }
 }
 

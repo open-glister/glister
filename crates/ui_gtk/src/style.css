@@ -297,3 +297,135 @@ popover.hover-card-popover > arrow {
     margin-top: 6px;
     color: alpha(@theme_fg_color, 0.62);
 }
+
+/* The note at the bottom of the window, frosted (notifications.rs). The
+   radius matches its pane in main_window.rs. */
+.notification {
+    padding: 10px 18px;
+    border-radius: 12px;
+    background-color: alpha(@theme_bg_color, 0.62);
+    border: 1px solid alpha(@theme_fg_color, 0.10);
+    box-shadow: 0 6px 20px alpha(black, 0.22);
+}
+
+/* People: pages on the view colour, as the timeline, under the header
+   too. */
+stack.pages,
+.people-view,
+.people-view > viewport,
+.people-page,
+.face-grid {
+    background-color: @theme_base_color;
+}
+
+.people-page,
+.settings-page {
+    padding: 8px 24px 24px 24px;
+}
+
+.people-heading {
+    margin-top: 8px;
+    font-weight: bold;
+    font-size: 1.15em;
+}
+
+.people-empty,
+.scan-status {
+    color: alpha(@theme_fg_color, 0.62);
+}
+
+.people-hidden > title {
+    color: alpha(@theme_fg_color, 0.62);
+}
+
+/* A face in a circle; its crop is clipped to the corners. */
+faceavatar {
+    border-radius: 999px;
+    background-color: alpha(@theme_fg_color, 0.08);
+}
+
+.person-card {
+    padding: 8px;
+    border-radius: 14px;
+}
+
+.card-title {
+    font-weight: bold;
+}
+
+.face-cell {
+    padding: 6px;
+}
+
+.face-grid > child {
+    border-radius: 12px;
+}
+
+.face-grid > child:selected {
+    background-color: alpha(@glister_accent_bg_color, 0.35);
+}
+
+.face-actions {
+    min-height: 34px;
+}
+
+.selection-count {
+    font-weight: bold;
+    margin-right: 6px;
+}
+
+.suggestion {
+    padding: 8px 12px;
+    border-radius: 12px;
+    background-color: alpha(@glister_accent_bg_color, 0.16);
+}
+
+.suggestion-question {
+    font-weight: bold;
+    margin-right: 6px;
+}
+
+.settings-title {
+    font-weight: bold;
+}
+
+.settings-card {
+    padding: 14px 16px;
+    border-radius: 12px;
+    background-color: alpha(@theme_fg_color, 0.05);
+    border: 1px solid alpha(@theme_fg_color, 0.08);
+}
+
+/* A face's box over its photo: black and white, which read on any
+   picture. */
+.photo-faces-page {
+    padding: 12px;
+}
+
+button.face-box {
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    background: none;
+    border: 2px solid alpha(white, 0.92);
+    border-radius: 6px;
+    box-shadow: 0 0 0 1px alpha(black, 0.55), inset 0 0 0 1px alpha(black, 0.35);
+}
+
+button.face-box:hover {
+    border-color: white;
+    background-color: alpha(white, 0.12);
+}
+
+button.face-box.ignored {
+    border-style: dashed;
+}
+
+.face-box-name {
+    padding: 1px 6px;
+    border-radius: 6px;
+    color: white;
+    font-size: 0.85em;
+    font-weight: bold;
+    background-color: alpha(black, 0.55);
+}

@@ -9,6 +9,7 @@
 //! `glister --demo`.
 
 pub mod demo;
+mod face_avatar;
 mod format;
 mod frame_profile;
 mod glass;
@@ -16,7 +17,13 @@ mod header;
 mod hover_card;
 pub mod layout;
 mod main_window;
+mod name_chooser;
+mod notifications;
+mod people_pages;
+pub mod people_source;
+mod photo_faces;
 mod scrubber;
+mod settings_page;
 mod sidebar;
 pub mod source;
 mod style;
@@ -30,15 +37,17 @@ use std::rc::Rc;
 
 use gtk::{glib, prelude::*};
 
-use crate::source::LibrarySource;
+use crate::{people_source::PeopleSource, source::LibrarySource};
 
 /// The application id, which the desktop entry and icon are named after.
 pub const APPLICATION_ID: &str = "io.github.open_glister.glister";
 
-/// Run the application over `source` until its window closes. `origin`
-/// is the profiling clock started when `main` was entered.
+/// Run the application over `source` until its window closes, with
+/// People when `people` is given. `origin` is the profiling clock started
+/// when `main` was entered.
 pub fn run(
     source: Rc<dyn LibrarySource>,
+    people: Option<Rc<dyn PeopleSource>>,
     origin: Option<glister_profiler::ProfileScope>,
 ) -> glib::ExitCode {
     let app = gtk::Application::builder()
@@ -55,7 +64,7 @@ pub fn run(
             return;
         }
         glister_profiler::profile_mark!(origin, "activate: entered");
-        let window = main_window::build(app, source.clone(), origin);
+        let window = main_window::build(app, source.clone(), people.clone(), origin);
         glister_profiler::profile_mark!(origin, "activate: window built");
         frame_profile::install(&window);
         window.present();

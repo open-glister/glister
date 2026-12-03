@@ -9,9 +9,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use glister_domain::{CaptureFacts, MediaItem, MediaKind, Orientation, PixelSize, RelativePath};
-use glister_face_scanner::{Outcome, ScanConfig, ScanError, Scanner, WORKER_NAME, scan};
-use glister_faces::Models;
+use glister_face_scanner::{Outcome, ScanConfig, ScanError, ScanState, Scanner, WORKER_NAME, scan};
+use glister_faces::embed::Embedding;
+use glister_faces::geometry::{Point, Rect};
 use glister_faces::people::{Correction, Thresholds};
+use glister_faces::quality::Quality;
+use glister_faces::{Face, Models};
 use glister_library_store::LibraryStore;
 
 fn photo(path: &str) -> MediaItem {
@@ -151,7 +154,7 @@ fn a_worker_that_dies_once_is_replaced() {
 }
 
 #[test]
-fn a_worker_that_dies_twice_stops_the_scan() {
+fn a_worker_that_always_dies_stops_the_scan_and_blames_no_photo() {
     let folder = tempfile::tempdir().expect("folder");
     let database = library(folder.path(), folder.path(), &FILES, true);
     let worker = fake_worker(folder.path(), "read -r line; exit 3");
@@ -167,6 +170,135 @@ fn a_worker_that_dies_twice_stops_the_scan() {
         store.unscanned_photos(Models::EMBEDDER_ID).map(|p| p.len()),
         Ok(5)
     );
+    assert_eq!(
+        store
+            .face_stats(Models::EMBEDDER_ID)
+            .map(|stats| stats.failed_photos),
+        Ok(0)
+    );
+}
+
+/// Issue #55: one photo that kills the worker no longer stops every scan.
+#[test]
+fn a_photo_that_kills_the_worker_twice_is_skipped() {
+    let folder = tempfile::tempdir().expect("folder");
+    let database = library(folder.path(), folder.path(), &FILES, true);
+    // Dies on reading the request for `/c.jpg`, sent as bytes.
+    let worker = fake_worker(folder.path(), "");
+    let script = std::fs::read_to_string(&worker).expect("script").replace(
+        "    case \"$line\" in\n",
+        "    case \"$line\" in\n        *'47,99,46,106,112,103]'*) exit 3 ;;\n",
+    );
+    std::fs::write(&worker, script).expect("script");
+    let config = config(database.clone(), worker);
+
+    let report = scan(&config, |_| {}).expect("scan");
+
+    assert_eq!(report.outcome, Outcome::Finished);
+    assert_eq!((report.progress.scanned, report.progress.skipped), (4, 1));
+    let store = LibraryStore::open(&database).expect("store");
+    assert_eq!(store.unscanned_photos(Models::EMBEDDER_ID), Ok(Vec::new()));
+    let stats = store.face_stats(Models::EMBEDDER_ID).expect("stats");
+    assert_eq!((stats.scanned_photos, stats.failed_photos), (4, 1));
+    // Later scans leave it alone.
+    let again = scan(&config, |_| {}).expect("scan");
+    assert_eq!(
+        (again.outcome, again.progress.total),
+        (Outcome::Finished, 0)
+    );
+}
+
+/// What a stand-in worker answers to every `embed` request.
+fn embedded_face() -> Face {
+    let bounds = Rect {
+        x: 0.25,
+        y: 0.25,
+        width: 0.25,
+        height: 0.25,
+    };
+    Face {
+        bounds,
+        landmarks: [Point { x: 0.3, y: 0.3 }; 5],
+        score: 0.9,
+        quality: Quality {
+            size: 200.0,
+            sharpness: 300.0,
+            frontality: 0.9,
+        },
+        embedding: Embedding::from_stored((0..128).map(|i| (i as f32).sin()).collect()),
+    }
+}
+
+/// Issue #57: a box the user drew is embedded by the worker.
+#[test]
+fn a_drawn_box_is_embedded_after_its_photo_is_scanned() {
+    let folder = tempfile::tempdir().expect("folder");
+    let database = library(folder.path(), folder.path(), &FILES[..1], true);
+    let mut store = LibraryStore::open(&database).expect("store");
+    let photo = store.unscanned_photos(Models::EMBEDDER_ID).expect("list")[0].id;
+    let face = store
+        .draw_face(photo, embedded_face().bounds)
+        .expect("draw");
+    let worker = fake_worker(folder.path(), "");
+    let answer = serde_json::to_string(&embedded_face()).expect("serialisable");
+    let script = std::fs::read_to_string(&worker).expect("script").replace(
+        "    case \"$line\" in\n",
+        &format!(
+            "    case \"$line\" in\n        *'\"embed\"'*)\n            \
+             id=$(printf '%s' \"$line\" | sed 's/.*\"id\":\\([0-9]*\\).*/\\1/')\n            \
+             printf '{{\"embedded\":{{\"id\":%s,\"face\":%s}}}}\\n' \"$id\" '{answer}' ;;\n"
+        ),
+    );
+    std::fs::write(&worker, script).expect("script");
+
+    let report = scan(&config(database.clone(), worker), |_| {}).expect("scan");
+
+    assert_eq!(report.outcome, Outcome::Finished);
+    assert_eq!((report.progress.scanned, report.progress.embedded), (1, 1));
+    let set = store.face_set().expect("faces");
+    let stored = set.face(face).expect("the drawn face");
+    assert_eq!(stored.bounds, embedded_face().bounds);
+    assert_eq!(
+        stored
+            .analysis_by(Models::EMBEDDER_ID)
+            .map(|face| face.score),
+        Some(0.9)
+    );
+    assert_eq!(store.unembedded_faces(Models::EMBEDDER_ID), Ok(Vec::new()));
+}
+
+#[test]
+fn a_running_scanner_scans_again_on_request() {
+    let folder = tempfile::tempdir().expect("folder");
+    let database = library(folder.path(), folder.path(), &FILES, false);
+    let worker = fake_worker(folder.path(), "");
+    let (sender, states) = std::sync::mpsc::channel();
+    let wait = std::time::Duration::from_secs(10);
+
+    let scanner = Scanner::start(config(database.clone(), worker), move |state| {
+        let _ = sender.send(state);
+    });
+    assert_eq!(
+        states.recv_timeout(wait),
+        Ok(ScanState::Idle),
+        "People is off"
+    );
+    LibraryStore::open(&database)
+        .expect("store")
+        .set_people_enabled(true)
+        .expect("on");
+    scanner.rescan();
+
+    let last = loop {
+        match states.recv_timeout(wait).expect("a state") {
+            ScanState::Scanning(progress) => assert_eq!(progress.total, 5),
+            other => break other,
+        }
+    };
+    assert_eq!(last, ScanState::Idle);
+    drop(scanner);
+    let store = LibraryStore::open(&database).expect("store");
+    assert_eq!(store.unscanned_photos(Models::EMBEDDER_ID), Ok(Vec::new()));
 }
 
 #[test]
@@ -200,8 +332,10 @@ fn dropping_the_scanner_stops_the_worker_and_keeps_what_it_found() {
     std::fs::write(&worker, script).expect("script");
     let (sender, scanned) = std::sync::mpsc::channel();
 
-    let scanner = Scanner::start(config(database.clone(), worker), move |progress| {
-        let _ = sender.send(progress.scanned);
+    let scanner = Scanner::start(config(database.clone(), worker), move |state| {
+        if let ScanState::Scanning(progress) = state {
+            let _ = sender.send(progress.scanned);
+        }
     });
     assert_eq!(
         scanned.recv_timeout(std::time::Duration::from_secs(10)),

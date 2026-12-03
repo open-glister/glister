@@ -78,6 +78,32 @@
   Open: faces a new embedder misses keep the old analysis until box re-embedding (`Embed`) is
   supervised, with box drawing; recompute under the write lock grows as n² (655 ms at 10k faces).
 
+- 2026-12-03: people-ui (#37 step 3, branch `people-ui`): Settings (People off by default, a
+  one-line "stays on this computer" note, scan progress, "Delete all face data" with confirmation,
+  which also erases the face crops), a People sidebar entry while on, the People overview (named
+  people, "Who is this?" groups with "Is this X?", hidden people), a person page (their photos in
+  the timeline layout, or their faces; rename, merge with confirmation, hide), a group page (name
+  all or a selection, Yes/No to the suggestion), corrections on a face selection (confirm, not them,
+  move to someone, not a face, ignore) and in a photo's faces dialog (from a face or the timeline's
+  context menu), where a dragged box adds a face (#57). One frosted note for every message. Face
+  crops: 256 px squares cut from the full decode (`decode_photo`) on two threads, cached in
+  `$XDG_CACHE_HOME/glister/faces`, requested only for faces in view. Changes go to a writer thread
+  whose connection waits up to two minutes for the scanner's write lock, then one recompute per run
+  of changes; reads stay on the library thread (WAL). Schema v5: hidden people, failed scans.
+  Scanner: stays up and rescans on request (People turned on, a face drawn), embeds drawn boxes with
+  `Embed`, and a photo alone in a worker that dies twice is recorded as failed, skipped until the
+  embedder changes and counted by `--people-stats` (#55); three deaths with nothing analysed stop
+  the scan. Verified headless (Xvfb, isolated HOME, synthetic library plus the NASA photos, light
+  and dark), including the real worker embedding a drawn box. View switch, release `--profile`, Xvfb
+  software rendering, on AC, balanced, load average 1.9–2.1: first paint after a switch, 5–13
+  switches per page, means 20.3 ms (photos), 26.5 (person), 26.6 (People), 28.7 (settings), worst
+  39.8; in the first session, single first visits took 72 ms (person) and 204 ms (settings, right
+  after the menu's popover; 40 ms in the next session). Cross-review not run: Codex's usage limit
+  was reached (resets 18:59); a self-review fixed a crop cut during "delete all" being cached again.
+  Open: a correction still waits behind the scanner's batch recompute, which holds the write lock
+  and grows as n² (#56 stays open); a 5 s busy timeout on the scanner side means a very long user
+  recompute can stop a scan until the next rescan request.
+
 - 2026-12-03: M0 re-measured on an idle machine (release cb692b4, synthetic 52,000 items, headless
   GNOME Shell, **on battery, balanced**: the earlier figures were on AC, so the two sets do not
   compare directly; load average 1.7–2.0 before each run, 1.7–2.8 after). Warm start to first

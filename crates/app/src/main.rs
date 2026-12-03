@@ -130,7 +130,7 @@ fn main() -> ExitCode {
     if options.demo {
         let source = Rc::new(DemoSource::new());
         glister_profiler::profile_mark!(origin, "demo library generation started");
-        return glister_ui_gtk::run(source, origin).into();
+        return glister_ui_gtk::run(source, None, origin).into();
     }
     let database = database_path(&data_dir());
     if let Some(shotwell) = &options.import_shotwell {
@@ -160,10 +160,13 @@ fn main() -> ExitCode {
         };
     }
     // Stops, storing what it found, when the window closes.
-    let _scanner = people::background_scanner(&database, options.models);
-    let source = Rc::new(StoreSource::open(database, ThumbnailCache::in_user_cache()));
+    let source = Rc::new(StoreSource::open(
+        database.clone(),
+        ThumbnailCache::in_user_cache(),
+    ));
+    let people = Rc::new(source.people(&database, options.models));
     glister_profiler::profile_mark!(origin, "library opening started");
-    glister_ui_gtk::run(source, origin).into()
+    glister_ui_gtk::run(source, Some(people), origin).into()
 }
 
 fn import_shotwell(database: &Path, library_root: Option<PathBuf>, shotwell: &Path) -> ExitCode {

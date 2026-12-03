@@ -892,6 +892,7 @@ name = "glister-app"
 version = "0.1.0-alpha.1"
 dependencies = [
  "async-channel",
+ "fast_image_resize",
  "glister-domain",
  "glister-face-scanner",
  "glister-faces",

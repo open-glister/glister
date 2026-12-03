@@ -7,10 +7,12 @@
 #![forbid(unsafe_code)]
 
 mod details;
+mod face_crops;
 pub mod facts;
 pub mod import;
 pub mod library;
 pub mod people;
+pub mod people_source;
 pub mod source;
 
 use std::path::PathBuf;

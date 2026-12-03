@@ -10,7 +10,8 @@ use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc, time::Dura
 
 use glister_domain::{MediaItemId, MediaKind};
 use glister_media::{
-    PaddedThumbnail, PoolConfig, ThumbnailCache, ThumbnailError, ThumbnailPool, ThumbnailTicket,
+    PaddedThumbnail, PoolConfig, Thumbnail, ThumbnailCache, ThumbnailError, ThumbnailPool,
+    ThumbnailTicket,
 };
 use glister_ui_gtk::source::{ItemDetails, ItemId, LibrarySource, LocalFuture, TimelineItem};
 use gtk::{gdk, glib, prelude::*};
@@ -18,6 +19,7 @@ use gtk::{gdk, glib, prelude::*};
 use crate::{
     details::{item_details, timeline_item},
     library::{Library, Opened, spawn_indexer},
+    people_source::StorePeople,
 };
 
 /// How long the timeline waits after a change before it is read again, so
@@ -25,8 +27,8 @@ use crate::{
 const RELOAD_DELAY: Duration = Duration::from_secs(1);
 
 /// What a thumbnail is made from.
-struct ThumbnailFile {
-    path: PathBuf,
+pub(crate) struct ThumbnailFile {
+    pub(crate) path: PathBuf,
     kind: glister_media::MediaKind,
     aspect_ratio: f32,
 }
@@ -82,6 +84,18 @@ impl StoreSource {
             changes,
             first_timeline: RefCell::new(Some(first_timeline)),
         }
+    }
+
+    /// The library's people, read through the same library thread and
+    /// showing the timeline's files; the face scanner uses the models in
+    /// `models`.
+    pub fn people(&self, database: &std::path::Path, models: Option<PathBuf>) -> StorePeople {
+        StorePeople::new(
+            self.library.clone(),
+            Rc::clone(&self.files),
+            database,
+            models,
+        )
     }
 }
 
@@ -140,7 +154,7 @@ fn short_edge(edge: u32, aspect_ratio: f32) -> u32 {
 /// The thumbnail as a texture. Its pixels stay four bytes wide, as the pool
 /// padded them: GTK would widen three-byte pixels itself, while drawing the
 /// frame that first shows them.
-fn texture(thumbnail: PaddedThumbnail) -> gdk::Texture {
+fn padded_texture(thumbnail: PaddedThumbnail) -> gdk::Texture {
     let PaddedThumbnail {
         width,
         height,
@@ -152,6 +166,23 @@ fn texture(thumbnail: PaddedThumbnail) -> gdk::Texture {
         gdk::MemoryFormat::R8g8b8x8,
         &glib::Bytes::from_owned(pixels),
         width as usize * 4,
+    )
+    .upcast()
+}
+
+/// A three-byte RGB thumbnail (a face crop) as a texture.
+pub(crate) fn texture(thumbnail: Thumbnail) -> gdk::Texture {
+    let Thumbnail {
+        width,
+        height,
+        pixels,
+    } = thumbnail;
+    gdk::MemoryTexture::new(
+        width as i32,
+        height as i32,
+        gdk::MemoryFormat::R8g8b8,
+        &glib::Bytes::from_owned(pixels),
+        width as usize * 3,
     )
     .upcast()
 }
@@ -220,7 +251,7 @@ impl LibrarySource for StoreSource {
         Box::pin(async move {
             let outcome = outcome.recv().await;
             drop(pending);
-            outcome.ok()?.ok().map(texture)
+            outcome.ok()?.ok().map(padded_texture)
         })
     }
 }

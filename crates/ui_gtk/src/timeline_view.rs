@@ -783,7 +783,15 @@ impl TimelineView {
 
     /// The pointer is at (`x`, `y`): schedule the card of the item under
     /// it.
-    fn hover(&self, x: f32, y: f32) {
+    /// The item at (`x`, `y`) in the view, if any.
+    pub fn item_at(&self, x: f32, y: f32) -> Option<TimelineItem> {
+        let (index, _, _) = self.index_at(x, y)?;
+        self.imp().state.borrow().items.get(index as usize).cloned()
+    }
+
+    /// The index and box of the item at (`x`, `y`) in the view, and the
+    /// scroll offset the box is relative to.
+    fn index_at(&self, x: f32, y: f32) -> Option<(u32, Rect, f32)> {
         let imp = self.imp();
         let scale = self.scale_factor() as f32;
         let offset = snapped(
@@ -793,12 +801,20 @@ impl TimelineView {
                 .map_or(0.0, |adjustment| adjustment.value()),
             scale,
         );
+        let state = imp.state.borrow();
+        let (index, rect) =
+            state
+                .layout
+                .as_ref()?
+                .item_at(x - SIDE_PADDING, y + offset, &state.aspects)?;
+        Some((index, rect, offset))
+    }
+
+    fn hover(&self, x: f32, y: f32) {
+        let imp = self.imp();
+        let found = self.index_at(x, y);
         let mut state = imp.state.borrow_mut();
-        let found = state
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.item_at(x - SIDE_PADDING, y + offset, &state.aspects));
-        let Some((index, rect)) = found else {
+        let Some((index, rect, offset)) = found else {
             drop(state);
             self.end_hover();
             return;

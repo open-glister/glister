@@ -5,13 +5,22 @@
 //! under `xvfb-run` with `GDK_BACKEND=x11` so no window reaches the
 //! desktop. The GTK test harness runs these on one thread.
 
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use gtk::{gdk, glib, prelude::*};
 
 use crate::{
     demo::{details_for, generate_items},
+    face_avatar::FaceAvatar,
     layout::TileStyle,
+    people_source::{
+        FaceBox, FaceId, FaceInfo, FaceRef, Group, GroupId, PeopleChange, PeopleOverview,
+        PeopleSource, Person, PersonId, ScanStatus,
+    },
     source::{ItemDetails, ItemId, LibrarySource, LocalFuture, TimelineItem},
     tile::Tile,
     timeline_view::TimelineView,
@@ -89,14 +98,26 @@ fn descendants<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Vec<T> {
     found
 }
 
+/// The application test windows belong to: one per process, as the
+/// tests share the session bus.
+fn test_application() -> gtk::Application {
+    thread_local! {
+        static APPLICATION: gtk::Application = {
+            let app = gtk::Application::builder().build();
+            app.register(None::<&gtk::gio::Cancellable>)
+                .expect("register the test application");
+            app
+        };
+    }
+    APPLICATION.with(Clone::clone)
+}
+
 #[gtk::test]
 fn the_window_shows_a_recycled_window_of_tiles_in_every_style() {
     crate::style::install();
-    let app = gtk::Application::builder().build();
-    app.register(None::<&gtk::gio::Cancellable>)
-        .expect("register the test application");
+    let app = test_application();
     let items = generate_items(5000, 7);
-    let window = crate::main_window::build(&app, Rc::new(SmallLibrary::new(items)), None);
+    let window = crate::main_window::build(&app, Rc::new(SmallLibrary::new(items)), None, None);
     window.set_default_size(1000, 700);
     window.present();
     run_for(Duration::from_millis(300));
@@ -183,4 +204,280 @@ fn replacing_items_cancels_pending_details_and_dismisses_the_card() {
     run_for(Duration::from_millis(250));
     assert!(!card.is_visible());
     window.close();
+}
+
+/// People whose changes are recorded, and held until released when
+/// `hold` is set: a scanner holding the database.
+struct FakePeople {
+    overview: PeopleOverview,
+    faces: Vec<FaceInfo>,
+    person_items: Vec<ItemId>,
+    changes: Rc<RefCell<Vec<PeopleChange>>>,
+    hold: RefCell<Option<async_channel::Receiver<()>>>,
+}
+
+impl FakePeople {
+    fn new(items: &[TimelineItem]) -> Self {
+        let face = |id: u64, item: usize, person: Option<(PersonId, bool)>| FaceInfo {
+            face: FaceRef {
+                id: FaceId(id),
+                item: items[item].id,
+                bounds: FaceBox {
+                    x: 0.4,
+                    y: 0.3,
+                    width: 0.2,
+                    height: 0.3,
+                },
+            },
+            ignored: false,
+            person,
+        };
+        let faces = vec![
+            face(1, 0, Some((PersonId(1), true))),
+            face(2, 1, Some((PersonId(1), false))),
+            face(3, 2, None),
+            face(4, 3, None),
+        ];
+        let person = |id: u64, name: &str, cover: &FaceInfo| Person {
+            id: PersonId(id),
+            name: name.to_owned(),
+            hidden: false,
+            photos: 2,
+            cover: Some(cover.face),
+        };
+        Self {
+            overview: PeopleOverview {
+                people: vec![person(1, "Ada", &faces[0]), person(2, "Grace", &faces[1])],
+                groups: vec![Group {
+                    id: GroupId(9),
+                    faces: 2,
+                    cover: faces[2].face,
+                    suggestion: Some(PersonId(2)),
+                }],
+            },
+            person_items: vec![items[0].id, items[1].id],
+            faces,
+            changes: Rc::default(),
+            hold: RefCell::default(),
+        }
+    }
+}
+
+fn ready<T: 'static>(value: T) -> LocalFuture<T> {
+    Box::pin(std::future::ready(value))
+}
+
+impl PeopleSource for FakePeople {
+    fn enabled(&self) -> LocalFuture<Result<bool, String>> {
+        ready(Ok(true))
+    }
+
+    fn set_enabled(&self, _enabled: bool) -> LocalFuture<Result<(), String>> {
+        ready(Ok(()))
+    }
+
+    fn delete_all(&self) -> LocalFuture<Result<(), String>> {
+        ready(Ok(()))
+    }
+
+    fn changed(&self) -> LocalFuture<()> {
+        Box::pin(std::future::pending())
+    }
+
+    fn scan_status(&self) -> ScanStatus {
+        ScanStatus::Scanning {
+            scanned: 3,
+            total: 10,
+            paused: true,
+        }
+    }
+
+    fn overview(&self) -> LocalFuture<Result<PeopleOverview, String>> {
+        ready(Ok(self.overview.clone()))
+    }
+
+    fn person_items(&self, _person: PersonId) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        ready(Ok(self.person_items.clone()))
+    }
+
+    fn person_faces(&self, _person: PersonId) -> LocalFuture<Result<Vec<FaceInfo>, String>> {
+        ready(Ok(self.faces[..2].to_vec()))
+    }
+
+    fn group_faces(&self, _group: GroupId) -> LocalFuture<Result<Vec<FaceInfo>, String>> {
+        ready(Ok(self.faces[2..].to_vec()))
+    }
+
+    fn item_faces(&self, item: ItemId) -> LocalFuture<Result<Vec<FaceInfo>, String>> {
+        let faces = self
+            .faces
+            .iter()
+            .filter(|face| face.face.item == item)
+            .copied()
+            .collect();
+        ready(Ok(faces))
+    }
+
+    fn face_image(&self, _face: FaceRef) -> LocalFuture<Option<gdk::Texture>> {
+        let texture = gdk::MemoryTexture::new(
+            2,
+            2,
+            gdk::MemoryFormat::R8g8b8,
+            &glib::Bytes::from_owned(vec![128u8; 12]),
+            6,
+        );
+        ready(Some(texture.upcast()))
+    }
+
+    fn picture(&self, _item: ItemId, _edge: u32) -> LocalFuture<Option<gdk::Texture>> {
+        ready(None)
+    }
+
+    fn change(&self, change: PeopleChange) -> LocalFuture<Result<(), String>> {
+        let hold = self.hold.borrow().clone();
+        let changes = self.changes.clone();
+        Box::pin(async move {
+            if let Some(hold) = hold {
+                let _ = hold.recv().await;
+            }
+            changes.borrow_mut().push(change);
+            Ok(())
+        })
+    }
+}
+
+/// The main window over a small library with People, shown.
+fn people_window(people: Rc<FakePeople>) -> (gtk::ApplicationWindow, gtk::Widget) {
+    crate::style::install();
+    let app = test_application();
+    let items = generate_items(20, 7);
+    let window =
+        crate::main_window::build(&app, Rc::new(SmallLibrary::new(items)), Some(people), None);
+    window.set_default_size(1000, 700);
+    window.present();
+    run_for(Duration::from_millis(200));
+    let root = window.clone().upcast::<gtk::Widget>();
+    (window, root)
+}
+
+fn label_shown(root: &gtk::Widget, text: &str) -> bool {
+    descendants::<gtk::Label>(root)
+        .iter()
+        .any(|label| label.label() == text && label.is_drawable())
+}
+
+fn button_labelled(root: &gtk::Widget, text: &str) -> Option<gtk::Button> {
+    descendants::<gtk::Button>(root).into_iter().find(|button| {
+        button.is_drawable()
+            && (button.label().as_deref() == Some(text)
+                || button.tooltip_text().as_deref() == Some(text)
+                || descendants::<gtk::Label>(button.upcast_ref())
+                    .iter()
+                    .any(|label| label.label() == text))
+    })
+}
+
+/// Chooses People in the sidebar.
+fn open_people(root: &gtk::Widget) {
+    let list = descendants::<gtk::ListBox>(root)
+        .into_iter()
+        .find(|list| list.has_css_class("sidebar-list"))
+        .expect("the sidebar");
+    let row = descendants::<gtk::ListBoxRow>(list.upcast_ref())
+        .into_iter()
+        .find(|row| {
+            row.is_visible()
+                && row.is_activatable()
+                && descendants::<gtk::Label>(row.upcast_ref())
+                    .iter()
+                    .any(|label| label.label() == "People")
+        })
+        .expect("the People row");
+    list.emit_by_name::<()>("row-activated", &[&row]);
+    run_for(Duration::from_millis(150));
+}
+
+#[gtk::test]
+fn people_shows_everyone_and_opens_a_person_and_a_group() {
+    let items = generate_items(20, 7);
+    let people = Rc::new(FakePeople::new(&items));
+    let (window, root) = people_window(Rc::clone(&people));
+
+    open_people(&root);
+    assert!(label_shown(&root, "Ada"));
+    assert!(label_shown(&root, "Grace?"), "the group asks about Grace");
+    assert!(label_shown(
+        &root,
+        "Paused on battery: 3 of 10 photos done."
+    ));
+    let avatars = descendants::<FaceAvatar>(&root);
+    assert_eq!(avatars.iter().filter(|avatar| avatar.has_crop()).count(), 3);
+
+    button_labelled(&root, "Ada").expect("Ada").emit_clicked();
+    run_for(Duration::from_millis(150));
+    assert!(label_shown(&root, "Rename…"));
+    let timelines = descendants::<TimelineView>(&root);
+    let theirs = timelines
+        .iter()
+        .find(|view| view.is_drawable())
+        .expect("the person's timeline");
+    let shown = descendants::<Tile>(theirs.upcast_ref())
+        .into_iter()
+        .filter(|tile| tile.is_child_visible())
+        .count();
+    assert_eq!(shown, 2, "Ada's two photos");
+
+    // Back to everyone, then the group.
+    button_labelled(&root, "Back").expect("Back").emit_clicked();
+    run_for(Duration::from_millis(100));
+    button_labelled(&root, "Grace?")
+        .expect("Grace?")
+        .emit_clicked();
+    run_for(Duration::from_millis(150));
+    assert!(label_shown(&root, "Is this Grace?"));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_change_waiting_for_the_database_leaves_the_window_usable() {
+    let items = generate_items(20, 7);
+    let people = Rc::new(FakePeople::new(&items));
+    let (release, hold) = async_channel::bounded(1);
+    people.hold.replace(Some(hold));
+    let (window, root) = people_window(Rc::clone(&people));
+    open_people(&root);
+    button_labelled(&root, "Grace?")
+        .expect("Grace?")
+        .emit_clicked();
+    run_for(Duration::from_millis(150));
+
+    button_labelled(&root, "Yes").expect("Yes").emit_clicked();
+    run_for(Duration::from_millis(100));
+    // Stored later: the window goes on meanwhile, saying so.
+    assert!(people.changes.borrow().is_empty());
+    let spinner = descendants::<gtk::Spinner>(&root).pop().expect("spinner");
+    assert!(spinner.is_visible() && spinner.is_spinning());
+    button_labelled(&root, "Back").expect("Back").emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert!(label_shown(&root, "Ada"));
+
+    release.send_blocking(()).expect("release");
+    run_for(Duration::from_millis(100));
+    assert_eq!(
+        *people.changes.borrow(),
+        [PeopleChange::Assign {
+            faces: vec![FaceId(3), FaceId(4)],
+            person: PersonId(2),
+        }]
+    );
+    assert!(!spinner.is_visible());
+    let note = descendants::<gtk::Box>(&root)
+        .into_iter()
+        .find(|widget| widget.has_css_class("notification"))
+        .expect("the note");
+    assert!(note.is_visible());
+    assert!(label_shown(&root, "These 2 faces are Grace."));
+    window.close();
+    run_for(Duration::from_millis(50));
 }

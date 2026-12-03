@@ -1,0 +1,1241 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! The People pages: everyone, then the unnamed groups to name; a
+//! person's photos and faces; an unnamed group's faces.
+//!
+//! Every correction goes through [`PeopleContext::change`]: it is stored
+//! as the user's own fact, which no scan undoes, and its future completes
+//! once stored. The pages stay usable meanwhile, which matters while the
+//! face scanner holds the database (issue #56); the header's spinner shows
+//! changes waiting to be stored. The pages read again when the source says
+//! People changed.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::Instant,
+};
+
+use gtk::{gio, glib, prelude::*};
+
+use crate::{
+    face_avatar::FaceAvatar,
+    main_window::Page,
+    name_chooser::{self, Choice},
+    notifications::Notifications,
+    people_source::{
+        FaceInfo, FaceRef, GroupId, PeopleChange, PeopleOverview, PeopleSource, Person, PersonId,
+        ScanStatus,
+    },
+    photo_faces,
+    sidebar::Sidebar,
+    source::{ItemId, LibrarySource, LocalFuture, TimelineItem},
+    timeline_view::TimelineView,
+};
+
+/// A card's face, in the overview.
+const CARD_FACE: i32 = 128;
+/// A face in a grid of faces.
+const GRID_FACE: i32 = 96;
+
+/// "1 photo", "2 photos".
+pub fn count(value: u64, one: &str, many: &str) -> String {
+    format!("{value} {}", if value == 1 { one } else { many })
+}
+
+/// The scan's progress, as a sentence.
+pub fn scan_text(status: &ScanStatus) -> Option<String> {
+    match status {
+        // Nothing to scan: at most a drawn face to recognise.
+        ScanStatus::Off | ScanStatus::Done | ScanStatus::Scanning { total: 0, .. } => None,
+        ScanStatus::Scanning {
+            scanned,
+            total,
+            paused: false,
+        } => Some(format!(
+            "Looking for faces: {scanned} of {total} photos done."
+        )),
+        ScanStatus::Scanning {
+            scanned,
+            total,
+            paused: true,
+        } => Some(format!(
+            "Paused on battery: {scanned} of {total} photos done."
+        )),
+        ScanStatus::Failed(error) => Some(format!("The face scan stopped: {error}")),
+    }
+}
+
+/// What a change is, for the profile.
+fn change_name(change: &PeopleChange) -> &'static str {
+    match change {
+        PeopleChange::Name { .. } => "name",
+        PeopleChange::Assign { .. } => "assign",
+        PeopleChange::Reject { .. } => "reject",
+        PeopleChange::NotAFace(_) => "not a face",
+        PeopleChange::Ignore(_) => "ignore",
+        PeopleChange::Restore(_) => "restore",
+        PeopleChange::Merge { .. } => "merge",
+        PeopleChange::Rename { .. } => "rename",
+        PeopleChange::Hide { .. } => "hide",
+        PeopleChange::Draw { .. } => "draw",
+    }
+}
+
+/// Goes to a page.
+type Navigate = Box<dyn Fn(Page)>;
+
+/// What the People pages share.
+pub struct PeopleContext {
+    pub source: Rc<dyn PeopleSource>,
+    pub notifications: Notifications,
+    /// The header's spinner, shown while changes wait to be stored.
+    pending: gtk::Spinner,
+    pending_count: Cell<u32>,
+    /// The last overview read.
+    pub overview: RefCell<PeopleOverview>,
+    navigate: RefCell<Option<Navigate>>,
+}
+
+impl PeopleContext {
+    pub fn new(
+        source: Rc<dyn PeopleSource>,
+        notifications: Notifications,
+        pending: gtk::Spinner,
+    ) -> Rc<Self> {
+        Rc::new(Self {
+            source,
+            notifications,
+            pending,
+            pending_count: Cell::new(0),
+            overview: RefCell::default(),
+            navigate: RefCell::default(),
+        })
+    }
+
+    pub fn set_navigate(&self, navigate: impl Fn(Page) + 'static) {
+        self.navigate.replace(Some(Box::new(navigate)));
+    }
+
+    pub fn go(&self, page: Page) {
+        if let Some(navigate) = self.navigate.borrow().as_ref() {
+            navigate(page);
+        }
+    }
+
+    pub fn name_of(&self, person: PersonId) -> String {
+        self.overview
+            .borrow()
+            .person(person)
+            .map_or_else(|| "this person".to_owned(), |person| person.name.clone())
+    }
+
+    /// Everyone but `except`, by name.
+    pub fn people_but(&self, except: Option<PersonId>) -> Vec<Person> {
+        let mut people: Vec<Person> = self
+            .overview
+            .borrow()
+            .people
+            .iter()
+            .filter(|person| Some(person.id) != except)
+            .cloned()
+            .collect();
+        people.sort_by_key(|person| person.name.to_lowercase());
+        people
+    }
+
+    /// Stores `change`, then tells the user `done`, or the error, and
+    /// calls `after` with whether it was stored.
+    pub fn change(
+        self: &Rc<Self>,
+        change: PeopleChange,
+        done: String,
+        after: impl FnOnce(bool) + 'static,
+    ) {
+        let name = change_name(&change);
+        glister_profiler::profile!("people: {name} requested");
+        let started = Instant::now();
+        let stored = self.source.change(change);
+        self.set_pending(1);
+        let context = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            let result = stored.await;
+            context.set_pending(-1);
+            glister_profiler::profile!(
+                "people: {name} stored after {:.1}ms",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            match &result {
+                Ok(()) => context.notifications.show(&done),
+                Err(error) => context.notifications.show(error),
+            }
+            after(result.is_ok());
+        });
+    }
+
+    /// Assigns `faces` to the chosen person, or names them as a new one.
+    pub fn assign(self: &Rc<Self>, faces: Vec<FaceInfo>, choice: Choice) {
+        let ids = faces.iter().map(|face| face.face.id).collect();
+        match choice {
+            Choice::Person(person) => {
+                let done = format!("{} {}.", faces_text(faces.len()), self.name_of(person));
+                self.change(PeopleChange::Assign { faces: ids, person }, done, |_| {});
+            }
+            Choice::New(name) => {
+                let done = format!("Named {name}.");
+                self.change(PeopleChange::Name { faces: ids, name }, done, |_| {});
+            }
+        }
+    }
+
+    fn set_pending(&self, delta: i32) {
+        let count = self.pending_count.get().saturating_add_signed(delta);
+        self.pending_count.set(count);
+        self.pending.set_visible(count > 0);
+        self.pending.set_spinning(count > 0);
+    }
+}
+
+/// "This face is", "These 3 faces are".
+fn faces_text(count: usize) -> String {
+    if count == 1 {
+        "This face is".to_owned()
+    } else {
+        format!("These {count} faces are")
+    }
+}
+
+fn heading(text: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.add_css_class("people-heading");
+    label.set_xalign(0.0);
+    label
+}
+
+fn flow_box() -> gtk::FlowBox {
+    let flow = gtk::FlowBox::new();
+    flow.set_selection_mode(gtk::SelectionMode::None);
+    flow.set_homogeneous(true);
+    flow.set_max_children_per_line(24);
+    flow.set_column_spacing(12);
+    flow.set_row_spacing(12);
+    flow.set_valign(gtk::Align::Start);
+    flow
+}
+
+fn flat_button(label: &str) -> gtk::Button {
+    let button = gtk::Button::with_label(label);
+    button.add_css_class("flat");
+    button
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum CardKey {
+    Person(PersonId),
+    Group(GroupId),
+}
+
+/// A person or a group in the overview: their face, a name and a count.
+struct Card {
+    button: gtk::Button,
+    avatar: FaceAvatar,
+    title: gtk::Label,
+    subtitle: gtk::Label,
+}
+
+impl Card {
+    fn new(context: &Rc<PeopleContext>, key: CardKey) -> Self {
+        let avatar = FaceAvatar::new(CARD_FACE);
+        let title = gtk::Label::new(None);
+        title.add_css_class("card-title");
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        title.set_max_width_chars(14);
+        let subtitle = gtk::Label::new(None);
+        subtitle.add_css_class("card-subtitle");
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        content.append(&avatar);
+        content.append(&title);
+        content.append(&subtitle);
+        let button = gtk::Button::new();
+        button.add_css_class("flat");
+        button.add_css_class("person-card");
+        button.set_child(Some(&content));
+        let context = Rc::downgrade(context);
+        button.connect_clicked(move |_| {
+            if let Some(context) = context.upgrade() {
+                context.go(match key {
+                    CardKey::Person(person) => Page::Person(person),
+                    CardKey::Group(group) => Page::Group(group),
+                });
+            }
+        });
+        Self {
+            button,
+            avatar,
+            title,
+            subtitle,
+        }
+    }
+
+    /// Takes the card out of the flow box holding it, to put it in again.
+    fn detach(&self) {
+        if let Some(child) = self.button.parent().and_downcast::<gtk::FlowBoxChild>() {
+            child.set_child(None::<&gtk::Widget>);
+        }
+    }
+}
+
+/// Everyone, then the unnamed groups, then the hidden people.
+pub struct OverviewPage {
+    pub widget: gtk::ScrolledWindow,
+    status: gtk::Label,
+    empty: gtk::Label,
+    people_heading: gtk::Label,
+    people: gtk::FlowBox,
+    groups_heading: gtk::Label,
+    groups: gtk::FlowBox,
+    hidden: gtk::Expander,
+    hidden_people: gtk::FlowBox,
+    /// Cards kept across reads, so a face shown stays shown.
+    cards: RefCell<HashMap<CardKey, Card>>,
+}
+
+impl OverviewPage {
+    fn new(top_inset: i32) -> Self {
+        let status = gtk::Label::new(None);
+        status.add_css_class("scan-status");
+        status.set_xalign(0.0);
+        let empty = gtk::Label::new(None);
+        empty.add_css_class("people-empty");
+        empty.set_wrap(true);
+        let people_heading = heading("People");
+        let people = flow_box();
+        let groups_heading = heading("Who is this?");
+        let groups = flow_box();
+        let hidden_people = flow_box();
+        let hidden = gtk::Expander::new(None);
+        hidden.add_css_class("people-hidden");
+        hidden.set_child(Some(&hidden_people));
+
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        content.add_css_class("people-page");
+        content.set_margin_top(top_inset);
+        for widget in [
+            status.upcast_ref::<gtk::Widget>(),
+            empty.upcast_ref(),
+            people_heading.upcast_ref(),
+            people.upcast_ref(),
+            groups_heading.upcast_ref(),
+            groups.upcast_ref(),
+            hidden.upcast_ref(),
+        ] {
+            content.append(widget);
+        }
+        let widget = gtk::ScrolledWindow::new();
+        widget.set_hscrollbar_policy(gtk::PolicyType::Never);
+        widget.set_child(Some(&content));
+        widget.add_css_class("people-view");
+        Self {
+            widget,
+            status,
+            empty,
+            people_heading,
+            people,
+            groups_heading,
+            groups,
+            hidden,
+            hidden_people,
+            cards: RefCell::default(),
+        }
+    }
+
+    fn set_status(&self, status: &ScanStatus) {
+        let text = scan_text(status);
+        self.status.set_visible(text.is_some());
+        self.status.set_label(text.as_deref().unwrap_or_default());
+    }
+
+    fn show(&self, context: &Rc<PeopleContext>, overview: &PeopleOverview, status: &ScanStatus) {
+        let started = Instant::now();
+        let mut old = self.cards.take();
+        for card in old.values() {
+            card.detach();
+        }
+        for flow in [&self.people, &self.groups, &self.hidden_people] {
+            flow.remove_all();
+        }
+        let mut cards = HashMap::with_capacity(overview.people.len() + overview.groups.len());
+        let mut place = |key: CardKey,
+                         flow: &gtk::FlowBox,
+                         title: String,
+                         subtitle: String,
+                         cover: Option<FaceRef>| {
+            let card = old.remove(&key).unwrap_or_else(|| Card::new(context, key));
+            card.title.set_label(&title);
+            card.subtitle.set_label(&subtitle);
+            card.avatar.show(&context.source, cover);
+            flow.append(&card.button);
+            cards.insert(key, card);
+        };
+        let mut hidden = 0;
+        for person in &overview.people {
+            let flow = if person.hidden {
+                hidden += 1;
+                &self.hidden_people
+            } else {
+                &self.people
+            };
+            place(
+                CardKey::Person(person.id),
+                flow,
+                person.name.clone(),
+                count(person.photos, "photo", "photos"),
+                person.cover,
+            );
+        }
+        for group in &overview.groups {
+            let title = group
+                .suggestion
+                .and_then(|person| overview.person(person))
+                .map_or_else(
+                    || "Unnamed".to_owned(),
+                    |person| format!("{}?", person.name),
+                );
+            place(
+                CardKey::Group(group.id),
+                &self.groups,
+                title,
+                count(group.faces, "face", "faces"),
+                Some(group.cover),
+            );
+        }
+        let shown = overview.people.len() - hidden;
+        self.people_heading.set_visible(shown > 0);
+        self.people.set_visible(shown > 0);
+        self.groups_heading.set_visible(!overview.groups.is_empty());
+        self.groups.set_visible(!overview.groups.is_empty());
+        self.hidden.set_visible(hidden > 0);
+        self.hidden.set_label(Some(&count(
+            hidden as u64,
+            "hidden person",
+            "hidden people",
+        )));
+        let nothing = overview.people.is_empty() && overview.groups.is_empty();
+        self.empty.set_visible(nothing);
+        self.empty
+            .set_label(if matches!(status, ScanStatus::Scanning { .. }) {
+                "Faces show here as Glister finds them."
+            } else {
+                "No faces found yet."
+            });
+        self.set_status(status);
+        self.cards.replace(cards);
+        glister_profiler::profile!(
+            "people: overview of {} people and {} groups shown in {:.1}ms",
+            overview.people.len(),
+            overview.groups.len(),
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
+
+/// A grid of faces to select and correct. Only the faces in view have
+/// widgets and crops.
+pub struct FaceGrid {
+    pub widget: gtk::Box,
+    /// The actions on the selection, above the grid.
+    pub bar: gtk::Box,
+    selected: gtk::Label,
+    store: gio::ListStore,
+    selection: gtk::MultiSelection,
+}
+
+impl FaceGrid {
+    /// `automatic` marks the faces the machine assigned.
+    fn new(context: &Rc<PeopleContext>, automatic: bool) -> Self {
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let selection = gtk::MultiSelection::new(Some(store.clone()));
+        let factory = gtk::SignalListItemFactory::new();
+        factory.connect_setup(|_, item| {
+            let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            content.add_css_class("face-cell");
+            content.append(&FaceAvatar::new(GRID_FACE));
+            let caption = gtk::Label::new(None);
+            caption.add_css_class("card-subtitle");
+            content.append(&caption);
+            item.set_child(Some(&content));
+        });
+        let source = Rc::clone(&context.source);
+        factory.connect_bind(move |_, item| {
+            let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            let (Some(content), Some(face)) = (
+                item.child(),
+                item.item().and_downcast::<glib::BoxedAnyObject>(),
+            ) else {
+                return;
+            };
+            let face = *face.borrow::<FaceInfo>();
+            if let Some(avatar) = content.first_child().and_downcast::<FaceAvatar>() {
+                avatar.show(&source, Some(face.face));
+            }
+            if let Some(caption) = content.last_child().and_downcast::<gtk::Label>() {
+                let text = match face.person {
+                    Some((_, false)) if automatic => "Automatic",
+                    _ => "",
+                };
+                caption.set_label(text);
+                caption.set_visible(!text.is_empty());
+            }
+        });
+        let source = Rc::clone(&context.source);
+        factory.connect_unbind(move |_, item| {
+            // Scrolled away: drop the crop and its request.
+            if let Some(avatar) = item
+                .downcast_ref::<gtk::ListItem>()
+                .and_then(gtk::ListItem::child)
+                .and_then(|content| content.first_child())
+                .and_downcast::<FaceAvatar>()
+            {
+                avatar.show(&source, None);
+            }
+        });
+        let view = gtk::GridView::new(Some(selection.clone()), Some(factory));
+        view.set_max_columns(30);
+        view.set_enable_rubberband(true);
+        view.add_css_class("face-grid");
+        let weak_context = Rc::downgrade(context);
+        let weak_store = store.downgrade();
+        view.connect_activate(move |view, position| {
+            let (Some(context), Some(store)) = (weak_context.upgrade(), weak_store.upgrade())
+            else {
+                return;
+            };
+            if let Some(face) = store.item(position).and_downcast::<glib::BoxedAnyObject>() {
+                let item = face.borrow::<FaceInfo>().face.item;
+                photo_faces::open(&context, view.root().and_downcast_ref(), item);
+            }
+        });
+        let scroller = gtk::ScrolledWindow::new();
+        scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
+        scroller.set_vexpand(true);
+        scroller.set_child(Some(&view));
+
+        let selected = gtk::Label::new(None);
+        selected.add_css_class("selection-count");
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        bar.add_css_class("face-actions");
+        bar.append(&selected);
+        let hint = gtk::Label::new(Some(
+            "Select faces to correct them; double-click one to see its photo.",
+        ));
+        hint.add_css_class("card-subtitle");
+        hint.set_hexpand(true);
+        hint.set_xalign(1.0);
+        hint.set_ellipsize(gtk::pango::EllipsizeMode::End);
+
+        let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        widget.append(&bar);
+        widget.append(&scroller);
+        let grid = Self {
+            widget,
+            bar,
+            selected,
+            store,
+            selection,
+        };
+        grid.bar.append(&hint);
+        let selected = grid.selected.clone();
+        grid.selection
+            .connect_selection_changed(move |selection, _, _| {
+                let count = selection.selection().size();
+                selected.set_label(&if count == 0 {
+                    String::new()
+                } else {
+                    format!("{count} selected")
+                });
+            });
+        grid
+    }
+
+    /// Adds an action on the selection, before the hint.
+    fn action(&self, button: &gtk::Button) {
+        let hint = self.bar.last_child();
+        self.bar
+            .insert_child_after(button, hint.and_then(|hint| hint.prev_sibling()).as_ref());
+    }
+
+    /// Shows `faces`, keeping those selected that still are there.
+    fn set_faces(&self, faces: Vec<FaceInfo>) {
+        let selected: HashSet<_> = self.selected().iter().map(|face| face.face.id).collect();
+        let objects: Vec<glib::BoxedAnyObject> = faces
+            .iter()
+            .copied()
+            .map(glib::BoxedAnyObject::new)
+            .collect();
+        self.store.splice(0, self.store.n_items(), &objects);
+        for (index, face) in faces.iter().enumerate() {
+            if selected.contains(&face.face.id) {
+                self.selection.select_item(index as u32, false);
+            }
+        }
+    }
+
+    fn faces(&self, only_selected: bool) -> Vec<FaceInfo> {
+        (0..self.store.n_items())
+            .filter(|&index| !only_selected || self.selection.is_selected(index))
+            .filter_map(|index| {
+                self.store
+                    .item(index)
+                    .and_downcast::<glib::BoxedAnyObject>()
+            })
+            .map(|face| *face.borrow::<FaceInfo>())
+            .collect()
+    }
+
+    pub fn selected(&self) -> Vec<FaceInfo> {
+        self.faces(true)
+    }
+
+    pub fn all(&self) -> Vec<FaceInfo> {
+        self.faces(false)
+    }
+
+    fn clear(&self) {
+        self.selection.unselect_all();
+        self.store.remove_all();
+    }
+}
+
+/// Runs `act` on the grid's selection, or tells the user to select.
+fn on_selection(
+    context: &Rc<PeopleContext>,
+    grid: &Rc<FaceGrid>,
+    act: impl Fn(&Rc<PeopleContext>, Vec<FaceInfo>) + 'static,
+) -> impl Fn(&gtk::Button) + 'static {
+    let context = Rc::downgrade(context);
+    let grid = Rc::downgrade(grid);
+    move |_| {
+        let (Some(context), Some(grid)) = (context.upgrade(), grid.upgrade()) else {
+            return;
+        };
+        let faces = grid.selected();
+        if faces.is_empty() {
+            context.notifications.show("Select the faces first.");
+        } else {
+            act(&context, faces);
+        }
+    }
+}
+
+fn ids(faces: &[FaceInfo]) -> Vec<crate::people_source::FaceId> {
+    faces.iter().map(|face| face.face.id).collect()
+}
+
+/// "Not a face" and "Ignore", on the grid's selection.
+fn common_actions(context: &Rc<PeopleContext>, grid: &Rc<FaceGrid>) {
+    let not_face = flat_button("Not a face");
+    not_face.connect_clicked(on_selection(context, grid, |context, faces| {
+        let done = format!(
+            "{} marked as not faces.",
+            count(faces.len() as u64, "face", "faces")
+        );
+        context.change(PeopleChange::NotAFace(ids(&faces)), done, |_| {});
+    }));
+    let ignore = flat_button("Ignore");
+    ignore.set_tooltip_text(Some("A stranger: leave unnamed and out of the groups"));
+    ignore.connect_clicked(on_selection(context, grid, |context, faces| {
+        let done = format!(
+            "{} ignored. A photo's faces can bring them back.",
+            count(faces.len() as u64, "face", "faces")
+        );
+        context.change(PeopleChange::Ignore(ids(&faces)), done, |_| {});
+    }));
+    grid.action(&not_face);
+    grid.action(&ignore);
+}
+
+/// A person: their photos in the timeline layout, or their faces to
+/// correct.
+pub struct PersonPage {
+    pub widget: gtk::Stack,
+    /// The page's header controls.
+    pub actions: gtk::Box,
+    pub timeline: TimelineView,
+    grid: Rc<FaceGrid>,
+    faces_toggle: gtk::ToggleButton,
+    hide: gtk::Button,
+    /// The header's timeline controls, shown with the photos.
+    timeline_controls: gtk::Widget,
+    person: Cell<Option<PersonId>>,
+}
+
+impl PersonPage {
+    fn new(
+        context: &Rc<PeopleContext>,
+        library: Rc<dyn LibrarySource>,
+        top_inset: f32,
+        timeline_controls: gtk::Widget,
+    ) -> Rc<Self> {
+        let timeline = TimelineView::new(library, top_inset, None);
+        let scroller = gtk::ScrolledWindow::new();
+        scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
+        scroller.set_child(Some(&timeline));
+        let grid = Rc::new(FaceGrid::new(context, true));
+        grid.widget.set_margin_top(top_inset as i32);
+        grid.widget.add_css_class("people-page");
+        let widget = gtk::Stack::new();
+        widget.add_named(&scroller, Some("photos"));
+        widget.add_named(&grid.widget, Some("faces"));
+
+        let photos_toggle = gtk::ToggleButton::with_label("Photos");
+        let faces_toggle = gtk::ToggleButton::with_label("Faces");
+        faces_toggle.set_group(Some(&photos_toggle));
+        photos_toggle.set_active(true);
+        let switch = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        switch.add_css_class("linked");
+        switch.add_css_class("style-switch");
+        switch.set_valign(gtk::Align::Center);
+        switch.append(&photos_toggle);
+        switch.append(&faces_toggle);
+        let rename = gtk::Button::with_label("Rename…");
+        let merge = gtk::Button::with_label("Merge…");
+        merge.set_tooltip_text(Some("Merge into someone else"));
+        let hide = gtk::Button::with_label("Hide");
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        for button in [&rename, &merge, &hide] {
+            button.set_valign(gtk::Align::Center);
+        }
+        actions.append(&switch);
+        actions.append(&rename);
+        actions.append(&merge);
+        actions.append(&hide);
+
+        let page = Rc::new(Self {
+            widget,
+            actions,
+            timeline,
+            grid,
+            faces_toggle,
+            hide,
+            timeline_controls,
+            person: Cell::new(None),
+        });
+
+        let weak = Rc::downgrade(&page);
+        page.faces_toggle.connect_toggled(move |toggle| {
+            if let Some(page) = weak.upgrade() {
+                page.show_faces(toggle.is_active());
+            }
+        });
+        let weak = Rc::downgrade(&page);
+        let weak_context = Rc::downgrade(context);
+        rename.connect_clicked(move |button| {
+            if let (Some(page), Some(context)) = (weak.upgrade(), weak_context.upgrade())
+                && let Some(person) = page.person.get()
+            {
+                rename_person(&context, button, person);
+            }
+        });
+        let weak = Rc::downgrade(&page);
+        let weak_context = Rc::downgrade(context);
+        merge.connect_clicked(move |button| {
+            if let (Some(page), Some(context)) = (weak.upgrade(), weak_context.upgrade())
+                && let Some(person) = page.person.get()
+            {
+                merge_person(&context, button, person);
+            }
+        });
+        let weak = Rc::downgrade(&page);
+        let weak_context = Rc::downgrade(context);
+        page.hide.connect_clicked(move |_| {
+            let (Some(page), Some(context)) = (weak.upgrade(), weak_context.upgrade()) else {
+                return;
+            };
+            let Some(person) = page.person.get() else {
+                return;
+            };
+            let hidden = context
+                .overview
+                .borrow()
+                .person(person)
+                .is_some_and(|person| person.hidden);
+            let name = context.name_of(person);
+            let done = if hidden {
+                format!("{name} is shown in People again.")
+            } else {
+                format!("{name} is hidden from People.")
+            };
+            context.change(
+                PeopleChange::Hide {
+                    person,
+                    hidden: !hidden,
+                },
+                done,
+                |_| {},
+            );
+        });
+        page.add_face_actions(context);
+        page
+    }
+
+    fn add_face_actions(self: &Rc<Self>, context: &Rc<PeopleContext>) {
+        let grid = &self.grid;
+        let confirm = flat_button("Confirm");
+        confirm.set_tooltip_text(Some("Yes, these faces are this person"));
+        let not_them = flat_button("Not them");
+        not_them.set_tooltip_text(Some("These faces are someone else, or a stranger"));
+        let move_to = flat_button("Move to…");
+        move_to.set_tooltip_text(Some("These faces are someone else: name them"));
+        let page = Rc::downgrade(self);
+        confirm.connect_clicked(on_selection(context, grid, move |context, faces| {
+            if let Some(person) = page.upgrade().and_then(|page| page.person.get()) {
+                context.assign(faces, Choice::Person(person));
+            }
+        }));
+        let page = Rc::downgrade(self);
+        not_them.connect_clicked(on_selection(context, grid, move |context, faces| {
+            if let Some(person) = page.upgrade().and_then(|page| page.person.get()) {
+                let done = format!(
+                    "{} not {}.",
+                    faces_text(faces.len()),
+                    context.name_of(person)
+                );
+                context.change(
+                    PeopleChange::Reject {
+                        faces: ids(&faces),
+                        person,
+                    },
+                    done,
+                    |_| {},
+                );
+            }
+        }));
+        let page = Rc::downgrade(self);
+        let anchor = move_to.clone();
+        move_to.connect_clicked(on_selection(context, grid, move |context, faces| {
+            let except = page.upgrade().and_then(|page| page.person.get());
+            let assign = Rc::downgrade(context);
+            name_chooser::choose(&anchor, context.people_but(except), true, move |choice| {
+                if let Some(context) = assign.upgrade() {
+                    context.assign(faces.clone(), choice);
+                }
+            });
+        }));
+        grid.action(&confirm);
+        grid.action(&not_them);
+        grid.action(&move_to);
+        common_actions(context, grid);
+    }
+
+    fn show_faces(&self, faces: bool) {
+        self.widget
+            .set_visible_child_name(if faces { "faces" } else { "photos" });
+        self.timeline_controls.set_visible(!faces);
+    }
+
+    /// Opens on `person`, showing their photos.
+    fn open(&self, person: PersonId, hidden: bool) {
+        if self.person.replace(Some(person)) != Some(person) {
+            self.timeline.set_items(Vec::new());
+            self.grid.clear();
+        }
+        self.faces_toggle.set_active(false);
+        self.show_faces(false);
+        self.set_hidden(hidden);
+    }
+
+    fn set_hidden(&self, hidden: bool) {
+        self.hide.set_label(if hidden { "Show" } else { "Hide" });
+        self.hide.set_tooltip_text(Some(if hidden {
+            "Show in People again"
+        } else {
+            "Leave out of People, keeping their faces"
+        }));
+    }
+
+    /// Whether the faces, not the photos, are shown.
+    pub fn showing_faces(&self) -> bool {
+        self.faces_toggle.is_active()
+    }
+}
+
+fn rename_person(context: &Rc<PeopleContext>, anchor: &gtk::Button, person: PersonId) {
+    let entry = gtk::Entry::new();
+    entry.set_text(&context.name_of(person));
+    entry.set_activates_default(false);
+    let popover = gtk::Popover::new();
+    popover.set_child(Some(&entry));
+    popover.set_parent(anchor);
+    popover.connect_closed(|popover| {
+        let popover = popover.clone();
+        glib::idle_add_local_once(move || popover.unparent());
+    });
+    let weak = Rc::downgrade(context);
+    let shown = popover.clone();
+    entry.connect_activate(move |entry| {
+        let name = entry.text().trim().to_owned();
+        shown.popdown();
+        let Some(context) = weak.upgrade() else {
+            return;
+        };
+        if name.is_empty() || name == context.name_of(person) {
+            return;
+        }
+        let done = format!("Renamed {name}.");
+        context.change(PeopleChange::Rename { person, name }, done, |_| {});
+    });
+    popover.popup();
+    entry.grab_focus();
+}
+
+fn merge_person(context: &Rc<PeopleContext>, anchor: &gtk::Button, from: PersonId) {
+    let weak = Rc::downgrade(context);
+    let parent = anchor.root().and_downcast::<gtk::Window>();
+    name_chooser::choose(
+        anchor,
+        context.people_but(Some(from)),
+        false,
+        move |choice| {
+            let (Some(context), Choice::Person(into)) = (weak.upgrade(), choice) else {
+                return;
+            };
+            let (from_name, into_name) = (context.name_of(from), context.name_of(into));
+            let dialog = gtk::AlertDialog::builder()
+                .message(format!("Merge {from_name} into {into_name}?"))
+                .detail(format!(
+                    "{from_name}'s faces become {into_name}'s, and {from_name} is gone. \
+                 This cannot be undone."
+                ))
+                .buttons(["Cancel", "Merge"])
+                .cancel_button(0)
+                .default_button(0)
+                .modal(true)
+                .build();
+            let parent = parent.clone();
+            glib::spawn_future_local(async move {
+                if dialog.choose_future(parent.as_ref()).await != Ok(1) {
+                    return;
+                }
+                let done = format!("Merged {from_name} into {into_name}.");
+                let go = Rc::downgrade(&context);
+                context.change(PeopleChange::Merge { from, into }, done, move |stored| {
+                    if stored && let Some(context) = go.upgrade() {
+                        context.go(Page::Person(into));
+                    }
+                });
+            });
+        },
+    );
+}
+
+/// An unnamed group: name it, answer "Is this X?", or correct its faces.
+pub struct GroupPage {
+    pub widget: gtk::Box,
+    /// The page's header controls.
+    pub actions: gtk::Box,
+    grid: Rc<FaceGrid>,
+    suggestion: gtk::Box,
+    question: gtk::Label,
+    group: Cell<Option<GroupId>>,
+    suggested: Cell<Option<PersonId>>,
+}
+
+impl GroupPage {
+    fn new(context: &Rc<PeopleContext>, top_inset: i32) -> Rc<Self> {
+        let grid = Rc::new(FaceGrid::new(context, false));
+        let question = gtk::Label::new(None);
+        question.add_css_class("suggestion-question");
+        let yes = gtk::Button::with_label("Yes");
+        yes.add_css_class("suggested-action");
+        let no = gtk::Button::with_label("No");
+        let suggestion = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        suggestion.add_css_class("suggestion");
+        suggestion.append(&question);
+        suggestion.append(&yes);
+        suggestion.append(&no);
+        let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        widget.add_css_class("people-page");
+        widget.set_margin_top(top_inset);
+        widget.append(&suggestion);
+        widget.append(&grid.widget);
+
+        let name = gtk::Button::with_label("Name…");
+        name.set_tooltip_text(Some("Name these faces, or those selected"));
+        name.add_css_class("suggested-action");
+        name.set_valign(gtk::Align::Center);
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        actions.append(&name);
+
+        let page = Rc::new(Self {
+            widget,
+            actions,
+            grid,
+            suggestion,
+            question,
+            group: Cell::new(None),
+            suggested: Cell::new(None),
+        });
+        let weak = Rc::downgrade(&page);
+        let weak_context = Rc::downgrade(context);
+        name.connect_clicked(move |button| {
+            let (Some(page), Some(context)) = (weak.upgrade(), weak_context.upgrade()) else {
+                return;
+            };
+            // The selection splits it; nothing selected names all.
+            let mut faces = page.grid.selected();
+            if faces.is_empty() {
+                faces = page.grid.all();
+            }
+            let assign = Rc::downgrade(&context);
+            name_chooser::choose(button, context.people_but(None), true, move |choice| {
+                if let Some(context) = assign.upgrade() {
+                    context.assign(faces.clone(), choice);
+                }
+            });
+        });
+        for (button, yes) in [(&yes, true), (&no, false)] {
+            let weak = Rc::downgrade(&page);
+            let weak_context = Rc::downgrade(context);
+            button.connect_clicked(move |_| {
+                let (Some(page), Some(context)) = (weak.upgrade(), weak_context.upgrade()) else {
+                    return;
+                };
+                let Some(person) = page.suggested.get() else {
+                    return;
+                };
+                let faces = page.grid.all();
+                if yes {
+                    context.assign(faces, Choice::Person(person));
+                } else {
+                    let done = format!("Not {}.", context.name_of(person));
+                    context.change(
+                        PeopleChange::Reject {
+                            faces: ids(&faces),
+                            person,
+                        },
+                        done,
+                        |_| {},
+                    );
+                }
+            });
+        }
+        common_actions(context, &page.grid);
+        page
+    }
+
+    fn open(&self, group: GroupId) {
+        if self.group.replace(Some(group)) != Some(group) {
+            self.grid.clear();
+            self.suggestion.set_visible(false);
+        }
+    }
+
+    fn show(&self, context: &PeopleContext, faces: Vec<FaceInfo>) {
+        let suggested = self.group.get().and_then(|group| {
+            context
+                .overview
+                .borrow()
+                .groups
+                .iter()
+                .find(|candidate| candidate.id == group)?
+                .suggestion
+        });
+        self.suggested.set(suggested);
+        self.suggestion.set_visible(suggested.is_some());
+        if let Some(person) = suggested {
+            self.question
+                .set_label(&format!("Is this {}?", context.name_of(person)));
+        }
+        self.grid.set_faces(faces);
+    }
+}
+
+/// The People pages, and what they read.
+pub struct PeoplePages {
+    pub context: Rc<PeopleContext>,
+    pub overview: OverviewPage,
+    pub person: Rc<PersonPage>,
+    pub group: Rc<GroupPage>,
+    sidebar: Rc<Sidebar>,
+    /// The timeline's items, which the person's photos are taken from.
+    items: Rc<RefCell<Vec<TimelineItem>>>,
+    /// Counts reads, so that only the latest is shown.
+    reads: Cell<u64>,
+}
+
+impl PeoplePages {
+    pub fn new(
+        context: Rc<PeopleContext>,
+        library: Rc<dyn LibrarySource>,
+        sidebar: Rc<Sidebar>,
+        items: Rc<RefCell<Vec<TimelineItem>>>,
+        top_inset: f32,
+        timeline_controls: gtk::Widget,
+    ) -> Rc<Self> {
+        Rc::new(Self {
+            overview: OverviewPage::new(top_inset as i32),
+            person: PersonPage::new(&context, library, top_inset, timeline_controls),
+            group: GroupPage::new(&context, top_inset as i32),
+            context,
+            sidebar,
+            items,
+            reads: Cell::new(0),
+        })
+    }
+
+    /// Prepares `page` to show at once, before its data arrive.
+    pub fn open(&self, page: Page) {
+        match page {
+            Page::Person(person) => {
+                let hidden = self
+                    .context
+                    .overview
+                    .borrow()
+                    .person(person)
+                    .is_some_and(|person| person.hidden);
+                self.person.open(person, hidden);
+            }
+            Page::Group(group) => self.group.open(group),
+            _ => {}
+        }
+    }
+
+    /// The scan's status changed.
+    pub fn show_status(&self) {
+        self.overview.set_status(&self.context.source.scan_status());
+    }
+
+    /// Reads People again, for the sidebar and the page shown, `page`.
+    /// Returns the page to go to instead, when `page` is gone.
+    pub fn refresh(self: &Rc<Self>, page: Page) -> LocalFuture<Option<Page>> {
+        let pages = Rc::clone(self);
+        Box::pin(async move {
+            let read = pages.reads.get() + 1;
+            pages.reads.set(read);
+            let source = Rc::clone(&pages.context.source);
+            let overview = match source.overview().await {
+                Ok(overview) => overview,
+                Err(error) => {
+                    pages.context.notifications.show(&error);
+                    return None;
+                }
+            };
+            if pages.reads.get() != read {
+                return None;
+            }
+            let shown = overview
+                .people
+                .iter()
+                .filter(|person| !person.hidden)
+                .count();
+            pages.sidebar.set_people(Some(shown));
+            let status = source.scan_status();
+            pages.overview.show(&pages.context, &overview, &status);
+            pages.context.overview.replace(overview);
+            match page {
+                Page::Person(person) => {
+                    let Some(hidden) = pages
+                        .context
+                        .overview
+                        .borrow()
+                        .person(person)
+                        .map(|person| person.hidden)
+                    else {
+                        return Some(Page::People);
+                    };
+                    pages.person.set_hidden(hidden);
+                    let (items, faces) = (source.person_items(person), source.person_faces(person));
+                    let (items, faces) = (items.await, faces.await);
+                    if pages.reads.get() != read || pages.person.person.get() != Some(person) {
+                        return None;
+                    }
+                    match (items, faces) {
+                        (Ok(items), Ok(faces)) => {
+                            let theirs: HashSet<ItemId> = items.into_iter().collect();
+                            let items = pages
+                                .items
+                                .borrow()
+                                .iter()
+                                .filter(|item| theirs.contains(&item.id))
+                                .cloned()
+                                .collect();
+                            pages.person.timeline.set_items(items);
+                            pages.person.grid.set_faces(faces);
+                        }
+                        (Err(error), _) | (_, Err(error)) => {
+                            pages.context.notifications.show(&error)
+                        }
+                    }
+                }
+                Page::Group(group) => {
+                    if !pages
+                        .context
+                        .overview
+                        .borrow()
+                        .groups
+                        .iter()
+                        .any(|candidate| candidate.id == group)
+                    {
+                        return Some(Page::People);
+                    }
+                    let faces = source.group_faces(group).await;
+                    if pages.reads.get() != read || pages.group.group.get() != Some(group) {
+                        return None;
+                    }
+                    match faces {
+                        Ok(faces) => pages.group.show(&pages.context, faces),
+                        Err(error) => pages.context.notifications.show(&error),
+                    }
+                }
+                _ => {}
+            }
+            None
+        })
+    }
+
+    /// The page's title in the header.
+    pub fn title(&self, page: Page) -> String {
+        match page {
+            Page::Person(person) => self.context.name_of(person),
+            Page::Group(_) => "Who is this?".to_owned(),
+            _ => "People".to_owned(),
+        }
+    }
+
+    /// Forgets every person and group: People was turned off or deleted.
+    pub fn clear(&self) {
+        // A read in flight is of what was there before.
+        self.reads.set(self.reads.get() + 1);
+        self.context.overview.replace(PeopleOverview::default());
+        self.overview
+            .show(&self.context, &PeopleOverview::default(), &ScanStatus::Off);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_scan_reads_as_a_sentence() {
+        assert_eq!(scan_text(&ScanStatus::Done), None);
+        assert_eq!(
+            scan_text(&ScanStatus::Scanning {
+                scanned: 3,
+                total: 10,
+                paused: true
+            })
+            .as_deref(),
+            Some("Paused on battery: 3 of 10 photos done.")
+        );
+        assert_eq!(count(1, "photo", "photos"), "1 photo");
+        assert_eq!(count(2, "photo", "photos"), "2 photos");
+    }
+}

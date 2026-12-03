@@ -20,6 +20,7 @@ path = "src/main.rs"
 
 [dependencies]
 async-channel = "2"
+fast_image_resize = "6.2"
 glister-domain = { path = "../domain" }
 glister-face-scanner = { path = "../face_scanner" }
 glister-faces = { path = "../faces" }

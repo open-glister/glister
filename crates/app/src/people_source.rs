@@ -1,0 +1,508 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! People for the user interface: [`StorePeople`] implements
+//! [`PeopleSource`] over the library store, the face scanner and the face
+//! crops.
+//!
+//! - **Reads** run on the library thread ([`Library`]), whose connection
+//!   reads a snapshot and never waits for a writer.
+//! - **Changes** run in order on a thread of their own, with a connection
+//!   that waits as long as it takes for the write lock: a face scanner batch
+//!   holds it for its recompute (issue #56). The window stays usable, and
+//!   the change lands once the lock is free. Each change is a user fact,
+//!   which no later scan undoes. A run of changes is followed by one
+//!   recompute of the automatic assignments and groups.
+//! - **The scanner** runs in the background while the window is open and
+//!   scans again when People is turned on or a face is drawn.
+//!
+//! Every message about people, the scan and the changes reaches the
+//! interface through [`PeopleSource::changed`].
+
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{Arc, Mutex, mpsc},
+    time::Duration,
+};
+
+use glister_domain::MediaItemId;
+use glister_face_scanner::{ScanState, Scanner};
+use glister_faces::Models;
+use glister_faces::geometry::Rect;
+use glister_faces::people::{Correction, Status, Thresholds};
+use glister_library_store::{FaceDetails, FaceInPhoto, LibraryStore, StoreError};
+use glister_ui_gtk::people_source::{
+    FaceBox, FaceId, FaceInfo, FaceRef, Group, GroupId, PeopleChange, PeopleOverview, PeopleSource,
+    Person, PersonId, ScanStatus,
+};
+use glister_ui_gtk::source::{ItemId, LocalFuture};
+use gtk::gdk;
+
+use crate::{
+    face_crops::{CropEraser, FaceCrops, Region, face_cache},
+    library::Library,
+    people,
+    source::{ThumbnailFile, texture},
+};
+
+/// How long a change waits for the face scanner's write lock before it
+/// fails: far longer than a batch holds it.
+const CHANGE_BUSY_TIMEOUT: Duration = Duration::from_mins(2);
+
+/// What the change thread does.
+enum Write {
+    Change(PeopleChange),
+    Enable(bool),
+    DeleteAll,
+}
+
+struct WriteJob {
+    write: Write,
+    reply: async_channel::Sender<Result<(), String>>,
+}
+
+pub struct StorePeople {
+    library: Library,
+    /// The timeline's items and their files, shared with the source.
+    files: Rc<RefCell<HashMap<ItemId, ThumbnailFile>>>,
+    writes: mpsc::Sender<WriteJob>,
+    crops: FaceCrops,
+    status: Arc<Mutex<ScanStatus>>,
+    events: async_channel::Receiver<()>,
+    /// Stops when the last handle is dropped, as the application exits.
+    scanner: Option<Rc<Scanner>>,
+}
+
+impl StorePeople {
+    /// People of the library at `database`, read through `library`. Starts
+    /// the face scanner with the models in `models`.
+    pub(crate) fn new(
+        library: Library,
+        files: Rc<RefCell<HashMap<ItemId, ThumbnailFile>>>,
+        database: &Path,
+        models: Option<PathBuf>,
+    ) -> Self {
+        // Coalesced: one pending message stands for any number of changes.
+        let (notify, events) = async_channel::bounded(1);
+        let status = Arc::new(Mutex::new(ScanStatus::Off));
+        let scanner = match people::scan_config(database, models) {
+            Ok(config) => {
+                let (status, notify) = (Arc::clone(&status), notify.clone());
+                Some(Rc::new(Scanner::start(config, move |state| {
+                    report_scan(&state);
+                    *status.lock().expect("scan status") = match state {
+                        ScanState::Scanning(progress) => ScanStatus::Scanning {
+                            scanned: progress.scanned + progress.failed + progress.skipped,
+                            total: progress.total,
+                            paused: progress.paused,
+                        },
+                        ScanState::Idle => ScanStatus::Done,
+                        ScanState::Failed(error) => ScanStatus::Failed(error),
+                    };
+                    let _ = notify.try_send(());
+                })))
+            }
+            Err(error) => {
+                eprintln!("glister: the face scanner cannot start: {error}");
+                *status.lock().expect("scan status") = ScanStatus::Failed(error);
+                None
+            }
+        };
+        let crops = FaceCrops::new(face_cache());
+        Self {
+            library,
+            files,
+            writes: spawn_writer(database.to_owned(), crops.eraser(), notify),
+            crops,
+            status,
+            events,
+            scanner,
+        }
+    }
+
+    fn path(&self, item: ItemId) -> Option<PathBuf> {
+        self.files.borrow().get(&item).map(|file| file.path.clone())
+    }
+
+    fn read<T: Send + 'static>(
+        &self,
+        what: &'static str,
+        read: impl FnOnce(&LibraryStore) -> Result<T, StoreError> + Send + 'static,
+    ) -> LocalFuture<Result<T, String>> {
+        let started = std::time::Instant::now();
+        let result = self.library.run(move |opened| read(&opened.store));
+        Box::pin(async move {
+            let result = result
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot read People: {error}"));
+            glister_profiler::profile!(
+                "people: {what} read in {:.1}ms",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            result
+        })
+    }
+
+    fn write(&self, write: Write) -> async_channel::Receiver<Result<(), String>> {
+        let (reply, result) = async_channel::bounded(1);
+        let _ = self.writes.send(WriteJob { write, reply });
+        result
+    }
+}
+
+fn report_scan(state: &ScanState) {
+    match state {
+        ScanState::Scanning(progress) => glister_profiler::profile!(
+            "people: {} of {} photos scanned, {} faces, {} failed, {} skipped{}",
+            progress.scanned,
+            progress.total,
+            progress.faces,
+            progress.failed,
+            progress.skipped,
+            if progress.paused {
+                ", paused on battery"
+            } else {
+                ""
+            }
+        ),
+        ScanState::Idle => glister_profiler::profile!("people: scanner idle"),
+        ScanState::Failed(_) => {}
+    }
+}
+
+fn item_id(item: MediaItemId) -> ItemId {
+    ItemId(item.get() as u64)
+}
+
+fn media_item(item: ItemId) -> Option<MediaItemId> {
+    MediaItemId::new(i64::try_from(item.0).ok()?)
+}
+
+fn face_box(rect: Rect) -> FaceBox {
+    FaceBox {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+    }
+}
+
+fn face_ref(face: &FaceInPhoto) -> FaceRef {
+    FaceRef {
+        id: FaceId(face.face),
+        item: item_id(face.item),
+        bounds: face_box(face.bounds),
+    }
+}
+
+fn face_info(details: &FaceDetails) -> FaceInfo {
+    FaceInfo {
+        face: face_ref(&details.face),
+        ignored: details.status == Status::Ignored,
+        person: details
+            .person
+            .map(|(person, confirmed)| (PersonId(person), confirmed)),
+    }
+}
+
+fn face_infos(faces: Vec<FaceDetails>) -> Vec<FaceInfo> {
+    faces.iter().map(face_info).collect()
+}
+
+impl PeopleSource for StorePeople {
+    fn enabled(&self) -> LocalFuture<Result<bool, String>> {
+        self.read("setting", LibraryStore::people_enabled)
+    }
+
+    fn set_enabled(&self, enabled: bool) -> LocalFuture<Result<(), String>> {
+        let result = self.write(Write::Enable(enabled));
+        let scanner = self.scanner.clone();
+        Box::pin(async move {
+            let result = result.recv().await.unwrap_or(Err(stopped()));
+            if result.is_ok()
+                && enabled
+                && let Some(scanner) = scanner
+            {
+                scanner.rescan();
+            }
+            result
+        })
+    }
+
+    fn delete_all(&self) -> LocalFuture<Result<(), String>> {
+        let result = self.write(Write::DeleteAll);
+        Box::pin(async move { result.recv().await.unwrap_or(Err(stopped())) })
+    }
+
+    fn changed(&self) -> LocalFuture<()> {
+        let events = self.events.clone();
+        Box::pin(async move {
+            if events.recv().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        })
+    }
+
+    fn scan_status(&self) -> ScanStatus {
+        self.status.lock().expect("scan status").clone()
+    }
+
+    fn overview(&self) -> LocalFuture<Result<PeopleOverview, String>> {
+        self.read("overview", |store| {
+            let people = store
+                .people()?
+                .into_iter()
+                .map(|person| Person {
+                    id: PersonId(person.id),
+                    name: person.name,
+                    hidden: person.hidden,
+                    photos: person.photos,
+                    cover: person.cover.as_ref().map(face_ref),
+                })
+                .collect();
+            let groups = store
+                .unnamed_groups()?
+                .into_iter()
+                .map(|group| Group {
+                    id: GroupId(group.cluster),
+                    faces: group.faces,
+                    cover: face_ref(&group.cover),
+                    suggestion: group.suggestion.map(PersonId),
+                })
+                .collect();
+            Ok(PeopleOverview { people, groups })
+        })
+    }
+
+    fn person_items(&self, person: PersonId) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        self.read("person's photos", move |store| {
+            Ok(store
+                .person_items(person.0)?
+                .into_iter()
+                .map(item_id)
+                .collect())
+        })
+    }
+
+    fn person_faces(&self, person: PersonId) -> LocalFuture<Result<Vec<FaceInfo>, String>> {
+        self.read("person's faces", move |store| {
+            Ok(face_infos(store.person_faces(person.0)?))
+        })
+    }
+
+    fn group_faces(&self, group: GroupId) -> LocalFuture<Result<Vec<FaceInfo>, String>> {
+        self.read("group's faces", move |store| {
+            Ok(face_infos(store.group_faces(group.0)?))
+        })
+    }
+
+    fn item_faces(&self, item: ItemId) -> LocalFuture<Result<Vec<FaceInfo>, String>> {
+        let Some(item) = media_item(item) else {
+            return Box::pin(std::future::ready(Ok(Vec::new())));
+        };
+        self.read("photo's faces", move |store| {
+            Ok(face_infos(store.item_faces(item)?))
+        })
+    }
+
+    fn face_image(&self, face: FaceRef) -> LocalFuture<Option<gdk::Texture>> {
+        let Some(path) = self.path(face.item) else {
+            return Box::pin(std::future::ready(None));
+        };
+        let bounds = Region {
+            x: face.bounds.x,
+            y: face.bounds.y,
+            width: face.bounds.width,
+            height: face.bounds.height,
+        };
+        let crop = self.crops.face(path, face.id.0, bounds);
+        Box::pin(async move { crop.recv().await.ok().flatten().map(texture) })
+    }
+
+    fn picture(&self, item: ItemId, edge: u32) -> LocalFuture<Option<gdk::Texture>> {
+        let Some(path) = self.path(item) else {
+            return Box::pin(std::future::ready(None));
+        };
+        let picture = self.crops.picture(path, edge);
+        Box::pin(async move { picture.recv().await.ok().flatten().map(texture) })
+    }
+
+    fn change(&self, change: PeopleChange) -> LocalFuture<Result<(), String>> {
+        let drawn = matches!(change, PeopleChange::Draw { .. });
+        let result = self.write(Write::Change(change));
+        let scanner = self.scanner.clone();
+        Box::pin(async move {
+            let result = result.recv().await.unwrap_or(Err(stopped()));
+            // A drawn box is embedded by the scanner.
+            if result.is_ok()
+                && drawn
+                && let Some(scanner) = scanner
+            {
+                scanner.rescan();
+            }
+            result
+        })
+    }
+}
+
+fn stopped() -> String {
+    "The library stopped before the change was stored.".to_owned()
+}
+
+/// The change thread: its own connection, changes in order, then one
+/// recompute after each run of them.
+fn spawn_writer(
+    database: PathBuf,
+    crops: CropEraser,
+    notify: async_channel::Sender<()>,
+) -> mpsc::Sender<WriteJob> {
+    let (jobs, queue) = mpsc::channel::<WriteJob>();
+    std::thread::Builder::new()
+        .name("glister-people-changes".to_owned())
+        .spawn(move || {
+            let mut store = match LibraryStore::open(&database)
+                .and_then(|store| store.set_busy_timeout(CHANGE_BUSY_TIMEOUT).map(|()| store))
+            {
+                Ok(store) => store,
+                Err(error) => {
+                    let message = format!("Cannot open the library for changes: {error}");
+                    for job in queue {
+                        let _ = job.reply.send_blocking(Err(message.clone()));
+                    }
+                    return;
+                }
+            };
+            while let Ok(job) = queue.recv() {
+                let mut recompute = false;
+                let mut next = Some(job);
+                while let Some(job) = next {
+                    let started = std::time::Instant::now();
+                    let result = apply(&mut store, &crops, job.write);
+                    glister_profiler::profile!(
+                        "people: change stored in {:.1}ms",
+                        started.elapsed().as_secs_f64() * 1000.0
+                    );
+                    let result = result.map(|changed| recompute |= changed);
+                    let _ = job.reply.send_blocking(result);
+                    let _ = notify.try_send(());
+                    next = queue.try_recv().ok();
+                }
+                if recompute {
+                    let started = std::time::Instant::now();
+                    match store.recompute_faces(Models::EMBEDDER_ID, &Thresholds::SFACE) {
+                        Ok(()) => glister_profiler::profile!(
+                            "people: recomputed after changes in {:.1}ms",
+                            started.elapsed().as_secs_f64() * 1000.0
+                        ),
+                        Err(error) => eprintln!("glister: cannot recompute People: {error}"),
+                    }
+                    let _ = notify.try_send(());
+                }
+            }
+        })
+        .expect("spawn the People change thread");
+    jobs
+}
+
+/// Stores one write; whether automatic assignments and groups need a
+/// recompute.
+fn apply(store: &mut LibraryStore, crops: &CropEraser, write: Write) -> Result<bool, String> {
+    let corrections = |faces: &[FaceId], correction: fn(u64) -> Correction| {
+        faces
+            .iter()
+            .map(|face| correction(face.0))
+            .collect::<Vec<_>>()
+    };
+    let result = match write {
+        Write::Enable(enabled) => store.set_people_enabled(enabled).map(|()| false),
+        Write::DeleteAll => {
+            let emptied = store.delete_all_face_data();
+            // The crops go too, whatever the database said.
+            crops.erase();
+            emptied.map(|_| false)
+        }
+        Write::Change(change) => match change {
+            PeopleChange::Name { faces, name } => {
+                let name = name.trim();
+                if name.is_empty() {
+                    return Err("A name cannot be empty.".to_owned());
+                }
+                let faces: Vec<u64> = faces.iter().map(|face| face.0).collect();
+                store.name_faces(name, &faces).map(|_| true)
+            }
+            PeopleChange::Assign { faces, person } => store
+                .apply_face_corrections(
+                    &faces
+                        .iter()
+                        .map(|face| Correction::Assign {
+                            face: face.0,
+                            person: person.0,
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .map(|()| true),
+            PeopleChange::Reject { faces, person } => store
+                .apply_face_corrections(
+                    &faces
+                        .iter()
+                        .map(|face| Correction::Reject {
+                            face: face.0,
+                            person: person.0,
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .map(|()| true),
+            PeopleChange::NotAFace(faces) => store
+                .apply_face_corrections(&corrections(&faces, |face| Correction::NotAFace { face }))
+                .map(|()| true),
+            PeopleChange::Ignore(faces) => store
+                .apply_face_corrections(&corrections(&faces, |face| Correction::Ignore { face }))
+                .map(|()| true),
+            PeopleChange::Restore(faces) => store
+                .apply_face_corrections(&corrections(&faces, |face| Correction::Restore { face }))
+                .map(|()| true),
+            PeopleChange::Merge { from, into } => store
+                .apply_face_corrections(&[Correction::Merge {
+                    from: from.0,
+                    into: into.0,
+                }])
+                .map(|()| true),
+            PeopleChange::Rename { person, name } => {
+                let name = name.trim();
+                if name.is_empty() {
+                    return Err("A name cannot be empty.".to_owned());
+                }
+                store.rename_person(person.0, name).map(|()| false)
+            }
+            PeopleChange::Hide { person, hidden } => {
+                store.set_person_hidden(person.0, hidden).map(|()| false)
+            }
+            PeopleChange::Draw { item, bounds } => {
+                let Some(item) = media_item(item) else {
+                    return Err("That photo is not in the library.".to_owned());
+                };
+                let rect = Rect {
+                    x: bounds.x,
+                    y: bounds.y,
+                    width: bounds.width,
+                    height: bounds.height,
+                };
+                store.draw_face(item, rect).map(|_| false)
+            }
+        },
+    };
+    result.map_err(|error| match error {
+        StoreError::UnknownFace(_) => {
+            "Some of these faces changed meanwhile; nothing was changed.".to_owned()
+        }
+        StoreError::UnknownPerson(_) => {
+            "That person no longer exists; nothing was changed.".to_owned()
+        }
+        error => format!("Cannot store the change: {error}"),
+    })
+}
