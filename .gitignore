@@ -10,3 +10,5 @@
 # `cargo xtask fetch-models`: face models and public test photos.
 /models/
 /test-images/
+# `cargo xtask fetch-places`: GeoNames files and the place index.
+/places/

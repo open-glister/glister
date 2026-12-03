@@ -115,6 +115,13 @@
   renderers stay at normal priority. Faces (#50) gain nothing yet: full-size decodes stay with
   glycin, because this decoder has no SIMD and is slower at full size (100–180 ms against
   60–140 ms on the 10–21 MP NASA photos).
+- 2026-12-03: places (#26, crate only, not wired into the UI): `glister-places` names the
+  nearest populated place, region and country offline from GeoNames `cities5000` (CC BY 4.0,
+  attribution for the About dialog in `docs/places.md`). `cargo xtask fetch-places` downloads
+  pinned Internet Archive captures (GeoNames changes daily) and builds `places/places.bin`:
+  69,987 places, 2.6 MB, an implicit k-d tree over unit-sphere points, so the antimeridian and
+  poles need no special case; no place within 100 km gives `None`. Measured (release, balanced,
+  on AC, load average 2.6–5.0): load 1.3–1.5 ms warm, lookup 0.2–0.44 µs median, 1.5 µs p99.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

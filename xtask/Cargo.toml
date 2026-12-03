@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 glister-media = { path = "../crates/media", features = ["synthetic"] }
+glister-places = { path = "../crates/places" }
 glister-shotwell-import = { path = "../crates/shotwell_import", features = ["synthetic"] }
 gstreamer = "0.25"
 gstreamer-app = "0.25"

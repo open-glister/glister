@@ -12,10 +12,13 @@
 //!   database of a generated library (default into its `.shotwell/`).
 //! - `fetch-models` — download the pinned face models into `models/` and
 //!   the public-domain face test photos into `test-images/faces/`.
+//! - `fetch-places` — download the pinned GeoNames files into `places/` and
+//!   build the place index `places/places.bin`.
 
 #[cfg(test)]
 mod end_to_end;
 mod fetch_models;
+mod fetch_places;
 mod synthetic_shotwell;
 mod test_library;
 
@@ -36,7 +39,9 @@ Commands:
                  Write the Shotwell database of the library at DIR (default
                  test-library/) to FILE (default DIR/.shotwell/photo.db)
   fetch-models   Download the face models (models/) and face test photos
-                 (test-images/faces/), checking their SHA-256";
+                 (test-images/faces/), checking their SHA-256
+  fetch-places   Download the GeoNames files (places/), checking their
+                 SHA-256, and build the place index places/places.bin";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -49,6 +54,7 @@ fn main() -> ExitCode {
         "test-library" => test_library::run(rest),
         "synthetic-shotwell" => synthetic_shotwell::run(rest),
         "fetch-models" if rest.is_empty() => fetch_models::run(),
+        "fetch-places" if rest.is_empty() => fetch_places::run(),
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;

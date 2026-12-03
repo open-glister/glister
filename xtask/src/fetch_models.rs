@@ -18,12 +18,12 @@ use sha2::{Digest, Sha256};
 
 use crate::workspace_root;
 
-struct Asset {
+pub(crate) struct Asset {
     /// Directory under the workspace root.
-    directory: &'static str,
-    file: &'static str,
-    url: &'static str,
-    sha256: &'static str,
+    pub(crate) directory: &'static str,
+    pub(crate) file: &'static str,
+    pub(crate) url: &'static str,
+    pub(crate) sha256: &'static str,
 }
 
 /// Models: OpenCV Zoo at a pinned commit, served from Git LFS. Photos:
@@ -83,40 +83,41 @@ const ASSETS: &[Asset] = &[
 const USER_AGENT: &str = "glister-xtask (https://github.com/open-glister/glister)";
 
 pub(crate) fn run() -> Result<(), String> {
-    let root = workspace_root();
-    for asset in ASSETS {
-        let directory = root.join(asset.directory);
-        let target = directory.join(asset.file);
-        let shown = format!("{}/{}", asset.directory, asset.file);
-        if target.exists() && sha256(&target)? == asset.sha256 {
-            println!("{shown}: present");
-            continue;
-        }
-        fs::create_dir_all(&directory)
-            .map_err(|error| format!("{}: {error}", directory.display()))?;
-        let partial = directory.join(format!("{}.part", asset.file));
-        let status = Command::new("curl")
-            .args(["--fail", "--location", "--silent", "--show-error"])
-            .args(["--user-agent", USER_AGENT, "--output"])
-            .arg(&partial)
-            .arg(asset.url)
-            .status()
-            .map_err(|error| format!("cannot run curl: {error}"))?;
-        if !status.success() {
-            let _ = fs::remove_file(&partial);
-            return Err(format!("{shown}: download failed ({status})"));
-        }
-        let actual = sha256(&partial)?;
-        if actual != asset.sha256 {
-            let _ = fs::remove_file(&partial);
-            return Err(format!(
-                "{shown}: SHA-256 {actual} does not match the pinned {}",
-                asset.sha256
-            ));
-        }
-        fs::rename(&partial, &target).map_err(|error| format!("{}: {error}", target.display()))?;
-        println!("{shown}: downloaded and verified");
+    ASSETS.iter().try_for_each(fetch)
+}
+
+/// Downloads `asset` unless it is already present with the pinned hash.
+pub(crate) fn fetch(asset: &Asset) -> Result<(), String> {
+    let directory = workspace_root().join(asset.directory);
+    let target = directory.join(asset.file);
+    let shown = format!("{}/{}", asset.directory, asset.file);
+    if target.exists() && sha256(&target)? == asset.sha256 {
+        println!("{shown}: present");
+        return Ok(());
     }
+    fs::create_dir_all(&directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+    let partial = directory.join(format!("{}.part", asset.file));
+    let status = Command::new("curl")
+        .args(["--fail", "--location", "--silent", "--show-error"])
+        .args(["--user-agent", USER_AGENT, "--output"])
+        .arg(&partial)
+        .arg(asset.url)
+        .status()
+        .map_err(|error| format!("cannot run curl: {error}"))?;
+    if !status.success() {
+        let _ = fs::remove_file(&partial);
+        return Err(format!("{shown}: download failed ({status})"));
+    }
+    let actual = sha256(&partial)?;
+    if actual != asset.sha256 {
+        let _ = fs::remove_file(&partial);
+        return Err(format!(
+            "{shown}: SHA-256 {actual} does not match the pinned {}",
+            asset.sha256
+        ));
+    }
+    fs::rename(&partial, &target).map_err(|error| format!("{}: {error}", target.display()))?;
+    println!("{shown}: downloaded and verified");
     Ok(())
 }
 
