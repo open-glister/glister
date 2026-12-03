@@ -122,6 +122,8 @@ scrubber {
     background-image: none;
     background-color: alpha(@glister_accent_bg_color, 0.82);
     border: none;
+    /* The theme's -1px margin overlaps a trough border this trough lacks. */
+    margin: 0;
 }
 
 .glass-header scale slider {
