@@ -3,8 +3,9 @@
 
 //! The main window: the sidebar and the page shown, with the frosted
 //! header and notes floating over their top and bottom. The pages are the
-//! timeline, People and its people and groups, and the settings. The
-//! viewer opens over them, from a timeline or a face.
+//! timeline, People and its people and groups, the settings, and the
+//! Shotwell import, which an empty library opens. The viewer opens over
+//! them, from a timeline or a face.
 //!
 //! Going back is one path, for Esc and the back buttons alike: out of the
 //! viewer's faces mode, out of the viewer, then to the previous page. On a
@@ -30,6 +31,7 @@ use crate::{
     glass::{GlassFrame, Pane},
     header::{DEFAULT_STYLE, HEADER_HEIGHT, Header, set_view_controls},
     header_actions::HeaderActions,
+    import_page::ImportPage,
     notifications::{NOTE_RADIUS, Notifications},
     people_pages::{PeopleContext, PeoplePages},
     people_source::{GroupId, PeopleSource, PersonId},
@@ -63,6 +65,7 @@ pub enum Page {
     Person(PersonId),
     Group(GroupId),
     Settings,
+    Import,
 }
 
 impl Page {
@@ -73,6 +76,7 @@ impl Page {
             Page::Person(_) => "person",
             Page::Group(_) => "group",
             Page::Settings => "settings",
+            Page::Import => "import",
         }
     }
 
@@ -92,6 +96,7 @@ struct Navigation {
     timeline_controls: gtk::Box,
     sidebar: Rc<Sidebar>,
     people: Option<Rc<PeoplePages>>,
+    import: Rc<ImportPage>,
     viewer: Rc<Viewer>,
     /// The Photos timeline.
     photos: TimelineView,
@@ -187,6 +192,11 @@ impl Navigation {
         let title = match (page, &self.people) {
             (Page::Photos, _) => "Photos".to_owned(),
             (Page::Settings, _) => "Settings".to_owned(),
+            (Page::Import, _) => {
+                actions = self.import.header_items();
+                self.import.opened();
+                "Import from Shotwell".to_owned()
+            }
             (_, Some(people)) => {
                 people.open(page);
                 match page {
@@ -214,7 +224,7 @@ impl Navigation {
         self.stack.set_visible_child_name(page.name());
         self.sidebar.select(match page {
             Page::Photos => Some(Destination::Photos),
-            Page::Settings => None,
+            Page::Settings | Page::Import => None,
             _ => Some(Destination::People),
         });
         glister_profiler::profile!(
@@ -473,7 +483,8 @@ pub fn build(
             header.timeline_controls.clone().upcast(),
         )
     });
-    header.menu.set_visible(pages.is_some());
+    let import = ImportPage::new(source.clone(), &notifications, top_inset as i32);
+    stack.add_named(&import.widget, Some(Page::Import.name()));
     let navigation = Rc::new_cyclic(|weak: &Weak<Navigation>| Navigation {
         stack: stack.clone(),
         back: header.back.clone(),
@@ -483,6 +494,7 @@ pub fn build(
         timeline_controls: header.timeline_controls.clone(),
         sidebar: Rc::clone(&sidebar),
         people: pages.clone(),
+        import: Rc::clone(&import),
         viewer: Rc::clone(&viewer),
         photos: view.clone(),
         selection: SelectionActions::new({
@@ -532,7 +544,21 @@ pub fn build(
             }
         })
         .build();
-    window.add_action_entries([open_settings]);
+    let weak = Rc::downgrade(&navigation);
+    let open_import = gio::ActionEntry::builder("import-shotwell")
+        .activate(move |_: &gtk::ApplicationWindow, _, _| {
+            if let Some(navigation) = weak.upgrade() {
+                navigation.go(Page::Import);
+            }
+        })
+        .build();
+    window.add_action_entries([open_settings, open_import]);
+    let weak = Rc::downgrade(&navigation);
+    import.connect_show_photos(move || {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.go_top(Page::Photos);
+        }
+    });
     let mut timelines = vec![view.clone()];
     if let (Some(context), Some(pages)) = (&context, &pages) {
         let person = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -666,14 +692,18 @@ pub fn build(
     });
     // The window owns the navigation; the widgets' handlers refer to it
     // weakly.
+    let first_run = Rc::downgrade(&navigation);
     let owned = RefCell::new(Some(navigation));
     window.connect_destroy(move |_| {
         owned.take();
     });
 
     // The timeline arrives from the source's own threads; the window is
-    // up meanwhile. It arrives again whenever it changes.
+    // up meanwhile. It arrives again whenever it changes. An empty library
+    // opens the Shotwell import, which says what it found or where it
+    // looked.
     glib::spawn_future_local(async move {
+        let mut first = true;
         loop {
             let timeline = match source.timeline().await {
                 Ok(timeline) => timeline,
@@ -695,6 +725,17 @@ pub fn build(
             items.replace(timeline.clone());
             view.set_items(timeline);
             glister_profiler::profile_mark!(origin, "timeline: {count} items received");
+            if std::mem::take(&mut first) && count == 0 {
+                let (first_run, import) = (first_run.clone(), Rc::clone(&import));
+                glib::spawn_future_local(async move {
+                    import.search().await;
+                    if let Some(navigation) = first_run.upgrade()
+                        && navigation.current.get() == Page::Photos
+                    {
+                        navigation.go(Page::Import);
+                    }
+                });
+            }
         }
     });
     window

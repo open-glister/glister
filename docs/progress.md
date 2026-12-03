@@ -273,6 +273,25 @@
   for the favourites branch). Schema v8 also records Shotwell's favourite mark at the last import
   (`shotwell_items.favourite`, filled from the item's own value, which only Shotwell set until
   now); a re-import changes an item's favourite only where Shotwell's mark changed since.
+- 2026-12-03: import from Shotwell in the window (#3, branch `shotwell-import`). A library with no
+  items opens "Import from Shotwell" (also in the main menu): Shotwell's library looked for at
+  `~/.local/share/shotwell/data/photo.db`, then the Flatpak's; its photos, videos, events and tags
+  counted, the folder it is imported from, and a "Don't touch my files" note. Not found, the page
+  says where it looked. Import (centred in the header) runs on the library thread: the database's
+  size, mtime and SHA-256 (and its `-wal`'s) noted, the import, the same checked again; a progress
+  bar names each step, and the page then says what was imported and whether Shotwell's library is
+  unchanged. An empty library takes the deepest folder holding all of Shotwell's items as its root.
+  The timeline fills in, and an indexer that runs one at a time and looks again when asked while
+  running reads the new files. A first run creates the library before its threads open it: two
+  connections cannot create one SQLite database at once (the second's switch to WAL fails with
+  "database is locked"; seen on the first screenshot run). Tests: the flow in widget tests (found,
+  progress, report, Show Photos, timeline filled; not found; Esc), and the whole window over the
+  real library on a synthetic Shotwell database (Shotwell's fingerprint equal before and after,
+  files read). Synthetic run, 250 items: imported in under 0.1 s. Real library (counts only, AC,
+  balanced, load average 21–23 from other agents): the database is 24.5 MB, its SHA-256 takes
+  24 ms warm, twice per import, on top of the 290 ms import measured for #49; the window itself
+  was not run on it. Cross-review not run: Codex's usage limit (resets 00:00); self-reviewed.
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

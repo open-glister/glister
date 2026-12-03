@@ -165,7 +165,7 @@ impl Sidebar {
 }
 
 /// `value` with thousands separated by commas, as the mockups show.
-fn thousands(value: usize) -> String {
+pub(crate) fn thousands(value: usize) -> String {
     let digits = value.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, digit) in digits.chars().enumerate() {

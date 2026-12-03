@@ -31,6 +31,8 @@ glister-shotwell-import = { path = "../shotwell_import" }
 glister-ui-gtk = { path = "../ui_gtk" }
 gtk.workspace = true
 jiff = "1.1.0"
+# The checksum that shows the Shotwell database untouched by an import.
+sha2 = "0.11"
 
 [dev-dependencies]
 glister-media = { path = "../media", features = ["synthetic"] }

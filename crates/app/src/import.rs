@@ -5,13 +5,70 @@
 //! library's files in place. Nothing is copied, moved or written but the
 //! Glister database; the Shotwell database is opened read-only.
 
-use std::path::Path;
+use std::{
+    ffi::OsString,
+    fs::File,
+    io::{self, Read},
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 use glister_library_store::{EditCounts, LibraryStore};
 use glister_shotwell_import::{ImportOptions, ImportSummary, import_shotwell};
+use gtk::glib;
 use jiff::tz::TimeZone;
+use sha2::{Digest, Sha256};
 
 use crate::{facts, library::INDEX_BATCH};
+
+/// Where Shotwell keeps its library for this user: its own data folder,
+/// then the Flatpak's.
+pub fn shotwell_databases() -> Vec<PathBuf> {
+    vec![
+        glib::user_data_dir().join("shotwell/data/photo.db"),
+        glib::home_dir().join(".var/app/org.gnome.Shotwell/data/shotwell/data/photo.db"),
+    ]
+}
+
+/// A file's size, modification time and SHA-256.
+type FileState = (u64, SystemTime, [u8; 32]);
+
+/// A SQLite database's state on disk: its file's and its write-ahead
+/// log's, each absent or as its size, modification time and SHA-256.
+/// Equal before and after an import, the import wrote nothing. The `-shm`
+/// index is left out: it is shared memory, which every reader updates as
+/// it takes its locks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fingerprint([Option<FileState>; 2]);
+
+/// The state of the database at `database` on disk.
+pub fn fingerprint(database: &Path) -> io::Result<Fingerprint> {
+    let state = |path: &Path| -> io::Result<Option<FileState>> {
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let metadata = file.metadata()?;
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0; 1 << 20];
+        loop {
+            let read = file.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+        Ok(Some((
+            metadata.len(),
+            metadata.modified()?,
+            hasher.finalize().into(),
+        )))
+    };
+    let mut log = OsString::from(database.as_os_str());
+    log.push("-wal");
+    Ok(Fingerprint([state(database)?, state(Path::new(&log))?]))
+}
 
 /// What reading the files the library had not read yet found.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

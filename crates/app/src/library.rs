@@ -9,11 +9,16 @@
 //! the user interface never touches the disk, and writes never contend
 //! with reads for the database.
 //!
-//! The indexer reads the files the library has not read yet (see
+//! The [`Indexer`] reads the files the library has not read yet (see
 //! [`crate::facts`]) on a thread of its own, newest first, and stores what
 //! they say in batches.
 
-use std::{path::PathBuf, sync::mpsc, thread, time::Instant};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError, mpsc},
+    thread,
+    time::Instant,
+};
 
 use glister_library_store::LibraryStore;
 use jiff::tz::TimeZone;
@@ -26,8 +31,9 @@ pub(crate) const INDEX_BATCH: usize = 256;
 /// The open library, as jobs see it.
 pub struct Opened {
     pub store: LibraryStore,
-    /// The absolute path the items' paths are relative to.
-    pub root: PathBuf,
+    /// The absolute path the items' paths are relative to; `None` until
+    /// the first import records it, while the library is empty.
+    pub root: Option<PathBuf>,
 }
 
 type Job = Box<dyn FnOnce(&mut Opened) + Send>;
@@ -87,10 +93,7 @@ impl Library {
 fn open(path: PathBuf) -> Result<Opened, String> {
     let started = Instant::now();
     let store = LibraryStore::open(&path).map_err(|error| error.to_string())?;
-    let root = store
-        .library_root()
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| "it has no library root yet".to_owned())?;
+    let root = store.library_root().map_err(|error| error.to_string())?;
     glister_profiler::profile!(
         "library: opened in {:.1}ms",
         started.elapsed().as_secs_f64() * 1000.0
@@ -98,58 +101,94 @@ fn open(path: PathBuf) -> Result<Opened, String> {
     Ok(Opened { store, root })
 }
 
-/// Read the files the library has not read yet, on a new thread, and store
-/// what they say. `changed` gets a message after each batch that changed
-/// the timeline.
-pub fn spawn_indexer(library: Library, changed: async_channel::Sender<()>) {
-    thread::Builder::new()
-        .name("glister-indexer".to_owned())
-        .spawn(move || {
-            let started = Instant::now();
-            let unread = library.run(|opened| {
-                opened
-                    .store
-                    .unread_files()
-                    .map(|files| (opened.root.clone(), files))
-            });
-            let (root, files) = match unread.recv_blocking() {
-                Ok(Ok(unread)) => unread,
-                Ok(Err(error)) => {
-                    eprintln!("glister: cannot list the files to read: {error}");
-                    return;
-                }
-                // The library did not open.
-                Err(_) => return,
-            };
-            if files.is_empty() {
+/// Reads the files the library has not read yet, on a thread of its own,
+/// and stores what they say. One runs at a time: asked while it runs, it
+/// looks again once done, so the files an import added meanwhile are read
+/// too.
+#[derive(Clone, Default)]
+pub struct Indexer {
+    state: Arc<Mutex<IndexerState>>,
+}
+
+#[derive(Default)]
+struct IndexerState {
+    running: bool,
+    again: bool,
+}
+
+impl Indexer {
+    /// Read the unread files. `changed` gets a message after each batch
+    /// that changed the timeline.
+    pub fn request(&self, library: &Library, changed: &async_channel::Sender<()>) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.running {
+                state.again = true;
                 return;
             }
-            // The zone Shotwell's times were shown in at import: this
-            // computer's.
-            let zone = TimeZone::system();
-            for batch in files.chunks(INDEX_BATCH) {
-                let facts = facts::read_files(&root, batch, &zone);
-                let zone = zone.clone();
-                let recorded =
-                    library.run(move |opened| opened.store.record_file_facts(&facts, &zone));
-                match recorded.recv_blocking() {
-                    Ok(Ok(timeline_changed)) => {
-                        if timeline_changed {
-                            let _ = changed.try_send(());
-                        }
+            state.running = true;
+        }
+        let (state, library, changed) = (Arc::clone(&self.state), library.clone(), changed.clone());
+        thread::Builder::new()
+            .name("glister-indexer".to_owned())
+            .spawn(move || {
+                loop {
+                    index_unread(&library, &changed);
+                    let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+                    if !std::mem::take(&mut state.again) {
+                        state.running = false;
+                        break;
                     }
-                    Ok(Err(error)) => {
-                        eprintln!("glister: cannot store what the files say: {error}");
-                        return;
-                    }
-                    Err(_) => return,
+                }
+            })
+            .expect("spawn the indexer thread");
+    }
+}
+
+fn index_unread(library: &Library, changed: &async_channel::Sender<()>) {
+    let started = Instant::now();
+    let unread = library.run(|opened| {
+        opened
+            .store
+            .unread_files()
+            .map(|files| (opened.root.clone(), files))
+    });
+    let (root, files) = match unread.recv_blocking() {
+        Ok(Ok((Some(root), files))) => (root, files),
+        // A library without a root has nothing to read yet.
+        Ok(Ok((None, _))) => return,
+        Ok(Err(error)) => {
+            eprintln!("glister: cannot list the files to read: {error}");
+            return;
+        }
+        // The library did not open.
+        Err(_) => return,
+    };
+    if files.is_empty() {
+        return;
+    }
+    // The zone Shotwell's times were shown in at import: this computer's.
+    let zone = TimeZone::system();
+    for batch in files.chunks(INDEX_BATCH) {
+        let facts = facts::read_files(&root, batch, &zone);
+        let zone = zone.clone();
+        let recorded = library.run(move |opened| opened.store.record_file_facts(&facts, &zone));
+        match recorded.recv_blocking() {
+            Ok(Ok(timeline_changed)) => {
+                if timeline_changed {
+                    let _ = changed.try_send(());
                 }
             }
-            glister_profiler::profile!(
-                "indexing: {} files read in {:.0}ms",
-                files.len(),
-                started.elapsed().as_secs_f64() * 1000.0
-            );
-        })
-        .expect("spawn the indexer thread");
+            Ok(Err(error)) => {
+                eprintln!("glister: cannot store what the files say: {error}");
+                return;
+            }
+            Err(_) => return,
+        }
+    }
+    glister_profiler::profile!(
+        "indexing: {} files read in {:.0}ms",
+        files.len(),
+        started.elapsed().as_secs_f64() * 1000.0
+    );
 }

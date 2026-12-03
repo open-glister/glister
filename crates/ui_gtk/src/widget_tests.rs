@@ -22,17 +22,26 @@ use crate::{
         FaceBox, FaceId, FaceInfo, FaceRef, Group, GroupId, PeopleChange, PeopleOverview,
         PeopleSource, Person, PersonId, ScanStatus,
     },
-    source::{ItemDetails, ItemId, LibrarySource, LocalFuture, TimelineItem},
+    source::{
+        ImportReport, ImportStep, ItemDetails, ItemId, LibrarySource, LocalFuture, ShotwellLibrary,
+        ShotwellSearch, TimelineItem,
+    },
     tile::Tile,
     timeline_view::TimelineView,
 };
 
-/// A library whose timeline arrives at once and never changes.
+/// A library whose timeline arrives at once, and changes only with a
+/// Shotwell import, which brings in `shotwell_items`.
 struct SmallLibrary {
     items: Vec<TimelineItem>,
     delivered: Cell<bool>,
     details_delay: Cell<Option<async_channel::Receiver<()>>>,
     blurred_fill: Cell<bool>,
+    shotwell: Option<ShotwellLibrary>,
+    shotwell_items: Vec<TimelineItem>,
+    imported: (async_channel::Sender<()>, async_channel::Receiver<()>),
+    /// The import's last step waits for a message here, when set.
+    import_gate: Option<async_channel::Receiver<()>>,
 }
 
 impl SmallLibrary {
@@ -42,6 +51,10 @@ impl SmallLibrary {
             delivered: Cell::new(false),
             details_delay: Cell::new(None),
             blurred_fill: Cell::new(true),
+            shotwell: None,
+            shotwell_items: Vec::new(),
+            imported: async_channel::bounded(1),
+            import_gate: None,
         }
     }
 }
@@ -49,7 +62,13 @@ impl SmallLibrary {
 impl LibrarySource for SmallLibrary {
     fn timeline(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {
         if self.delivered.replace(true) {
-            Box::pin(std::future::pending())
+            let (imported, items) = (self.imported.1.clone(), self.shotwell_items.clone());
+            Box::pin(async move {
+                match imported.recv().await {
+                    Ok(()) => Ok(items),
+                    Err(_) => std::future::pending().await,
+                }
+            })
         } else {
             Box::pin(std::future::ready(Ok(self.items.clone())))
         }
@@ -85,6 +104,41 @@ impl LibrarySource for SmallLibrary {
     fn set_viewer_blurred_fill(&self, on: bool) -> LocalFuture<Result<(), String>> {
         self.blurred_fill.set(on);
         Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn shotwell(&self) -> LocalFuture<Result<ShotwellSearch, String>> {
+        Box::pin(std::future::ready(Ok(match &self.shotwell {
+            Some(library) => ShotwellSearch::Found(library.clone()),
+            None => ShotwellSearch::NotFound {
+                looked_at: "/home/user/.local/share/shotwell/data/photo.db".to_owned(),
+            },
+        })))
+    }
+
+    fn import_shotwell(
+        &self,
+        step: Box<dyn Fn(ImportStep)>,
+    ) -> LocalFuture<Result<ImportReport, String>> {
+        let (imported, gate) = (self.imported.0.clone(), self.import_gate.clone());
+        let added = self.shotwell_items.len() as u32;
+        Box::pin(async move {
+            step(ImportStep::Checking);
+            step(ImportStep::Importing);
+            step(ImportStep::Verifying);
+            if let Some(gate) = gate {
+                let _ = gate.recv().await;
+            }
+            let _ = imported.try_send(());
+            Ok(ImportReport {
+                added,
+                updated: 0,
+                outside: 0,
+                events: 2,
+                tags: 1,
+                elapsed: Duration::from_millis(300),
+                shotwell_unchanged: true,
+            })
+        })
     }
 }
 
@@ -1667,4 +1721,116 @@ fn the_selection_survives_relayouts_and_reloads() {
     assert_eq!(tiles_shown_selected(&view), [3, 6]);
     window.close();
     run_for(Duration::from_millis(50));
+}
+
+/// The text of the shown label that starts with `start`.
+fn label_starting(root: &gtk::Widget, start: &str) -> Option<String> {
+    descendants::<gtk::Label>(root)
+        .into_iter()
+        .map(|label| (label.label().to_string(), label.is_drawable()))
+        .find(|(text, drawable)| *drawable && text.starts_with(start))
+        .map(|(text, _)| text)
+}
+
+fn header_title(root: &gtk::Widget) -> String {
+    descendants::<gtk::Label>(root)
+        .into_iter()
+        .find(|label| label.has_css_class("header-title"))
+        .expect("the header's title")
+        .label()
+        .to_string()
+}
+
+#[gtk::test]
+fn an_empty_library_offers_shotwells_and_imports_it_untouched() {
+    let (open_gate, gate) = async_channel::bounded(1);
+    let mut library = SmallLibrary::new(Vec::new());
+    library.shotwell = Some(ShotwellLibrary {
+        photos: 40,
+        videos: 2,
+        events: 3,
+        tags: 5,
+        folder: Some("/home/user/Pictures".to_owned()),
+    });
+    library.shotwell_items = generate_items(42, 3);
+    library.import_gate = Some(gate);
+    let (window, root) = small_window(Rc::new(library));
+
+    // The import opens by itself, says what Shotwell holds, and that
+    // neither it nor the files are touched.
+    assert_eq!(header_title(&root), "Import from Shotwell");
+    assert!(label_shown(
+        &root,
+        "40 photos and 2 videos, in 3 events, with 5 tags."
+    ));
+    assert!(label_shown(&root, "From /home/user/Pictures"));
+    assert!(label_shown(&root, "Don't touch my files"));
+    let import = header_button(&root, "Import").expect("Import, centred in the header");
+    assert!(header_button(&root, "Show Photos").is_none());
+
+    // While it runs, its progress shows and it cannot start again.
+    import.emit_clicked();
+    run_for(Duration::from_millis(100));
+    let progress = descendants::<gtk::ProgressBar>(&root)
+        .into_iter()
+        .find(|progress| progress.is_drawable())
+        .expect("the import's progress");
+    assert_eq!(
+        progress.text().as_deref(),
+        Some("Checking that Shotwell's library is unchanged…")
+    );
+    assert!((progress.fraction() - 2.0 / 3.0).abs() < 1e-9);
+    assert!(!import.is_sensitive());
+
+    // Done: what it did, that Shotwell's library is unchanged, and the
+    // timeline filled in.
+    open_gate.send_blocking(()).expect("let the import finish");
+    run_for(Duration::from_millis(200));
+    let report = label_starting(&root, "Imported 42 photos and videos").expect("the report");
+    assert!(
+        report.contains("Shotwell's library is unchanged: same size, date and checksum"),
+        "{report}"
+    );
+    assert!(!progress.is_drawable());
+    assert!(header_button(&root, "Import").is_none());
+    header_button(&root, "Show Photos")
+        .expect("Show Photos")
+        .emit_clicked();
+    run_for(Duration::from_millis(200));
+    assert_eq!(header_title(&root), "Photos");
+    assert_eq!(shown_timeline(&root).item_count(), 42);
+    window.close();
+}
+
+#[gtk::test]
+fn the_menu_opens_the_import_which_esc_leaves() {
+    let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(10, 1))));
+    // A library with pictures stays on Photos.
+    assert_eq!(header_title(&root), "Photos");
+
+    WidgetExt::activate_action(&window, "win.import-shotwell", None)
+        .expect("the menu's Import from Shotwell");
+    run_for(Duration::from_millis(100));
+    assert_eq!(header_title(&root), "Import from Shotwell");
+    assert!(label_shown(&root, "No Shotwell library found."));
+    assert!(label_shown(
+        &root,
+        "Glister looks for it at /home/user/.local/share/shotwell/data/photo.db"
+    ));
+    assert!(header_button(&root, "Import").is_none());
+
+    press_escape(&window);
+    assert_eq!(header_title(&root), "Photos");
+    window.close();
+}
+
+#[gtk::test]
+fn an_empty_library_without_shotwells_says_where_it_looked() {
+    let (window, root) = small_window(Rc::new(SmallLibrary::new(Vec::new())));
+    assert_eq!(header_title(&root), "Import from Shotwell");
+    assert!(label_shown(&root, "No Shotwell library found."));
+    assert!(header_button(&root, "Import").is_none());
+    press_escape(&window);
+    assert_eq!(header_title(&root), "Photos");
+    window.close();
 }

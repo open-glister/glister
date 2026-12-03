@@ -124,7 +124,9 @@ pub struct LibraryStore {
 
 impl LibraryStore {
     /// Open the library database at `path`, creating it and its parent
-    /// folder if needed, and bring it to the current schema.
+    /// folder if needed, and bring it to the current schema. Connections
+    /// may open an existing library at once, but only one may create it:
+    /// SQLite answers the others' switch to WAL with "database is locked".
     pub fn open(path: impl AsRef<Path>) -> StoreResult<Self> {
         let path = path.as_ref();
         if let Some(parent) = path.parent() {

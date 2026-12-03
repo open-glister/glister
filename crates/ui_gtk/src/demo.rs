@@ -22,8 +22,8 @@ use std::{
 use gtk::{gdk, glib, prelude::*};
 
 use crate::source::{
-    BadgeKind, CaptureBadge, CivilDateTime, ItemDetails, ItemId, LibrarySource, LocalDateTime,
-    LocalFuture, MediaKind, TimelineItem,
+    BadgeKind, CaptureBadge, CivilDateTime, ImportReport, ImportStep, ItemDetails, ItemId,
+    LibrarySource, LocalDateTime, LocalFuture, MediaKind, ShotwellSearch, TimelineItem,
 };
 
 /// How many items the demo library holds.
@@ -526,6 +526,21 @@ impl LibrarySource for DemoSource {
     fn set_viewer_blurred_fill(&self, on: bool) -> LocalFuture<Result<(), String>> {
         self.blurred_fill.set(on);
         Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn shotwell(&self) -> LocalFuture<Result<ShotwellSearch, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library imports nothing.".to_owned()
+        )))
+    }
+
+    fn import_shotwell(
+        &self,
+        _step: Box<dyn Fn(ImportStep)>,
+    ) -> LocalFuture<Result<ImportReport, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library imports nothing.".to_owned()
+        )))
     }
 }
 

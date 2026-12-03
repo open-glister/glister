@@ -43,7 +43,6 @@ pub struct Header {
     pub timeline_controls: gtk::Box,
     /// Spins while changes wait to be stored.
     pub pending: gtk::Spinner,
-    pub menu: gtk::MenuButton,
     /// The style buttons, one per style.
     pub styles: Vec<(TileStyle, gtk::ToggleButton)>,
     pub tile_size: gtk::Scale,
@@ -198,6 +197,7 @@ impl Header {
         pending.set_visible(false);
 
         let menu_model = gtk::gio::Menu::new();
+        menu_model.append(Some("Import from Shotwell…"), Some("win.import-shotwell"));
         menu_model.append(Some("Settings"), Some("win.settings"));
         let menu = gtk::MenuButton::new();
         menu.set_icon_name("open-menu-symbolic");
@@ -230,7 +230,6 @@ impl Header {
             view_controls,
             timeline_controls,
             pending,
-            menu,
             styles,
             tile_size,
         }

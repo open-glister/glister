@@ -156,6 +156,48 @@ impl From<StoreError> for ImportError {
     }
 }
 
+/// What a Shotwell library holds, read as an import reads it.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ShotwellSurvey {
+    pub photos: u32,
+    pub videos: u32,
+    pub events: u32,
+    pub tags: u32,
+    /// The deepest folder holding every photo and video: the library root
+    /// a first import takes. `None` without any item.
+    pub common_folder: Option<PathBuf>,
+}
+
+/// Read what the Shotwell database at `shotwell_db` holds, read-only.
+pub fn survey_shotwell(shotwell_db: &Path) -> Result<ShotwellSurvey, ImportError> {
+    let library =
+        source::read(shotwell_db).map_err(|error| ImportError::Shotwell(error.to_string()))?;
+    let mut survey = ShotwellSurvey {
+        events: library.events.len() as u32,
+        tags: library.tags.len() as u32,
+        ..ShotwellSurvey::default()
+    };
+    let mut common: Option<PathBuf> = None;
+    for item in &library.items {
+        match item.source.kind {
+            MediaKind::Photo => survey.photos += 1,
+            MediaKind::Video => survey.videos += 1,
+        }
+        let folder = item.filename.parent().unwrap_or(Path::new("/"));
+        common = Some(match common {
+            None => folder.to_owned(),
+            Some(common) => common
+                .components()
+                .zip(folder.components())
+                .take_while(|(a, b)| a == b)
+                .map(|(a, _)| a)
+                .collect(),
+        });
+    }
+    survey.common_folder = common;
+    Ok(survey)
+}
+
 /// Import the Shotwell database at `shotwell_db` into `store`. The Shotwell
 /// database is only read; the merge into `store` is one transaction.
 pub fn import_shotwell(

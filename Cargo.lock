@@ -903,6 +903,7 @@ dependencies = [
  "glister-ui-gtk",
  "gtk4",
  "jiff",
+ "sha2",
  "tempfile",
 ]
 

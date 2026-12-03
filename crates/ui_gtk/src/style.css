@@ -64,6 +64,16 @@ scrubber {
     background-color: alpha(@theme_fg_color, 0.18);
 }
 
+/* The page's main action, in the accent colour as the theme draws it. */
+.glass-header button.suggested-action {
+    background-color: alpha(@glister_accent_bg_color, 0.82);
+    color: @glister_accent_fg_color;
+}
+
+.glass-header button.suggested-action:hover {
+    background-color: @glister_accent_bg_color;
+}
+
 /* The window buttons: the theme draws their round shape on the icon,
    inside a wider button, so the glass fill goes on the icon and the
    button itself stays bare. */

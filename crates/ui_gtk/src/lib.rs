@@ -17,6 +17,7 @@ mod glass;
 mod header;
 mod header_actions;
 mod hover_card;
+mod import_page;
 mod item_facts;
 pub mod layout;
 mod main_window;
@@ -47,6 +48,17 @@ use crate::{people_source::PeopleSource, source::LibrarySource};
 
 /// The application id, which the desktop entry and icon are named after.
 pub const APPLICATION_ID: &str = "io.github.open_glister.glister";
+
+/// The main window over `source`, with People when `people` is given, as
+/// [`run`] builds it, without the stylesheet: for tests of the whole
+/// window over a real source.
+pub fn build_window(
+    app: &gtk::Application,
+    source: Rc<dyn LibrarySource>,
+    people: Option<Rc<dyn PeopleSource>>,
+) -> gtk::ApplicationWindow {
+    main_window::build(app, source, people, None)
+}
 
 /// Run the application over `source` until its window closes, with
 /// People when `people` is given. `origin` is the profiling clock started

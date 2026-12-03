@@ -11,6 +11,7 @@ use std::{
 };
 
 use glister_app::{data_dir, database_path, import, people, source::StoreSource};
+use glister_library_store::LibraryStore;
 use glister_media::ThumbnailCache;
 use glister_ui_gtk::demo::DemoSource;
 
@@ -137,16 +138,16 @@ fn main() -> ExitCode {
     if let Some(shotwell) = &options.import_shotwell {
         return import_shotwell(&database, options.library_root, shotwell);
     }
-    // One stat before the interface starts, so that a missing library is
-    // reported rather than created empty.
-    if !database.is_file() {
-        eprintln!(
-            "glister: there is no library yet. Import one with\n  \
-             glister --library-root DIR --import-shotwell PATH"
-        );
-        return ExitCode::from(2);
-    }
     if let Some(command) = options.people {
+        // One stat, so that a missing library is reported rather than
+        // created empty.
+        if !database.is_file() {
+            eprintln!(
+                "glister: there is no library yet. Open Glister to import one, or run\n  \
+                 glister --library-root DIR --import-shotwell PATH"
+            );
+            return ExitCode::from(2);
+        }
         let done = match command {
             PeopleCommand::Scan => people::scan(&database, options.models),
             PeopleCommand::Stats => people::stats(&database),
@@ -160,10 +161,21 @@ fn main() -> ExitCode {
             }
         };
     }
+    // A first run creates the library, empty, here and once: the library,
+    // People's changes and the face scanner each open it from a thread of
+    // their own, and two connections cannot create one database at once.
+    // The window then offers to import Shotwell's.
+    if !database.is_file()
+        && let Err(error) = LibraryStore::open(&database)
+    {
+        eprintln!("glister: cannot create the library: {error}");
+        return ExitCode::FAILURE;
+    }
     // Stops, storing what it found, when the window closes.
     let source = Rc::new(StoreSource::open(
         database.clone(),
         ThumbnailCache::in_user_cache(),
+        import::shotwell_databases(),
     ));
     let people = Rc::new(source.people(&database, options.models));
     glister_profiler::profile_mark!(origin, "library opening started");

@@ -168,6 +168,56 @@ pub struct ItemDetails {
     pub format: String,
 }
 
+/// A Shotwell library found on this computer, as an import would read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShotwellLibrary {
+    pub photos: u32,
+    pub videos: u32,
+    pub events: u32,
+    pub tags: u32,
+    /// The folder whose pictures Glister adopts: the library's, or else
+    /// the deepest one holding all of Shotwell's. `None` when Shotwell has
+    /// no pictures.
+    pub folder: Option<String>,
+}
+
+/// Whether there is a Shotwell library to import.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShotwellSearch {
+    Found(ShotwellLibrary),
+    /// None where Shotwell keeps it: `looked_at`.
+    NotFound {
+        looked_at: String,
+    },
+}
+
+/// A step of a Shotwell import, as it starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportStep {
+    /// Taking the state of Shotwell's database before reading it.
+    Checking,
+    /// Reading Shotwell's library into Glister's.
+    Importing,
+    /// Checking that Shotwell's database is as it was.
+    Verifying,
+}
+
+/// What a Shotwell import did.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportReport {
+    pub added: u32,
+    /// Items an earlier import had brought in, brought up to date.
+    pub updated: u32,
+    /// Items whose file lies outside the library's folder: not imported.
+    pub outside: u32,
+    pub events: u32,
+    pub tags: u32,
+    pub elapsed: Duration,
+    /// Whether Shotwell's database is as before the import: the same
+    /// size, modification time and SHA-256.
+    pub shotwell_unchanged: bool,
+}
+
 /// The library as the user interface sees it.
 pub trait LibrarySource {
     /// Every item on the timeline, newest first. The first call completes
@@ -196,6 +246,18 @@ pub trait LibrarySource {
     fn viewer_blurred_fill(&self) -> LocalFuture<Result<bool, String>>;
 
     fn set_viewer_blurred_fill(&self, on: bool) -> LocalFuture<Result<(), String>>;
+
+    /// Whether there is a Shotwell library on this computer, and what it
+    /// holds.
+    fn shotwell(&self) -> LocalFuture<Result<ShotwellSearch, String>>;
+
+    /// Imports the Shotwell library [`LibrarySource::shotwell`] found,
+    /// reading it only; `step` is told each step as it starts. The
+    /// timeline changes once it is done.
+    fn import_shotwell(
+        &self,
+        step: Box<dyn Fn(ImportStep)>,
+    ) -> LocalFuture<Result<ImportReport, String>>;
 }
 
 #[cfg(test)]

@@ -3,22 +3,34 @@
 
 //! The user interface's view of the library: the timeline and the hover
 //! card's facts from the library thread, thumbnails from the thumbnail
-//! pool, full pictures from the viewer's decoders. Everything is awaited
-//! on the GTK main loop; nothing here blocks it.
+//! pool, full pictures from the viewer's decoders, and the Shotwell import
+//! on the library thread. Everything is awaited on the GTK main loop;
+//! nothing here blocks it.
 
-use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use glister_domain::{MediaItemId, MediaKind};
 use glister_media::{
     PaddedThumbnail, PoolConfig, Thumbnail, ThumbnailCache, ThumbnailError, ThumbnailPool,
     ThumbnailTicket,
 };
-use glister_ui_gtk::source::{ItemDetails, ItemId, LibrarySource, LocalFuture, TimelineItem};
+use glister_shotwell_import::{ImportOptions, import_shotwell, survey_shotwell};
+use glister_ui_gtk::source::{
+    ImportReport, ImportStep, ItemDetails, ItemId, LibrarySource, LocalFuture, ShotwellLibrary,
+    ShotwellSearch, TimelineItem,
+};
 use gtk::{gdk, glib, prelude::*};
 
 use crate::{
     details::{item_details, timeline_item},
-    library::{Library, Opened, spawn_indexer},
+    import,
+    library::{Indexer, Library, Opened},
     people_source::StorePeople,
     pictures::Pictures,
 };
@@ -49,6 +61,9 @@ pub struct StoreSource {
     /// sender once it runs.
     changed: async_channel::Sender<()>,
     changes: async_channel::Receiver<()>,
+    indexer: Indexer,
+    /// Where to look for a Shotwell library, first found first.
+    shotwell: Rc<[PathBuf]>,
     /// The first timeline, read from the moment the library opens, until
     /// the interface asks for it.
     first_timeline: RefCell<Option<async_channel::Receiver<TimelineRead>>>,
@@ -58,10 +73,11 @@ pub struct StoreSource {
 type TimelineRead = Result<(Vec<TimelineItem>, HashMap<ItemId, ThumbnailFile>), String>;
 
 impl StoreSource {
-    /// The library whose database is at `database`, opened on its own
-    /// thread, with thumbnails from `cache`. Must be called on the GTK
-    /// main thread.
-    pub fn open(database: PathBuf, cache: ThumbnailCache) -> Self {
+    /// The library whose database is at `database`, opened (or created)
+    /// on its own thread, with thumbnails from `cache`, and a Shotwell
+    /// library to import looked for at `shotwell`, first found first. Must
+    /// be called on the GTK main thread.
+    pub fn open(database: PathBuf, cache: ThumbnailCache, shotwell: Vec<PathBuf>) -> Self {
         let (pool, results) = ThumbnailPool::new(cache, PoolConfig::default());
         let waiting = Waiting::default();
         // Hand each finished thumbnail to the request waiting for it, if
@@ -85,6 +101,8 @@ impl StoreSource {
             files: Rc::default(),
             changed,
             changes,
+            indexer: Indexer::default(),
+            shotwell: shotwell.into(),
             first_timeline: RefCell::new(Some(first_timeline)),
         }
     }
@@ -116,7 +134,11 @@ impl Drop for Pending {
 }
 
 fn read_timeline(opened: &mut Opened) -> TimelineRead {
-    let started = std::time::Instant::now();
+    let started = Instant::now();
+    // A library gets its root with its first items.
+    let Some(root) = opened.root.clone() else {
+        return Ok((Vec::new(), HashMap::new()));
+    };
     let entries = opened
         .store
         .timeline()
@@ -130,7 +152,7 @@ fn read_timeline(opened: &mut Opened) -> TimelineRead {
             files.insert(
                 item.id,
                 ThumbnailFile {
-                    path: entry.path.resolve(&opened.root),
+                    path: entry.path.resolve(&root),
                     kind: match entry.kind {
                         MediaKind::Photo => glister_media::MediaKind::Photo,
                         MediaKind::Video => glister_media::MediaKind::Video,
@@ -146,6 +168,80 @@ fn read_timeline(opened: &mut Opened) -> TimelineRead {
         started.elapsed().as_secs_f64() * 1000.0
     );
     Ok((items, files))
+}
+
+/// The first of `candidates` that is a file.
+fn find_shotwell(candidates: &[PathBuf]) -> Option<&Path> {
+    candidates
+        .iter()
+        .map(PathBuf::as_path)
+        .find(|path| path.is_file())
+}
+
+/// Whether there is a Shotwell library, and what it holds.
+fn search_shotwell(opened: &Opened, candidates: &[PathBuf]) -> Result<ShotwellSearch, String> {
+    let Some(shotwell) = find_shotwell(candidates) else {
+        let looked_at = candidates.first().map(|path| path.display().to_string());
+        return Ok(ShotwellSearch::NotFound {
+            looked_at: looked_at.unwrap_or_default(),
+        });
+    };
+    let survey = survey_shotwell(shotwell)
+        .map_err(|error| format!("Cannot read Shotwell's library: {error}"))?;
+    Ok(ShotwellSearch::Found(ShotwellLibrary {
+        photos: survey.photos,
+        videos: survey.videos,
+        events: survey.events,
+        tags: survey.tags,
+        folder: opened
+            .root
+            .clone()
+            .or(survey.common_folder)
+            .map(|folder| folder.display().to_string()),
+    }))
+}
+
+/// Imports the Shotwell library found among `candidates` into the open
+/// library, taking the state of Shotwell's database before and after. A
+/// library without a root yet takes the deepest folder holding all of
+/// Shotwell's pictures.
+fn import_found_shotwell(
+    opened: &mut Opened,
+    candidates: &[PathBuf],
+    step: impl Fn(ImportStep),
+) -> Result<ImportReport, String> {
+    let started = Instant::now();
+    let shotwell = find_shotwell(candidates).ok_or("No Shotwell library found.")?;
+    let unreadable =
+        |error: &dyn std::fmt::Display| format!("Cannot read Shotwell's library: {error}");
+    step(ImportStep::Checking);
+    let before = import::fingerprint(shotwell).map_err(|error| unreadable(&error))?;
+    step(ImportStep::Importing);
+    let root = match &opened.root {
+        Some(root) => root.clone(),
+        None => survey_shotwell(shotwell)
+            .map_err(|error| unreadable(&error))?
+            .common_folder
+            .ok_or("Shotwell's library has no photos or videos.")?,
+    };
+    let summary = import_shotwell(shotwell, &mut opened.store, &ImportOptions::new(root))
+        .map_err(|error| format!("The import failed: {error}"))?;
+    opened.root = opened
+        .store
+        .library_root()
+        .map_err(|error| format!("Cannot read the library: {error}"))?;
+    step(ImportStep::Verifying);
+    let after = import::fingerprint(shotwell).map_err(|error| unreadable(&error))?;
+    let merged = summary.merged;
+    Ok(ImportReport {
+        added: merged.items_inserted,
+        updated: merged.items_updated,
+        outside: summary.skipped_outside_root,
+        events: merged.events_inserted + merged.events_updated,
+        tags: summary.tags_read,
+        elapsed: started.elapsed(),
+        shotwell_unchanged: before == after,
+    })
 }
 
 /// The short edge of a picture whose long edge is `edge` pixels.
@@ -197,6 +293,7 @@ impl LibrarySource for StoreSource {
         let library = self.library.clone();
         let changes = self.changes.clone();
         let changed = first.then(|| self.changed.clone());
+        let indexer = self.indexer.clone();
         let files = Rc::clone(&self.files);
         Box::pin(async move {
             let reading = match first_timeline {
@@ -215,7 +312,7 @@ impl LibrarySource for StoreSource {
             *files.borrow_mut() = thumbnail_files;
             // Files are read once the timeline is up, not before.
             if let Some(changed) = changed {
-                spawn_indexer(library, changed);
+                indexer.request(&library, &changed);
             }
             Ok(items)
         })
@@ -291,6 +388,51 @@ impl LibrarySource for StoreSource {
                 .map_err(|error| format!("Cannot store the setting: {error}"))
         })
     }
+
+    fn shotwell(&self) -> LocalFuture<Result<ShotwellSearch, String>> {
+        let candidates = Rc::clone(&self.shotwell).to_vec();
+        let search = self
+            .library
+            .run(move |opened| search_shotwell(opened, &candidates));
+        Box::pin(async move {
+            search
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+        })
+    }
+
+    fn import_shotwell(
+        &self,
+        step: Box<dyn Fn(ImportStep)>,
+    ) -> LocalFuture<Result<ImportReport, String>> {
+        let candidates = self.shotwell.to_vec();
+        let (steps, started) = async_channel::unbounded();
+        // `steps` goes with the job: the channel closes once it is done.
+        let import = self.library.run(move |opened| {
+            import_found_shotwell(opened, &candidates, |step| {
+                let _ = steps.send_blocking(step);
+            })
+        });
+        let (library, changed, indexer) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.indexer.clone(),
+        );
+        Box::pin(async move {
+            while let Ok(next) = started.recv().await {
+                step(next);
+            }
+            let report = import
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())??;
+            // The timeline reads the new items, and the indexer their files.
+            let _ = changed.try_send(());
+            indexer.request(&library, &changed);
+            Ok(report)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -305,8 +447,11 @@ mod tests {
         let context = glib::MainContext::new();
         context
             .with_thread_default(|| {
-                let source =
-                    StoreSource::open(database, ThumbnailCache::new(dir.path().join("cache")));
+                let source = StoreSource::open(
+                    database,
+                    ThumbnailCache::new(dir.path().join("cache")),
+                    Vec::new(),
+                );
                 let error = context
                     .block_on(source.timeline())
                     .expect_err("open failed");

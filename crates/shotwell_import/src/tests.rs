@@ -488,3 +488,42 @@ fn shotwells_place_at_zero_zero_is_no_place() {
         GeoPoint::new(0.0, 2.35)
     );
 }
+
+#[test]
+fn a_survey_counts_what_an_import_reads_and_finds_the_common_folder() {
+    let scratch = Scratch::new("survey");
+    let shotwell = scratch.shotwell(&sample_library());
+
+    let survey = survey_shotwell(&shotwell).expect("survey");
+
+    assert_eq!(
+        (survey.photos, survey.videos, survey.events, survey.tags),
+        (4, 1, 3, 2)
+    );
+    // One photo lies outside the library root.
+    assert_eq!(
+        survey.common_folder.as_deref(),
+        Some(Path::new("/home/user"))
+    );
+
+    let in_root = SyntheticShotwellLibrary {
+        photos: vec![
+            SyntheticPhoto::new(1, in_root("2024/06/a.jpg")),
+            SyntheticPhoto::new(2, in_root("2024/07/b.jpg")),
+        ],
+        ..SyntheticShotwellLibrary::default()
+    };
+    let survey = survey_shotwell(&Scratch::new("survey-root").shotwell(&in_root)).expect("survey");
+    assert_eq!(
+        survey.common_folder.as_deref(),
+        Some(Path::new(ROOT).join("2024").as_path())
+    );
+    assert_eq!(
+        survey_shotwell(
+            &Scratch::new("survey-empty").shotwell(&SyntheticShotwellLibrary::default())
+        )
+        .expect("survey")
+        .common_folder,
+        None
+    );
+}
