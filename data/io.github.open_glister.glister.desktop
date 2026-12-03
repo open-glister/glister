@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Glister
+GenericName=Photo Library
+Comment=Photo and video library
+Exec=glister
+Icon=io.github.open_glister.glister
+Terminal=false
+Categories=Graphics;Photography;GTK;
+Keywords=photos;pictures;videos;library;faces;shotwell;
+StartupNotify=true
+StartupWMClass=io.github.open_glister.glister
