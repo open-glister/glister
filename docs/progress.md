@@ -263,6 +263,26 @@
   29–58 ms against Photos' 22–25 ms in the same run (the first opening lays out 1,500
   favourites and loads their thumbnails). Not done: album covers (no albums overview yet),
   the inspector's album chips, undo (#16), the "Flagged in Shotwell" album.
+- 2026-12-03: the Trash (#13, branch `trash`, on `favourites`), no migration (reading the Trash
+  takes 1.2 ms and the 30-day check 2.5 ms at 50,000 items without an index). Delete, the
+  header's trash button or the context menu moves the selection, or the picture viewed, to the
+  Trash with a note and no question; the viewer moves on to the next picture. The store sets
+  `trashed_at_unix` for a set of items in one call (`move_to_trash`, `restore_from_trash`),
+  returning what changed, for undo (#16). The Trash in the sidebar shows its count; there,
+  Restore, "Delete permanently…" and "Empty Trash…" apply, and Delete deletes for good.
+  Deleting for good always asks with a count, Cancel the default, and runs on the library
+  thread (`app/src/trash.rs`): per item, the file (a regular file under the canonical library
+  root only, never a symbolic link, a folder or a stored path with `..`), then the record in the
+  same transaction, then its thumbnail; a missing file loses its record, a refused or failed one
+  stays in the Trash and the note counts it. After the first timeline read, items trashed 30
+  days or more ago go the same way; a Trash date in the future counts as just trashed, and a
+  clock set back deletes nothing. Landmarks (release, demo 50,000 items, Xvfb, AC, balanced,
+  load average 2–11 from another agent's build): `trash: 50000 items moved` 6.3–8.8 ms,
+  `restored` 8.6–10.6 ms, `deleted for good` 14.4 ms (the demo's in-memory source), `trash:
+  50000 items shown` 0.9–1.1 ms, collection first paint 25–26 ms. Not done: undo (#16), the
+  freedesktop trash, XMP sidecars (a marked place in `delete_file`), a trash button in the
+  viewer, Live/Motion companions (not modelled). A Shotwell re-import un-trashes items Shotwell
+  does not have in its own trash.
 
 - 2026-12-03: values corrected in Shotwell are kept (#49, branch `shotwell-import`). Schema v8
   (`media_items.edited`): capture time, place, title and comment each carry a "set by the user"
