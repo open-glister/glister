@@ -23,14 +23,17 @@ fn same_name(name: &str, typed: &str) -> bool {
     name.to_lowercase() == typed.trim().to_lowercase()
 }
 
-/// What Enter on `typed` chooses among `entries`: the one of that name,
-/// else a new one if `allow_new`.
+/// What Enter on `typed` chooses among `entries`: the one of exactly that
+/// name, else one of that name in another case, else a new one if
+/// `allow_new`.
 pub fn choice_for<T: Copy>(
     entries: &[(T, String)],
     typed: &str,
     allow_new: bool,
 ) -> Option<Choice<T>> {
-    if let Some((id, _)) = entries.iter().find(|(_, name)| same_name(name, typed)) {
+    let exact = entries.iter().find(|(_, name)| name == typed.trim());
+    if let Some((id, _)) = exact.or_else(|| entries.iter().find(|(_, name)| same_name(name, typed)))
+    {
         return Some(Choice::Existing(*id));
     }
     let name = typed.trim();
@@ -162,5 +165,16 @@ mod tests {
         );
         assert_eq!(choice_for(&people, "Alan", false), None);
         assert_eq!(choice_for(&people, "  ", true), None);
+    }
+
+    #[test]
+    fn enter_prefers_the_name_typed_exactly_over_another_case() {
+        let albums = [(1, "Trip".to_owned()), (2, "trip".to_owned())];
+        assert_eq!(choice_for(&albums, "trip", true), Some(Choice::Existing(2)));
+        assert_eq!(
+            choice_for(&albums, "Trip ", true),
+            Some(Choice::Existing(1))
+        );
+        assert_eq!(choice_for(&albums, "TRIP", true), Some(Choice::Existing(1)));
     }
 }
