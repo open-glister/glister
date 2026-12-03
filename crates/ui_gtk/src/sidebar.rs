@@ -2,10 +2,15 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! The sidebar: the library's views, devices, albums, tags, and people.
-//! Photos and People work; the other rows are placeholders for what the
-//! plan puts there. People shows only while it is on.
+//! Photos, Favourites, the albums and People work; the other rows are
+//! placeholders for what the plan puts there. People shows only while it
+//! is on.
+
+use std::{cell::RefCell, rc::Rc};
 
 use gtk::prelude::*;
+
+use crate::source::{Album, AlbumId};
 
 /// The sidebar's width.
 pub const SIDEBAR_WIDTH: i32 = 210;
@@ -36,11 +41,19 @@ fn heading(list: &gtk::ListBox, title: &str, note: Option<&str>) -> gtk::ListBox
     row
 }
 
+/// A row named `name`, appended to `list`.
 fn row(list: &gtk::ListBox, icon: &str, name: &str, enabled: bool) -> Row {
+    let row = new_row(icon, name, enabled);
+    list.append(&row.row);
+    row
+}
+
+fn new_row(icon: &str, name: &str, enabled: bool) -> Row {
     let image = gtk::Image::from_icon_name(icon);
     let name = gtk::Label::new(Some(name));
     name.set_xalign(0.0);
     name.set_hexpand(true);
+    name.set_ellipsize(gtk::pango::EllipsizeMode::End);
     let count = gtk::Label::new(None);
     count.add_css_class("sidebar-count");
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -53,7 +66,6 @@ fn row(list: &gtk::ListBox, icon: &str, name: &str, enabled: bool) -> Row {
     // Rows of views that do not exist yet show what will be there, but
     // cannot be chosen.
     row.set_sensitive(enabled);
-    list.append(&row);
     Row { row, count }
 }
 
@@ -61,6 +73,10 @@ fn row(list: &gtk::ListBox, icon: &str, name: &str, enabled: bool) -> Row {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Destination {
     Photos,
+    Favourites,
+    Album(AlbumId),
+    /// "New album": not a page, but what makes one.
+    NewAlbum,
     People,
 }
 
@@ -70,6 +86,10 @@ pub struct Sidebar {
     list: gtk::ListBox,
     photos: Row,
     videos: gtk::Label,
+    favourites: Row,
+    /// One row per album, by name, above "New album".
+    albums: RefCell<Vec<(AlbumId, gtk::ListBoxRow)>>,
+    new_album: Row,
     people_heading: gtk::ListBoxRow,
     people: Row,
 }
@@ -86,7 +106,7 @@ impl Sidebar {
         heading(&list, "Library", None);
         let photos = row(&list, "image-x-generic-symbolic", "Photos", true);
         row(&list, "x-office-calendar-symbolic", "Events", false);
-        row(&list, "starred-symbolic", "Favourites", false);
+        let favourites = row(&list, "glister-heart-filled-symbolic", "Favourites", true);
         let videos = row(&list, "camera-video-symbolic", "Videos", false);
         row(&list, "drive-harddisk-symbolic", "Heavy videos", false);
         row(
@@ -99,7 +119,7 @@ impl Sidebar {
         heading(&list, "Devices", None);
         row(&list, "phone-symbolic", "No device connected", false);
         heading(&list, "Albums", None);
-        row(&list, "list-add-symbolic", "New album", false);
+        let new_album = row(&list, "list-add-symbolic", "New album", true);
         heading(&list, "Tags", None);
         row(&list, "user-bookmarks-symbolic", "No tags yet", false);
         let people_heading = heading(&list, "People", None);
@@ -118,9 +138,41 @@ impl Sidebar {
             list,
             photos,
             videos: videos.count,
+            favourites,
+            albums: RefCell::default(),
+            new_album,
             people_heading,
             people,
         }
+    }
+
+    /// Lists `albums`, in their order, in place of those listed. The
+    /// window then marks where it is again ([`Self::select`]).
+    pub fn set_albums(&self, albums: &[Album]) {
+        for (_, row) in self.albums.take() {
+            self.list.remove(&row);
+        }
+        let mut rows = Vec::with_capacity(albums.len());
+        for album in albums {
+            let row = new_row("folder-pictures-symbolic", &album.name, true).row;
+            self.list.insert(&row, self.new_album.row.index());
+            rows.push((album.id, row));
+        }
+        self.albums.replace(rows);
+    }
+
+    /// The row of `album`, if listed.
+    fn album_row(&self, album: AlbumId) -> Option<gtk::ListBoxRow> {
+        self.albums
+            .borrow()
+            .iter()
+            .find(|(id, _)| *id == album)
+            .map(|(_, row)| row.clone())
+    }
+
+    /// The "New album" row, which its popover points at.
+    pub fn new_album_row(&self) -> gtk::Widget {
+        self.new_album.row.clone().upcast()
     }
 
     /// Show how many photos and videos the library holds.
@@ -143,22 +195,46 @@ impl Sidebar {
     }
 
     /// Calls `activated` when a row that leads somewhere is chosen.
-    pub fn connect_activated(&self, activated: impl Fn(Destination) + 'static) {
-        let (photos, people) = (self.photos.row.clone(), self.people.row.clone());
+    pub fn connect_activated(self: &Rc<Self>, activated: impl Fn(Destination) + 'static) {
+        let sidebar = Rc::downgrade(self);
         self.list.connect_row_activated(move |_, row| {
-            if *row == photos {
-                activated(Destination::Photos);
-            } else if *row == people {
-                activated(Destination::People);
-            }
+            let Some(sidebar) = sidebar.upgrade() else {
+                return;
+            };
+            let album = sidebar
+                .albums
+                .borrow()
+                .iter()
+                .find(|(_, album_row)| album_row == row)
+                .map(|(id, _)| *id);
+            let destination = if *row == sidebar.photos.row {
+                Destination::Photos
+            } else if *row == sidebar.favourites.row {
+                Destination::Favourites
+            } else if let Some(album) = album {
+                Destination::Album(album)
+            } else if *row == sidebar.new_album.row {
+                Destination::NewAlbum
+            } else if *row == sidebar.people.row {
+                Destination::People
+            } else {
+                return;
+            };
+            activated(destination);
         });
     }
 
     /// Marks where the window is.
     pub fn select(&self, destination: Option<Destination>) {
-        match destination {
-            Some(Destination::Photos) => self.list.select_row(Some(&self.photos.row)),
-            Some(Destination::People) => self.list.select_row(Some(&self.people.row)),
+        let row = match destination {
+            Some(Destination::Photos) => Some(self.photos.row.clone()),
+            Some(Destination::Favourites) => Some(self.favourites.row.clone()),
+            Some(Destination::Album(album)) => self.album_row(album),
+            Some(Destination::People) => Some(self.people.row.clone()),
+            Some(Destination::NewAlbum) | None => None,
+        };
+        match row {
+            Some(row) => self.list.select_row(Some(&row)),
             None => self.list.unselect_all(),
         }
     }

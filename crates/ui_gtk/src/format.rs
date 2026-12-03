@@ -164,6 +164,8 @@ mod tests {
         assert_eq!(photo_and_video_counts(142, 3), "142 photos · 3 videos");
         assert_eq!(photo_and_video_counts(1, 0), "1 photo");
         assert_eq!(photo_and_video_counts(0, 1), "1 video");
+        assert_eq!(photos_and_videos(2, 1), "2 photos and 1 video");
+        assert_eq!(photos_and_videos(3, 0), "3 photos");
     }
 
     #[test]

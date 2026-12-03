@@ -14,7 +14,8 @@ use crate::{
     source::{ItemId, MediaKind, TimelineItem},
 };
 
-/// The duration badge's distance from the picture's corner.
+/// The duration badge's and the heart's distance from the picture's
+/// corners.
 const BADGE_INSET: i32 = 4;
 
 /// The check badge's distance from the picture's corner, clear of the
@@ -42,6 +43,8 @@ mod imp {
         /// The check in the picture's corner while it is selected.
         pub(super) check: OnceCell<gtk::Image>,
         pub(super) selected: Cell<bool>,
+        /// The heart in the picture's corner while it is a favourite.
+        pub(super) heart: OnceCell<gtk::Image>,
     }
 
     #[glib::object_subclass]
@@ -68,6 +71,11 @@ mod imp {
             check.set_visible(false);
             check.set_parent(&*self.obj());
             let _ = self.check.set(check);
+            let heart = gtk::Image::from_icon_name("glister-heart-filled-symbolic");
+            heart.add_css_class("favourite-badge");
+            heart.set_visible(false);
+            heart.set_parent(&*self.obj());
+            let _ = self.heart.set(heart);
         }
 
         fn dispose(&self) {
@@ -76,6 +84,9 @@ mod imp {
             }
             if let Some(check) = self.check.get() {
                 check.unparent();
+            }
+            if let Some(heart) = self.heart.get() {
+                heart.unparent();
             }
         }
     }
@@ -104,6 +115,13 @@ mod imp {
                 let x = picture.x.round() as i32 + CHECK_INSET;
                 let y = picture.y.round() as i32 + CHECK_INSET;
                 allocate_at(check, x, y, natural.width(), natural.height());
+            }
+            if let Some(heart) = self.heart.get().filter(|heart| heart.is_visible()) {
+                let (_, natural) = heart.preferred_size();
+                let x = (picture.x + picture.width).round() as i32 - BADGE_INSET - natural.width();
+                let y =
+                    (picture.y + picture.height).round() as i32 - BADGE_INSET - natural.height();
+                allocate_at(heart, x, y, natural.width(), natural.height());
             }
         }
 
@@ -137,6 +155,9 @@ mod imp {
             }
             if let Some(check) = self.check.get() {
                 tile.snapshot_child(check, snapshot);
+            }
+            if let Some(heart) = self.heart.get() {
+                tile.snapshot_child(heart, snapshot);
             }
         }
     }
@@ -183,7 +204,22 @@ impl Tile {
                 MediaKind::Photo => badge.set_visible(false),
             }
         }
+        self.set_favourite(item.favourite);
         self.queue_draw();
+    }
+
+    /// Shows a heart in the picture's corner while it is a favourite.
+    pub fn set_favourite(&self, favourite: bool) {
+        if let Some(heart) = self.imp().heart.get()
+            && heart.is_visible() != favourite
+        {
+            heart.set_visible(favourite);
+            self.queue_allocate();
+        }
+    }
+
+    pub fn is_favourite(&self) -> bool {
+        self.imp().heart.get().is_some_and(gtk::Image::is_visible)
     }
 
     pub fn id(&self) -> Option<ItemId> {

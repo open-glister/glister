@@ -12,7 +12,7 @@
 //! they paint what is on screen now, not what was on it a second ago.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     f32::consts::TAU,
     sync::{Arc, Condvar, Mutex, OnceLock},
     thread,
@@ -22,8 +22,9 @@ use std::{
 use gtk::{gdk, glib, prelude::*};
 
 use crate::source::{
-    BadgeKind, CaptureBadge, CivilDateTime, DateChange, ImportReport, ImportStep, ItemDetails,
-    ItemId, LibrarySource, LocalDateTime, LocalFuture, MediaKind, ShotwellSearch, TimelineItem,
+    Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, DateChange, ImportReport, ImportStep,
+    ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, MediaKind,
+    ShotwellSearch, TimelineItem,
 };
 
 /// How many items the demo library holds.
@@ -422,6 +423,80 @@ pub struct DemoSource {
     queue: Arc<PaintQueue>,
     /// The viewer's blurred fill, for this run only.
     blurred_fill: Cell<bool>,
+    albums: MemoryAlbums,
+}
+
+/// Albums kept in memory, for one run: the demo's, and the tests'.
+#[derive(Default)]
+pub(crate) struct MemoryAlbums {
+    albums: RefCell<Vec<(Album, Vec<ItemId>)>>,
+    last_id: Cell<u64>,
+}
+
+impl MemoryAlbums {
+    /// Every album, by name.
+    pub fn albums(&self) -> Vec<Album> {
+        let mut albums: Vec<Album> = self
+            .albums
+            .borrow()
+            .iter()
+            .map(|(album, _)| album.clone())
+            .collect();
+        albums.sort_by_key(|album| album.name.to_lowercase());
+        albums
+    }
+
+    pub fn items(&self, album: AlbumId) -> Vec<ItemId> {
+        self.albums
+            .borrow()
+            .iter()
+            .find(|(known, _)| known.id == album)
+            .map(|(_, items)| items.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn create(&self, name: String, items: Vec<ItemId>) -> AlbumId {
+        let id = AlbumId(self.last_id.get() + 1);
+        self.last_id.set(id.0);
+        self.albums.borrow_mut().push((Album { id, name }, items));
+        id
+    }
+
+    /// Applies `change`. Favourites need nothing: the timeline is never
+    /// read again.
+    pub fn change(&self, change: LibraryChange) -> Result<(), String> {
+        let id = match &change {
+            LibraryChange::Favourite { .. } => return Ok(()),
+            LibraryChange::AddToAlbum { album, .. }
+            | LibraryChange::RemoveFromAlbum { album, .. }
+            | LibraryChange::RenameAlbum { album, .. }
+            | LibraryChange::DeleteAlbum(album) => *album,
+        };
+        let mut albums = self.albums.borrow_mut();
+        let index = albums
+            .iter()
+            .position(|(album, _)| album.id == id)
+            .ok_or_else(|| "The album no longer exists.".to_owned())?;
+        let (album, held) = &mut albums[index];
+        match change {
+            LibraryChange::Favourite { .. } => {}
+            LibraryChange::AddToAlbum { items, .. } => {
+                for item in items {
+                    if !held.contains(&item) {
+                        held.push(item);
+                    }
+                }
+            }
+            LibraryChange::RemoveFromAlbum { items, .. } => {
+                held.retain(|item| !items.contains(item));
+            }
+            LibraryChange::RenameAlbum { name, .. } => album.name = name,
+            LibraryChange::DeleteAlbum(_) => {
+                albums.remove(index);
+            }
+        }
+        Ok(())
+    }
 }
 
 impl DemoSource {
@@ -455,6 +530,7 @@ impl DemoSource {
             generated,
             queue,
             blurred_fill: Cell::new(true),
+            albums: MemoryAlbums::default(),
         }
     }
 
@@ -555,6 +631,26 @@ impl LibrarySource for DemoSource {
         Box::pin(std::future::ready(Err(
             "The demo library imports nothing.".to_owned()
         )))
+    }
+
+    fn albums(&self) -> LocalFuture<Result<Vec<Album>, String>> {
+        Box::pin(std::future::ready(Ok(self.albums.albums())))
+    }
+
+    fn album_items(&self, album: AlbumId) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        Box::pin(std::future::ready(Ok(self.albums.items(album))))
+    }
+
+    fn create_album(
+        &self,
+        name: String,
+        items: Vec<ItemId>,
+    ) -> LocalFuture<Result<AlbumId, String>> {
+        Box::pin(std::future::ready(Ok(self.albums.create(name, items))))
+    }
+
+    fn change(&self, change: LibraryChange) -> LocalFuture<Result<(), String>> {
+        Box::pin(std::future::ready(self.albums.change(change)))
     }
 }
 

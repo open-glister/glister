@@ -2,7 +2,8 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! What the user interface needs from a library: the timeline rows, the
-//! facts the hover card shows, thumbnails, and full pictures. The
+//! facts the hover card shows, thumbnails, full pictures, albums, and the
+//! user's changes to favourites and albums. The
 //! application implements [`LibrarySource`] over the library store, the
 //! thumbnail cache and the originals;
 //! `glister --demo` runs the interface over a synthetic library.
@@ -22,6 +23,45 @@ pub type LocalFuture<T> = Pin<Box<dyn Future<Output = T>>>;
 /// The library's identifier of a photo or video.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ItemId(pub u64);
+
+/// The library's identifier of an album. A deleted album's id is never
+/// used again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AlbumId(pub u64);
+
+/// An album, as the sidebar lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Album {
+    pub id: AlbumId,
+    pub name: String,
+}
+
+/// A change the user makes to the library, over a set of items at once.
+/// Favourites and albums live in the library database only: no change is
+/// written to the files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LibraryChange {
+    /// These items become favourites, or stop being ones.
+    Favourite {
+        items: Vec<ItemId>,
+        favourite: bool,
+    },
+    AddToAlbum {
+        album: AlbumId,
+        items: Vec<ItemId>,
+    },
+    /// These items leave the album; they stay in the library.
+    RemoveFromAlbum {
+        album: AlbumId,
+        items: Vec<ItemId>,
+    },
+    RenameAlbum {
+        album: AlbumId,
+        name: String,
+    },
+    /// The album goes; its items stay in the library.
+    DeleteAlbum(AlbumId),
+}
 
 /// Whether an item is a photo or a video.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -289,6 +329,25 @@ pub trait LibrarySource {
         &self,
         step: Box<dyn Fn(ImportStep)>,
     ) -> LocalFuture<Result<ImportReport, String>>;
+
+    /// Every album, by name.
+    fn albums(&self) -> LocalFuture<Result<Vec<Album>, String>>;
+
+    /// The items of `album`, out of the Trash; none for an album that is
+    /// gone.
+    fn album_items(&self, album: AlbumId) -> LocalFuture<Result<Vec<ItemId>, String>>;
+
+    /// A new album named `name`, holding `items`.
+    fn create_album(
+        &self,
+        name: String,
+        items: Vec<ItemId>,
+    ) -> LocalFuture<Result<AlbumId, String>>;
+
+    /// Stores `change`. Completes once stored, or with an error to show.
+    /// The timeline is not read again for it: the interface shows the
+    /// change itself.
+    fn change(&self, change: LibraryChange) -> LocalFuture<Result<(), String>>;
 }
 
 #[cfg(test)]

@@ -260,6 +260,14 @@ tile.selected {
     text-shadow: 0 0 3px alpha(black, 0.9);
 }
 
+/* A favourite's heart in the picture's corner (tile.rs), drawn over the
+   picture as the duration badge is. */
+.favourite-badge {
+    color: white;
+    -gtk-icon-size: 14px;
+    -gtk-icon-shadow: 0 0 3px alpha(black, 0.9);
+}
+
 /* A frosted popover (glass.rs) draws its glass itself, card and arrow as
    one shape, in these colours: CSS cannot draw that shape. */
 @define-color glister_popover_veil alpha(@theme_bg_color, 0.62);
@@ -363,6 +371,7 @@ popover.hover-card-popover > arrow {
 /* People: pages on the view colour, as the timeline, under the header
    too. */
 stack.pages,
+.empty-page,
 .people-view,
 .people-view > viewport,
 .people-page,
@@ -383,6 +392,16 @@ stack.pages,
 
 .people-empty,
 .scan-status {
+    color: alpha(@theme_fg_color, 0.62);
+}
+
+/* Favourites or an album while empty (collection_page.rs). */
+.empty-title {
+    font-weight: bold;
+    font-size: 1.3em;
+}
+
+.empty-hint {
     color: alpha(@theme_fg_color, 0.62);
 }
 

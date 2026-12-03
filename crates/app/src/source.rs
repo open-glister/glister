@@ -3,9 +3,9 @@
 
 //! The user interface's view of the library: the timeline and the hover
 //! card's facts from the library thread, thumbnails from the thumbnail
-//! pool, full pictures from the viewer's decoders, and the Shotwell import
-//! on the library thread. Everything is awaited on the GTK main loop;
-//! nothing here blocks it.
+//! pool, full pictures from the viewer's decoders, and the Shotwell import,
+//! favourites and albums on the library thread. Everything is awaited on
+//! the GTK main loop; nothing here blocks it.
 
 use std::{
     cell::RefCell,
@@ -17,15 +17,15 @@ use std::{
 
 use glister_domain::{MediaItemId, MediaKind};
 use glister_face_scanner::Scanner;
-use glister_library_store::CaptureTimeChange;
+use glister_library_store::{CaptureTimeChange, LibraryStore, StoreResult};
 use glister_media::{
     PaddedThumbnail, PoolConfig, Thumbnail, ThumbnailCache, ThumbnailError, ThumbnailPool,
     ThumbnailTicket,
 };
 use glister_shotwell_import::{ImportOptions, import_shotwell, survey_shotwell};
 use glister_ui_gtk::source::{
-    DateChange, ImportReport, ImportStep, ItemDetails, ItemId, LibrarySource, LocalDateTime,
-    LocalFuture, ShotwellLibrary, ShotwellSearch, TimelineItem,
+    Album, AlbumId, DateChange, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange,
+    LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch, TimelineItem,
 };
 use gtk::{gdk, glib, prelude::*};
 
@@ -303,6 +303,47 @@ pub(crate) fn texture(thumbnail: Thumbnail) -> gdk::Texture {
     .upcast()
 }
 
+impl StoreSource {
+    /// Runs `job` on the library thread. Its error reads "Cannot
+    /// {doing}: …".
+    fn with_store<T: Send + 'static>(
+        &self,
+        doing: &'static str,
+        job: impl FnOnce(&mut LibraryStore) -> StoreResult<T> + Send + 'static,
+    ) -> LocalFuture<Result<T, String>> {
+        let result = self.library.run(move |opened| job(&mut opened.store));
+        Box::pin(async move {
+            result
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot {doing}: {error}"))
+        })
+    }
+}
+
+fn media_items(items: &[ItemId]) -> Vec<MediaItemId> {
+    items
+        .iter()
+        .filter_map(|item| MediaItemId::new(i64::try_from(item.0).ok()?))
+        .collect()
+}
+
+fn item_id(item: MediaItemId) -> ItemId {
+    ItemId(item.get() as u64)
+}
+
+/// The store's id of `album`; `None` for one it never gave.
+fn store_album(album: AlbumId) -> Option<glister_domain::AlbumId> {
+    glister_domain::AlbumId::new(i64::try_from(album.0).ok()?)
+}
+
+fn album_gone<T: 'static>() -> LocalFuture<Result<T, String>> {
+    Box::pin(std::future::ready(Err(
+        "The album no longer exists.".to_owned()
+    )))
+}
+
 impl LibrarySource for StoreSource {
     fn timeline(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {
         let first_timeline = self.first_timeline.take();
@@ -528,6 +569,81 @@ impl LibrarySource for StoreSource {
             }
             Ok(report)
         })
+    }
+
+    fn albums(&self) -> LocalFuture<Result<Vec<Album>, String>> {
+        self.with_store("read the albums", |store| {
+            Ok(store
+                .albums()?
+                .into_iter()
+                .map(|album| Album {
+                    id: AlbumId(album.id.get() as u64),
+                    name: album.name,
+                })
+                .collect())
+        })
+    }
+
+    fn album_items(&self, album: AlbumId) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let Some(album) = store_album(album) else {
+            return Box::pin(std::future::ready(Ok(Vec::new())));
+        };
+        self.with_store("read the album", move |store| {
+            Ok(store.album_items(album)?.into_iter().map(item_id).collect())
+        })
+    }
+
+    fn create_album(
+        &self,
+        name: String,
+        items: Vec<ItemId>,
+    ) -> LocalFuture<Result<AlbumId, String>> {
+        let items = media_items(&items);
+        self.with_store("create the album", move |store| {
+            let album = store.create_album(&glister_domain::Album { name }, &items)?;
+            Ok(AlbumId(album.get() as u64))
+        })
+    }
+
+    fn change(&self, change: LibraryChange) -> LocalFuture<Result<(), String>> {
+        match change {
+            LibraryChange::Favourite { items, favourite } => {
+                let items = media_items(&items);
+                self.with_store("change the favourites", move |store| {
+                    store.set_favourite(&items, favourite).map(drop)
+                })
+            }
+            LibraryChange::AddToAlbum { album, items } => {
+                let (Some(album), items) = (store_album(album), media_items(&items)) else {
+                    return album_gone();
+                };
+                self.with_store("add to the album", move |store| {
+                    store.add_to_album(album, &items).map(drop)
+                })
+            }
+            LibraryChange::RemoveFromAlbum { album, items } => {
+                let (Some(album), items) = (store_album(album), media_items(&items)) else {
+                    return album_gone();
+                };
+                self.with_store("remove from the album", move |store| {
+                    store.remove_from_album(album, &items).map(drop)
+                })
+            }
+            LibraryChange::RenameAlbum { album, name } => {
+                let Some(album) = store_album(album) else {
+                    return album_gone();
+                };
+                self.with_store("rename the album", move |store| {
+                    store.rename_album(album, &name)
+                })
+            }
+            LibraryChange::DeleteAlbum(album) => {
+                let Some(album) = store_album(album) else {
+                    return album_gone();
+                };
+                self.with_store("delete the album", move |store| store.delete_album(album))
+            }
+        }
     }
 }
 

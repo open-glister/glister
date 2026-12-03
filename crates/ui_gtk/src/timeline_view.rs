@@ -1298,6 +1298,33 @@ impl TimelineView {
         self.imp().state.borrow().selection.contains(id)
     }
 
+    /// How many of the selected items are favourites.
+    pub fn selected_favourites(&self) -> usize {
+        let state = self.imp().state.borrow();
+        state
+            .items
+            .iter()
+            .filter(|item| item.favourite && state.selection.contains(item.id))
+            .count()
+    }
+
+    /// The items `ids` are now favourites, or no longer: their tiles show
+    /// it at once, without a new layout.
+    pub fn set_favourite(&self, ids: &HashSet<ItemId>, favourite: bool) {
+        let mut guard = self.imp().state.borrow_mut();
+        let state = &mut *guard;
+        for item in &mut state.items {
+            if ids.contains(&item.id) {
+                item.favourite = favourite;
+            }
+        }
+        for tile in state.tiles.values() {
+            if tile.id().is_some_and(|id| ids.contains(&id)) {
+                tile.set_favourite(favourite);
+            }
+        }
+    }
+
     /// `callback` runs whenever the selection changes.
     pub fn connect_selection_changed(&self, callback: impl Fn(&Self) + 'static) {
         self.connect_local("selection-changed", false, move |values| {

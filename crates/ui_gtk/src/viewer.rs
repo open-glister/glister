@@ -16,10 +16,14 @@
 //! The faces mode lays each face's box and name over a photo, to correct
 //! them or draw a missed face; it is toggled from the header, or opened
 //! directly from a face.
+//!
+//! The header's heart, centred with "Change date and time…", marks the
+//! item as a favourite or not; its filled or outlined shape says which it
+//! is.
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -121,6 +125,8 @@ pub struct Viewer {
     title: gtk::Label,
     faces_button: gtk::ToggleButton,
     info_button: gtk::ToggleButton,
+    /// Marks the item shown as a favourite, or not.
+    heart: gtk::Button,
     filmstrip: RefCell<Filmstrip>,
     inspector: gtk::Box,
     facts: ItemFacts,
@@ -138,7 +144,12 @@ pub struct Viewer {
     back: RefCell<Option<Box<dyn Fn()>>>,
     /// Opens "Change date and time…" for the item shown.
     change_date: RefCell<Option<ItemCallback>>,
+    /// Marks an item as a favourite, or not.
+    favourite: RefCell<Option<FavouriteCallback>>,
 }
+
+/// Marks an item as a favourite, or no longer.
+type FavouriteCallback = Box<dyn Fn(ItemId, bool)>;
 
 fn toggle(icon: &str, tooltip: &str) -> gtk::ToggleButton {
     let button = gtk::ToggleButton::new();
@@ -169,10 +180,16 @@ impl Viewer {
         let controls = view_controls();
         controls.append(&faces_button);
         controls.append(&info_button);
+        let heart = gtk::Button::from_icon_name("glister-heart-outline-symbolic");
+        heart.add_css_class("flat");
+        heart.set_focus_on_click(false);
         let change_date = gtk::Button::with_label("Change date and time…");
         change_date.set_focus_on_click(false);
         let actions = HeaderActions::default();
-        actions.set_items(vec![HeaderItem::Button(change_date.clone())]);
+        actions.set_items(vec![
+            HeaderItem::Pinned(heart.clone().upcast()),
+            HeaderItem::Button(change_date.clone()),
+        ]);
         let header = bar(
             &[
                 window_controls(gtk::PackType::Start).upcast_ref(),
@@ -250,6 +267,7 @@ impl Viewer {
             title,
             faces_button,
             info_button,
+            heart,
             filmstrip: RefCell::new(Filmstrip {
                 widget: strip,
                 slots: Vec::new(),
@@ -266,6 +284,7 @@ impl Viewer {
             closing: RefCell::default(),
             back: RefCell::default(),
             change_date: RefCell::default(),
+            favourite: RefCell::default(),
         });
         viewer.connect_controls(&back);
         let weak = Rc::downgrade(&viewer);
@@ -295,8 +314,59 @@ impl Viewer {
         self.change_date.replace(Some(Box::new(callback)));
     }
 
+    /// `callback` marks an item as a favourite, or not: the heart and
+    /// Ctrl+D ask for it.
+    pub fn connect_favourite(&self, callback: impl Fn(ItemId, bool) + 'static) {
+        self.favourite.replace(Some(Box::new(callback)));
+    }
+
     pub fn is_open(&self) -> bool {
         self.state.borrow().open
+    }
+
+    /// Asks to mark the item shown as a favourite, or no longer. Whether an
+    /// item is shown.
+    pub fn toggle_favourite(&self) -> bool {
+        let Some(item) = self.current().filter(|_| self.is_open()) else {
+            return false;
+        };
+        if let Some(favourite) = self.favourite.borrow().as_ref() {
+            favourite(item.id, !item.favourite);
+        }
+        true
+    }
+
+    /// The items `ids` are now favourites, or no longer.
+    pub fn set_favourite(&self, ids: &HashSet<ItemId>, favourite: bool) {
+        for item in &mut self.state.borrow_mut().items {
+            if ids.contains(&item.id) {
+                item.favourite = favourite;
+            }
+        }
+        for slot in &self.filmstrip.borrow().slots {
+            if slot.id().is_some_and(|id| ids.contains(&id)) {
+                slot.set_favourite(favourite);
+            }
+        }
+        if let Some(item) = self.current() {
+            self.show_favourite(item.favourite);
+        }
+    }
+
+    fn show_favourite(&self, favourite: bool) {
+        let (icon, tooltip) = if favourite {
+            (
+                "glister-heart-filled-symbolic",
+                "Remove from favourites (Ctrl+D)",
+            )
+        } else {
+            (
+                "glister-heart-outline-symbolic",
+                "Add to favourites (Ctrl+D)",
+            )
+        };
+        self.heart.set_icon_name(icon);
+        self.heart.set_tooltip_text(Some(tooltip));
     }
 
     fn connect_controls(self: &Rc<Self>, back: &gtk::Button) {
@@ -306,6 +376,12 @@ impl Viewer {
                 && let Some(back) = viewer.back.borrow().as_ref()
             {
                 back();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.heart.connect_clicked(move |_| {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.toggle_favourite();
             }
         });
         let weak = Rc::downgrade(self);
@@ -592,6 +668,7 @@ impl Viewer {
             }
             MediaKind::Photo => self.video.set_visible(false),
         }
+        self.show_favourite(item.favourite);
         self.update_faces_button();
 
         let full = self.state.borrow().pictures.get(&item.id).cloned();
@@ -972,6 +1049,7 @@ impl Viewer {
                 slot.remove_css_class("current");
             }
             if slot.id() == Some(item.id) && slot.edge() == edge {
+                slot.set_favourite(item.favourite);
                 continue;
             }
             slot.bind(item, TileStyle::Square);

@@ -3,7 +3,8 @@
 
 //! What can be done with the selection of the timeline shown: one list,
 //! [`Action::ALL`], which feeds both the header (while something is
-//! selected) and the pictures' context menu.
+//! selected) and the pictures' context menu: open, mark as favourites,
+//! add to an album or take out of the album shown, select.
 //!
 //! Each action is a window action, `selection.<name>`, enabled while it
 //! applies to the selection: the menu hides the others, and so does the
@@ -26,6 +27,10 @@ pub enum Action {
     Open,
     Faces,
     ChangeDate,
+    AddFavourite,
+    RemoveFavourite,
+    AddToAlbum,
+    RemoveFromAlbum,
     SelectAll,
     SelectNone,
 }
@@ -40,6 +45,10 @@ enum InHeader {
     Icon(&'static str),
 }
 
+/// The menu's section of the actions on the selection itself: their icons
+/// come first in the header, next to the count.
+const SELECTION_SECTION: u8 = 2;
+
 /// The selection an action may apply to.
 pub struct Selected {
     /// How many items are selected.
@@ -48,16 +57,24 @@ pub struct Selected {
     pub total: usize,
     /// The selected item, while exactly one is.
     pub single: Option<TimelineItem>,
+    /// How many of the selected items are favourites.
+    pub favourites: usize,
+    /// Whether the timeline shown is an album's.
+    pub album: bool,
     /// Whether People is on.
     pub people: bool,
 }
 
 impl Action {
     /// Every action, in the menu's order; the header keeps it.
-    pub const ALL: [Action; 5] = [
+    pub const ALL: [Action; 9] = [
         Action::Open,
         Action::Faces,
         Action::ChangeDate,
+        Action::AddFavourite,
+        Action::RemoveFavourite,
+        Action::AddToAlbum,
+        Action::RemoveFromAlbum,
         Action::SelectAll,
         Action::SelectNone,
     ];
@@ -67,6 +84,10 @@ impl Action {
             Action::Open => "open",
             Action::Faces => "faces",
             Action::ChangeDate => "change-date",
+            Action::AddFavourite => "add-favourite",
+            Action::RemoveFavourite => "remove-favourite",
+            Action::AddToAlbum => "add-to-album",
+            Action::RemoveFromAlbum => "remove-from-album",
             Action::SelectAll => "select-all",
             Action::SelectNone => "select-none",
         }
@@ -77,23 +98,39 @@ impl Action {
             Action::Open => "Open",
             Action::Faces => "Faces in this photo…",
             Action::ChangeDate => "Change date and time…",
+            Action::AddFavourite => "Add to favourites",
+            Action::RemoveFavourite => "Remove from favourites",
+            Action::AddToAlbum => "Add to album…",
+            Action::RemoveFromAlbum => "Remove from album",
             Action::SelectAll => "Select all",
             Action::SelectNone => "Select none",
         }
     }
 
-    /// The menu's section: actions on the pictures, then on the selection
-    /// itself.
+    /// The menu's section: opening the pictures, organising them, then
+    /// the selection itself.
     fn section(self) -> u8 {
         match self {
             Action::Open | Action::Faces | Action::ChangeDate => 0,
-            Action::SelectAll | Action::SelectNone => 1,
+            Action::AddFavourite
+            | Action::RemoveFavourite
+            | Action::AddToAlbum
+            | Action::RemoveFromAlbum => 1,
+            Action::SelectAll | Action::SelectNone => SELECTION_SECTION,
         }
     }
 
+    /// The favourite's heart shows the state: outlined until every
+    /// selected item is a favourite, then filled.
     fn in_header(self) -> InHeader {
         match self {
-            Action::Open | Action::Faces | Action::ChangeDate => InHeader::Label,
+            Action::Open
+            | Action::Faces
+            | Action::ChangeDate
+            | Action::AddToAlbum
+            | Action::RemoveFromAlbum => InHeader::Label,
+            Action::AddFavourite => InHeader::Icon("glister-heart-outline-symbolic"),
+            Action::RemoveFavourite => InHeader::Icon("glister-heart-filled-symbolic"),
             Action::SelectAll => InHeader::No,
             Action::SelectNone => InHeader::Icon("window-close-symbolic"),
         }
@@ -104,6 +141,8 @@ impl Action {
     pub fn accel(self) -> Option<&'static str> {
         match self {
             Action::ChangeDate => Some("<Control><Shift>d"),
+            // GNOME's shortcut to bookmark.
+            Action::AddFavourite | Action::RemoveFavourite => Some("<Control>d"),
             _ => None,
         }
     }
@@ -120,6 +159,10 @@ impl Action {
                         .is_some_and(|item| item.kind == MediaKind::Photo)
             }
             Action::ChangeDate => selected.count > 0,
+            Action::AddFavourite => selected.favourites < selected.count,
+            Action::RemoveFavourite => selected.count > 0 && selected.favourites == selected.count,
+            Action::AddToAlbum => selected.count > 0,
+            Action::RemoveFromAlbum => selected.album && selected.count > 0,
             Action::SelectAll => selected.count < selected.total,
             Action::SelectNone => selected.count > 0,
         }
@@ -193,24 +236,37 @@ impl SelectionActions {
         }
     }
 
-    /// The header's items: the count, its icons (clearing it), then the
-    /// actions with a label. Each shows only while something is selected
-    /// and the action applies.
+    /// The header's items: the count and its icon (clearing it), the
+    /// other icons (the favourite's heart), then the actions with a label.
+    /// Each shows only while something is selected and the action applies.
     pub fn header_items(&self) -> Vec<HeaderItem> {
-        let icons = self
-            .buttons
-            .iter()
-            .filter(|(action, _)| matches!(action.in_header(), InHeader::Icon(_)))
-            .map(|(_, button)| HeaderItem::Pinned(button.clone().upcast()));
+        let icons = |of_selection: bool| {
+            self.buttons
+                .iter()
+                .filter(move |(action, _)| {
+                    matches!(action.in_header(), InHeader::Icon(_))
+                        && (action.section() == SELECTION_SECTION) == of_selection
+                })
+                .map(|(_, button)| HeaderItem::Pinned(button.clone().upcast()))
+        };
         let labelled = self
             .buttons
             .iter()
             .filter(|(action, _)| matches!(action.in_header(), InHeader::Label))
             .map(|(_, button)| HeaderItem::Button(button.clone()));
         std::iter::once(HeaderItem::Pinned(self.count.clone().upcast()))
-            .chain(icons)
+            .chain(icons(true))
+            .chain(icons(false))
             .chain(labelled)
             .collect()
+    }
+
+    /// The header's button for `action`, to anchor what it opens.
+    pub fn button(&self, action: Action) -> Option<gtk::Button> {
+        self.buttons
+            .iter()
+            .find(|(known, _)| *known == action)
+            .map(|(_, button)| button.clone())
     }
 
     /// Enables the actions that apply to `selected`, none without a
@@ -251,6 +307,8 @@ mod tests {
             count,
             total: 10,
             single,
+            favourites: 0,
+            album: false,
             people,
         }
     }
@@ -264,6 +322,7 @@ mod tests {
 
     #[test]
     fn each_action_applies_to_the_selection_it_suits() {
+        use Action::*;
         let items = generate_items(200, 3);
         let photo = items
             .iter()
@@ -273,37 +332,67 @@ mod tests {
             .iter()
             .find(|item| item.kind != MediaKind::Photo)
             .cloned();
-        assert_eq!(applying(&selected(0, None, true)), [Action::SelectAll]);
+        assert_eq!(applying(&selected(0, None, true)), [SelectAll]);
         assert_eq!(
             applying(&selected(1, photo.clone(), true)),
-            Action::ALL.to_vec()
+            [
+                Open,
+                Faces,
+                ChangeDate,
+                AddFavourite,
+                AddToAlbum,
+                SelectAll,
+                SelectNone
+            ]
         );
         // Faces needs People, and a photo.
         assert_eq!(
             applying(&selected(1, photo, false)),
             [
-                Action::Open,
-                Action::ChangeDate,
-                Action::SelectAll,
-                Action::SelectNone
+                Open,
+                ChangeDate,
+                AddFavourite,
+                AddToAlbum,
+                SelectAll,
+                SelectNone
             ]
         );
         assert_eq!(
             applying(&selected(1, video, true)),
             [
-                Action::Open,
-                Action::ChangeDate,
-                Action::SelectAll,
-                Action::SelectNone
+                Open,
+                ChangeDate,
+                AddFavourite,
+                AddToAlbum,
+                SelectAll,
+                SelectNone
             ]
         );
         assert_eq!(
             applying(&selected(3, None, true)),
-            [Action::ChangeDate, Action::SelectAll, Action::SelectNone]
+            [ChangeDate, AddFavourite, AddToAlbum, SelectAll, SelectNone]
         );
         assert_eq!(
             applying(&selected(10, None, true)),
-            [Action::ChangeDate, Action::SelectNone]
+            [ChangeDate, AddFavourite, AddToAlbum, SelectNone]
         );
+    }
+
+    #[test]
+    fn the_heart_adds_until_every_selected_item_is_a_favourite() {
+        let favourites = |favourites: usize, album: bool| {
+            applying(&Selected {
+                favourites,
+                album,
+                ..selected(3, None, false)
+            })
+        };
+        assert!(favourites(2, false).contains(&Action::AddFavourite));
+        assert!(!favourites(2, false).contains(&Action::RemoveFavourite));
+        assert!(favourites(3, false).contains(&Action::RemoveFavourite));
+        assert!(!favourites(3, false).contains(&Action::AddFavourite));
+        // Only an album's pictures can leave their album.
+        assert!(!favourites(0, false).contains(&Action::RemoveFromAlbum));
+        assert!(favourites(0, true).contains(&Action::RemoveFromAlbum));
     }
 }

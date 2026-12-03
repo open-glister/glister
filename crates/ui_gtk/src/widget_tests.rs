@@ -14,7 +14,7 @@ use std::{
 use gtk::{gdk, glib, glib::translate::IntoGlib, prelude::*};
 
 use crate::{
-    demo::{details_for, generate_items},
+    demo::{MemoryAlbums, details_for, generate_items},
     face_avatar::FaceAvatar,
     header_actions::HeaderActions,
     layout::TileStyle,
@@ -23,8 +23,8 @@ use crate::{
         PeopleSource, Person, PersonId, ScanStatus,
     },
     source::{
-        DateChange, ImportReport, ImportStep, ItemDetails, ItemId, LibrarySource, LocalDateTime,
-        LocalFuture, ShotwellLibrary, ShotwellSearch, TimelineItem,
+        Album, AlbumId, DateChange, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange,
+        LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch, TimelineItem,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -52,6 +52,9 @@ struct SmallLibrary {
     ),
     /// The import's last step waits for a message here, when set.
     import_gate: Option<async_channel::Receiver<()>>,
+    albums: MemoryAlbums,
+    /// Every change stored, in order.
+    changes: RefCell<Vec<LibraryChange>>,
 }
 
 impl SmallLibrary {
@@ -68,6 +71,8 @@ impl SmallLibrary {
             shotwell_items: Vec::new(),
             reloads: async_channel::unbounded(),
             import_gate: None,
+            albums: MemoryAlbums::default(),
+            changes: RefCell::default(),
         }
     }
 }
@@ -185,6 +190,27 @@ impl LibrarySource for SmallLibrary {
                 shotwell_unchanged: true,
             })
         })
+    }
+
+    fn albums(&self) -> LocalFuture<Result<Vec<Album>, String>> {
+        Box::pin(std::future::ready(Ok(self.albums.albums())))
+    }
+
+    fn album_items(&self, album: AlbumId) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        Box::pin(std::future::ready(Ok(self.albums.items(album))))
+    }
+
+    fn create_album(
+        &self,
+        name: String,
+        items: Vec<ItemId>,
+    ) -> LocalFuture<Result<AlbumId, String>> {
+        Box::pin(std::future::ready(Ok(self.albums.create(name, items))))
+    }
+
+    fn change(&self, change: LibraryChange) -> LocalFuture<Result<(), String>> {
+        self.changes.borrow_mut().push(change.clone());
+        Box::pin(std::future::ready(self.albums.change(change)))
     }
 }
 
@@ -1687,7 +1713,10 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
     assert_eq!(
         menu_entries(&root),
         [
+            "Add to album…",
+            "Add to favourites",
             "Change date and time…",
+            "Ctrl+D",
             "Select all",
             "Select none",
             "Shift+Ctrl+D"
@@ -1700,7 +1729,10 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
     assert_eq!(
         menu_entries(&root),
         [
+            "Add to album…",
+            "Add to favourites",
             "Change date and time…",
+            "Ctrl+D",
             "Faces in this photo…",
             "Open",
             "Select all",
@@ -2215,6 +2247,291 @@ fn the_viewer_sets_the_date_and_time_of_its_picture() {
     assert!(date_field(&dialog, "Day").is_sensitive());
     assert_eq!(date_field(&dialog, "Year").value() as i32, 1990);
     click_button(&dialog, "Cancel");
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// `count` items of which none is a favourite yet.
+fn items_without_favourites(count: usize) -> Vec<TimelineItem> {
+    let mut items = generate_items(count, 7);
+    for item in &mut items {
+        item.favourite = false;
+    }
+    items
+}
+
+/// Chooses the sidebar's row labelled `text`.
+fn choose_in_sidebar(root: &gtk::Widget, text: &str) {
+    let list = descendants::<gtk::ListBox>(root)
+        .into_iter()
+        .find(|list| list.has_css_class("sidebar-list"))
+        .expect("the sidebar");
+    let row = descendants::<gtk::ListBoxRow>(list.upcast_ref())
+        .into_iter()
+        .find(|row| {
+            row.is_visible()
+                && descendants::<gtk::Label>(row.upcast_ref())
+                    .iter()
+                    .any(|label| label.label() == text)
+        })
+        .expect("the row");
+    list.emit_by_name::<()>("row-activated", &[&row]);
+    run_for(Duration::from_millis(100));
+}
+
+/// The labels of the sidebar's album rows, in order.
+fn sidebar_albums(root: &gtk::Widget) -> Vec<String> {
+    let list = descendants::<gtk::ListBox>(root)
+        .into_iter()
+        .find(|list| list.has_css_class("sidebar-list"))
+        .expect("the sidebar");
+    let mut rows = Vec::new();
+    let mut index = 0;
+    while let Some(row) = list.row_at_index(index) {
+        index += 1;
+        let icon = descendants::<gtk::Image>(row.upcast_ref())
+            .first()
+            .and_then(|image| image.icon_name());
+        if icon.as_deref() == Some("folder-pictures-symbolic") {
+            let label = descendants::<gtk::Label>(row.upcast_ref())
+                .into_iter()
+                .find(|label| !label.label().is_empty())
+                .expect("the album's name");
+            rows.push(label.label().to_string());
+        }
+    }
+    rows
+}
+
+/// Types `text` in the entry of the popover open, then presses Enter.
+fn answer_popover(root: &gtk::Widget, text: &str) {
+    let popover = descendants::<gtk::Popover>(root)
+        .into_iter()
+        .find(|popover| popover.is_visible())
+        .expect("a popover");
+    let entry = descendants::<gtk::Text>(popover.upcast_ref())
+        .into_iter()
+        .next()
+        .expect("its entry");
+    entry.set_text(text);
+    run_for(Duration::from_millis(20));
+    entry.emit_by_name::<()>("activate", &[]);
+    run_for(Duration::from_millis(100));
+}
+
+/// The ids of the items whose tiles show the heart.
+fn hearts_shown(view: &TimelineView) -> Vec<ItemId> {
+    let mut shown: Vec<ItemId> = descendants::<Tile>(view.upcast_ref())
+        .into_iter()
+        .filter(|tile| tile.is_child_visible() && tile.is_favourite())
+        .filter_map(|tile| tile.id())
+        .collect();
+    shown.sort_unstable();
+    shown
+}
+
+#[gtk::test]
+fn the_heart_and_ctrl_d_mark_favourites_on_the_tiles_and_in_the_viewer() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    assert!(!press_shortcut(&window, "<Control>d"), "nothing selected");
+    let photos = photos(&view);
+    let (first, second) = (photos[0] as usize, photos[1] as usize);
+    let ids = [view.items()[first].id, view.items()[second].id];
+    click(&view, first, NONE);
+    click(&view, second, CTRL);
+
+    // The heart marks the selection in one change.
+    button_labelled(&root, "Add to favourites")
+        .expect("the heart")
+        .emit_clicked();
+    run_for(Duration::from_millis(50));
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::Favourite {
+            items: ids.to_vec(),
+            favourite: true
+        })
+    );
+    let mut sorted = ids;
+    sorted.sort_unstable();
+    assert_eq!(hearts_shown(&view), sorted);
+    assert!(view.items()[first].favourite && view.items()[second].favourite);
+    assert!(button_labelled(&root, "Add to favourites").is_none());
+
+    // With all of it a favourite, Ctrl+D takes it out.
+    assert!(press_shortcut(&window, "<Control>d"));
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::Favourite {
+            items: ids.to_vec(),
+            favourite: false
+        })
+    );
+    assert!(hearts_shown(&view).is_empty());
+    assert!(button_labelled(&root, "Add to favourites").is_some());
+
+    // In the viewer, the heart and Ctrl+D mark the picture shown.
+    view.clear_selection();
+    view.emit_by_name::<()>("item-activated", &[&(first as u32)]);
+    run_for(Duration::from_millis(100));
+    assert!(press_shortcut(&window, "<Control>d"));
+    assert!(button_labelled(&root, "Remove from favourites (Ctrl+D)").is_some());
+    press_escape(&window);
+    assert_eq!(hearts_shown(&view), [ids[0]]);
+    assert_eq!(library.changes.borrow().len(), 3);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn favourites_lists_the_favourites_and_lets_go_of_the_others() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
+    let (window, root) = small_window(Rc::clone(&library));
+    choose_in_sidebar(&root, "Favourites");
+    assert!(label_shown(&root, "No favourites yet"));
+
+    choose_in_sidebar(&root, "Photos");
+    let view = shown_timeline(&root);
+    let photos = photos(&view);
+    let ids = [
+        view.items()[photos[0] as usize].id,
+        view.items()[photos[1] as usize].id,
+    ];
+    click(&view, photos[0] as usize, NONE);
+    click(&view, photos[1] as usize, CTRL);
+    assert!(press_shortcut(&window, "<Control>d"));
+
+    choose_in_sidebar(&root, "Favourites");
+    let favourites = shown_timeline(&root);
+    assert_ne!(favourites, view);
+    let shown = |view: &TimelineView| view.items().iter().map(|item| item.id).collect::<Vec<_>>();
+    assert_eq!(shown(&favourites), ids);
+    assert!(!label_shown(&root, "No favourites yet"));
+
+    // One taken out of the favourites leaves the page.
+    click(&favourites, 0, NONE);
+    button_labelled(&root, "Remove from favourites")
+        .expect("the filled heart")
+        .emit_clicked();
+    run_for(Duration::from_millis(50));
+    assert_eq!(shown(&favourites), [ids[1]]);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// The toplevel dialog asking `message`, and its button labelled `answer`.
+fn dialog_button(message: &str, answer: &str) -> (gtk::Window, gtk::Button) {
+    let dialog = gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|window| window.downcast::<gtk::Window>().ok())
+        .find(|window| label_shown(window.upcast_ref(), message))
+        .expect("the dialog");
+    let button = button_labelled(dialog.upcast_ref(), answer).expect("the answer");
+    (dialog, button)
+}
+
+#[gtk::test]
+fn an_album_is_made_filled_renamed_and_deleted_without_its_pictures() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
+    let (window, root) = small_window(Rc::clone(&library));
+
+    // "New album" in the sidebar names one and opens it, empty.
+    choose_in_sidebar(&root, "New album");
+    answer_popover(&root, "Trip");
+    let trip = AlbumId(1);
+    assert_eq!(sidebar_albums(&root), ["Trip"]);
+    assert!(label_shown(&root, "Trip"));
+    assert!(label_shown(&root, "This album is empty"));
+
+    // The selection goes to it, or to a new one, from the header.
+    choose_in_sidebar(&root, "Photos");
+    let view = shown_timeline(&root);
+    let photos = photos(&view);
+    let ids = [
+        view.items()[photos[0] as usize].id,
+        view.items()[photos[1] as usize].id,
+    ];
+    click(&view, photos[0] as usize, NONE);
+    click(&view, photos[1] as usize, CTRL);
+    let add = header_button(&root, "Add to album…").expect("Add to album");
+    add.emit_clicked();
+    run_for(Duration::from_millis(50));
+    // Esc in its search field closes the chooser.
+    let chooser_open = || {
+        descendants::<gtk::Popover>(&root)
+            .iter()
+            .any(|popover| popover.is_visible())
+    };
+    descendants::<gtk::SearchEntry>(&root)
+        .into_iter()
+        .find(|entry| entry.is_drawable())
+        .expect("the chooser's field")
+        .emit_by_name::<()>("stop-search", &[]);
+    run_for(Duration::from_millis(50));
+    assert!(!chooser_open());
+    add.emit_clicked();
+    run_for(Duration::from_millis(50));
+    answer_popover(&root, "trip");
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::AddToAlbum {
+            album: trip,
+            items: ids.to_vec()
+        })
+    );
+    assert!(label_shown(&root, "Added 2 photos to “Trip”."));
+    click(&view, photos[0] as usize, NONE);
+    header_button(&root, "Add to album…")
+        .expect("Add to album")
+        .emit_clicked();
+    run_for(Duration::from_millis(50));
+    answer_popover(&root, "Beach");
+    assert_eq!(library.albums.items(AlbumId(2)), [ids[0]]);
+    assert_eq!(sidebar_albums(&root), ["Beach", "Trip"]);
+
+    // The album shows its pictures in the timeline's order; some leave it.
+    choose_in_sidebar(&root, "Trip");
+    let album = shown_timeline(&root);
+    let shown = |view: &TimelineView| view.items().iter().map(|item| item.id).collect::<Vec<_>>();
+    assert_eq!(shown(&album), ids);
+    click(&album, 0, NONE);
+    header_button(&root, "Remove from album")
+        .expect("Remove from album")
+        .emit_clicked();
+    run_for(Duration::from_millis(50));
+    assert_eq!(shown(&album), [ids[1]]);
+    assert!(label_shown(&root, "Removed 1 photo from “Trip”."));
+
+    header_button(&root, "Rename…")
+        .expect("Rename")
+        .emit_clicked();
+    run_for(Duration::from_millis(50));
+    answer_popover(&root, "Holiday");
+    assert_eq!(sidebar_albums(&root), ["Beach", "Holiday"]);
+    assert!(label_shown(&root, "Holiday"));
+
+    // Deleting asks first, says the pictures stay, and they do.
+    header_button(&root, "Delete album…")
+        .expect("Delete album")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    let (dialog, delete) = dialog_button("Delete the album “Holiday”?", "Delete");
+    assert!(label_shown(
+        dialog.upcast_ref(),
+        "Its photos and videos stay in your library and in their other albums: \
+         only this album goes."
+    ));
+    delete.emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::DeleteAlbum(trip))
+    );
+    assert_eq!(sidebar_albums(&root), ["Beach"]);
+    assert_eq!(shown_timeline(&root), view, "back to Photos");
+    assert_eq!(view.item_count(), 20);
     window.close();
     run_for(Duration::from_millis(50));
 }

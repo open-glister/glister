@@ -3,9 +3,9 @@
 
 //! The main window: the sidebar and the page shown, with the frosted
 //! header and notes floating over their top and bottom. The pages are the
-//! timeline, People and its people and groups, the settings, and the
-//! Shotwell import, which an empty library opens. The viewer opens over
-//! them, from a timeline or a face.
+//! timeline, Favourites and the albums, People and its people and groups,
+//! the settings, and the Shotwell import, which an empty library opens. The
+//! viewer opens over them, from a timeline or a face.
 //!
 //! Going back is one path, for Esc and the back buttons alike: out of the
 //! viewer's faces mode, out of the viewer, then to the previous page. On a
@@ -13,11 +13,13 @@
 //! and dialogs take Esc first, to close themselves; then a selection takes
 //! it, to clear itself.
 //!
-//! The timeline shown (Photos, or a person's photos) has the window's
-//! selection actions ([`SelectionActions`]): in the header while something
-//! is selected, and in the menu of a secondary click on a picture.
-//! "Change date and time…" also works on the picture the viewer shows,
-//! from its header or Ctrl+Shift+D.
+//! The timeline shown (Photos, Favourites, an album, or a person's photos)
+//! has the window's selection actions ([`SelectionActions`]): in the header
+//! while something is selected, and in the menu of a secondary click on a
+//! picture. "Change date and time…" and the favourite's heart also work on
+//! the picture the viewer shows, from its header, Ctrl+Shift+D or Ctrl+D.
+//! The window stores what they change through the source; favourites and
+//! albums show everywhere at once, without reading the timeline again.
 
 use std::{
     cell::{Cell, RefCell},
@@ -29,11 +31,14 @@ use std::{
 use gtk::{gio, glib, prelude::*};
 
 use crate::{
+    albums,
+    collection_page::{Collection, CollectionPage},
     date_dialog, frame_profile,
     glass::{GlassFrame, Pane},
     header::{DEFAULT_STYLE, HEADER_HEIGHT, Header, set_view_controls},
-    header_actions::HeaderActions,
+    header_actions::{self, HeaderActions},
     import_page::ImportPage,
+    name_chooser::{self, Choice},
     notifications::{NOTE_RADIUS, Notifications},
     people_pages::{PeopleContext, PeoplePages},
     people_source::{GroupId, PeopleSource, PersonId},
@@ -41,7 +46,9 @@ use crate::{
     selection_actions::{self, Action, Selected, SelectionActions},
     settings_page::SettingsPage,
     sidebar::{Destination, Sidebar},
-    source::{ItemId, LibrarySource, MediaKind, TimelineItem},
+    source::{
+        Album, AlbumId, ItemId, LibraryChange, LibrarySource, LocalFuture, MediaKind, TimelineItem,
+    },
     timeline_view::TimelineView,
     viewer::Viewer,
 };
@@ -63,6 +70,8 @@ const PEOPLE_READ_PAUSE: Duration = Duration::from_millis(500);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Photos,
+    Favourites,
+    Album(AlbumId),
     People,
     Person(PersonId),
     Group(GroupId),
@@ -74,6 +83,7 @@ impl Page {
     fn name(self) -> &'static str {
         match self {
             Page::Photos => "photos",
+            Page::Favourites | Page::Album(_) => "collection",
             Page::People => "people",
             Page::Person(_) => "person",
             Page::Group(_) => "group",
@@ -84,6 +94,26 @@ impl Page {
 
     fn is_people(self) -> bool {
         matches!(self, Page::People | Page::Person(_) | Page::Group(_))
+    }
+
+    /// The collection this page shows, if it shows one.
+    fn collection(self) -> Option<Collection> {
+        match self {
+            Page::Favourites => Some(Collection::Favourites),
+            Page::Album(album) => Some(Collection::Album(album)),
+            _ => None,
+        }
+    }
+
+    /// The sidebar's row for this page, if it has one.
+    fn destination(self) -> Option<Destination> {
+        match self {
+            Page::Photos => Some(Destination::Photos),
+            Page::Favourites => Some(Destination::Favourites),
+            Page::Album(album) => Some(Destination::Album(album)),
+            Page::Settings | Page::Import => None,
+            Page::People | Page::Person(_) | Page::Group(_) => Some(Destination::People),
+        }
     }
 }
 
@@ -102,6 +132,12 @@ struct Navigation {
     viewer: Rc<Viewer>,
     /// The Photos timeline.
     photos: TimelineView,
+    /// The timeline's items, which the other pages take theirs from.
+    items: Rc<RefCell<Vec<TimelineItem>>>,
+    /// Favourites, or an album.
+    collection: CollectionPage,
+    /// Every album, by name, as last read.
+    albums: RefCell<Vec<Album>>,
     selection: SelectionActions,
     /// The window's header, which the viewer's replaces while open.
     header: gtk::Widget,
@@ -189,7 +225,7 @@ impl Navigation {
         self.current.set(page);
         self.history.borrow_mut().retain(|earlier| *earlier != page);
         self.back.set_visible(!self.history.borrow().is_empty());
-        let mut timeline = page == Page::Photos;
+        let mut timeline = page == Page::Photos || page.collection().is_some();
         let mut actions = Vec::new();
         // A person's Photos/Faces switch comes first, then the thumbnail
         // controls, the most permanent, next to the menu. With a person's
@@ -197,6 +233,7 @@ impl Navigation {
         let mut controls: Vec<gtk::Widget> = Vec::new();
         let title = match (page, &self.people) {
             (Page::Photos, _) => "Photos".to_owned(),
+            (Page::Favourites | Page::Album(_), _) => self.collection_title(page),
             (Page::Settings, _) => "Settings".to_owned(),
             (Page::Import, _) => {
                 actions = self.import.header_items();
@@ -223,16 +260,17 @@ impl Navigation {
             actions = self.selection.header_items();
             controls.push(self.timeline_controls.clone().upcast());
         }
+        if let Some(collection) = page.collection() {
+            self.collection.open(collection);
+            actions = self.collection.header_items(self.selection.header_items());
+            controls.push(self.timeline_controls.clone().upcast());
+        }
         self.actions.set_items(actions);
         set_view_controls(&self.view_controls, &controls);
         self.title.set_label(&title);
         self.timeline_controls.set_visible(timeline);
         self.stack.set_visible_child_name(page.name());
-        self.sidebar.select(match page {
-            Page::Photos => Some(Destination::Photos),
-            Page::Settings | Page::Import => None,
-            _ => Some(Destination::People),
-        });
+        self.sidebar.select(page.destination());
         glister_profiler::profile!(
             "view: {} switched in {:.2}ms",
             page.name(),
@@ -246,6 +284,328 @@ impl Navigation {
         if page.is_people() {
             self.refresh();
         }
+        self.refresh_collection();
+    }
+
+    /// The title of Favourites or an album's page.
+    fn collection_title(&self, page: Page) -> String {
+        match page {
+            Page::Album(album) => self.album_name(album).unwrap_or_default(),
+            _ => "Favourites".to_owned(),
+        }
+    }
+
+    fn album_name(&self, album: AlbumId) -> Option<String> {
+        self.albums
+            .borrow()
+            .iter()
+            .find(|known| known.id == album)
+            .map(|known| known.name.clone())
+    }
+
+    /// Shows the pictures of the collection shown, if one is: the
+    /// favourites among the timeline's items, or the album's, read again.
+    fn refresh_collection(self: &Rc<Self>) {
+        let page = self.current.get();
+        let started = Instant::now();
+        match page {
+            Page::Favourites => {
+                let favourites: Vec<TimelineItem> = self
+                    .items
+                    .borrow()
+                    .iter()
+                    .filter(|item| item.favourite)
+                    .cloned()
+                    .collect();
+                let count = favourites.len();
+                self.collection.show(favourites);
+                glister_profiler::profile!(
+                    "favourites: {count} items shown in {:.2}ms",
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+            Page::Album(album) => {
+                let source = self.source.clone();
+                let navigation = Rc::downgrade(self);
+                glib::spawn_future_local(async move {
+                    let result = source.album_items(album).await;
+                    let Some(navigation) = navigation.upgrade() else {
+                        return;
+                    };
+                    let ids: HashSet<ItemId> = match result {
+                        Ok(ids) => ids.into_iter().collect(),
+                        Err(error) => {
+                            navigation.notifications.show(&error);
+                            return;
+                        }
+                    };
+                    if navigation.current.get() != page {
+                        return;
+                    }
+                    // In the timeline's order, which is the album's.
+                    let items: Vec<TimelineItem> = navigation
+                        .items
+                        .borrow()
+                        .iter()
+                        .filter(|item| ids.contains(&item.id))
+                        .cloned()
+                        .collect();
+                    let count = items.len();
+                    navigation.collection.show(items);
+                    glister_profiler::profile!(
+                        "album: {count} items shown in {:.2}ms",
+                        started.elapsed().as_secs_f64() * 1000.0
+                    );
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// Reads the albums again, for the sidebar and the titles; leaves the
+    /// page of an album that is gone.
+    fn read_albums(self: &Rc<Self>) -> LocalFuture<()> {
+        let source = self.source.clone();
+        let navigation = Rc::downgrade(self);
+        Box::pin(async move {
+            let result = source.albums().await;
+            let Some(navigation) = navigation.upgrade() else {
+                return;
+            };
+            match result {
+                Ok(albums) => navigation.albums_read(albums),
+                Err(error) => navigation.notifications.show(&error),
+            }
+        })
+    }
+
+    fn albums_read(self: &Rc<Self>, albums: Vec<Album>) {
+        self.sidebar.set_albums(&albums);
+        let known: HashSet<AlbumId> = albums.iter().map(|album| album.id).collect();
+        self.albums.replace(albums);
+        let exists = |page: &Page| match page {
+            Page::Album(album) => known.contains(album),
+            _ => true,
+        };
+        self.history.borrow_mut().retain(exists);
+        let current = self.current.get();
+        if !exists(&current) {
+            self.go_top(Page::Photos);
+            return;
+        }
+        if let Page::Album(_) = current {
+            self.title.set_label(&self.collection_title(current));
+        }
+        self.back.set_visible(!self.history.borrow().is_empty());
+        self.sidebar.select(current.destination());
+    }
+
+    /// Stores `change`, then calls `done`; shows the error instead if it
+    /// could not be stored.
+    fn store(self: &Rc<Self>, change: LibraryChange, done: impl FnOnce(&Rc<Self>) + 'static) {
+        let source = self.source.clone();
+        let navigation = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = source.change(change).await;
+            let Some(navigation) = navigation.upgrade() else {
+                return;
+            };
+            match result {
+                Ok(()) => done(&navigation),
+                Err(error) => navigation.notifications.show(&error),
+            }
+        });
+    }
+
+    /// Makes `ids` favourites, or no longer, then shows it everywhere.
+    fn set_favourite(self: &Rc<Self>, ids: Vec<ItemId>, favourite: bool) {
+        if ids.is_empty() {
+            return;
+        }
+        let started = Instant::now();
+        let change = LibraryChange::Favourite {
+            items: ids.clone(),
+            favourite,
+        };
+        self.store(change, move |navigation| {
+            let count = ids.len();
+            navigation.favourites_changed(&ids.into_iter().collect(), favourite);
+            glister_profiler::profile!(
+                "favourites: {count} items {} in {:.2}ms",
+                if favourite { "added" } else { "removed" },
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        });
+    }
+
+    /// `ids` are now favourites, or no longer: every timeline, the viewer
+    /// and Favourites show it.
+    fn favourites_changed(self: &Rc<Self>, ids: &HashSet<ItemId>, favourite: bool) {
+        for item in self.items.borrow_mut().iter_mut() {
+            if ids.contains(&item.id) {
+                item.favourite = favourite;
+            }
+        }
+        let person = self.people.as_ref().map(|people| &people.person.timeline);
+        for view in std::iter::once(&self.photos)
+            .chain(std::iter::once(&self.collection.timeline))
+            .chain(person)
+        {
+            view.set_favourite(ids, favourite);
+        }
+        self.viewer.set_favourite(ids, favourite);
+        if self.current.get() == Page::Favourites {
+            self.refresh_collection();
+        }
+        self.update_selection();
+    }
+
+    /// Asks which album, or a new one, to add `items` to, from the header's
+    /// "Add to album…".
+    fn choose_album(self: &Rc<Self>, items: Vec<TimelineItem>) {
+        let Some(button) = self.selection.button(Action::AddToAlbum) else {
+            return;
+        };
+        let entries = self
+            .albums
+            .borrow()
+            .iter()
+            .map(|album| (album.id, album.name.clone()))
+            .collect();
+        let navigation = Rc::downgrade(self);
+        name_chooser::choose(
+            &header_actions::anchor(&button),
+            entries,
+            "Album name, or one below",
+            true,
+            move |choice| {
+                if let Some(navigation) = navigation.upgrade() {
+                    navigation.add_to_album(choice, &items);
+                }
+            },
+        );
+    }
+
+    fn add_to_album(self: &Rc<Self>, choice: Choice<AlbumId>, items: &[TimelineItem]) {
+        let ids: Vec<ItemId> = items.iter().map(|item| item.id).collect();
+        let what = albums::items_text(items);
+        match choice {
+            Choice::Existing(album) => {
+                let name = self.album_name(album).unwrap_or_default();
+                let change = LibraryChange::AddToAlbum { album, items: ids };
+                self.store(change, move |navigation| {
+                    navigation
+                        .notifications
+                        .show(&format!("Added {what} to “{name}”."));
+                });
+            }
+            Choice::New(name) => {
+                let source = self.source.clone();
+                let navigation = Rc::downgrade(self);
+                glib::spawn_future_local(async move {
+                    let result = source.create_album(name.clone(), ids).await;
+                    let Some(navigation) = navigation.upgrade() else {
+                        return;
+                    };
+                    match result {
+                        Ok(_) => {
+                            navigation
+                                .notifications
+                                .show(&format!("Added {what} to the new album “{name}”."));
+                            navigation.read_albums().await;
+                        }
+                        Err(error) => navigation.notifications.show(&error),
+                    }
+                });
+            }
+        }
+    }
+
+    fn remove_from_album(self: &Rc<Self>, album: AlbumId, items: &[TimelineItem]) {
+        let ids: Vec<ItemId> = items.iter().map(|item| item.id).collect();
+        let what = albums::items_text(items);
+        let name = self.album_name(album).unwrap_or_default();
+        let change = LibraryChange::RemoveFromAlbum { album, items: ids };
+        self.store(change, move |navigation| {
+            navigation
+                .notifications
+                .show(&format!("Removed {what} from “{name}”."));
+            navigation.refresh_collection();
+        });
+    }
+
+    /// Asks for a new album's name, from the sidebar's "New album", then
+    /// opens it.
+    fn new_album(self: &Rc<Self>) {
+        // "New album" is not a page: the sidebar marks the page shown again.
+        self.sidebar.select(self.current.get().destination());
+        let navigation = Rc::downgrade(self);
+        albums::ask_name(&self.sidebar.new_album_row(), "", "Create", move |name| {
+            let Some(navigation) = navigation.upgrade() else {
+                return;
+            };
+            let source = navigation.source.clone();
+            let navigation = Rc::downgrade(&navigation);
+            glib::spawn_future_local(async move {
+                let result = source.create_album(name, Vec::new()).await;
+                let Some(navigation) = navigation.upgrade() else {
+                    return;
+                };
+                match result {
+                    Ok(album) => {
+                        navigation.read_albums().await;
+                        navigation.go_top(Page::Album(album));
+                    }
+                    Err(error) => navigation.notifications.show(&error),
+                }
+            });
+        });
+    }
+
+    /// Asks for the album shown's new name, from its Rename button.
+    fn rename_album(self: &Rc<Self>) {
+        let Page::Album(album) = self.current.get() else {
+            return;
+        };
+        let name = self.album_name(album).unwrap_or_default();
+        let navigation = Rc::downgrade(self);
+        albums::ask_name(
+            &header_actions::anchor(&self.collection.rename),
+            &name,
+            "Rename",
+            move |name| {
+                if let Some(navigation) = navigation.upgrade() {
+                    let change = LibraryChange::RenameAlbum { album, name };
+                    navigation.store(change, |navigation| {
+                        glib::spawn_future_local(navigation.read_albums());
+                    });
+                }
+            },
+        );
+    }
+
+    /// Deletes the album shown, once confirmed; its pictures stay.
+    fn delete_album(self: &Rc<Self>) {
+        let Page::Album(album) = self.current.get() else {
+            return;
+        };
+        let name = self.album_name(album).unwrap_or_default();
+        let parent = self.stack.root().and_downcast::<gtk::Window>();
+        let navigation = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            if !albums::confirm_delete(parent, &name).await {
+                return;
+            }
+            if let Some(navigation) = navigation.upgrade() {
+                navigation.store(LibraryChange::DeleteAlbum(album), move |navigation| {
+                    navigation
+                        .notifications
+                        .show(&format!("Deleted the album “{name}”."));
+                    // Leaves its page.
+                    glib::spawn_future_local(navigation.read_albums());
+                });
+            }
+        });
     }
 
     /// Reads People again for the page shown, going elsewhere if that
@@ -288,6 +648,7 @@ impl Navigation {
         }
         let person = self.people.as_ref().map(|people| &people.person.timeline);
         std::iter::once(&self.photos)
+            .chain(std::iter::once(&self.collection.timeline))
             .chain(person)
             .find(|view| view.is_mapped())
             .cloned()
@@ -299,6 +660,8 @@ impl Navigation {
             count: view.selection_count(),
             total: view.item_count(),
             single: view.single_selected().map(|(_, item)| item),
+            favourites: view.selected_favourites(),
+            album: view == self.collection.timeline && matches!(self.current.get(), Page::Album(_)),
             people: self.enabled.get(),
         });
         self.selection.update(selected.as_ref());
@@ -330,6 +693,16 @@ impl Navigation {
             Action::SelectAll => view.select_all(),
             Action::SelectNone => {
                 view.clear_selection();
+            }
+            Action::AddFavourite | Action::RemoveFavourite => {
+                let ids = view.selected_items().iter().map(|item| item.id).collect();
+                self.set_favourite(ids, action == Action::AddFavourite);
+            }
+            Action::AddToAlbum => self.choose_album(view.selected_items()),
+            Action::RemoveFromAlbum => {
+                if let Page::Album(album) = self.current.get() {
+                    self.remove_from_album(album, &view.selected_items());
+                }
             }
         }
     }
@@ -470,7 +843,6 @@ pub fn build(
 
     let top_inset = HEADER_HEIGHT as f32 + HEADER_CLEARANCE;
     let view = TimelineView::new(source.clone(), top_inset, origin);
-    view.set_style(DEFAULT_STYLE);
     let scroller = gtk::ScrolledWindow::new();
     scroller.set_child(Some(&view));
     scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
@@ -519,8 +891,12 @@ pub fn build(
     );
     window.set_child(Some(&frame));
 
-    // The timeline's items, which a person's photos are taken from.
+    // The timeline's items, which the other pages take theirs from.
     let items: Rc<RefCell<Vec<TimelineItem>>> = Rc::default();
+    let collection = CollectionPage::new(source.clone(), top_inset);
+    let collection_host = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    collection_host.append(&collection.widget);
+    stack.add_named(&collection_host, Some(Page::Favourites.name()));
     let pages = context.as_ref().map(|context| {
         PeoplePages::new(
             Rc::clone(context),
@@ -545,6 +921,9 @@ pub fn build(
         import: Rc::clone(&import),
         viewer: Rc::clone(&viewer),
         photos: view.clone(),
+        items: Rc::clone(&items),
+        collection,
+        albums: RefCell::default(),
         selection: SelectionActions::new({
             let weak = weak.clone();
             move |action| {
@@ -568,6 +947,31 @@ pub fn build(
         .actions
         .set_items(navigation.selection.header_items());
     follow_selection(&view, &photos, &navigation);
+    follow_selection(
+        &navigation.collection.timeline,
+        &collection_host,
+        &navigation,
+    );
+    open_on_activation(&navigation.collection.timeline, Rc::downgrade(&navigation));
+    let weak = Rc::downgrade(&navigation);
+    navigation.collection.rename.connect_clicked(move |_| {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.rename_album();
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
+    navigation.collection.delete.connect_clicked(move |_| {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.delete_album();
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
+    viewer.connect_favourite(move |item, favourite| {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.set_favourite(vec![item], favourite);
+        }
+    });
+    glib::spawn_future_local(navigation.read_albums());
     let weak_viewer = Rc::downgrade(&viewer);
     let weak = Rc::downgrade(&navigation);
     let settings = SettingsPage::new(
@@ -610,7 +1014,7 @@ pub fn build(
             navigation.go_top(Page::Photos);
         }
     });
-    let mut timelines = vec![view.clone()];
+    let mut timelines = vec![view.clone(), navigation.collection.timeline.clone()];
     if let (Some(context), Some(pages)) = (&context, &pages) {
         let person = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         person.append(&pages.person.widget);
@@ -743,15 +1147,50 @@ pub fn build(
         })),
     ));
     window.add_controller(select_all);
+    // Ctrl+D adds the selection, or the picture viewed, to the favourites,
+    // or removes it once all of it is: GNOME's shortcut to bookmark.
+    let weak = Rc::downgrade(&navigation);
+    let favourite = gtk::ShortcutController::new();
+    favourite.set_propagation_phase(gtk::PropagationPhase::Capture);
+    favourite.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string("<Control>d"),
+        Some(gtk::CallbackAction::new(move |window, _| {
+            let in_text = window
+                .root()
+                .and_then(|root| root.focus())
+                .is_some_and(|focus| focus.is::<gtk::Editable>());
+            let Some(navigation) = weak.upgrade().filter(|_| !in_text) else {
+                return glib::Propagation::Proceed;
+            };
+            let done = if navigation.viewer.is_open() {
+                navigation.viewer.toggle_favourite()
+            } else {
+                navigation.selection.activate(Action::AddFavourite)
+                    || navigation.selection.activate(Action::RemoveFavourite)
+            };
+            if done {
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        })),
+    ));
+    window.add_controller(favourite);
     let weak = Rc::downgrade(&navigation);
     sidebar.connect_activated(move |destination| {
         if let Some(navigation) = weak.upgrade() {
-            navigation.go_top(match destination {
-                Destination::Photos => Page::Photos,
-                Destination::People => Page::People,
-            });
+            match destination {
+                Destination::Photos => navigation.go_top(Page::Photos),
+                Destination::Favourites => navigation.go_top(Page::Favourites),
+                Destination::Album(album) => navigation.go_top(Page::Album(album)),
+                Destination::NewAlbum => navigation.new_album(),
+                Destination::People => navigation.go_top(Page::People),
+            }
         }
     });
+    for view in &timelines {
+        view.set_style(DEFAULT_STYLE);
+    }
     for (style, button) in &header.styles {
         let timelines = timelines.clone();
         let style = *style;
@@ -774,7 +1213,7 @@ pub fn build(
     });
     // The window owns the navigation; the widgets' handlers refer to it
     // weakly.
-    let first_run = Rc::downgrade(&navigation);
+    let weak = Rc::downgrade(&navigation);
     let owned = RefCell::new(Some(navigation));
     window.connect_destroy(move |_| {
         owned.take();
@@ -806,16 +1245,18 @@ pub fn build(
             let count = timeline.len();
             items.replace(timeline.clone());
             view.set_items(timeline);
-            // A person's photos are taken from the timeline: they follow it.
-            if let Some(navigation) = first_run.upgrade()
-                && navigation.current.get().is_people()
-            {
-                navigation.refresh();
+            // The other pages take their pictures from the timeline: they
+            // follow it.
+            if let Some(navigation) = weak.upgrade() {
+                if navigation.current.get().is_people() {
+                    navigation.refresh();
+                }
+                navigation.refresh_collection();
             }
             glister_profiler::profile_mark!(origin, "timeline: {count} items received");
             if std::mem::take(&mut first) && count == 0 {
                 let (first_run, import, source) =
-                    (first_run.clone(), Rc::clone(&import), Rc::clone(&source));
+                    (weak.clone(), Rc::clone(&import), Rc::clone(&source));
                 glib::spawn_future_local(async move {
                     // An unreadable library said so on the timeline.
                     if source.is_empty().await != Ok(true) {
