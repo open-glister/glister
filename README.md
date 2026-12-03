@@ -5,16 +5,25 @@
 
 A photo and video library for Linux, built in Rust and GTK4.
 
+![Glister: the photo timeline in Mosaic style, dark theme](.github/assets/screenshot-dark-mosaic.png)
+
+<p align="center">
+  <img src=".github/assets/screenshot-dark-square.png" alt="Glister: the timeline in Square style with the sidebar" width="49%" />
+  <img src=".github/assets/screenshot-dark-viewer.png" alt="Glister: a picture in the viewer, with the filmstrip" width="49%" />
+</p>
+
 > I've used Shotwell ever since I left macOS. It served me alright for years: I never really enjoyed it, but it did the job.
 > These days its performance just isn't bearable anymore, and fixing that doesn't seem to be on anyone's list.
 > So I'm doing for photos what I did for iTunes with [Sustain](https://github.com/open-sustain/sustain).
 > Glister won't try to do everything. It's meant to be my (and maybe your) everyday family photo library, done right.
 
 Picture first: frosted glass chrome, a fast timeline over tens of thousands of
-photos, imports from your phone that never freeze the window, and a library
-the application owns end to end.
+photos, imports from your phone that never freeze the window, and your files
+left where they are unless you ask Glister to keep them organised.
 
-Status: early development. Nothing is usable yet. See [the plan](docs/plan.html).
+Status: early development. The timeline, the viewer, People (face recognition, on
+your machine only) and the Shotwell import work; editing, albums and phone import
+do not yet. The screenshots show an early build. See [the plan](docs/plan.html).
 
 ## Stack
 
