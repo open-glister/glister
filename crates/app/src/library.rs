@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! The library database, on its own thread.
+//!
+//! One thread opens the database and owns its only connection; the user
+//! interface and the indexer hand it jobs and receive their results on a
+//! channel, which the GTK main loop awaits and the indexer blocks on. So
+//! the user interface never touches the disk, and writes never contend
+//! with reads for the database.
+//!
+//! The indexer reads the files the library has not read yet (see
+//! [`crate::facts`]) on a thread of its own, newest first, and stores what
+//! they say in batches.
+
+use std::{path::PathBuf, sync::mpsc, thread, time::Instant};
+
+use glister_library_store::LibraryStore;
+
+use crate::facts;
+
+/// Files read between two writes.
+const INDEX_BATCH: usize = 256;
+
+/// The open library, as jobs see it.
+pub struct Opened {
+    pub store: LibraryStore,
+    /// The absolute path the items' paths are relative to.
+    pub root: PathBuf,
+}
+
+type Job = Box<dyn FnOnce(&mut Opened) + Send>;
+
+/// A handle on the library thread.
+#[derive(Clone)]
+pub struct Library {
+    jobs: mpsc::Sender<Job>,
+}
+
+impl Library {
+    /// Open the library database at `path` on a new thread. A library that
+    /// cannot be opened is reported on stderr, and runs no job.
+    pub fn open(path: PathBuf) -> Self {
+        let (jobs, queue) = mpsc::channel::<Job>();
+        thread::Builder::new()
+            .name("glister-library".to_owned())
+            .spawn(move || {
+                let mut opened = match open(path) {
+                    Ok(opened) => opened,
+                    Err(error) => {
+                        eprintln!("glister: cannot open the library: {error}");
+                        return;
+                    }
+                };
+                for job in queue {
+                    job(&mut opened);
+                }
+            })
+            .expect("spawn the library thread");
+        Self { jobs }
+    }
+
+    /// Run `job` on the library thread. Its result arrives on the returned
+    /// channel, which closes without one if the library could not be
+    /// opened.
+    pub fn run<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut Opened) -> T + Send + 'static,
+    ) -> async_channel::Receiver<T> {
+        let (reply, result) = async_channel::bounded(1);
+        // A library that failed to open has dropped its queue, and with it
+        // `reply`: the channel closes.
+        let _ = self.jobs.send(Box::new(move |opened: &mut Opened| {
+            let _ = reply.send_blocking(job(opened));
+        }));
+        result
+    }
+}
+
+fn open(path: PathBuf) -> Result<Opened, String> {
+    let started = Instant::now();
+    let store = LibraryStore::open(&path).map_err(|error| error.to_string())?;
+    let root = store
+        .library_root()
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "it has no library root yet".to_owned())?;
+    glister_profiler::profile!(
+        "library: opened in {:.1}ms",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    Ok(Opened { store, root })
+}
+
+/// Read the files the library has not read yet, on a new thread, and store
+/// what they say. `changed` gets a message after each batch that changed
+/// the timeline.
+pub fn spawn_indexer(library: Library, changed: async_channel::Sender<()>) {
+    thread::Builder::new()
+        .name("glister-indexer".to_owned())
+        .spawn(move || {
+            let started = Instant::now();
+            let unread = library.run(|opened| {
+                opened
+                    .store
+                    .unread_files()
+                    .map(|files| (opened.root.clone(), files))
+            });
+            let (root, files) = match unread.recv_blocking() {
+                Ok(Ok(unread)) => unread,
+                Ok(Err(error)) => {
+                    eprintln!("glister: cannot list the files to read: {error}");
+                    return;
+                }
+                // The library did not open.
+                Err(_) => return,
+            };
+            if files.is_empty() {
+                return;
+            }
+            for batch in files.chunks(INDEX_BATCH) {
+                let facts = facts::read_files(&root, batch);
+                let recorded = library.run(move |opened| opened.store.record_file_facts(&facts));
+                match recorded.recv_blocking() {
+                    Ok(Ok(timeline_changed)) => {
+                        if timeline_changed {
+                            let _ = changed.try_send(());
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        eprintln!("glister: cannot store what the files say: {error}");
+                        return;
+                    }
+                    Err(_) => return,
+                }
+            }
+            glister_profiler::profile!(
+                "indexing: {} files read in {:.0}ms",
+                files.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        })
+        .expect("spawn the indexer thread");
+}

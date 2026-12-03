@@ -36,7 +36,7 @@ const MANIFEST: &str = "manifest.json";
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let mut count = DEFAULT_COUNT;
-    let mut out = workspace_root().join("test-library");
+    let mut out = crate::workspace_root().join("test-library");
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -94,12 +94,6 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         out.display()
     );
     Ok(())
-}
-
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
 }
 
 /// Uses an empty or absent directory, or replaces an earlier generated one.

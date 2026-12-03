@@ -10,13 +10,28 @@ homepage = "https://github.com/open-glister/glister"
 repository = "https://github.com/open-glister/glister"
 authors = ["AnnoyingTechnology"]
 
+[lib]
+name = "glister_app"
+path = "src/lib.rs"
+
 [[bin]]
 name = "glister"
 path = "src/main.rs"
 
 [dependencies]
+async-channel = "2"
+glister-domain = { path = "../domain" }
+glister-library-store = { path = "../library_store" }
+glister-media = { path = "../media" }
 glister-profiler = { path = "../profiler" }
+glister-shotwell-import = { path = "../shotwell_import" }
 glister-ui-gtk = { path = "../ui_gtk" }
+gtk.workspace = true
+jiff = "1.1.0"
+
+[dev-dependencies]
+glister-media = { path = "../media", features = ["synthetic"] }
+tempfile = "3.27"
 
 [lints]
 workspace = true

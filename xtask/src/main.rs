@@ -8,10 +8,18 @@
 //!
 //! - `test-library [--count N] [--out DIR]` — generate the deterministic
 //!   synthetic library (default 50,000 photos into `test-library/`).
+//! - `synthetic-shotwell [--library DIR] [--out FILE]` — write the Shotwell
+//!   database of a generated library (default into its `.shotwell/`).
 
+#[cfg(test)]
+mod end_to_end;
+mod synthetic_shotwell;
 mod test_library;
 
-use std::process::ExitCode;
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 /// Usage text for bad invocations and `--help`.
 const USAGE: &str = "\
@@ -20,7 +28,10 @@ Usage: cargo xtask <command>
 Commands:
   test-library [--count N] [--out DIR]
                  Generate the synthetic library: N photos (default 50000)
-                 plus 4 % videos, into DIR (default test-library/)";
+                 plus 4 % videos, into DIR (default test-library/)
+  synthetic-shotwell [--library DIR] [--out FILE]
+                 Write the Shotwell database of the library at DIR (default
+                 test-library/) to FILE (default DIR/.shotwell/photo.db)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -31,6 +42,7 @@ fn main() -> ExitCode {
 
     let result = match command.as_str() {
         "test-library" => test_library::run(rest),
+        "synthetic-shotwell" => synthetic_shotwell::run(rest),
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -45,4 +57,11 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The workspace's root folder, where generated libraries go by default.
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
 }

@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! Reading the facts the library keeps from the files themselves: size,
+//! type, capture time, pixel size, orientation, duration, camera, exposure,
+//! location and capture modes. Files are only read, never written.
+//!
+//! A video's capture time is not read: containers record a UTC instant
+//! without the zone it was taken in, so the wall-clock time the timeline
+//! needs is unknown. The imported one stays.
+
+use std::{ffi::OsStr, fs, path::Path};
+
+use glister_domain::{
+    CaptureFacts, CaptureModes, CaptureTime, GeoPoint, LocalDateTime, MediaItemId, MediaKind,
+    Orientation, PixelSize, UtcOffset,
+};
+use glister_library_store::{FileFacts, UnreadFile};
+use glister_media::metadata::{self, ImageFormat, MetadataError, PhotoMetadata};
+use jiff::{civil, tz::Offset};
+
+/// Read the files of `files`, under `root`. A file that cannot be found
+/// now (an unmounted disk) is left out, to be read another time.
+pub fn read_files(root: &Path, files: &[UnreadFile]) -> Vec<(MediaItemId, FileFacts)> {
+    files
+        .iter()
+        .filter_map(|file| Some((file.id, read_file(&file.path.resolve(root), file.kind)?)))
+        .collect()
+}
+
+/// What `path` says about itself, or `None` if it cannot be read now.
+pub fn read_file(path: &Path, kind: MediaKind) -> Option<FileFacts> {
+    let file_size = fs::metadata(path).ok()?.len();
+    let facts = match kind {
+        MediaKind::Photo => match metadata::read_photo_metadata(path) {
+            Ok(metadata) => photo_facts(path, &metadata),
+            Err(MetadataError::Io(_)) => return None,
+            Err(MetadataError::UnsupportedFormat) => FileFacts::default(),
+        },
+        MediaKind::Video => match glister_media::read_video_metadata(path) {
+            Ok(metadata) => FileFacts {
+                pixel_size: PixelSize::new(metadata.width, metadata.height),
+                orientation: Orientation::from_exif(metadata.orientation.exif_value()),
+                video_duration: metadata.duration,
+                ..FileFacts::default()
+            },
+            Err(MetadataError::Io(_)) => return None,
+            Err(MetadataError::UnsupportedFormat) => FileFacts::default(),
+        },
+    };
+    Some(FileFacts {
+        file_size: Some(file_size),
+        ..facts
+    })
+}
+
+fn photo_facts(path: &Path, metadata: &PhotoMetadata) -> FileFacts {
+    // Camera raw files are TIFF inside, but their first image is often a
+    // small preview: its size and the TIFF type are not the file's.
+    let raw = metadata.format == ImageFormat::Tiff
+        && !path
+            .extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("tif") || extension.eq_ignore_ascii_case("tiff")
+            });
+    let modes = &metadata.capture_modes;
+    let mode = |present: bool, mode: CaptureModes| {
+        if present { mode } else { CaptureModes::empty() }
+    };
+    FileFacts {
+        file_size: None,
+        mime_type: (!raw).then(|| mime_type(metadata.format).to_owned()),
+        captured: metadata.captured.and_then(capture_time),
+        pixel_size: if raw {
+            None
+        } else {
+            PixelSize::new(metadata.width, metadata.height)
+        },
+        orientation: Orientation::from_exif(metadata.orientation.exif_value()),
+        video_duration: None,
+        capture: Some(CaptureFacts {
+            camera_make: metadata.camera_make.clone(),
+            camera_model: metadata.camera_model.clone(),
+            lens: metadata.lens.clone(),
+            f_number: metadata.f_number.map(|value| value as f32),
+            exposure_time_seconds: metadata.exposure_time.map(|time| time.seconds()),
+            iso: metadata.iso,
+            focal_length_mm: metadata.focal_length_mm.map(|value| value as f32),
+            focal_length_35mm: metadata.focal_length_35mm.map(u32::from),
+            location: metadata
+                .gps
+                .and_then(|gps| GeoPoint::new(gps.latitude, gps.longitude)),
+            modes: mode(modes.ultra_hdr, CaptureModes::ULTRA_HDR)
+                .union(mode(modes.motion_photo, CaptureModes::MOTION_PHOTO))
+                .union(mode(modes.panorama, CaptureModes::PANORAMA)),
+        }),
+    }
+}
+
+/// The library's capture time from the file's calendar fields; `None` for
+/// a date that does not exist.
+fn capture_time(time: metadata::CaptureTime) -> Option<CaptureTime> {
+    let wall_clock = civil::DateTime::new(
+        i16::try_from(time.year).ok()?,
+        time.month as i8,
+        time.day as i8,
+        time.hour as i8,
+        time.minute as i8,
+        // A leap second reads as the second before it.
+        time.second.min(59) as i8,
+        0,
+    )
+    .ok()?;
+    // The wall-clock time read as if it were UTC: the library's encoding.
+    let local = Offset::UTC.to_timestamp(wall_clock).ok()?.as_second();
+    Some(CaptureTime {
+        local: LocalDateTime::from_seconds(local),
+        utc_offset: time
+            .utc_offset_minutes
+            .and_then(|minutes| UtcOffset::from_seconds(i32::from(minutes) * 60)),
+    })
+}
+
+fn mime_type(format: ImageFormat) -> &'static str {
+    match format {
+        ImageFormat::Jpeg => "image/jpeg",
+        ImageFormat::Png => "image/png",
+        ImageFormat::Tiff => "image/tiff",
+        ImageFormat::Heif => "image/heif",
+        ImageFormat::Avif => "image/avif",
+        ImageFormat::Webp => "image/webp",
+        ImageFormat::Bmp => "image/bmp",
+        ImageFormat::Gif => "image/gif",
+        ImageFormat::Jxl => "image/jxl",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glister_media::{metadata::GpsPosition, synthetic};
+
+    use super::*;
+
+    fn written_metadata() -> PhotoMetadata {
+        PhotoMetadata {
+            format: ImageFormat::Jpeg,
+            width: 64,
+            height: 48,
+            orientation: metadata::Orientation::Rotate90,
+            captured: Some(metadata::CaptureTime {
+                year: 2024,
+                month: 7,
+                day: 14,
+                hour: 18,
+                minute: 30,
+                second: 5,
+                nanosecond: 0,
+                utc_offset_minutes: Some(120),
+            }),
+            camera_make: Some("Google".to_owned()),
+            camera_model: Some("Pixel 8 Pro".to_owned()),
+            lens: None,
+            f_number: Some(1.68),
+            exposure_time: Some(metadata::ExposureTime {
+                numerator: 1,
+                denominator: 640,
+            }),
+            iso: Some(50),
+            focal_length_mm: Some(6.9),
+            focal_length_35mm: Some(24),
+            gps: Some(GpsPosition {
+                latitude: 48.85,
+                longitude: 2.35,
+                altitude_m: None,
+            }),
+            capture_modes: metadata::CaptureModes::default(),
+        }
+    }
+
+    #[test]
+    fn a_photo_reads_as_the_library_stores_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("photo.jpg");
+        let written = written_metadata();
+        let jpeg = synthetic::jpeg(&vec![128; 64 * 48 * 3], 64, 48, &written, None).expect("jpeg");
+        fs::write(&path, &jpeg).expect("write");
+
+        let facts = read_file(&path, MediaKind::Photo).expect("facts");
+
+        assert_eq!(facts.file_size, Some(jpeg.len() as u64));
+        assert_eq!(facts.mime_type.as_deref(), Some("image/jpeg"));
+        assert_eq!(facts.pixel_size, PixelSize::new(64, 48));
+        assert_eq!(facts.orientation, Some(Orientation::Rotate90));
+        // 2024-07-14 18:30:05 on the wall clock, two hours east of UTC.
+        assert_eq!(
+            facts.captured,
+            Some(CaptureTime {
+                local: LocalDateTime::from_seconds(1_720_981_805),
+                utc_offset: UtcOffset::from_seconds(7200),
+            })
+        );
+        let capture = facts.capture.expect("capture facts");
+        assert_eq!(capture.camera_model.as_deref(), Some("Pixel 8 Pro"));
+        assert_eq!(capture.iso, Some(50));
+        assert_eq!(capture.focal_length_35mm, Some(24));
+        assert_eq!(capture.location, GeoPoint::new(48.85, 2.35));
+        assert!(capture.modes.is_empty());
+    }
+
+    #[test]
+    fn a_missing_file_is_left_for_later_and_a_foreign_one_is_read_empty() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        assert_eq!(
+            read_file(&dir.path().join("gone.jpg"), MediaKind::Photo),
+            None
+        );
+
+        let text = dir.path().join("notes.jpg");
+        fs::write(&text, b"not a picture").expect("write");
+        assert_eq!(
+            read_file(&text, MediaKind::Photo),
+            Some(FileFacts {
+                file_size: Some(13),
+                ..FileFacts::default()
+            })
+        );
+    }
+
+    #[test]
+    fn a_raw_file_keeps_its_size_and_type() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("shot.nef");
+        let written = PhotoMetadata {
+            format: ImageFormat::Tiff,
+            ..written_metadata()
+        };
+        let tiff = synthetic::tiff(&vec![128; 64 * 48 * 3], 64, 48, &written).expect("tiff");
+        fs::write(&path, &tiff).expect("write");
+
+        let facts = read_file(&path, MediaKind::Photo).expect("facts");
+
+        assert_eq!(facts.mime_type, None);
+        assert_eq!(facts.pixel_size, None);
+        assert!(facts.captured.is_some());
+        assert_eq!(
+            facts.capture.and_then(|capture| capture.camera_make),
+            Some("Google".to_owned())
+        );
+    }
+}

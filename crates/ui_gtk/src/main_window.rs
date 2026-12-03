@@ -42,7 +42,7 @@ pub fn build(
     window.set_titlebar(Some(&no_titlebar));
 
     let top_inset = HEADER_HEIGHT as f32 + HEADER_CLEARANCE;
-    let view = TimelineView::new(source.clone(), top_inset);
+    let view = TimelineView::new(source.clone(), top_inset, origin);
     view.set_style(DEFAULT_STYLE);
     let scroller = gtk::ScrolledWindow::new();
     scroller.set_child(Some(&view));

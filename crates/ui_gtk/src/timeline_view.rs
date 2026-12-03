@@ -184,6 +184,9 @@ mod imp {
         pub(super) hover_card: OnceCell<Rc<HoverCard>>,
         /// The height of the frosted header the timeline scrolls under.
         pub(super) top_inset: std::cell::Cell<f32>,
+        /// The profiling clock, until the first screen of thumbnails is
+        /// complete.
+        pub(super) origin: std::cell::Cell<Option<glister_profiler::ProfileScope>>,
     }
 
     impl Default for TimelineView {
@@ -200,6 +203,7 @@ mod imp {
                 thumbnails: Rc::default(),
                 hover_card: OnceCell::new(),
                 top_inset: std::cell::Cell::new(0.0),
+                origin: std::cell::Cell::new(None),
             }
         }
     }
@@ -348,11 +352,16 @@ glib::wrapper! {
 
 impl TimelineView {
     /// A view of `source`'s timeline, whose top `top_inset` pixels lie
-    /// under the frosted header.
-    pub fn new(source: Rc<dyn LibrarySource>, top_inset: f32) -> Self {
+    /// under the frosted header. `origin` times the first thumbnails.
+    pub fn new(
+        source: Rc<dyn LibrarySource>,
+        top_inset: f32,
+        origin: Option<glister_profiler::ProfileScope>,
+    ) -> Self {
         let view: Self = glib::Object::new();
         view.imp().source.replace(Some(source));
         view.imp().top_inset.set(top_inset);
+        view.imp().origin.set(origin);
         view
     }
 
@@ -740,6 +749,14 @@ impl TimelineView {
             && tile.edge() == edge
         {
             tile.show_thumbnail(texture);
+        }
+        if imp.origin.get().is_some() && state.tiles.values().all(Tile::is_ready) {
+            let origin = imp.origin.take();
+            glister_profiler::profile_mark!(
+                origin,
+                "thumbnails: first screen complete, {} tiles",
+                state.tiles.len()
+            );
         }
     }
 

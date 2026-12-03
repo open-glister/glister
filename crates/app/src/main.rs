@@ -3,16 +3,29 @@
 
 #![forbid(unsafe_code)]
 
-use std::{process::ExitCode, rc::Rc};
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+    rc::Rc,
+};
 
+use glister_app::{data_dir, database_path, import, source::StoreSource};
+use glister_media::ThumbnailCache;
 use glister_ui_gtk::demo::DemoSource;
 
 const USAGE: &str = "\
-Usage: glister [--demo] [--profile]
+Usage: glister [--profile]
+       glister --library-root DIR --import-shotwell PATH
+       glister --demo [--profile]
 
-  --demo     Browse a synthetic library of 50,000 items.
-  --profile  Print startup and frame-timing landmarks to stderr.
-  --help     Show this help.";
+  (no option)            Browse the library.
+  --import-shotwell PATH Import the Shotwell database PATH, read-only, and
+                         exit. Its files are adopted where they are.
+  --library-root DIR     The folder holding the library's files; set once,
+                         with the first import.
+  --demo                 Browse a synthetic library of 50,000 items.
+  --profile              Print startup and frame-timing landmarks to stderr.
+  --help                 Show this help.";
 
 /// The command line's options.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -20,17 +33,34 @@ struct Options {
     demo: bool,
     profile: bool,
     help: bool,
+    library_root: Option<PathBuf>,
+    import_shotwell: Option<PathBuf>,
 }
 
 fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
     let mut options = Options::default();
-    for arg in args {
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let mut path = |option: &str| {
+            args.next()
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+                .ok_or(format!("{option} needs a path"))
+        };
         match arg.as_str() {
             "--demo" => options.demo = true,
             "--profile" => options.profile = true,
             "-h" | "--help" => options.help = true,
+            "--library-root" => options.library_root = Some(path("--library-root")?),
+            "--import-shotwell" => options.import_shotwell = Some(path("--import-shotwell")?),
             other => return Err(format!("unknown option {other}")),
         }
+    }
+    if options.library_root.is_some() && options.import_shotwell.is_none() {
+        return Err("--library-root goes with --import-shotwell".to_owned());
+    }
+    if options.demo && options.import_shotwell.is_some() {
+        return Err("--demo browses a synthetic library: it imports nothing".to_owned());
     }
     Ok(options)
 }
@@ -52,16 +82,78 @@ fn main() -> ExitCode {
     }
     let origin = glister_profiler::ProfileScope::start();
     glister_profiler::profile_mark!(origin, "main() entered");
-    if !options.demo {
+    if options.demo {
+        let source = Rc::new(DemoSource::new());
+        glister_profiler::profile_mark!(origin, "demo library generation started");
+        return glister_ui_gtk::run(source, origin).into();
+    }
+    let database = database_path(&data_dir());
+    if let Some(shotwell) = &options.import_shotwell {
+        return import_shotwell(&database, options.library_root, shotwell);
+    }
+    // One stat before the interface starts, so that a missing library is
+    // reported rather than created empty.
+    if !database.is_file() {
         eprintln!(
-            "glister: the library is not wired to the interface yet; \
-             run `glister --demo` to browse a synthetic library."
+            "glister: there is no library yet. Import one with\n  \
+             glister --library-root DIR --import-shotwell PATH"
         );
         return ExitCode::from(2);
     }
-    let source = Rc::new(DemoSource::new());
-    glister_profiler::profile_mark!(origin, "demo library generation started");
+    let source = Rc::new(StoreSource::open(database, ThumbnailCache::in_user_cache()));
+    glister_profiler::profile_mark!(origin, "library opening started");
     glister_ui_gtk::run(source, origin).into()
+}
+
+fn import_shotwell(database: &Path, library_root: Option<PathBuf>, shotwell: &Path) -> ExitCode {
+    let library_root = match library_root.map(std::path::absolute).transpose() {
+        Ok(root) => root.map(|root| lexically_normalized(&root)),
+        Err(error) => {
+            eprintln!("glister: the library root: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let started = std::time::Instant::now();
+    match import::import(database, library_root.as_deref(), shotwell) {
+        Ok(summary) => {
+            let merged = summary.merged;
+            println!(
+                "Imported from Shotwell in {:.0} ms: {} photos and {} videos read, {} outside \
+                 the library root skipped; {} items added, {} updated, {} skipped as already \
+                 in the library; {} events, {} tags.",
+                started.elapsed().as_secs_f64() * 1000.0,
+                summary.photos_read,
+                summary.videos_read,
+                summary.skipped_outside_root,
+                merged.items_inserted,
+                merged.items_updated,
+                merged.items_path_taken,
+                merged.events_inserted + merged.events_updated,
+                summary.tags_read,
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("glister: the Shotwell import failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `path` without `.` and `..` components, as a shell resolves
+/// `cd photos/../pictures`, so it compares with the paths Shotwell records.
+fn lexically_normalized(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other),
+        }
+    }
+    normalized
 }
 
 #[cfg(test)]
@@ -79,10 +171,33 @@ mod tests {
             Ok(Options {
                 demo: true,
                 profile: true,
-                help: false
+                ..Options::default()
             })
         );
         assert_eq!(parse(args(&[])), Ok(Options::default()));
+        assert_eq!(
+            parse(args(&[
+                "--library-root",
+                "/photos",
+                "--import-shotwell",
+                "photo.db"
+            ])),
+            Ok(Options {
+                library_root: Some(PathBuf::from("/photos")),
+                import_shotwell: Some(PathBuf::from("photo.db")),
+                ..Options::default()
+            })
+        );
         assert!(parse(args(&["--frobnicate"])).is_err());
+        assert!(parse(args(&["--import-shotwell"])).is_err());
+        assert!(parse(args(&["--library-root", "/photos"])).is_err());
+    }
+
+    #[test]
+    fn the_library_root_is_normalized() {
+        assert_eq!(
+            lexically_normalized(Path::new("/home/me/./work/../Pictures")),
+            Path::new("/home/me/Pictures")
+        );
     }
 }

@@ -847,8 +847,16 @@ dependencies = [
 name = "glister-app"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "async-channel",
+ "glister-domain",
+ "glister-library-store",
+ "glister-media",
  "glister-profiler",
+ "glister-shotwell-import",
  "glister-ui-gtk",
+ "gtk4",
+ "jiff",
+ "tempfile",
 ]
 
 [[package]]
@@ -2662,10 +2670,16 @@ checksum = "2f45bb2c13fec6a6cb4c0f76a7e94839e110a14ec803ec2940777a94c347bc52"
 name = "xtask"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "glister-app",
+ "glister-domain",
+ "glister-library-store",
  "glister-media",
+ "glister-shotwell-import",
  "gstreamer",
  "gstreamer-app",
  "gstreamer-video",
+ "jiff",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

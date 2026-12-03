@@ -3,7 +3,7 @@ name = "xtask"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Glister workspace automation: synthetic test library"
+description = "Glister workspace automation: synthetic test library and Shotwell database"
 license.workspace = true
 publish.workspace = true
 
@@ -16,13 +16,20 @@ path = "src/main.rs"
 
 [dependencies]
 glister-media = { path = "../crates/media", features = ["synthetic"] }
+glister-shotwell-import = { path = "../crates/shotwell_import", features = ["synthetic"] }
 gstreamer = "0.25"
 gstreamer-app = "0.25"
 gstreamer-video = "0.25"
+jiff = "1.1.0"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
+# The end-to-end test drives the application's import and file reading.
+glister-app = { path = "../crates/app" }
+glister-domain = { path = "../crates/domain" }
+glister-library-store = { path = "../crates/library_store" }
 tempfile = "3.27"
 
 [lints]
