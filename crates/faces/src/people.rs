@@ -1,0 +1,665 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! Faces, people and corrections: the pure logic behind the People view.
+//!
+//! The core invariant (design study §4.2) separates two kinds of state:
+//!
+//! - **User facts**: people (created only by the user), user assignments,
+//!   "not this person" rejections, "not a face" and "ignored" statuses, and
+//!   user-drawn boxes. Only [`FaceSet::apply`] and [`FaceSet::draw`] write
+//!   them.
+//! - **Machine state**: detector boxes, landmarks, scores and embeddings
+//!   ([`FaceSet::rescan`]), automatic assignments and unnamed clusters
+//!   ([`FaceSet::recompute`]). It is recomputed from the user facts at any
+//!   time, so a re-run or a model change never loses a correction.
+//!
+//! Constraints honoured by the machine: a face is never assigned to a
+//! person it was rejected for; a person appears at most once per photo, and
+//! two faces of one photo never share an unnamed cluster (cannot-links);
+//! faces the user assigned to one person are that person's exemplars
+//! (must-links), and new faces are compared with several of them.
+//! Unnamed clusters are disposable: nothing the user says is stored on one.
+//!
+//! [`FaceSet`] is the in-memory working set of a library's faces; the
+//! database mirrors its user facts and machine state.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use crate::embed::Embedding;
+use crate::engine::Face;
+use crate::geometry::Rect;
+
+pub type FaceId = u64;
+pub type PersonId = u64;
+pub type PhotoId = u64;
+pub type ClusterId = u64;
+
+/// A rescan matches a new detection to an existing face at this overlap.
+pub const MATCH_IOU: f32 = 0.5;
+/// Exemplars averaged when scoring a face against a person.
+const TOP_EXEMPLARS: usize = 3;
+/// DBSCAN density: a face with this many faces (itself included) within
+/// the link threshold seeds a cluster.
+const MIN_POINTS: usize = 3;
+/// Smaller clusters are not shown.
+const MIN_CLUSTER: usize = 3;
+/// A new cluster keeps an old one's id above this overlap.
+const KEEP_CLUSTER_JACCARD: f32 = 0.5;
+
+/// Cosine-similarity thresholds of one embedding model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Thresholds {
+    /// Two faces link into an unnamed cluster at or above this.
+    pub link: f32,
+    /// A face joins a person automatically at or above this score...
+    pub auto: f32,
+    /// ...if it beats the next person's score by this much.
+    pub margin: f32,
+    /// A cluster is offered as "Is this X?" at or above this.
+    pub suggest: f32,
+}
+
+impl Thresholds {
+    /// Starting values for SFace (design study §4.3), to be calibrated.
+    pub const SFACE: Thresholds = Thresholds {
+        link: 0.74,
+        auto: 0.55,
+        margin: 0.05,
+        suggest: 0.36,
+    };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Detector,
+    /// Drawn by the user: the box is a user fact.
+    User,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Face,
+    /// The user said this is not a face; re-detections here are suppressed.
+    NotAFace,
+    /// A real face the user does not want to name, e.g. a stranger.
+    Ignored,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssignedBy {
+    Machine,
+    User,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Assignment {
+    pub person: PersonId,
+    pub by: AssignedBy,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredFace {
+    pub id: FaceId,
+    pub photo: PhotoId,
+    /// The box shown to the user, as fractions of the displayed picture.
+    pub bounds: Rect,
+    pub origin: Origin,
+    pub status: Status,
+    pub assignment: Option<Assignment>,
+    /// Unnamed cluster, machine-owned.
+    pub cluster: Option<ClusterId>,
+    /// What the active model saw here; `None` until (re-)embedded.
+    pub analysis: Option<Face>,
+}
+
+impl StoredFace {
+    /// May drive automatic decisions: a face, embedded by the active
+    /// model, of good enough quality.
+    pub fn is_clusterable(&self) -> bool {
+        self.status == Status::Face && self.analysis.as_ref().is_some_and(Face::is_clusterable)
+    }
+
+    fn user_person(&self) -> Option<PersonId> {
+        self.assignment
+            .filter(|assignment| assignment.by == AssignedBy::User)
+            .map(|assignment| assignment.person)
+    }
+}
+
+/// A user correction (design study §4.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Correction {
+    /// "This face is P": a Yes to "Is this P?", naming, moving or splitting.
+    /// When the face belonged to another person, it is also "not" that one,
+    /// so it never falls back to it.
+    Assign {
+        face: FaceId,
+        person: PersonId,
+    },
+    /// "Not P": a No to "Is this P?". The face may still join others.
+    Reject {
+        face: FaceId,
+        person: PersonId,
+    },
+    NotAFace {
+        face: FaceId,
+    },
+    Ignore {
+        face: FaceId,
+    },
+    /// Undoes [`Correction::NotAFace`] and [`Correction::Ignore`].
+    Restore {
+        face: FaceId,
+    },
+    /// `from`'s faces and rejections move to `into`; `from` is then gone.
+    Merge {
+        from: PersonId,
+        into: PersonId,
+    },
+    /// The person's faces become unassigned and its rejections disappear.
+    DeletePerson {
+        person: PersonId,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct UnknownFace(pub FaceId);
+
+/// "Is this X?" for a whole unnamed cluster.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Suggestion {
+    pub cluster: ClusterId,
+    pub person: PersonId,
+    /// Average similarity between the cluster's faces and X's exemplars.
+    pub similarity: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FaceSet {
+    faces: BTreeMap<FaceId, StoredFace>,
+    /// "Not this person" facts: (face, person).
+    rejections: BTreeSet<(FaceId, PersonId)>,
+}
+
+impl FaceSet {
+    pub fn new() -> FaceSet {
+        FaceSet::default()
+    }
+
+    /// Adds a stored face as loaded from the library.
+    pub fn insert(&mut self, face: StoredFace) {
+        self.faces.insert(face.id, face);
+    }
+
+    /// Adds a stored rejection as loaded from the library.
+    pub fn insert_rejection(&mut self, face: FaceId, person: PersonId) {
+        self.rejections.insert((face, person));
+    }
+
+    pub fn faces(&self) -> impl Iterator<Item = &StoredFace> {
+        self.faces.values()
+    }
+
+    pub fn face(&self, id: FaceId) -> Option<&StoredFace> {
+        self.faces.get(&id)
+    }
+
+    pub fn rejections(&self) -> &BTreeSet<(FaceId, PersonId)> {
+        &self.rejections
+    }
+
+    fn next_id(&self) -> FaceId {
+        self.faces.last_key_value().map_or(1, |(id, _)| id + 1)
+    }
+
+    /// Whether a face carries anything the user said. Such a face survives
+    /// every rescan, matched or not.
+    pub fn has_user_facts(&self, face: &StoredFace) -> bool {
+        face.origin == Origin::User
+            || face.status != Status::Face
+            || face.user_person().is_some()
+            || self
+                .rejections
+                .range((face.id, PersonId::MIN)..=(face.id, PersonId::MAX))
+                .next()
+                .is_some()
+    }
+
+    /// A box the user drew around a face the detector missed. It carries
+    /// no analysis until it is embedded, so it never drives automatic
+    /// decisions until then.
+    pub fn draw(&mut self, photo: PhotoId, bounds: Rect) -> FaceId {
+        let id = self.next_id();
+        self.insert(StoredFace {
+            id,
+            photo,
+            bounds,
+            origin: Origin::User,
+            status: Status::Face,
+            assignment: None,
+            cluster: None,
+            analysis: None,
+        });
+        id
+    }
+
+    pub fn apply(&mut self, correction: Correction) -> Result<(), UnknownFace> {
+        match correction {
+            Correction::Assign { face, person } => {
+                let stored = self.faces.get_mut(&face).ok_or(UnknownFace(face))?;
+                if let Some(previous) = stored.assignment
+                    && previous.person != person
+                {
+                    self.rejections.insert((face, previous.person));
+                }
+                stored.status = Status::Face;
+                stored.assignment = Some(Assignment {
+                    person,
+                    by: AssignedBy::User,
+                });
+                self.rejections.remove(&(face, person));
+            }
+            Correction::Reject { face, person } => {
+                let stored = self.faces.get_mut(&face).ok_or(UnknownFace(face))?;
+                if stored.assignment.is_some_and(|a| a.person == person) {
+                    stored.assignment = None;
+                }
+                self.rejections.insert((face, person));
+            }
+            Correction::NotAFace { face } => self.set_status(face, Status::NotAFace)?,
+            Correction::Ignore { face } => self.set_status(face, Status::Ignored)?,
+            Correction::Restore { face } => self.set_status(face, Status::Face)?,
+            Correction::Merge { from, into } => self.merge(from, into),
+            Correction::DeletePerson { person } => {
+                for stored in self.faces.values_mut() {
+                    if stored.assignment.is_some_and(|a| a.person == person) {
+                        stored.assignment = None;
+                    }
+                }
+                self.rejections.retain(|&(_, rejected)| rejected != person);
+            }
+        }
+        Ok(())
+    }
+
+    fn set_status(&mut self, face: FaceId, status: Status) -> Result<(), UnknownFace> {
+        let stored = self.faces.get_mut(&face).ok_or(UnknownFace(face))?;
+        stored.status = status;
+        if status != Status::Face {
+            stored.assignment = None;
+            stored.cluster = None;
+        }
+        Ok(())
+    }
+
+    fn merge(&mut self, from: PersonId, into: PersonId) {
+        if from == into {
+            return;
+        }
+        let mut now_into = BTreeSet::new();
+        for stored in self.faces.values_mut() {
+            match stored.assignment {
+                Some(Assignment {
+                    person,
+                    by: AssignedBy::User,
+                }) if person == from || person == into => {
+                    stored.assignment = Some(Assignment {
+                        person: into,
+                        by: AssignedBy::User,
+                    });
+                    now_into.insert(stored.id);
+                }
+                // Recomputed against the merged exemplars.
+                Some(Assignment {
+                    by: AssignedBy::Machine,
+                    ..
+                }) => stored.assignment = None,
+                _ => {}
+            }
+        }
+        // "Not A" becomes "not B", except where the user said "this is B".
+        let moved: Vec<FaceId> = self
+            .rejections
+            .iter()
+            .filter(|&&(_, person)| person == from)
+            .map(|&(face, _)| face)
+            .collect();
+        for face in moved {
+            self.rejections.remove(&(face, from));
+            self.rejections.insert((face, into));
+        }
+        self.rejections
+            .retain(|&(face, person)| !(person == into && now_into.contains(&face)));
+    }
+
+    /// Reconciles a photo's faces with a new analysis of it, by the same
+    /// or another model. New detections are matched to existing faces by
+    /// box overlap, greedily from the best overlap at or above
+    /// [`MATCH_IOU`] (design study §4.2):
+    ///
+    /// - matched: the face takes the new analysis; a detector box follows
+    ///   the new detection, a user-drawn box stays. A face marked "not a
+    ///   face" absorbs its re-detection, which is thereby suppressed;
+    /// - unmatched, no user facts: deleted;
+    /// - unmatched, with user facts: kept, without analysis (it no longer
+    ///   matches anything the active model saw);
+    /// - unmatched detection: a new face.
+    ///
+    /// User facts are never touched. Machine assignments and clusters are
+    /// left for [`FaceSet::recompute`].
+    pub fn rescan(&mut self, photo: PhotoId, detections: Vec<Face>) {
+        let existing: Vec<FaceId> = self
+            .faces
+            .values()
+            .filter(|face| face.photo == photo)
+            .map(|face| face.id)
+            .collect();
+        let mut pairs = Vec::new();
+        for &id in &existing {
+            for (index, detection) in detections.iter().enumerate() {
+                let overlap = self.faces[&id].bounds.iou(&detection.bounds);
+                if overlap >= MATCH_IOU {
+                    pairs.push((overlap, id, index));
+                }
+            }
+        }
+        // Best overlap first; ties in id then detection order.
+        pairs.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+
+        let mut detections: Vec<Option<Face>> = detections.into_iter().map(Some).collect();
+        let mut matched = BTreeSet::new();
+        for (_, id, index) in pairs {
+            if matched.contains(&id) || detections[index].is_none() {
+                continue;
+            }
+            let detection = detections[index].take().expect("checked above");
+            let face = self.faces.get_mut(&id).expect("listed above");
+            if face.origin == Origin::Detector {
+                face.bounds = detection.bounds;
+            }
+            face.analysis = Some(detection);
+            matched.insert(id);
+        }
+        for id in existing {
+            if matched.contains(&id) {
+                continue;
+            }
+            if self.has_user_facts(&self.faces[&id]) {
+                let face = self.faces.get_mut(&id).expect("listed above");
+                face.analysis = None;
+            } else {
+                // No user facts, hence no rejections to drop either.
+                self.faces.remove(&id);
+            }
+        }
+        for detection in detections.into_iter().flatten() {
+            let id = self.next_id();
+            self.insert(StoredFace {
+                id,
+                photo,
+                bounds: detection.bounds,
+                origin: Origin::Detector,
+                status: Status::Face,
+                assignment: None,
+                cluster: None,
+                analysis: Some(detection),
+            });
+        }
+    }
+
+    /// Recomputes every machine assignment and unnamed cluster from the
+    /// user facts and the current analyses (design study §4.3), and
+    /// returns the "Is this X?" suggestions for the clusters. Deterministic
+    /// brute force: 0.7 s for 10,000 faces on a loaded Juniperus
+    /// (`examples/face_throughput.rs`), so never on the UI thread.
+    pub fn recompute(&mut self, thresholds: &Thresholds) -> Vec<Suggestion> {
+        for face in self.faces.values_mut() {
+            if face.assignment.is_some_and(|a| a.by == AssignedBy::Machine) {
+                face.assignment = None;
+            }
+        }
+        let exemplars = self.exemplars();
+        for (face, person) in self.auto_assign(&exemplars, thresholds) {
+            self.faces
+                .get_mut(&face)
+                .expect("candidate exists")
+                .assignment = Some(Assignment {
+                person,
+                by: AssignedBy::Machine,
+            });
+        }
+        let clusters = self.number(self.clusters(thresholds));
+        let suggestions = self.suggestions(&clusters, &exemplars, thresholds);
+        for face in self.faces.values_mut() {
+            face.cluster = None;
+        }
+        for (cluster, members) in clusters {
+            for member in members {
+                self.faces.get_mut(&member).expect("member exists").cluster = Some(cluster);
+            }
+        }
+        suggestions
+    }
+
+    /// Embedding of a clusterable face.
+    fn embedding(&self, face: FaceId) -> &Embedding {
+        &self.faces[&face]
+            .analysis
+            .as_ref()
+            .expect("clusterable faces have an analysis")
+            .embedding
+    }
+
+    /// Each person's user-assigned clusterable faces.
+    fn exemplars(&self) -> BTreeMap<PersonId, Vec<FaceId>> {
+        let mut exemplars: BTreeMap<PersonId, Vec<FaceId>> = BTreeMap::new();
+        for face in self.faces.values() {
+            if let Some(person) = face.user_person()
+                && face.is_clusterable()
+            {
+                exemplars.entry(person).or_default().push(face.id);
+            }
+        }
+        exemplars
+    }
+
+    /// Unassigned clusterable faces, by id.
+    fn candidates(&self) -> impl Iterator<Item = &StoredFace> {
+        self.faces
+            .values()
+            .filter(|face| face.assignment.is_none() && face.is_clusterable())
+    }
+
+    /// Mean of the [`TOP_EXEMPLARS`] best similarities to a person's
+    /// exemplars: one wrongly assigned exemplar cannot capture faces alone.
+    fn person_score(&self, embedding: &Embedding, exemplars: &[FaceId]) -> f32 {
+        let mut similarities: Vec<f32> = exemplars
+            .iter()
+            .map(|&face| embedding.similarity(self.embedding(face)))
+            .collect();
+        similarities.sort_by(|a, b| b.total_cmp(a));
+        let top = &similarities[..similarities.len().min(TOP_EXEMPLARS)];
+        top.iter().sum::<f32>() / top.len() as f32
+    }
+
+    /// Proposes at most one person per candidate face, then keeps, for each
+    /// photo and person, only the best-scoring face.
+    fn auto_assign(
+        &self,
+        exemplars: &BTreeMap<PersonId, Vec<FaceId>>,
+        thresholds: &Thresholds,
+    ) -> Vec<(FaceId, PersonId)> {
+        let mut present: BTreeMap<PhotoId, BTreeSet<PersonId>> = BTreeMap::new();
+        for face in self.faces.values() {
+            if let Some(person) = face.user_person() {
+                present.entry(face.photo).or_default().insert(person);
+            }
+        }
+        // (photo, person) → (score, face): the best claimant wins.
+        let mut best: BTreeMap<(PhotoId, PersonId), (f32, FaceId)> = BTreeMap::new();
+        for face in self.candidates() {
+            let embedding = self.embedding(face.id);
+            let mut scores: Vec<(f32, PersonId)> = exemplars
+                .iter()
+                .filter(|&(person, _)| {
+                    !self.rejections.contains(&(face.id, *person))
+                        && !present
+                            .get(&face.photo)
+                            .is_some_and(|set| set.contains(person))
+                })
+                .map(|(&person, faces)| (self.person_score(embedding, faces), person))
+                .collect();
+            scores.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+            let Some(&(score, person)) = scores.first() else {
+                continue;
+            };
+            let runner_up = scores.get(1).map_or(f32::NEG_INFINITY, |&(score, _)| score);
+            if score >= thresholds.auto && score - runner_up >= thresholds.margin {
+                let entry = best.entry((face.photo, person)).or_insert((score, face.id));
+                if score > entry.0 {
+                    *entry = (score, face.id);
+                }
+            }
+        }
+        best.into_iter()
+            .map(|((_, person), (_, face))| (face, person))
+            .collect()
+    }
+
+    /// DBSCAN over the remaining candidates in id order. A cluster never
+    /// takes a second face from a photo it already holds.
+    fn clusters(&self, thresholds: &Thresholds) -> Vec<Vec<FaceId>> {
+        let points: Vec<&StoredFace> = self.candidates().collect();
+        // Compact copies for the n² / 2 loop below.
+        let photos: Vec<PhotoId> = points.iter().map(|face| face.photo).collect();
+        let embeddings: Vec<&Embedding> =
+            points.iter().map(|face| self.embedding(face.id)).collect();
+        let mut neighbours = vec![Vec::new(); points.len()];
+        for i in 0..points.len() {
+            for j in i + 1..points.len() {
+                if photos[i] != photos[j]
+                    && embeddings[i].similarity(embeddings[j]) >= thresholds.link
+                {
+                    neighbours[i].push(j);
+                    neighbours[j].push(i);
+                }
+            }
+        }
+        let is_core = |i: usize| neighbours[i].len() + 1 >= MIN_POINTS;
+
+        let mut labelled = vec![false; points.len()];
+        let mut clusters = Vec::new();
+        for seed in 0..points.len() {
+            if labelled[seed] || !is_core(seed) {
+                continue;
+            }
+            let mut members = vec![points[seed].id];
+            let mut photos = BTreeSet::from([points[seed].photo]);
+            labelled[seed] = true;
+            let mut queue = VecDeque::from([seed]);
+            while let Some(point) = queue.pop_front() {
+                for &next in &neighbours[point] {
+                    if labelled[next] || photos.contains(&points[next].photo) {
+                        continue;
+                    }
+                    labelled[next] = true;
+                    photos.insert(points[next].photo);
+                    members.push(points[next].id);
+                    if is_core(next) {
+                        queue.push_back(next);
+                    }
+                }
+            }
+            if members.len() >= MIN_CLUSTER {
+                clusters.push(members);
+            }
+        }
+        clusters
+    }
+
+    /// Numbers the clusters. Each keeps the id of the previous cluster it
+    /// mostly overlaps, so the UI stays stable; the largest choose first.
+    fn number(&self, mut clusters: Vec<Vec<FaceId>>) -> Vec<(ClusterId, Vec<FaceId>)> {
+        let mut previous_size: BTreeMap<ClusterId, usize> = BTreeMap::new();
+        for face in self.faces.values() {
+            if let Some(cluster) = face.cluster {
+                *previous_size.entry(cluster).or_default() += 1;
+            }
+        }
+        let mut next_id = previous_size.last_key_value().map_or(1, |(id, _)| id + 1);
+        // The seed, first in its cluster, is unique: a total order.
+        clusters.sort_by(|a, b| b.len().cmp(&a.len()).then(a[0].cmp(&b[0])));
+
+        let mut taken = BTreeSet::new();
+        clusters
+            .into_iter()
+            .map(|members| {
+                let mut overlap: BTreeMap<ClusterId, usize> = BTreeMap::new();
+                for id in &members {
+                    if let Some(cluster) = self.faces[id].cluster {
+                        *overlap.entry(cluster).or_default() += 1;
+                    }
+                }
+                let kept = overlap
+                    .iter()
+                    .filter(|(cluster, _)| !taken.contains(*cluster))
+                    .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+                    .filter(|&(cluster, &shared)| {
+                        let union = members.len() + previous_size[cluster] - shared;
+                        shared as f32 / union as f32 >= KEEP_CLUSTER_JACCARD
+                    })
+                    .map(|(&cluster, _)| cluster);
+                let id = kept.unwrap_or_else(|| {
+                    next_id += 1;
+                    next_id - 1
+                });
+                taken.insert(id);
+                (id, members)
+            })
+            .collect()
+    }
+
+    /// For each cluster, the person whose exemplars it resembles most on
+    /// average, if close enough and rejected by none of its faces.
+    fn suggestions(
+        &self,
+        clusters: &[(ClusterId, Vec<FaceId>)],
+        exemplars: &BTreeMap<PersonId, Vec<FaceId>>,
+        thresholds: &Thresholds,
+    ) -> Vec<Suggestion> {
+        let mut suggestions = Vec::new();
+        for (cluster, members) in clusters {
+            let best = exemplars
+                .iter()
+                .filter(|&(person, _)| {
+                    !members
+                        .iter()
+                        .any(|&member| self.rejections.contains(&(member, *person)))
+                })
+                .map(|(&person, examples)| {
+                    let mut total = 0.0;
+                    for &member in members {
+                        for &example in examples {
+                            total += self.embedding(member).similarity(self.embedding(example));
+                        }
+                    }
+                    (total / (members.len() * examples.len()) as f32, person)
+                })
+                .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
+            if let Some((similarity, person)) = best
+                && similarity >= thresholds.suggest
+            {
+                suggestions.push(Suggestion {
+                    cluster: *cluster,
+                    person,
+                    similarity,
+                });
+            }
+        }
+        suggestions
+    }
+}
+
+#[cfg(test)]
+mod tests;

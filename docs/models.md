@@ -1,0 +1,94 @@
+# Face models and face test photos
+
+People (issue #37, design in `docs/research/faces.md`) uses two ONNX models.
+Neither the models nor the test photos are committed. `cargo xtask fetch-models`
+downloads them from the pinned URLs below and checks each SHA-256:
+
+- models into `models/`;
+- test photos into `test-images/faces/`.
+
+Both directories are git-ignored. The application itself never downloads
+anything: how the models reach users is a packaging decision (below).
+
+## Models
+
+| Role | File | Size | SHA-256 | Licence |
+|---|---|---|---|---|
+| Detector, YuNet (dynamic input) | `face_detection_yunet_2026may.onnx` | 229,738 B | `ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0` | MIT, © 2020 Shiqi Yu |
+| Embedder, SFace (MobileFaceNet, fp32) | `face_recognition_sface_2021dec.onnx` | 38,696,353 B | `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` | Apache-2.0 |
+
+Source: [OpenCV Zoo](https://github.com/opencv/opencv_zoo) at commit
+`48b10fa505aeb51fbd127fc60a5c660040e823b7`, files served by Git LFS:
+
+- `https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/face_detection_yunet_2026may.onnx`
+  ([licence](https://github.com/opencv/opencv_zoo/blob/main/models/face_detection_yunet/LICENSE));
+  YuNet was trained in [libfacedetection.train](https://github.com/ShiqiYu/libfacedetection.train).
+- `https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_recognition_sface/face_recognition_sface_2021dec.onnx`
+  ([licence](https://github.com/opencv/opencv_zoo/blob/main/models/face_recognition_sface/LICENSE));
+  SFace is by Yaoyao Zhong ([paper](https://arxiv.org/abs/2205.12010)), converted to ONNX by
+  Chengrui Wang.
+
+Both licences are compatible with GPL-3.0-or-later. Training data is a residual risk:
+YuNet was trained on WIDER FACE (non-commercial terms) and SFace's training data is not
+disclosed. See `docs/research/faces.md` §1.3.
+
+The int8 variants are not used: they were three times slower on the CPU in the study.
+
+Identities. The code names the pair `yunet-2026may` + `sface-2021dec`
+(`glister_faces::Models`). Embeddings and thresholds belong to that pair: a different
+file must get a different identity, and its faces are re-embedded, never compared with
+the old ones.
+
+## Runtime
+
+`ort` `=2.0.0-rc.15` with `default-features = false` and the features `std`,
+`load-dynamic` and `api-23`. Nothing is downloaded or linked at build time: the worker
+`dlopen`s Debian's `libonnxruntime.so.1.23` (package `libonnxruntime1.23`, already pulled
+in by `gstreamer1.0-plugins-bad` and `libspa-0.2-modules`) on its first job. `api-23`
+makes `ort` require API version 23 or newer, so a later library also loads once
+`glister_faces::runtime::ONNX_RUNTIME_LIBRARY` names its soname. Only the CPU execution
+provider is used.
+
+Debian's library prints `Schema error: Trying to register schema ... already registered`
+lines on stderr when it loads. It links the shared `libonnx.so.1`, which apparently
+registers the ONNX ML operator schemas a second time. The models do not use those
+operators and results are unaffected.
+
+A pure-Rust `tract` backend (`ort-tract`) is not wired in: `ort`'s `alternative-backend`
+excludes `load-dynamic`, so it would need a second, exclusive feature set, and it adds a
+large dependency tree to the lock file. Revisit if the system library becomes a problem.
+
+## Packaging (to decide)
+
+Options for the `.deb`, not decided here:
+
+1. Ship both files in the `glister` package under `/usr/share/glister/models/` and depend
+   on `libonnxruntime1.23` explicitly (`dh_shlibdeps` cannot see a `dlopen`).
+2. Ship them in a separate `glister-face-models` package, so the main package stays small
+   and a future Debian upload can put the models in `non-free` if needed.
+
+Either way the build must not fetch them from the network: the packaging step would take
+them from a pinned source tarball with the hashes above.
+
+## Test photos
+
+Public-domain NASA photographs from Wikimedia Commons (works of the US federal
+government, or released by NASA). They are used by the ignored tests
+(`cargo test -p glister-faces -- --include-ignored`) and by the benchmark
+(`cargo run --release -p glister-faces --example face_throughput`).
+
+| File | Commons page | SHA-256 | Credit |
+|---|---|---|---|
+| `apollo11-crew.jpg` | [File:Apollo 11 Crew.jpg](https://commons.wikimedia.org/wiki/File:Apollo_11_Crew.jpg) | `ba9ccc7c8accc044ebe71fbe402255d45f4cb0fec67f2c9afbfb4ed71d671784` | NASA |
+| `armstrong-portrait.jpg` | [File:Neil Armstrong pose.jpg](https://commons.wikimedia.org/wiki/File:Neil_Armstrong_pose.jpg) | `2acf38e1ed3f9502daedb95cecdd4f69f1626f62241e4ce42a2ba3979b93dee0` | NASA, S69-31741 |
+| `sts135-flight-deck.jpg` | [File:STS-135 crew members on the flight deck.jpg](https://commons.wikimedia.org/wiki/File:STS-135_crew_members_on_the_flight_deck.jpg) | `ee9e1328fd70c5f795bf0400d50ceb2b431a756140e37148f8b8f11719aa3834` | NASA, s135e008715 |
+| `sts135-after-zero-g.jpg` | [File:STS-135 crew back from zero-gravity.jpg](https://commons.wikimedia.org/wiki/File:STS-135_crew_back_from_zero-gravity.jpg) | `035a3dae3c76ee3057feab7b1da40081cd42cb0ce2ec2c4a57da5f8b07dba143` | NASA / Bill Ingalls |
+| `expedition65-crew.jpg` | [File:Expedition 65 inflight crew portrait (1).jpg](https://commons.wikimedia.org/wiki/File:Expedition_65_inflight_crew_portrait_(1).jpg) | `09ad403329ccd39dc080c9b2c12b6b46e9212538e4122cfb63f8a156825f90b2` | NASA |
+| `nasa-2017-class.jpg` | [File:2017 class of NASA astronauts in January 2020.jpg](https://commons.wikimedia.org/wiki/File:2017_class_of_NASA_astronauts_in_January_2020.jpg) | `40352dadcd64c861cef750f8d4983c57f7160076cb6ae8bd158c88ef8e775f24` | NASA / James Blair, jsc2020e000650 |
+
+All six are marked public domain on Commons. The originals are downloaded from
+`upload.wikimedia.org`; if a file is re-uploaded on Commons, its hash changes and the
+task stops with an error rather than using a different picture.
+
+Two of them show the same crew (STS-135) and two show the same person (Neil Armstrong),
+so recognition can be tested across photos.

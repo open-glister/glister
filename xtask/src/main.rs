@@ -10,9 +10,12 @@
 //!   synthetic library (default 50,000 photos into `test-library/`).
 //! - `synthetic-shotwell [--library DIR] [--out FILE]` — write the Shotwell
 //!   database of a generated library (default into its `.shotwell/`).
+//! - `fetch-models` — download the pinned face models into `models/` and
+//!   the public-domain face test photos into `test-images/faces/`.
 
 #[cfg(test)]
 mod end_to_end;
+mod fetch_models;
 mod synthetic_shotwell;
 mod test_library;
 
@@ -31,7 +34,9 @@ Commands:
                  plus 4 % videos, into DIR (default test-library/)
   synthetic-shotwell [--library DIR] [--out FILE]
                  Write the Shotwell database of the library at DIR (default
-                 test-library/) to FILE (default DIR/.shotwell/photo.db)";
+                 test-library/) to FILE (default DIR/.shotwell/photo.db)
+  fetch-models   Download the face models (models/) and face test photos
+                 (test-images/faces/), checking their SHA-256";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -43,6 +48,7 @@ fn main() -> ExitCode {
     let result = match command.as_str() {
         "test-library" => test_library::run(rest),
         "synthetic-shotwell" => synthetic_shotwell::run(rest),
+        "fetch-models" if rest.is_empty() => fetch_models::run(),
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -59,7 +65,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// The workspace's root folder, where generated libraries go by default.
+/// The repository root, where generated and downloaded data lives.
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()

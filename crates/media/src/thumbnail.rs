@@ -114,6 +114,36 @@ pub(crate) fn render_photo(
     path: &Path,
     cancellable: &gio::Cancellable,
 ) -> Result<Thumbnail, ThumbnailError> {
+    let frame = decode_frame(path, cancellable, Some(THUMBNAIL_SHORT_EDGE))?;
+    let (width, height) = (frame.width(), frame.height());
+    let rgb = packed_rgb(&frame)?;
+    let (target_width, target_height) = fit(width, height, THUMBNAIL_SHORT_EDGE);
+    Ok(resample(&rgb, width, height, target_width, target_height))
+}
+
+/// Decodes an untrusted original in a glycin sandbox at full size and
+/// applies its orientation. The result uses the thumbnails' packed RGB8
+/// buffer; transparent pixels are flattened onto the same neutral grey.
+pub fn decode_photo(
+    path: &Path,
+    cancellable: &gio::Cancellable,
+) -> Result<Thumbnail, ThumbnailError> {
+    let frame = decode_frame(path, cancellable, None)?;
+    let pixels = packed_rgb(&frame)?.into_owned();
+    Ok(Thumbnail {
+        width: frame.width(),
+        height: frame.height(),
+        pixels,
+    })
+}
+
+/// Oriented frame of an untrusted original. `short_edge` is a size hint
+/// some loaders honour (SVG, some HEIF); most decode full size anyway.
+fn decode_frame(
+    path: &Path,
+    cancellable: &gio::Cancellable,
+    short_edge: Option<u32>,
+) -> Result<glycin::Frame, ThumbnailError> {
     let mut loader = Loader::new(gio::File::for_path(path));
     loader
         // Glycin's own loop thread; the default would pick the GTK main
@@ -123,26 +153,29 @@ pub(crate) fn render_photo(
         .cancellable(cancellable.clone());
     let decode = async {
         let mut image = loader.load().await?;
-        let details = image.details();
-        let (width, height) = fit(details.width(), details.height(), THUMBNAIL_SHORT_EDGE);
-        // Loaders may honour the scale hint (SVG, some HEIF); most decode
-        // full size and the frame is downscaled below.
-        image
-            .specific_frame(glycin::FrameRequest::new().scale(width, height))
-            .await
+        let mut request = glycin::FrameRequest::new();
+        if let Some(short_edge) = short_edge {
+            let details = image.details();
+            let (width, height) = fit(details.width(), details.height(), short_edge);
+            request = request.scale(width, height);
+        }
+        image.specific_frame(request).await
     };
-    let frame = futures_lite::future::block_on(decode).map_err(|error| {
+    futures_lite::future::block_on(decode).map_err(|error| {
         if cancellable.is_cancelled() {
             ThumbnailError::Cancelled
         } else {
             ThumbnailError::Decode(error.to_string())
         }
-    })?;
+    })
+}
 
+/// The frame's pixels as packed RGB8 rows, borrowed when already packed.
+fn packed_rgb(frame: &glycin::Frame) -> Result<Cow<'_, [u8]>, ThumbnailError> {
     let (width, height) = (frame.width(), frame.height());
     let (stride, row_bytes) = (frame.stride() as usize, width as usize * 3);
     let buffer = frame.buf_slice();
-    let rgb: Cow<'_, [u8]> = match frame.memory_format() {
+    Ok(match frame.memory_format() {
         MemoryFormat::R8g8b8 if stride == row_bytes => {
             Cow::Borrowed(&buffer[..row_bytes * height as usize])
         }
@@ -160,9 +193,7 @@ pub(crate) fn render_photo(
                 "unexpected memory format {other:?}"
             )));
         }
-    };
-    let (target_width, target_height) = fit(width, height, THUMBNAIL_SHORT_EDGE);
-    Ok(resample(&rgb, width, height, target_width, target_height))
+    })
 }
 
 /// Straight (non-premultiplied) RGBA over [`BACKDROP`].

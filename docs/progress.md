@@ -46,6 +46,15 @@
   Real Shotwell library (counts only): 51,595 items, 5,265 events, 34 tags, all under one root;
   import 579 ms, re-import 339 ms.
 
+- 2026-12-03: faces-core (#37, engine only, no database or UI): `glister-faces` crate
+  (YuNet + SFace on Debian's libonnxruntime 1.23 through `ort` 2.0.0-rc.15 `load-dynamic`,
+  alignment, quality, pure assignment and clustering with user corrections, property test),
+  `glister-faces-worker` (JSON lines, SCHED_IDLE + idle I/O, pause/resume),
+  `cargo xtask fetch-models` (`docs/models.md`). Measured on public NASA photos (10–21 MP,
+  Juniperus, balanced, AC, other agents' load): decode 65–135 ms, detect 18–42 ms, embed
+  10–14 ms per face; decode scales only 2× at 4 threads, so a 50k backfill would take about
+  an hour, not the study's 12 min. Recompute of 10k faces: 0.6 s.
+
 ## Next (M0)
 1. Re-measure on an idle machine; maximised window and HiDPI (only the default window was driven).
 2. Thumbnail rendering throughput (about 30/s cold with 8 renderers) dominates the cold first

@@ -1,0 +1,33 @@
+[package]
+name = "glister-faces"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Face detection, embedding, matching and clustering; the face indexer worker."
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "glister_faces"
+path = "src/lib.rs"
+
+[[bin]]
+name = "glister-faces-worker"
+path = "src/bin/worker.rs"
+
+[dependencies]
+# Downscales photos for detection (SIMD, pure Rust; glister-media uses it too).
+fast_image_resize = "6.2"
+gio = "0.22"
+glister-media = { path = "../media" }
+# Idle CPU and I/O priority syscalls for the worker (`priority` module).
+libc = "0.2"
+# 2.0 release candidates break their API: pin exactly. `load-dynamic` with
+# `api-23` dlopens Debian's libonnxruntime 1.23 instead of downloading or
+# linking a build (`runtime` module).
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-23"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true

@@ -2,6 +2,7 @@
 members = [
   "crates/app",
   "crates/domain",
+  "crates/faces",
   "crates/library_store",
   "crates/media",
   "crates/profiler",
