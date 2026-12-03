@@ -71,6 +71,14 @@ fn a_new_library_is_empty_and_current() {
 }
 
 #[test]
+fn the_viewer_fill_is_on_until_turned_off() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    assert_eq!(store.viewer_blurred_fill(), Ok(true));
+    store.set_viewer_blurred_fill(false).expect("stored");
+    assert_eq!(store.viewer_blurred_fill(), Ok(false));
+}
+
+#[test]
 fn a_library_file_uses_wal_and_reopens() {
     let folder = std::env::temp_dir().join(format!("glister-store-{}", std::process::id()));
     let path = folder.join("nested").join("library.sqlite");

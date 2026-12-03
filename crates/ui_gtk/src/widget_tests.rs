@@ -31,6 +31,7 @@ struct SmallLibrary {
     items: Vec<TimelineItem>,
     delivered: Cell<bool>,
     details_delay: Cell<Option<async_channel::Receiver<()>>>,
+    blurred_fill: Cell<bool>,
 }
 
 impl SmallLibrary {
@@ -39,6 +40,7 @@ impl SmallLibrary {
             items,
             delivered: Cell::new(false),
             details_delay: Cell::new(None),
+            blurred_fill: Cell::new(true),
         }
     }
 }
@@ -73,6 +75,15 @@ impl LibrarySource for SmallLibrary {
 
     fn picture(&self, _id: ItemId) -> LocalFuture<Option<gdk::Texture>> {
         Box::pin(std::future::ready(None))
+    }
+
+    fn viewer_blurred_fill(&self) -> LocalFuture<Result<bool, String>> {
+        Box::pin(std::future::ready(Ok(self.blurred_fill.get())))
+    }
+
+    fn set_viewer_blurred_fill(&self, on: bool) -> LocalFuture<Result<(), String>> {
+        self.blurred_fill.set(on);
+        Box::pin(std::future::ready(Ok(())))
     }
 }
 
@@ -598,6 +609,37 @@ fn esc_goes_back_one_level_at_a_time() {
     assert!(!label_shown(&root, "Ada"));
     press_escape(&window);
     assert!(label_shown(&root, "Ada"));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn the_blurred_fill_is_a_setting_on_by_default_even_without_people() {
+    crate::style::install();
+    let app = test_application();
+    let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
+    let window = crate::main_window::build(&app, library.clone(), None, None);
+    window.present();
+    run_for(Duration::from_millis(200));
+    WidgetExt::activate_action(&window, "win.settings", None).expect("settings");
+    run_for(Duration::from_millis(100));
+    let root = window.clone().upcast::<gtk::Widget>();
+    assert!(!label_shown(&root, "Recognise people"), "no People here");
+    let switch = descendants::<gtk::Switch>(&root)
+        .into_iter()
+        .find(|switch| {
+            switch.is_drawable()
+                && switch
+                    .parent()
+                    .is_some_and(|row| label_shown(&row, "Blurred background around pictures"))
+        })
+        .expect("the switch");
+    assert!(switch.is_active());
+
+    switch.set_active(false);
+    run_for(Duration::from_millis(100));
+    assert!(!library.blurred_fill.get(), "stored");
+    assert!(!switch.state());
     window.close();
     run_for(Duration::from_millis(50));
 }

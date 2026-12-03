@@ -165,6 +165,22 @@ impl LibraryStore {
     pub fn schema_version(&self) -> StoreResult<u32> {
         migrations::user_version(&self.connection)
     }
+
+    /// Whether the viewer fills the space around a picture with the
+    /// picture blurred. On in a new library.
+    pub fn viewer_blurred_fill(&self) -> StoreResult<bool> {
+        Ok(self
+            .connection
+            .query_row("SELECT viewer_blurred_fill FROM preferences", [], |row| {
+                row.get(0)
+            })?)
+    }
+
+    pub fn set_viewer_blurred_fill(&mut self, on: bool) -> StoreResult<()> {
+        self.connection
+            .execute("UPDATE preferences SET viewer_blurred_fill = ?1", [on])?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

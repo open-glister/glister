@@ -9,7 +9,9 @@ use rusqlite::Connection;
 
 use crate::{
     StoreError, StoreResult,
-    schema::{SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL},
+    schema::{
+        SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
+    },
 };
 
 struct Migration {
@@ -44,9 +46,14 @@ const MIGRATIONS: &[Migration] = &[
         description: "people: hidden people and photos the face worker cannot analyse",
         sql: SCHEMA_V5_SQL,
     },
+    Migration {
+        version: 6,
+        description: "preferences: the viewer's blurred fill",
+        sql: SCHEMA_V6_SQL,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 5;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 6;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -149,6 +156,7 @@ mod tests {
                 "library",
                 "media_items",
                 "persons",
+                "preferences",
                 "shotwell_events",
                 "shotwell_items",
                 "sqlite_sequence",

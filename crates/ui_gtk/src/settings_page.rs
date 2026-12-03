@@ -1,17 +1,118 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Settings: People on or off, the scan's progress, and deleting every
-//! face data.
+//! Settings: the viewer's blurred fill; People on or off, the scan's
+//! progress, and deleting every face data.
 
 use std::{cell::RefCell, rc::Rc};
 
 use gtk::{glib, prelude::*};
 
 use crate::{
+    notifications::Notifications,
     people_pages::{PeopleContext, scan_text},
     people_source::ScanStatus,
+    source::LibrarySource,
 };
+
+/// A card's row: a title and its switch.
+fn switch_row(title: &str) -> (gtk::Box, gtk::Switch) {
+    let label = gtk::Label::new(Some(title));
+    label.add_css_class("settings-title");
+    label.set_xalign(0.0);
+    label.set_hexpand(true);
+    let switch = gtk::Switch::new();
+    switch.set_valign(gtk::Align::Center);
+    switch.update_property(&[gtk::accessible::Property::Label(title)]);
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    row.append(&label);
+    row.append(&switch);
+    (row, switch)
+}
+
+fn explanation(text: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.add_css_class("card-subtitle");
+    label.set_xalign(0.0);
+    label.set_wrap(true);
+    label
+}
+
+fn heading(text: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.add_css_class("people-heading");
+    label.set_xalign(0.0);
+    label
+}
+
+/// The viewer's card: the blurred fill around pictures, read from the
+/// library and stored there; `blurred` is told its value once read, and
+/// each time it changes.
+fn viewer_card(
+    source: Rc<dyn LibrarySource>,
+    notifications: &Notifications,
+    blurred: impl Fn(bool) + 'static,
+) -> gtk::Box {
+    let (row, switch) = switch_row("Blurred background around pictures");
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    card.add_css_class("settings-card");
+    card.append(&row);
+    card.append(&explanation(
+        "Fills the space around a picture with the picture itself, blurred. \
+         Off, the space is plain.",
+    ));
+    let blurred = Rc::new(blurred);
+    let handler = Rc::new(RefCell::new(None::<glib::SignalHandlerId>));
+    let show = {
+        let (switch, handler) = (switch.clone(), Rc::clone(&handler));
+        move |on: bool| {
+            if let Some(handler) = handler.borrow().as_ref() {
+                switch.block_signal(handler);
+                switch.set_active(on);
+                switch.set_state(on);
+                switch.unblock_signal(handler);
+            }
+        }
+    };
+    let notifications = notifications.clone();
+    let stored_source = Rc::clone(&source);
+    let on_change = Rc::clone(&blurred);
+    let show_stored = show.clone();
+    handler.replace(Some(switch.connect_state_set(move |switch, on| {
+        let stored = stored_source.set_viewer_blurred_fill(on);
+        let (switch, blurred, show, notifications) = (
+            switch.clone(),
+            Rc::clone(&on_change),
+            show_stored.clone(),
+            notifications.clone(),
+        );
+        switch.set_sensitive(false);
+        glib::spawn_future_local(async move {
+            let result = stored.await;
+            switch.set_sensitive(true);
+            match result {
+                Ok(()) => {
+                    show(on);
+                    blurred(on);
+                }
+                Err(error) => {
+                    show(!on);
+                    notifications.show(&error);
+                }
+            }
+        });
+        // The switch moves once the setting is stored.
+        glib::Propagation::Stop
+    })));
+    let read = source.viewer_blurred_fill();
+    glib::spawn_future_local(async move {
+        // Unread, the fill stays on, as in a new library.
+        let on = read.await.unwrap_or(true);
+        show(on);
+        blurred(on);
+    });
+    card
+}
 
 pub struct SettingsPage {
     pub widget: gtk::ScrolledWindow,
@@ -22,28 +123,18 @@ pub struct SettingsPage {
 }
 
 impl SettingsPage {
-    /// `enabled` is told when People is turned on or off, or deleted.
+    /// `blurred` is told whether the viewer's fill is blurred, once read
+    /// and on each change; `enabled` when People is turned on or off, or
+    /// deleted. Without `people`, the page has no People section.
     pub fn new(
-        context: &Rc<PeopleContext>,
+        source: Rc<dyn LibrarySource>,
+        people: Option<&Rc<PeopleContext>>,
+        notifications: &Notifications,
         top_inset: i32,
+        blurred: impl Fn(bool) + 'static,
         enabled: impl Fn(bool) + 'static,
     ) -> Rc<Self> {
-        let title = gtk::Label::new(Some("Recognise people"));
-        title.add_css_class("settings-title");
-        title.set_xalign(0.0);
-        title.set_hexpand(true);
-        let switch = gtk::Switch::new();
-        switch.set_valign(gtk::Align::Center);
-        switch.update_property(&[gtk::accessible::Property::Label("Recognise people")]);
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        row.append(&title);
-        row.append(&switch);
-        let explanation = gtk::Label::new(Some(
-            "Glister finds and groups faces on this computer; nothing leaves it.",
-        ));
-        explanation.add_css_class("card-subtitle");
-        explanation.set_xalign(0.0);
-        explanation.set_wrap(true);
+        let (row, switch) = switch_row("Recognise people");
         let status = gtk::Label::new(None);
         status.add_css_class("scan-status");
         status.set_xalign(0.0);
@@ -55,19 +146,22 @@ impl SettingsPage {
         let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
         card.add_css_class("settings-card");
         card.append(&row);
-        card.append(&explanation);
+        card.append(&explanation(
+            "Glister finds and groups faces on this computer; nothing leaves it.",
+        ));
         card.append(&status);
         card.append(&delete);
-        let heading = gtk::Label::new(Some("People"));
-        heading.add_css_class("people-heading");
-        heading.set_xalign(0.0);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
         content.add_css_class("settings-page");
         content.set_margin_top(top_inset);
         content.set_size_request(560, -1);
         content.set_halign(gtk::Align::Center);
-        content.append(&heading);
-        content.append(&card);
+        content.append(&heading("Viewer"));
+        content.append(&viewer_card(source, notifications, blurred));
+        if people.is_some() {
+            content.append(&heading("People"));
+            content.append(&card);
+        }
         let widget = gtk::ScrolledWindow::new();
         widget.set_hscrollbar_policy(gtk::PolicyType::Never);
         widget.set_child(Some(&content));
@@ -80,6 +174,9 @@ impl SettingsPage {
             status,
             delete,
         });
+        let Some(context) = people else {
+            return page;
+        };
         let enabled = Rc::new(enabled);
         let weak_context = Rc::downgrade(context);
         let weak_page = Rc::downgrade(&page);

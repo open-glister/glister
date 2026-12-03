@@ -14,6 +14,11 @@
 //! - It opens by growing from where the item's thumbnail was, the backdrop
 //!   fading in, and closes by shrinking back to it.
 //!
+//! - Around the picture, unless turned off ([`PictureView::set_blurred`]),
+//!   the same picture fills the view, blurred and dimmed, so its colours
+//!   continue past its edges. The blur is made once per picture, from a
+//!   thumbnail, into a small texture the view then stretches.
+//!
 //! The texture is drawn by the GPU, with mipmaps when it is shown smaller
 //! than it is, so a full-resolution picture stays smooth when fitted.
 
@@ -24,7 +29,10 @@ use std::{
 
 use gtk::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
 
-use crate::people_source::FaceBox;
+use crate::{
+    glass::{BLUR_RADIUS, BLUR_REACH, mirrors},
+    people_source::FaceBox,
+};
 
 /// Called with each box drawn.
 type BoxDrawn = Box<dyn Fn(FaceBox)>;
@@ -32,6 +40,17 @@ type BoxDrawn = Box<dyn Fn(FaceBox)>;
 /// The backdrop: near black, as in the mockup, in both themes, so the
 /// picture's colours read the same.
 const BACKDROP: gdk::RGBA = gdk::RGBA::new(0.043, 0.043, 0.047, 1.0);
+
+/// The longer edge of the blurred fill's texture, in pixels: the glass
+/// blur over it spreads each colour across about a tenth of the view.
+const FILL_EDGE: f32 = 192.0;
+
+/// How bright the blurred fill is: dimmed, so the picture stands out.
+const FILL_BRIGHTNESS: f32 = 0.7;
+
+/// How long a blurred fill made after the picture showed takes to fade
+/// in.
+const FILL_FADE: Duration = Duration::from_millis(150);
 
 /// How long the picture takes to grow from its thumbnail, and to shrink
 /// back to it.
@@ -132,6 +151,56 @@ fn lerp_rect(from: &graphene::Rect, to: &graphene::Rect, t: f32) -> graphene::Re
     )
 }
 
+/// The rectangle a picture of `aspect` takes when it covers, centred, a
+/// `width` by `height` area.
+fn covering(width: f32, height: f32, aspect: f32) -> graphene::Rect {
+    let (shown_width, shown_height) = if width / height > aspect {
+        (width, width / aspect)
+    } else {
+        (height * aspect, height)
+    };
+    graphene::Rect::new(
+        (width - shown_width) / 2.0,
+        (height - shown_height) / 2.0,
+        shown_width,
+        shown_height,
+    )
+}
+
+/// `source` blurred and dimmed into a small texture, its edges mirrored
+/// as the glass does, so they do not darken.
+fn blurred_fill(renderer: &gsk::Renderer, source: &gdk::Texture) -> gdk::Texture {
+    let aspect = source.width() as f32 / source.height().max(1) as f32;
+    let (width, height) = if aspect >= 1.0 {
+        (FILL_EDGE, (FILL_EDGE / aspect).round().max(1.0))
+    } else {
+        ((FILL_EDGE * aspect).round().max(1.0), FILL_EDGE)
+    };
+    let extent = graphene::Rect::new(0.0, 0.0, width, height);
+    let snapshot = gtk::Snapshot::new();
+    let dim = FILL_BRIGHTNESS;
+    snapshot.push_color_matrix(
+        &graphene::Matrix::from_float([
+            dim, 0.0, 0.0, 0.0, 0.0, dim, 0.0, 0.0, 0.0, 0.0, dim, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ]),
+        &graphene::Vec4::zero(),
+    );
+    snapshot.push_blur(BLUR_RADIUS);
+    for mirror in mirrors(&extent, &extent.inset_r(-BLUR_REACH, -BLUR_REACH)) {
+        snapshot.push_clip(&mirror.region);
+        snapshot.save();
+        snapshot.translate(&graphene::Point::new(mirror.offset.0, mirror.offset.1));
+        snapshot.scale(mirror.scale.0, mirror.scale.1);
+        snapshot.append_scaled_texture(source, gsk::ScalingFilter::Trilinear, &extent);
+        snapshot.restore();
+        snapshot.pop();
+    }
+    snapshot.pop();
+    snapshot.pop();
+    let node = snapshot.to_node().expect("a blurred texture");
+    renderer.render_texture(&node, Some(&extent))
+}
+
 /// Ease out, cubic.
 fn ease(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
@@ -175,6 +244,15 @@ mod imp {
         pub(super) pinch_from: Cell<Option<graphene::Rect>>,
         pub(super) pointer: Cell<(f32, f32)>,
         pub(super) box_drawn: RefCell<Option<BoxDrawn>>,
+        /// Whether the picture is surrounded by its blurred fill.
+        pub(super) blurred: Cell<bool>,
+        /// The blurred fill, once made.
+        pub(super) fill: RefCell<Option<gdk::Texture>>,
+        /// The fill's opacity, below 1 while it fades in.
+        pub(super) fill_opacity: Cell<f32>,
+        pub(super) fill_tick: RefCell<Option<gtk::TickCallbackId>>,
+        /// Whether the item was painted since it was shown.
+        pub(super) painted: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -195,6 +273,7 @@ mod imp {
             view.set_overflow(gtk::Overflow::Hidden);
             view.set_focusable(true);
             self.progress.set(1.0);
+            self.blurred.set(true);
             view.add_gestures();
         }
 
@@ -253,6 +332,18 @@ mod imp {
             let mut color = BACKDROP;
             color.set_alpha(backdrop);
             snapshot.append_color(&color, &bounds);
+            if let Some(fill) = self.fill.borrow().as_ref() {
+                let opacity = backdrop * self.fill_opacity.get();
+                let aspect = fill.width() as f32 / fill.height().max(1) as f32;
+                snapshot.push_opacity(f64::from(opacity));
+                snapshot.append_scaled_texture(
+                    fill,
+                    gsk::ScalingFilter::Linear,
+                    &covering(width, height, aspect),
+                );
+                snapshot.pop();
+            }
+            self.painted.set(true);
             if let Some(texture) = self.texture.borrow().as_ref() {
                 let device_width = rect.width() * view.scale_factor() as f32;
                 // Mipmaps when shown smaller: no shimmer from a picture
@@ -312,9 +403,74 @@ impl PictureView {
         imp.aspect.set(aspect.max(0.01));
         imp.zoomed.set(None);
         imp.texture.replace(texture);
+        imp.fill.replace(None);
+        if let Some(tick) = imp.fill_tick.take() {
+            tick.remove();
+        }
+        imp.painted.set(false);
         self.set_marks(Vec::new());
         self.queue_allocate();
         self.queue_draw();
+    }
+
+    /// Whether the picture is surrounded by its blurred fill, or by the
+    /// plain backdrop.
+    pub fn set_blurred(&self, blurred: bool) {
+        let imp = self.imp();
+        imp.blurred.set(blurred);
+        if !blurred {
+            imp.fill.replace(None);
+        }
+        self.queue_draw();
+    }
+
+    /// Whether the item shown has its blurred fill.
+    pub fn has_fill(&self) -> bool {
+        self.imp().fill.borrow().is_some()
+    }
+
+    /// Fills the view around the picture with `source`, a thumbnail of the
+    /// item shown, blurred; at once while the item is new on screen, else
+    /// fading in.
+    pub fn fill_from(&self, source: &gdk::Texture) {
+        let imp = self.imp();
+        if !imp.blurred.get() {
+            return;
+        }
+        let Some(renderer) = self.native().and_then(|native| native.renderer()) else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        imp.fill.replace(Some(blurred_fill(&renderer, source)));
+        glister_profiler::profile!(
+            "viewer: blurred fill made in {:.2}ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        self.queue_draw();
+        if !imp.painted.get() {
+            imp.fill_opacity.set(1.0);
+            return;
+        }
+        imp.fill_opacity.set(0.0);
+        if let Some(tick) = imp.fill_tick.take() {
+            tick.remove();
+        }
+        let from: Cell<Option<i64>> = Cell::new(None);
+        let id = self.add_tick_callback(move |view, clock| {
+            let now = clock.frame_time();
+            let started = from.get().unwrap_or(now);
+            from.set(Some(started));
+            let opacity = ((now - started) as f32 / FILL_FADE.as_micros() as f32).min(1.0);
+            let imp = view.imp();
+            imp.fill_opacity.set(opacity);
+            view.queue_draw();
+            if opacity < 1.0 {
+                return glib::ControlFlow::Continue;
+            }
+            imp.fill_tick.take();
+            glib::ControlFlow::Break
+        });
+        imp.fill_tick.replace(Some(id));
     }
 
     /// Shows the same item sharper: as large as before.

@@ -28,7 +28,7 @@ use gtk::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
 
 /// Blur radius, in logical pixels. GSK's radius is twice the Gaussian's
 /// standard deviation, so this is CSS's `blur(16px)`.
-const BLUR_RADIUS: f64 = 32.0;
+pub(crate) const BLUR_RADIUS: f64 = 32.0;
 
 /// How much the blurred content's colours are boosted, as CSS's
 /// `saturate()`: frosted glass reads better with livelier colours behind.
@@ -62,7 +62,7 @@ pub(crate) fn saturation_matrix(amount: f32) -> [f32; 16] {
 
 /// How far the blur reaches: three standard deviations, past which the
 /// Gaussian's weight is negligible.
-const BLUR_REACH: f32 = 1.5 * BLUR_RADIUS as f32;
+pub(crate) const BLUR_REACH: f32 = 1.5 * BLUR_RADIUS as f32;
 
 /// One copy of the backdrop for the blur: the part of the area it fills,
 /// and the mirror that maps the backdrop there, per axis as

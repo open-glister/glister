@@ -190,6 +190,12 @@ pub trait LibrarySource {
     /// `None` if it cannot be, or is a video, whose poster is its
     /// thumbnail. Dropping the future cancels the decode.
     fn picture(&self, id: ItemId) -> LocalFuture<Option<gdk::Texture>>;
+
+    /// Whether the viewer fills the space around a picture with the
+    /// picture blurred, rather than a plain backdrop.
+    fn viewer_blurred_fill(&self) -> LocalFuture<Result<bool, String>>;
+
+    fn set_viewer_blurred_fill(&self, on: bool) -> LocalFuture<Result<(), String>>;
 }
 
 #[cfg(test)]

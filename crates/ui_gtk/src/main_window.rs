@@ -398,6 +398,34 @@ pub fn build(
         history: RefCell::default(),
         enabled: Cell::new(false),
     });
+    let weak_viewer = Rc::downgrade(&viewer);
+    let weak = Rc::downgrade(&navigation);
+    let settings = SettingsPage::new(
+        source.clone(),
+        context.as_ref(),
+        &notifications,
+        top_inset as i32,
+        move |blurred| {
+            if let Some(viewer) = weak_viewer.upgrade() {
+                viewer.set_blurred(blurred);
+            }
+        },
+        move |on| {
+            if let Some(navigation) = weak.upgrade() {
+                navigation.set_enabled(on);
+            }
+        },
+    );
+    stack.add_named(&settings.widget, Some(Page::Settings.name()));
+    let weak = Rc::downgrade(&navigation);
+    let open_settings = gio::ActionEntry::builder("settings")
+        .activate(move |_: &gtk::ApplicationWindow, _, _| {
+            if let Some(navigation) = weak.upgrade() {
+                navigation.go(Page::Settings);
+            }
+        })
+        .build();
+    window.add_action_entries([open_settings]);
     let mut timelines = vec![view.clone()];
     if let (Some(context), Some(pages)) = (&context, &pages) {
         let person = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -439,22 +467,6 @@ pub fn build(
                 navigation.go(page);
             }
         });
-        let weak = Rc::downgrade(&navigation);
-        let settings = SettingsPage::new(context, top_inset as i32, move |on| {
-            if let Some(navigation) = weak.upgrade() {
-                navigation.set_enabled(on);
-            }
-        });
-        stack.add_named(&settings.widget, Some(Page::Settings.name()));
-        let weak = Rc::downgrade(&navigation);
-        let open_settings = gio::ActionEntry::builder("settings")
-            .activate(move |_: &gtk::ApplicationWindow, _, _| {
-                if let Some(navigation) = weak.upgrade() {
-                    navigation.go(Page::Settings);
-                }
-            })
-            .build();
-        window.add_action_entries([open_settings]);
         watch_people(&navigation, context, pages, &settings);
     }
 

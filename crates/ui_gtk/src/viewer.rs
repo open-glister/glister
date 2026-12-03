@@ -383,7 +383,7 @@ impl Viewer {
         self.widget.set_visible(true);
         self.picture.grab_focus();
         self.show_header();
-        self.show_current(started, "viewer: opened, full resolution");
+        self.show_current(started, "viewer: opened, full resolution", true);
         self.picture.open_from(from);
         frame_profile::next_paint(
             &self.widget,
@@ -520,12 +520,13 @@ impl Viewer {
             }
             state.index = index;
         }
-        self.show_current(started, "viewer: moved, full resolution");
+        self.show_current(started, "viewer: moved, full resolution", false);
     }
 
     /// Shows the item at the current index: its full picture if decoded,
     /// else its thumbnail while it is.
-    fn show_current(self: &Rc<Self>, started: Instant, what: &'static str) {
+    /// Shows the current item; `opening`, the viewer is opening on it.
+    fn show_current(self: &Rc<Self>, started: Instant, what: &'static str, opening: bool) {
         let Some(item) = self.current() else {
             return;
         };
@@ -546,6 +547,10 @@ impl Viewer {
         self.update_faces_button();
 
         let full = self.state.borrow().pictures.get(&item.id).cloned();
+        let thumbnail = self.best_thumbnail(item.id);
+        if thumbnail.is_none() {
+            self.request_thumbnail(item.id, PREVIEW_EDGE);
+        }
         match full {
             Some(texture) => {
                 self.picture.show(item.aspect_ratio, Some(texture));
@@ -553,15 +558,31 @@ impl Viewer {
                 frame_profile::next_paint(&self.picture, started, format!("{what}, prefetched,"));
             }
             None => {
-                let preview = self.best_thumbnail(item.id);
-                if preview.is_none() {
-                    self.request_thumbnail(item.id, PREVIEW_EDGE);
-                }
-                self.picture.show(item.aspect_ratio, preview);
+                self.picture.show(item.aspect_ratio, thumbnail.clone());
                 self.state.borrow_mut().pending = Some(Pending { started, what });
                 if item.kind == MediaKind::Photo {
                     self.decode(item.id);
                 }
+            }
+        }
+        if let Some(thumbnail) = thumbnail {
+            if opening {
+                // After the first frame, while the backdrop fades in: the
+                // first blur of a session sets up the GPU pipeline, tens
+                // of milliseconds.
+                let weak = Rc::downgrade(self);
+                glib::idle_add_local_once(move || {
+                    if let Some(viewer) = weak.upgrade()
+                        && viewer
+                            .current()
+                            .is_some_and(|current| current.id == item.id)
+                        && !viewer.picture.has_fill()
+                    {
+                        viewer.picture.fill_from(&thumbnail);
+                    }
+                });
+            } else {
+                self.picture.fill_from(&thumbnail);
             }
         }
         if self.faces_button.is_active()
@@ -575,6 +596,18 @@ impl Viewer {
         }
         self.show_details();
         self.bind_filmstrip();
+    }
+
+    /// Whether pictures are surrounded by their blurred fill, or by the
+    /// plain backdrop.
+    pub fn set_blurred(&self, blurred: bool) {
+        self.picture.set_blurred(blurred);
+        if blurred
+            && self.is_open()
+            && let Some(thumbnail) = self.current().and_then(|item| self.best_thumbnail(item.id))
+        {
+            self.picture.fill_from(&thumbnail);
+        }
     }
 
     /// The largest thumbnail of `id` at hand, if any.
@@ -702,6 +735,9 @@ impl Viewer {
             .is_none_or(|shown| shown.width() < texture.width());
         if current && !decoded && larger {
             self.picture.sharpen(texture.clone());
+        }
+        if current && !self.picture.has_fill() {
+            self.picture.fill_from(&texture);
         }
         for slot in &self.filmstrip.borrow().slots {
             if slot.id() == Some(id) && slot.edge() == edge {

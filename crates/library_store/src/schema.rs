@@ -271,3 +271,16 @@ ALTER TABLE face_scans
 -- The faces of one unnamed group, for its page.
 CREATE INDEX faces_cluster ON faces (cluster_id) WHERE cluster_id IS NOT NULL;
 "#;
+
+/// Migration 6: the user's preferences, one row; each later preference is
+/// a column added with its default.
+pub(crate) const SCHEMA_V6_SQL: &str = r#"
+CREATE TABLE preferences (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    -- 1 when the viewer fills the space around a picture with the picture
+    -- blurred, 0 for the plain backdrop.
+    viewer_blurred_fill INTEGER NOT NULL DEFAULT 1 CHECK (viewer_blurred_fill IN (0, 1))
+);
+
+INSERT INTO preferences (id) VALUES (1);
+"#;

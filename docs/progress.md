@@ -173,6 +173,21 @@
   video poster is the cached thumbnail, enlarged; Enter opens the hovered or last-clicked tile, as
   the grid has no keyboard cursor yet.
 
+- 2026-12-03: viewer fill (branch `viewer`): around a picture that does not fill the viewer, the
+  same picture, blurred and dimmed, covers the view, its edges mirrored as the frosted glass does
+  so they do not darken; in faces mode too. It is made once per picture from the cached thumbnail
+  into a 192 px texture the view stretches, so no frame blurs anything. It follows the open and
+  close fades; on next/previous it changes with the picture; if the thumbnail comes later, it fades
+  in. Settings → Viewer → "Blurred background around pictures", on by default, stored in the
+  library (schema v6 `preferences`); off gives the plain backdrop. The Settings page now exists
+  without People too.
+  Measured as for the viewer above (2 runs, load average 2.1–3.9; a third run under a load spike
+  had moves up to 60 ms): the fill takes 1.1–4.9 ms on the UI thread, 29–37 ms for a session's
+  first, which sets up the GPU pipeline, so on opening it is made after the first frame. Open to
+  first frame 3.3–4.2 ms, 13.2–13.5 ms on a run's first open (unchanged); open to full resolution
+  62–78 ms, 120–128 ms on a run's first open (102–116 before); next/previous prefetched 24–37 ms
+  (21–32 before; budget 50); close 3.3–4.4 ms.
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

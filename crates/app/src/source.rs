@@ -266,6 +266,31 @@ impl LibrarySource for StoreSource {
             _ => Box::pin(std::future::ready(None)),
         }
     }
+
+    fn viewer_blurred_fill(&self) -> LocalFuture<Result<bool, String>> {
+        let read = self
+            .library
+            .run(|opened| opened.store.viewer_blurred_fill());
+        Box::pin(async move {
+            read.recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot read the settings: {error}"))
+        })
+    }
+
+    fn set_viewer_blurred_fill(&self, on: bool) -> LocalFuture<Result<(), String>> {
+        let write = self
+            .library
+            .run(move |opened| opened.store.set_viewer_blurred_fill(on));
+        Box::pin(async move {
+            write
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot store the setting: {error}"))
+        })
+    }
 }
 
 #[cfg(test)]

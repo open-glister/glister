@@ -420,6 +420,8 @@ pub struct DemoSource {
     /// Closes once `items` is set.
     generated: async_channel::Receiver<()>,
     queue: Arc<PaintQueue>,
+    /// The viewer's blurred fill, for this run only.
+    blurred_fill: Cell<bool>,
 }
 
 impl DemoSource {
@@ -452,6 +454,7 @@ impl DemoSource {
             delivered: Cell::new(false),
             generated,
             queue,
+            blurred_fill: Cell::new(true),
         }
     }
 
@@ -514,6 +517,15 @@ impl LibrarySource for DemoSource {
             Some(item) if item.kind == MediaKind::Photo => self.thumbnail(id, DEMO_PICTURE_EDGE),
             _ => Box::pin(std::future::ready(None)),
         }
+    }
+
+    fn viewer_blurred_fill(&self) -> LocalFuture<Result<bool, String>> {
+        Box::pin(std::future::ready(Ok(self.blurred_fill.get())))
+    }
+
+    fn set_viewer_blurred_fill(&self, on: bool) -> LocalFuture<Result<(), String>> {
+        self.blurred_fill.set(on);
+        Box::pin(std::future::ready(Ok(())))
     }
 }
 
