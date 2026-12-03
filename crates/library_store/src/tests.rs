@@ -851,6 +851,7 @@ fn read_facts() -> FileFacts {
         }),
         title: None,
         comment: None,
+        sidecar_captured: None,
     }
 }
 
@@ -2088,4 +2089,128 @@ fn a_capture_time_corrected_in_shotwell_is_due_in_its_sidecar() {
     assert_eq!(due.len(), 1);
     assert_eq!(due[0].id, a);
     assert_eq!(Some(due[0].captured), item_of(&store, a).captured);
+}
+
+#[test]
+fn a_date_from_the_sidecar_survives_a_lost_database_and_a_shotwell_import() {
+    // A new library, the old database lost: Shotwell's items come first.
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    let batch = corrected_in_shotwell();
+    store
+        .merge_shotwell(&batch, Path::new("/shotwell"))
+        .expect("merge");
+    let a = path_id(&store, "a.jpg");
+    // The sidecar holds the date the user set in Glister before.
+    let set_before = captured_at(wall_clock(1990, 7, 14, 10, 0), None);
+    let facts = FileFacts {
+        sidecar_captured: Some(set_before),
+        ..read_facts()
+    };
+
+    store
+        .record_file_facts(&[(a, facts)], &TimeZone::UTC)
+        .expect("first read");
+
+    let set_in_glister = EditedFacts::CAPTURE_TIME.union(EditedFacts::CAPTURE_TIME_IN_GLISTER);
+    assert_eq!(item_of(&store, a).captured, Some(set_before));
+    assert!(
+        store
+            .edited_facts(a)
+            .expect("edited")
+            .contains(set_in_glister)
+    );
+    // The sidecar holds it already.
+    assert_eq!(store.sidecars_due().expect("due"), []);
+    // Importing from Shotwell again keeps it.
+    store
+        .merge_shotwell(&batch, Path::new("/shotwell"))
+        .expect("merge again");
+    assert_eq!(item_of(&store, a).captured, Some(set_before));
+}
+
+#[test]
+fn a_sidecar_equal_to_the_file_is_no_edit_and_a_date_set_in_glister_wins() {
+    let (mut store, ids) = dated_photos();
+    let file = captured_at(wall_clock(2012, 3, 12, 18, 30), Some(9));
+    let same = FileFacts {
+        captured: Some(file),
+        sidecar_captured: Some(captured_at(file.local, None)),
+        ..FileFacts::default()
+    };
+    store
+        .record_file_facts(&[(ids[0], same)], &TimeZone::UTC)
+        .expect("read");
+    assert_eq!(item_of(&store, ids[0]).captured, Some(file));
+    assert_eq!(store.edited_facts(ids[0]), Ok(EditedFacts::empty()));
+
+    // A date set in Glister, not yet written, beats an older sidecar.
+    let set = wall_clock(1990, 1, 1, 0, 0);
+    store
+        .change_capture_times(&ids[1..2], CaptureTimeChange::Set(set))
+        .expect("change");
+    let stale = FileFacts {
+        sidecar_captured: Some(captured_at(wall_clock(1985, 1, 1, 0, 0), None)),
+        ..FileFacts::default()
+    };
+    store
+        .record_file_facts(&[(ids[1], stale)], &TimeZone::UTC)
+        .expect("read");
+    assert_eq!(
+        item_of(&store, ids[1]).captured,
+        Some(captured_at(set, None))
+    );
+    let due = store.sidecars_due().expect("due");
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].captured, captured_at(set, None));
+}
+
+#[test]
+fn a_sidecar_glister_wrote_never_overrides_a_newer_shotwell_correction() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    store
+        .merge_shotwell(&corrected_in_shotwell(), Path::new("/shotwell"))
+        .expect("merge");
+    let a = path_id(&store, "a.jpg");
+    store
+        .record_file_facts(&[(a, read_facts())], &TimeZone::UTC)
+        .expect("first read");
+    // Glister mirrored Shotwell's correction to the sidecar.
+    let mirrored = store.sidecars_due().expect("due")[0].captured;
+    store
+        .record_sidecars(&[(a, mirrored)])
+        .expect("record the write");
+
+    // The user corrects the time again in Shotwell, and imports it.
+    let corrected_again = NOV_28_2026 - 2 * 365 * DAY;
+    let mut again = corrected_in_shotwell();
+    again.items[0].exposure_time = Some(corrected_again);
+    again.items[0].item.captured = Some(CaptureTime {
+        local: LocalDateTime::from_seconds(corrected_again),
+        utc_offset: None,
+    });
+    store
+        .merge_shotwell(&again, Path::new("/shotwell"))
+        .expect("merge again");
+    assert!(
+        store
+            .unread_files()
+            .expect("unread")
+            .iter()
+            .any(|file| file.id == a)
+    );
+
+    // The file is compared again, its sidecar still holding the old time.
+    let stale = FileFacts {
+        sidecar_captured: Some(mirrored),
+        ..read_facts()
+    };
+    store
+        .record_file_facts(&[(a, stale)], &TimeZone::UTC)
+        .expect("read again");
+
+    let newer = again.items[0].item.captured;
+    assert_eq!(item_of(&store, a).captured, newer);
+    let due = store.sidecars_due().expect("due");
+    assert_eq!(due.len(), 1);
+    assert_eq!(Some(due[0].captured), newer);
 }

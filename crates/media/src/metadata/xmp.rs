@@ -21,7 +21,7 @@ pub(crate) const NS_CONTAINER: &str = "http://ns.google.com/photos/1.0/container
 pub(crate) const NS_ITEM: &str = "http://ns.google.com/photos/1.0/container/item/";
 
 /// XMP packets are small; anything larger is not parsed.
-const MAX_PACKET_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_PACKET_BYTES: usize = 4 * 1024 * 1024;
 const MAX_NODES: u32 = 100_000;
 
 /// One `Container:Item` of a GContainer directory, in directory order.
@@ -153,6 +153,16 @@ impl Xmp {
         ]
         .into_iter()
         .find_map(|(namespace, name)| parse_date_time(self.property(namespace, name)?))
+    }
+
+    /// The capture time an XMP sidecar states: `exif:DateTimeOriginal`,
+    /// then `photoshop:DateCreated`, the two Glister writes there. Not
+    /// `xmp:CreateDate`: in a sidecar it is the digitised date, which
+    /// another program may have left beside a corrected original date.
+    pub(crate) fn sidecar_capture_time(&self) -> Option<CaptureTime> {
+        [(NS_EXIF, "DateTimeOriginal"), (NS_PHOTOSHOP, "DateCreated")]
+            .into_iter()
+            .find_map(|(namespace, name)| parse_date_time(self.property(namespace, name)?))
     }
 }
 

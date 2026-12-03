@@ -27,10 +27,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::{
     EditedFacts, LibraryStore, StoreError, StoreResult,
     codec::{
-        described_columns, described_from_row, id_from_db, kind_from_db, path_from_db,
-        write_described,
+        captured_from_db, described_columns, described_from_row, id_from_db, kind_from_db,
+        path_from_db, write_described,
     },
-    edits::{Described, Incoming, reconcile},
+    edits::{Described, Incoming, reconcile, sidecar_time},
 };
 
 /// An item whose file has not been read yet.
@@ -59,6 +59,8 @@ pub struct FileFacts {
     pub capture: Option<CaptureFacts>,
     pub title: Option<String>,
     pub comment: Option<String>,
+    /// The capture time the file's XMP sidecar states, if any.
+    pub sidecar_captured: Option<CaptureTime>,
 }
 
 /// The timeline columns of one item, compared before and after an update.
@@ -104,6 +106,8 @@ impl LibraryStore {
     /// or comment that the file contradicts or lacks is kept as the user's
     /// edit; a capture time without an offset is compared as a time on a
     /// clock in `zone`, this computer's. An edited value is never replaced.
+    /// A capture time the file's XMP sidecar states fills in one the library
+    /// holds no edit for (see `edits::sidecar_time`).
     pub fn record_file_facts(
         &mut self,
         facts: &[(MediaItemId, FileFacts)],
@@ -120,7 +124,8 @@ impl LibraryStore {
             let mut stored = transaction.prepare_cached(concat!(
                 "SELECT file_facts_read, ",
                 described_columns!(),
-                " FROM media_items WHERE id = ?1"
+                ", sidecar_captured_local, sidecar_captured_utc_offset \
+                 FROM media_items WHERE id = ?1"
             ))?;
             let mut update = transaction.prepare_cached(
                 "UPDATE media_items SET \
@@ -143,6 +148,11 @@ impl LibraryStore {
                     file_facts_read = 1 \
                  WHERE id = ?1",
             )?;
+            let mut record_sidecar = transaction.prepare_cached(
+                "UPDATE media_items \
+                 SET sidecar_captured_local = ?2, sidecar_captured_utc_offset = ?3 \
+                 WHERE id = ?1",
+            )?;
             for (id, facts) in facts {
                 let read = |statement: &mut rusqlite::CachedStatement<'_>| {
                     statement
@@ -158,10 +168,15 @@ impl LibraryStore {
                         .optional()
                 };
                 let before: Option<TimelineColumns> = read(&mut timeline_columns)?;
-                let Some((already_read, described, edited)) = stored
+                let Some((already_read, described, edited, written)) = stored
                     .query_row([id.get()], |row| {
                         let (described, edited) = described_from_row(row, 1)?;
-                        Ok((row.get::<_, bool>(0)?, described, edited))
+                        Ok((
+                            row.get::<_, bool>(0)?,
+                            described,
+                            edited,
+                            captured_from_db(row, 8)?,
+                        ))
                     })
                     .optional()?
                 else {
@@ -180,7 +195,22 @@ impl LibraryStore {
                 } else {
                     Incoming::FirstRead
                 };
-                let (described, edited) = reconcile(described, edited, from_file, source, zone);
+                let from_sidecar =
+                    sidecar_time(edited, facts.captured, facts.sidecar_captured, written);
+                let (mut described, mut edited) =
+                    reconcile(described, edited, from_file, source, zone);
+                if let Some(time) = from_sidecar {
+                    described.captured = Some(time);
+                    edited = edited
+                        .union(EditedFacts::CAPTURE_TIME)
+                        .union(EditedFacts::CAPTURE_TIME_IN_GLISTER);
+                    // The sidecar holds it already: no write is due.
+                    record_sidecar.execute(params![
+                        id.get(),
+                        time.local.seconds(),
+                        time.utc_offset.map(|offset| offset.seconds()),
+                    ])?;
+                }
                 write_described(&transaction, *id, &described, edited)?;
                 update.execute(params![
                     id.get(),

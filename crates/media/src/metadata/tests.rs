@@ -400,3 +400,50 @@ fn a_user_comment_is_read_in_its_character_code() {
     assert_eq!(comment(b"JIS\0\0\0\0\0", b"\x1b$B", false), None);
     assert_eq!(comment(b"ASCII", b"", false), None);
 }
+
+#[test]
+fn a_sidecar_states_its_original_date_but_not_the_digitised_one() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let sidecar = |name: &str, attributes: &str| {
+        let text = format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about="" xmlns:exif="{NS_EXIF}" xmlns:photoshop="{NS_PHOTOSHOP}"
+                xmlns:xmp="{NS_XMP}" {attributes}/></rdf:RDF></x:xmpmeta>"#,
+            NS_EXIF = xmp::NS_EXIF,
+            NS_PHOTOSHOP = xmp::NS_PHOTOSHOP,
+            NS_XMP = xmp::NS_XMP,
+        );
+        write_fixture(&dir, name, text.as_bytes())
+    };
+    let date = |text| xmp::parse_date_time(text).expect("date");
+
+    let both = sidecar(
+        "both.jpg.xmp",
+        r#"exif:DateTimeOriginal="1990-06-15T12:00:00+02:00" photoshop:DateCreated="1991-01-01T00:00:00""#,
+    );
+    assert_eq!(
+        read_sidecar_capture_time(&both),
+        Some(date("1990-06-15T12:00:00+02:00"))
+    );
+    // Darktable's own form is not an XMP date: the next one is read.
+    let darktable = sidecar(
+        "darktable.jpg.xmp",
+        r#"exif:DateTimeOriginal="2019:08:01 18:28:42.000" photoshop:DateCreated="1990-06-15T12:00:00""#,
+    );
+    assert_eq!(
+        read_sidecar_capture_time(&darktable),
+        Some(date("1990-06-15T12:00:00"))
+    );
+    let digitised = sidecar("scan.jpg.xmp", r#"xmp:CreateDate="2016-05-21T14:03:27""#);
+    assert_eq!(read_sidecar_capture_time(&digitised), None);
+
+    let link = dir.path().join("link.jpg.xmp");
+    std::os::unix::fs::symlink(&both, &link).expect("link");
+    assert_eq!(read_sidecar_capture_time(&link), None);
+    assert_eq!(
+        read_sidecar_capture_time(&dir.path().join("none.jpg.xmp")),
+        None
+    );
+    let malformed = write_fixture(&dir, "malformed.jpg.xmp", b"<x:xmpmeta");
+    assert_eq!(read_sidecar_capture_time(&malformed), None);
+}

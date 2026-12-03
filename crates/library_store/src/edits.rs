@@ -11,9 +11,11 @@
 //! which Shotwell's lacks); where it disagrees or records nothing, the
 //! imported value is the user's correction: it is kept and marked edited.
 //!
-//! An edited value is never replaced by reading the file. The metadata
-//! mirror (#27) is to write it to the file's XMP sidecar; the original is
-//! never written.
+//! An edited value is never replaced by reading the file. It is written to
+//! the file's XMP sidecar (see [`crate::sidecars`]); the original is never
+//! written. A capture time read from that sidecar, where it differs from
+//! the file's, is the user's too ([`sidecar_time`]): so a library whose
+//! database was lost gets its dates back.
 //!
 //! A later Shotwell import changes a value only where Shotwell's changed
 //! since the import before, comparing what Shotwell stores (its capture
@@ -156,6 +158,34 @@ pub(crate) fn same_comment(a: &str, b: &str) -> bool {
     let (a, b) = (flat(a), flat(b));
     let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
     short == long || (short.len() >= SHOTWELL_COMMENT_KEPT_BYTES && long.starts_with(&short))
+}
+
+/// The capture time an item takes from its file's XMP sidecar, which
+/// Glister last `written` there (`None`: never, as far as this library
+/// knows). One that differs from the file's own and from what Glister
+/// wrote is a value the user set: in Glister, for a library rebuilt from
+/// its sidecars after its database was lost, or in another program. It
+/// fills in a capture time the library holds no edit for, replacing what
+/// the file or a Shotwell import says. An edit the library holds (set in
+/// Glister, or corrected in Shotwell and already compared with the file)
+/// is newer than anything its sidecar may still hold, and stays; so does
+/// a value Shotwell changed since Glister mirrored the old one.
+pub(crate) fn sidecar_time(
+    edited: EditedFacts,
+    file: Option<CaptureTime>,
+    sidecar: Option<CaptureTime>,
+    written: Option<CaptureTime>,
+) -> Option<CaptureTime> {
+    // The same wall-clock time, with no offset contradicting the other.
+    let same = |a: CaptureTime, b: CaptureTime| {
+        a.local == b.local
+            && (a.utc_offset == b.utc_offset || a.utc_offset.is_none() || b.utc_offset.is_none())
+    };
+    sidecar.filter(|time| {
+        !edited.contains(EditedFacts::CAPTURE_TIME)
+            && !file.is_some_and(|file| same(file, *time))
+            && !written.is_some_and(|written| same(written, *time))
+    })
 }
 
 /// An item's describing facts.
@@ -494,6 +524,51 @@ mod tests {
             file,
             &zone
         ));
+    }
+
+    #[test]
+    fn a_sidecar_time_fills_in_only_what_the_library_did_not_edit_or_write() {
+        let file = time(wall_clock(2024, 7, 14, 18, 30), Some(2));
+        let corrected = time(wall_clock(1990, 7, 14, 18, 30), None);
+        let without_offset = time(file.local, None);
+        let nothing = EditedFacts::empty();
+        let in_glister = EditedFacts::CAPTURE_TIME.union(EditedFacts::CAPTURE_TIME_IN_GLISTER);
+
+        assert_eq!(
+            sidecar_time(nothing, Some(file), Some(corrected), None),
+            Some(corrected)
+        );
+        assert_eq!(
+            sidecar_time(nothing, None, Some(corrected), None),
+            Some(corrected)
+        );
+        // The file's own time, with or without its offset, is no edit.
+        assert_eq!(sidecar_time(nothing, Some(file), Some(file), None), None);
+        assert_eq!(
+            sidecar_time(nothing, Some(file), Some(without_offset), None),
+            None
+        );
+        // Another offset is.
+        let elsewhere = time(file.local, Some(-5));
+        assert_eq!(
+            sidecar_time(nothing, Some(file), Some(elsewhere), None),
+            Some(elsewhere)
+        );
+        // An edit the library holds stays: set in Glister or in Shotwell.
+        assert_eq!(
+            sidecar_time(in_glister, Some(file), Some(corrected), None),
+            None
+        );
+        assert_eq!(
+            sidecar_time(EditedFacts::CAPTURE_TIME, Some(file), Some(corrected), None),
+            None
+        );
+        // What Glister wrote there itself tells nothing new.
+        assert_eq!(
+            sidecar_time(nothing, Some(file), Some(corrected), Some(corrected)),
+            None
+        );
+        assert_eq!(sidecar_time(nothing, Some(file), None, None), None);
     }
 
     #[test]

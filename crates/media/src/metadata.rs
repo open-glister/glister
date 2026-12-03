@@ -41,7 +41,7 @@ mod container;
 pub(crate) mod xmp;
 
 use std::fs::File;
-use std::io::{self, BufReader, Seek, SeekFrom};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use exif::{Exif, In, Tag, Value};
@@ -252,6 +252,25 @@ impl From<io::Error> for MetadataError {
 /// Upper bound on a TIFF read whole for its EXIF: TIFF IFDs may point
 /// anywhere in the file, so it is read entirely.
 const MAX_TIFF_BYTES: u64 = 512 * 1024 * 1024;
+
+/// The capture time stated by the XMP sidecar at `sidecar` (see
+/// `glister_metadata_writer::sidecar_path`), if it is a regular file (a
+/// symbolic link is not followed) holding an XMP date with its time.
+/// Darktable's own form of `exif:DateTimeOriginal` (`2019:08:01 18:28:42`)
+/// is not an XMP date: it is not read.
+pub fn read_sidecar_capture_time(sidecar: &Path) -> Option<CaptureTime> {
+    let metadata = std::fs::symlink_metadata(sidecar).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let mut packet = Vec::new();
+    File::open(sidecar)
+        .ok()?
+        .take(xmp::MAX_PACKET_BYTES as u64 + 1)
+        .read_to_end(&mut packet)
+        .ok()?;
+    Xmp::parse(&packet)?.sidecar_capture_time()
+}
 
 /// Reads the metadata of one photo. A missing or corrupt EXIF/XMP block is
 /// not an error: the affected fields are `None`.

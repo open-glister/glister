@@ -3,8 +3,8 @@
 
 //! Reading the facts the library keeps from the files themselves: size,
 //! type, capture time, pixel size, orientation, duration, camera, exposure,
-//! location, title, comment and capture modes. Files are only read, never
-//! written.
+//! location, title, comment and capture modes, and the capture time in the
+//! file's XMP sidecar. Files are only read, never written.
 //!
 //! A video's container records when recording started as a UTC instant,
 //! without the zone it was taken in. Its capture time is that instant on
@@ -65,8 +65,10 @@ pub fn read_file(path: &Path, kind: MediaKind, zone: &TimeZone) -> Option<FileFa
             Err(MetadataError::UnsupportedFormat) => FileFacts::default(),
         },
     };
+    let sidecar = glister_metadata_writer::sidecar_path(path);
     Some(FileFacts {
         file_size: Some(file_size),
+        sidecar_captured: metadata::read_sidecar_capture_time(&sidecar).and_then(capture_time),
         ..facts
     })
 }
@@ -98,6 +100,7 @@ fn photo_facts(path: &Path, metadata: &PhotoMetadata) -> FileFacts {
         video_duration: None,
         title: metadata.title.clone(),
         comment: metadata.comment.clone(),
+        sidecar_captured: None,
         capture: Some(CaptureFacts {
             camera_make: metadata.camera_make.clone(),
             camera_model: metadata.camera_model.clone(),
@@ -239,6 +242,39 @@ mod tests {
         assert!(capture.modes.is_empty());
         assert_eq!(facts.title.as_deref(), Some("Bastille Day"));
         assert_eq!(facts.comment.as_deref(), Some("Fireworks at 23:00"));
+    }
+
+    #[test]
+    fn a_sidecar_date_is_read_beside_the_files_own() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("photo.jpg");
+        let jpeg = synthetic::jpeg(&vec![128; 64 * 48 * 3], 64, 48, &written_metadata(), None)
+            .expect("jpeg");
+        fs::write(&path, &jpeg).expect("write");
+        fs::write(
+            dir.path().join("photo.jpg.xmp"),
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF
+                xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+                    photoshop:DateCreated="1990-06-15T12:00:00"/></rdf:RDF></x:xmpmeta>"#,
+        )
+        .expect("sidecar");
+
+        let facts = read_file(&path, MediaKind::Photo, &TimeZone::UTC).expect("facts");
+
+        // 2024-07-14 18:30:05 in the file, 1990-06-15 12:00:00 beside it.
+        assert_eq!(
+            facts.captured.map(|time| time.local),
+            Some(LocalDateTime::from_seconds(1_720_981_805))
+        );
+        assert_eq!(
+            facts.sidecar_captured,
+            Some(CaptureTime {
+                local: LocalDateTime::from_seconds(645_451_200),
+                utc_offset: None,
+            })
+        );
+        assert_eq!(fs::read(&path).expect("photo"), jpeg);
     }
 
     #[test]
