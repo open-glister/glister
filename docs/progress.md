@@ -51,9 +51,10 @@
   alignment, quality, pure assignment and clustering with user corrections, property test),
   `glister-faces-worker` (JSON lines, SCHED_IDLE + idle I/O, pause/resume),
   `cargo xtask fetch-models` (`docs/models.md`). Measured on public NASA photos (10–21 MP,
-  Juniperus, balanced, AC, other agents' load): decode 65–135 ms, detect 18–42 ms, embed
-  10–14 ms per face; decode scales only 2× at 4 threads, so a 50k backfill would take about
-  an hour, not the study's 12 min. Recompute of 10k faces: 0.6 s.
+  Juniperus, balanced, AC, not idle: load average 4–12 from other agents): decode
+  65–135 ms, detect 18–42 ms, embed 10–14 ms per face; decode scales only 2× at 4 threads,
+  so a 50k backfill would take about an hour, not the study's 12 min. Recompute of 10k
+  faces: 0.6 s. Provisional: re-measure with `face_throughput` on an idle machine.
 
 ## Next (M0)
 1. Re-measure on an idle machine; maximised window and HiDPI (only the default window was driven).
