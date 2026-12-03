@@ -170,8 +170,8 @@ fn item_from_row(row: &Row<'_>, kind: MediaKind) -> rusqlite::Result<SourceItem>
         comment: row.get(14)?,
         // Shotwell also sets `has_gps` for a file with GPS data but no
         // position (gexiv2's `get_gps_info` succeeds on the altitude
-        // alone), storing 0, 0: no place. In a real library, 1,508 of the
-        // 1,847 rows with `has_gps` were these, their files stating none.
+        // alone), storing 0, 0: no place. Such rows can be most of a
+        // library's `has_gps` rows, their files stating no position.
         gps: (has_gps == Some(1))
             .then(|| latitude.zip(longitude))
             .flatten()

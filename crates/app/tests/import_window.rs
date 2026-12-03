@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! The Shotwell import as the window runs it, over the real library and a
+//! The Shotwell import as the window runs it, over the library store and a
 //! synthetic Shotwell library: found on the first run, imported off the
 //! main thread, Shotwell's database left as it was, and the timeline
 //! filled in.

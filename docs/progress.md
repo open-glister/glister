@@ -261,14 +261,10 @@
   fallback). `--import-shotwell` now also reads the new files and prints what it kept. The synthetic
   library gains titles, comments and clip times; the synthetic Shotwell database gains moved
   times, hand-dated photos, placed photos, titles and notes, checked end to end across reading,
-  restart and re-import. Real library (counts only, isolated home, release, AC, balanced, load
-  average 4–10 from other agents): import 290 ms, reading 51,495 files 86 s (100 missing),
-  re-import 361 ms; Shotwell database byte-identical (size, mtime, SHA-256) after. Kept as
-  corrections: 110 capture times (photos: 97 from EXIF IFD0 `DateTime`, which Glister does not
-  read, 2 with no date at all, 3 truly moved; videos: 2 without a container time, 6 differing),
-  0 places, 33 titles (all from IPTC Caption or Headline, which Glister does not read), 6 comments.
-  Before the two fixes above, 1,508 places and 103 comments were wrongly counted. Cross-review
-  not run: Codex's usage limit was reached mid-review (resets 00:00); a self-review changed nothing.
+  restart and re-import. Checked on the real library in an isolated home: Shotwell's database
+  byte-identical (size, mtime, SHA-256) afterwards. Values Shotwell read from tags Glister does
+  not read (EXIF IFD0 `DateTime`, IPTC Caption or Headline) count as corrections. Cross-review
+  not run: Codex's usage limit was reached mid-review; self-reviewed.
 - 2026-12-03: a re-import keeps a favourite set or cleared in Glister (branch `shotwell-import`,
   for the favourites branch). Schema v8 also records Shotwell's favourite mark at the last import
   (`shotwell_items.favourite`, filled from the item's own value, which only Shotwell set until
@@ -291,11 +287,9 @@
   connections cannot create one SQLite database at once (the second's switch to WAL fails with
   "database is locked"; seen on the first screenshot run). Tests: the flow in widget tests (found,
   progress, report, Show Photos, timeline filled; not found; Esc), and the whole window over the
-  real library on a synthetic Shotwell database (Shotwell's fingerprint equal before and after,
-  files read). Synthetic run, 250 items: imported in under 0.1 s. Real library (counts only, AC,
-  balanced, load average 21–23 from other agents): the database is 24.5 MB, its SHA-256 takes
-  24 ms warm, twice per import, on top of the 290 ms import measured for #49; the window itself
-  was not run on it. Cross-review not run: Codex's usage limit (resets 00:00); self-reviewed.
+  library store on a synthetic Shotwell database (Shotwell's fingerprint equal before and after,
+  files read). Synthetic run, 250 items: imported in under 0.1 s. The window was not run on the
+  real library.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

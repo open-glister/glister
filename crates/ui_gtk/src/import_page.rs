@@ -67,7 +67,7 @@ fn paragraph(classes: &[&str]) -> gtk::Label {
     label
 }
 
-/// "49,718 photos and 1,877 videos, in 5,265 events, with 38 tags."
+/// "12,345 photos and 678 videos, in 901 events, with 23 tags."
 fn contents(library: &ShotwellLibrary) -> String {
     format!(
         "{} and {}, in {}, with {}.",
@@ -355,15 +355,15 @@ mod tests {
     #[test]
     fn counts_and_reports_read_plainly() {
         let library = ShotwellLibrary {
-            photos: 49_718,
+            photos: 12_345,
             videos: 1,
-            events: 5_265,
-            tags: 38,
+            events: 901,
+            tags: 23,
             folder: Some("/photos".to_owned()),
         };
         assert_eq!(
             contents(&library),
-            "49,718 photos and 1 video, in 5,265 events, with 38 tags."
+            "12,345 photos and 1 video, in 901 events, with 23 tags."
         );
         let report = ImportReport {
             added: 2,
