@@ -31,7 +31,7 @@ pub fn import(
     }
     let mut store = LibraryStore::open(database).map_err(|error| error.to_string())?;
     let recorded = store.library_root().map_err(|error| error.to_string())?;
-    let root = match (library_root, &recorded) {
+    let root = match (library_root, recorded.as_deref()) {
         (Some(root), Some(recorded)) if root != recorded => {
             return Err(format!(
                 "the library root is already {}, not {}",
@@ -39,25 +39,19 @@ pub fn import(
                 root.display()
             ));
         }
-        (Some(root), _) => root.to_owned(),
-        (None, Some(recorded)) => recorded.clone(),
+        (Some(root), _) | (None, Some(root)) => root,
         (None, None) => {
             return Err("the library has no root yet: give one with --library-root".to_owned());
         }
     };
-    let summary = import_shotwell(shotwell, &mut store, &ImportOptions::new(root.clone()))
+    let summary = import_shotwell(shotwell, &mut store, &ImportOptions::new(root))
         .map_err(|error| error.to_string())?;
-    if recorded.is_none() {
-        let read = summary.photos_read + summary.videos_read;
-        if read > 0 && summary.skipped_outside_root == read {
-            return Err(format!(
-                "none of Shotwell's {read} items lies under {}: no root recorded",
-                root.display()
-            ));
-        }
-        store
-            .set_library_root(&root)
-            .map_err(|error| error.to_string())?;
+    let read = summary.photos_read + summary.videos_read;
+    if recorded.is_none() && read > 0 && summary.skipped_outside_root == read {
+        return Err(format!(
+            "none of Shotwell's {read} items lies under {}: no root recorded",
+            root.display()
+        ));
     }
     Ok(summary)
 }

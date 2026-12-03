@@ -217,11 +217,14 @@ pub fn import_shotwell(
         })
         .collect();
 
-    summary.merged = store.merge_shotwell(&ShotwellBatch {
-        items,
-        events,
-        tags,
-    })?;
+    summary.merged = store.merge_shotwell(
+        &ShotwellBatch {
+            items,
+            events,
+            tags,
+        },
+        &options.library_root,
+    )?;
     Ok(summary)
 }
 

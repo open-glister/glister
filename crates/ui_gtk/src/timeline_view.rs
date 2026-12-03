@@ -376,6 +376,7 @@ impl TimelineView {
         let started = Instant::now();
         let imp = self.imp();
         let top = self.vadjustment_value() + imp.top_inset.get();
+        self.end_hover();
         let mut guard = imp.state.borrow_mut();
         let state = &mut *guard;
         // The anchor's item, to find it among the new items.
@@ -393,7 +394,6 @@ impl TimelineView {
         });
         state.items = items;
         state.layout = None;
-        state.hovered = None;
         glister_profiler::profile!(
             "timeline: {} items in {} months grouped in {:.2}ms",
             state.items.len(),

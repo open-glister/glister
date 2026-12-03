@@ -72,8 +72,7 @@ impl StoreSource {
             }
         });
         let (changed, changes) = async_channel::bounded(1);
-        let library = Library::open(database);
-        let first_timeline = library.run(read_timeline);
+        let (library, first_timeline) = Library::open(database, read_timeline);
         Self {
             library,
             pool,
@@ -101,7 +100,10 @@ impl Drop for Pending {
 
 fn read_timeline(opened: &mut Opened) -> TimelineRead {
     let started = std::time::Instant::now();
-    let entries = opened.store.timeline().map_err(|error| error.to_string())?;
+    let entries = opened
+        .store
+        .timeline()
+        .map_err(|error| format!("Cannot read the timeline: {error}"))?;
     let queried_ms = started.elapsed().as_secs_f64() * 1000.0;
     let mut files = HashMap::with_capacity(entries.len());
     let items = entries
@@ -152,7 +154,7 @@ fn texture(thumbnail: Thumbnail) -> gdk::Texture {
 }
 
 impl LibrarySource for StoreSource {
-    fn timeline(&self) -> LocalFuture<Vec<TimelineItem>> {
+    fn timeline(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {
         let first_timeline = self.first_timeline.take();
         let first = first_timeline.is_some();
         let library = self.library.clone();
@@ -170,24 +172,15 @@ impl LibrarySource for StoreSource {
                     library.run(read_timeline)
                 }
             };
-            let timeline = reading.recv().await;
-            let items = match timeline {
-                Ok(Ok((items, thumbnail_files))) => {
-                    *files.borrow_mut() = thumbnail_files;
-                    items
-                }
-                Ok(Err(error)) => {
-                    eprintln!("glister: cannot read the timeline: {error}");
-                    Vec::new()
-                }
-                // The library did not open; that was reported.
-                Err(_) => Vec::new(),
-            };
+            let (items, thumbnail_files) = reading.recv().await.map_err(|_| {
+                "The library thread stopped before the timeline was ready.".to_owned()
+            })??;
+            *files.borrow_mut() = thumbnail_files;
             // Files are read once the timeline is up, not before.
             if let Some(changed) = changed {
                 spawn_indexer(library, changed);
             }
-            items
+            Ok(items)
         })
     }
 
@@ -232,6 +225,25 @@ impl LibrarySource for StoreSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_database_open_error_reaches_the_timeline() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let database = dir.path().join("library.db");
+        std::fs::write(&database, b"invalid database").expect("write fixture");
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let source =
+                    StoreSource::open(database, ThumbnailCache::new(dir.path().join("cache")));
+                let error = context
+                    .block_on(source.timeline())
+                    .expect_err("open failed");
+                assert!(error.contains("Cannot open the library"), "{error}");
+                assert!(error.contains("not a database"), "{error}");
+            })
+            .expect("thread default context");
+    }
 
     #[test]
     fn the_short_edge_follows_the_aspect_ratio() {

@@ -3,8 +3,7 @@
 
 //! The main window over a small library, in a real GTK main loop. Run
 //! under `xvfb-run` with `GDK_BACKEND=x11` so no window reaches the
-//! desktop. This is the crate's only GTK test: GTK belongs to the one
-//! thread that initialises it.
+//! desktop. The GTK test harness runs these on one thread.
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -22,6 +21,7 @@ use crate::{
 struct SmallLibrary {
     items: Vec<TimelineItem>,
     delivered: Cell<bool>,
+    details_delay: Cell<Option<async_channel::Receiver<()>>>,
 }
 
 impl SmallLibrary {
@@ -29,16 +29,17 @@ impl SmallLibrary {
         Self {
             items,
             delivered: Cell::new(false),
+            details_delay: Cell::new(None),
         }
     }
 }
 
 impl LibrarySource for SmallLibrary {
-    fn timeline(&self) -> LocalFuture<Vec<TimelineItem>> {
+    fn timeline(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {
         if self.delivered.replace(true) {
             Box::pin(std::future::pending())
         } else {
-            Box::pin(std::future::ready(self.items.clone()))
+            Box::pin(std::future::ready(Ok(self.items.clone())))
         }
     }
 
@@ -48,7 +49,13 @@ impl LibrarySource for SmallLibrary {
             .iter()
             .find(|item| item.id == id)
             .map(details_for);
-        Box::pin(std::future::ready(details))
+        let delay = self.details_delay.take();
+        Box::pin(async move {
+            if let Some(delay) = delay {
+                delay.recv().await.ok()?;
+            }
+            details
+        })
     }
 
     fn thumbnail(&self, _id: ItemId, _edge: u32) -> LocalFuture<Option<gdk::Texture>> {
@@ -82,12 +89,8 @@ fn descendants<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Vec<T> {
     found
 }
 
-#[test]
+#[gtk::test]
 fn the_window_shows_a_recycled_window_of_tiles_in_every_style() {
-    if gtk::init().is_err() {
-        eprintln!("no display: skipping the GTK test");
-        return;
-    }
     crate::style::install();
     let app = gtk::Application::builder().build();
     app.register(None::<&gtk::gio::Cancellable>)
@@ -124,4 +127,60 @@ fn the_window_shows_a_recycled_window_of_tiles_in_every_style() {
     assert!(descendants::<Tile>(&root).len() <= made * 2);
     window.close();
     run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn replacing_items_cancels_pending_details_and_dismisses_the_card() {
+    let items = generate_items(1, 7);
+    let source = Rc::new(SmallLibrary::new(items.clone()));
+    let (release, delay) = async_channel::bounded(1);
+    source.details_delay.set(Some(delay));
+    let view = TimelineView::new(source.clone(), 0.0, None);
+    let window = gtk::Window::builder()
+        .default_width(400)
+        .default_height(300)
+        .child(&view)
+        .build();
+    view.set_items(items.clone());
+    window.present();
+    run_for(Duration::from_millis(100));
+
+    let tile = descendants::<Tile>(view.upcast_ref()).pop().expect("tile");
+    let bounds = tile.compute_bounds(&view).expect("tile bounds");
+    let motion = view
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .find_map(|controller| controller.downcast::<gtk::EventControllerMotion>().ok())
+        .expect("motion controller");
+    let hover = || {
+        motion.emit_by_name::<()>(
+            "motion",
+            &[
+                &f64::from(bounds.center().x()),
+                &f64::from(bounds.center().y()),
+            ],
+        )
+    };
+    let card = descendants::<gtk::Popover>(view.upcast_ref())
+        .pop()
+        .expect("hover card");
+
+    hover();
+    run_for(Duration::from_millis(450));
+    assert!(source.details_delay.take().is_none(), "details requested");
+    view.set_items(items.clone());
+    run_for(Duration::from_millis(100));
+    assert!(
+        release.is_closed(),
+        "the pending details future was dropped"
+    );
+
+    hover();
+    run_for(Duration::from_millis(450));
+    assert!(card.is_visible());
+    view.set_items(items);
+    run_for(Duration::from_millis(250));
+    assert!(!card.is_visible());
+    window.close();
 }

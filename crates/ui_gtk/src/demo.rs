@@ -473,7 +473,7 @@ impl Drop for DemoSource {
 }
 
 impl LibrarySource for DemoSource {
-    fn timeline(&self) -> LocalFuture<Vec<TimelineItem>> {
+    fn timeline(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {
         if self.delivered.replace(true) {
             return Box::pin(std::future::pending());
         }
@@ -482,7 +482,7 @@ impl LibrarySource for DemoSource {
         Box::pin(async move {
             // The generator drops its end of the channel once done.
             let _ = generated.recv().await;
-            items.get().cloned().unwrap_or_default()
+            Ok(items.get().cloned().unwrap_or_default())
         })
     }
 

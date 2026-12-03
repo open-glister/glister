@@ -91,6 +91,14 @@
   50–96 fps (median 67). Style switch: first paint 4–24 ms from disk, 0.6–2.4 ms from memory,
   within the 50 ms budget.
 
+- The five audit fixes preserve both photos' Shotwell edits across ID reuse (schema v3),
+  record the root in the import transaction, show library-open errors in the window,
+  dismiss stale hover cards on timeline replacement and display exact shutter times.
+  Five interleaved release runs against the parent on 52,000 synthetic items, balanced
+  on AC, gave median first import 291 → 293 ms and re-import 270 → 218 ms (one-minute
+  load 4.4–4.7). Under Xvfb the timeline read took 43.0 → 40.4 ms and grouping took
+  0.68 → 0.71 ms (load 3.0).
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2, and while thumbnails render (idle
    figures above, on battery): re-measure on AC, then profile the frame drops.

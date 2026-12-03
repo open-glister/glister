@@ -96,12 +96,17 @@ pub fn f_number(value: f32) -> String {
     format!("ƒ/{}", short_decimal(f64::from(value)))
 }
 
-/// "1/640" below a second, "2 s" or "1.5 s" from one.
+/// Exact unit fractions use photographic notation, such as "1/640".
 pub fn exposure_time(seconds: f64) -> String {
     if seconds >= 1.0 || seconds <= 0.0 {
         format!("{} s", short_decimal(seconds))
     } else {
-        format!("1/{}", (1.0 / seconds).round())
+        let denominator = seconds.recip().round();
+        if denominator.recip() == seconds {
+            format!("1/{denominator}")
+        } else {
+            format!("{seconds} s")
+        }
     }
 }
 
@@ -152,6 +157,13 @@ mod tests {
         assert_eq!(exposure_time(0.25), "1/4");
         assert_eq!(exposure_time(2.0), "2 s");
         assert_eq!(exposure_time(1.5), "1.5 s");
+    }
+
+    #[test]
+    fn only_exact_subsecond_reciprocals_use_a_fraction() {
+        assert_eq!(exposure_time(1.0 / 250.0), "1/250");
+        assert_eq!(exposure_time(0.8), "0.8 s");
+        assert_eq!(exposure_time(0.0031), "0.0031 s");
     }
 
     #[test]

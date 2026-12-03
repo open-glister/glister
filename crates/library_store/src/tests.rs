@@ -470,7 +470,7 @@ fn shotwell_batch() -> ShotwellBatch {
 fn merging_shotwell_again_updates_instead_of_duplicating() {
     let mut store = LibraryStore::open_in_memory().expect("store");
     let first = store
-        .merge_shotwell(&shotwell_batch())
+        .merge_shotwell(&shotwell_batch(), Path::new("/shotwell"))
         .expect("first merge");
     assert_eq!(
         first,
@@ -486,7 +486,9 @@ fn merging_shotwell_again_updates_instead_of_duplicating() {
     renamed.items[0].item.favourite = true;
     renamed.events[0].name = Some("Renamed".to_owned());
 
-    let second = store.merge_shotwell(&renamed).expect("second merge");
+    let second = store
+        .merge_shotwell(&renamed, Path::new("/shotwell"))
+        .expect("second merge");
 
     assert_eq!(
         second,
@@ -521,7 +523,9 @@ fn a_merge_keeps_the_trash_date_and_what_glister_deleted() {
     let mut batch = shotwell_batch();
     batch.items[0].item.trashed_at_unix = Some(1_000);
     let mut store = LibraryStore::open_in_memory().expect("store");
-    store.merge_shotwell(&batch).expect("first merge");
+    store
+        .merge_shotwell(&batch, Path::new("/shotwell"))
+        .expect("first merge");
     let deleted = store.timeline().expect("timeline")[0].id;
     store
         .connection
@@ -533,7 +537,9 @@ fn a_merge_keeps_the_trash_date_and_what_glister_deleted() {
         .expect("delete events");
     batch.items[0].item.trashed_at_unix = Some(2_000);
 
-    let counts = store.merge_shotwell(&batch).expect("second merge");
+    let counts = store
+        .merge_shotwell(&batch, Path::new("/shotwell"))
+        .expect("second merge");
 
     assert_eq!(counts.items_updated, 1);
     assert_eq!(counts.items_deleted_in_glister, 1);
@@ -554,7 +560,7 @@ fn a_merge_keeps_the_trash_date_and_what_glister_deleted() {
 fn a_reused_shotwell_id_is_a_new_item() {
     let mut store = LibraryStore::open_in_memory().expect("store");
     store
-        .merge_shotwell(&shotwell_batch())
+        .merge_shotwell(&shotwell_batch(), Path::new("/shotwell"))
         .expect("first merge");
     let old = store
         .timeline()
@@ -569,7 +575,9 @@ fn a_reused_shotwell_id_is_a_new_item() {
     reused.items[0].item.path = RelativePath::new("other.jpg").expect("path");
     reused.items[0].item.title = Some("Other".to_owned());
 
-    let counts = store.merge_shotwell(&reused).expect("second merge");
+    let counts = store
+        .merge_shotwell(&reused, Path::new("/shotwell"))
+        .expect("second merge");
 
     assert_eq!(counts.items_inserted, 1);
     assert_eq!(counts.items_updated, 1);
@@ -599,10 +607,71 @@ fn a_reused_shotwell_id_is_a_new_item() {
 }
 
 #[test]
+fn reusing_a_shotwell_id_preserves_each_photos_import_metadata() {
+    // Start with an edited photo in a library from before path-keyed mappings.
+    let mut connection = Connection::open_in_memory().expect("open");
+    migrations::apply_through(&mut connection, 2).expect("version 2");
+    let old = codec::insert_item(&connection, &photo("old.jpg", None)).expect("old photo");
+    connection
+        .execute(
+            "INSERT INTO shotwell_items (shotwell_kind, shotwell_id, item_id, shotwell_path, \
+         flags, rating, transformations, editable_path) \
+         VALUES (0, 1, ?1, CAST('/shotwell/old.jpg' AS BLOB), 0, 0, 'old crop', \
+                 CAST('/shotwell/old-edit.jpg' AS BLOB))",
+            [old.get()],
+        )
+        .expect("old edits");
+    let mut store = LibraryStore::from_connection(connection).expect("upgrade");
+
+    let mut new = shotwell_photo(1, "new.jpg");
+    new.transformations = Some("new crop".into());
+    new.editable_path = Some("/shotwell/new-edit.jpg".into());
+    let batch = ShotwellBatch {
+        items: vec![new],
+        ..Default::default()
+    };
+    let root = Path::new("/shotwell");
+    assert_eq!(
+        store
+            .merge_shotwell(&batch, root)
+            .expect("reuse")
+            .items_inserted,
+        1
+    );
+    assert_eq!(
+        store
+            .merge_shotwell(&batch, root)
+            .expect("repeat")
+            .items_updated,
+        1
+    );
+
+    let edits = |path: &[u8]| {
+        store
+            .connection
+            .query_row(
+                "SELECT s.transformations, s.editable_path FROM shotwell_items s \
+             JOIN media_items m ON m.id = s.item_id WHERE m.relative_path = ?1",
+                [path],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)),
+            )
+            .expect("edits belonging to the photo")
+    };
+    assert_eq!(
+        edits(b"old.jpg"),
+        ("old crop".into(), b"/shotwell/old-edit.jpg".to_vec())
+    );
+    assert_eq!(
+        edits(b"new.jpg"),
+        ("new crop".into(), b"/shotwell/new-edit.jpg".to_vec())
+    );
+}
+
+#[test]
 fn an_item_glister_moved_is_still_matched_by_its_mapping() {
     let mut store = LibraryStore::open_in_memory().expect("store");
     store
-        .merge_shotwell(&shotwell_batch())
+        .merge_shotwell(&shotwell_batch(), Path::new("/shotwell"))
         .expect("first merge");
     // Glister files a.jpg elsewhere; Shotwell still knows the old path.
     store
@@ -614,7 +683,9 @@ fn an_item_glister_moved_is_still_matched_by_its_mapping() {
         )
         .expect("move");
 
-    let counts = store.merge_shotwell(&shotwell_batch()).expect("re-run");
+    let counts = store
+        .merge_shotwell(&shotwell_batch(), Path::new("/shotwell"))
+        .expect("re-run");
 
     assert_eq!(counts.items_inserted, 0);
     assert_eq!(counts.items_updated, 2);
@@ -634,7 +705,9 @@ fn a_merge_keeps_the_externally_edited_path_verbatim() {
     batch.items[1].editable_path = Some("/photos/b_modified.jpg".into());
     let mut store = LibraryStore::open_in_memory().expect("store");
 
-    store.merge_shotwell(&batch).expect("merge");
+    store
+        .merge_shotwell(&batch, Path::new("/shotwell"))
+        .expect("merge");
 
     let stored: Vec<u8> = store
         .connection
@@ -650,12 +723,58 @@ fn a_merge_keeps_the_externally_edited_path_verbatim() {
 #[test]
 fn a_merge_skips_a_path_already_in_the_library() {
     let (mut store, _) = store_with(&[photo("a.jpg", None)]);
+    let mut batch = shotwell_batch();
+    batch.items.truncate(1);
+    let skipped = store
+        .merge_shotwell(&batch, Path::new("/first"))
+        .expect("skip");
+    assert_eq!(skipped.items_path_taken, 1);
+    assert_eq!(store.library_root(), Ok(None));
 
-    let counts = store.merge_shotwell(&shotwell_batch()).expect("merge");
+    let counts = store
+        .merge_shotwell(&shotwell_batch(), Path::new("/shotwell"))
+        .expect("merge");
 
     assert_eq!(counts.items_path_taken, 1);
     assert_eq!(counts.items_inserted, 1);
     assert_eq!(store.timeline().expect("timeline").len(), 2);
+}
+
+#[test]
+fn a_failed_root_write_rolls_back_the_shotwell_merge() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    store
+        .connection
+        .execute_batch(
+            "CREATE TRIGGER fail_root BEFORE INSERT ON library BEGIN \
+         SELECT RAISE(ABORT, 'interrupted'); END;",
+        )
+        .expect("interrupt the root write");
+    let batch = shotwell_batch();
+
+    assert!(store.merge_shotwell(&batch, Path::new("/first")).is_err());
+    assert_eq!(store.library_root(), Ok(None));
+    assert!(store.timeline().expect("timeline").is_empty());
+
+    store
+        .connection
+        .execute_batch("DROP TRIGGER fail_root")
+        .expect("allow writes");
+    let root = Path::new("/shotwell");
+    assert_eq!(
+        store
+            .merge_shotwell(&batch, root)
+            .expect("retry")
+            .items_inserted,
+        2
+    );
+    assert_eq!(store.library_root(), Ok(Some(root.into())));
+    assert_eq!(
+        store.merge_shotwell(&batch, Path::new("/other")),
+        Err(StoreError::LibraryRootDiffers {
+            recorded: root.into()
+        })
+    );
 }
 
 #[test]
@@ -713,7 +832,9 @@ fn file_facts_replace_what_the_file_records_and_keep_the_rest() {
     let mut store = LibraryStore::open_in_memory().expect("store");
     let mut batch = shotwell_batch();
     batch.items[0].item.facts.location = GeoPoint::new(48.85, 2.35);
-    store.merge_shotwell(&batch).expect("merge");
+    store
+        .merge_shotwell(&batch, Path::new("/shotwell"))
+        .expect("merge");
     let unread = store.unread_files().expect("unread");
     assert_eq!(unread.len(), 2);
     let a = unread
@@ -768,7 +889,9 @@ fn an_unreadable_file_keeps_every_stored_fact() {
 #[test]
 fn a_shotwell_import_never_overwrites_file_facts() {
     let mut store = LibraryStore::open_in_memory().expect("store");
-    store.merge_shotwell(&shotwell_batch()).expect("merge");
+    store
+        .merge_shotwell(&shotwell_batch(), Path::new("/shotwell"))
+        .expect("merge");
     let a = store
         .unread_files()
         .expect("unread")
@@ -784,7 +907,9 @@ fn a_shotwell_import_never_overwrites_file_facts() {
     again.items[0].item.file_size = 1;
     again.items[0].item.orientation = Orientation::Rotate180;
 
-    store.merge_shotwell(&again).expect("merge again");
+    store
+        .merge_shotwell(&again, Path::new("/shotwell"))
+        .expect("merge again");
 
     let item = store.item(a).expect("item").expect("a.jpg");
     assert!(item.favourite);

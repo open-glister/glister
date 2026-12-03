@@ -94,7 +94,17 @@ pub fn build(
     // up meanwhile. It arrives again whenever it changes.
     glib::spawn_future_local(async move {
         loop {
-            let items = source.timeline().await;
+            let items = match source.timeline().await {
+                Ok(items) => items,
+                Err(error) => {
+                    let message = gtk::Label::new(Some(&error));
+                    message.set_wrap(true);
+                    message.set_margin_top(top_inset as i32);
+                    scroller.set_child(Some(&message));
+                    scrubber.set_visible(false);
+                    break;
+                }
+            };
             let videos = items
                 .iter()
                 .filter(|item| matches!(item.kind, MediaKind::Video { .. }))

@@ -38,26 +38,32 @@ pub struct Library {
 }
 
 impl Library {
-    /// Open the library database at `path` on a new thread. A library that
-    /// cannot be opened is reported on stderr, and runs no job.
-    pub fn open(path: PathBuf) -> Self {
+    /// Open the library and run its first read on the library thread.
+    /// The caller receives the first result or the error that prevented it.
+    pub fn open<T: Send + 'static>(
+        path: PathBuf,
+        first_read: impl FnOnce(&mut Opened) -> Result<T, String> + Send + 'static,
+    ) -> (Self, async_channel::Receiver<Result<T, String>>) {
         let (jobs, queue) = mpsc::channel::<Job>();
+        let (reply, result) = async_channel::bounded(1);
         thread::Builder::new()
             .name("glister-library".to_owned())
             .spawn(move || {
                 let mut opened = match open(path) {
                     Ok(opened) => opened,
                     Err(error) => {
-                        eprintln!("glister: cannot open the library: {error}");
+                        let _ =
+                            reply.send_blocking(Err(format!("Cannot open the library: {error}")));
                         return;
                     }
                 };
+                let _ = reply.send_blocking(first_read(&mut opened));
                 for job in queue {
                     job(&mut opened);
                 }
             })
             .expect("spawn the library thread");
-        Self { jobs }
+        (Self { jobs }, result)
     }
 
     /// Run `job` on the library thread. Its result arrives on the returned

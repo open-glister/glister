@@ -19,7 +19,7 @@ use glister_domain::{
     CaptureFacts, CaptureTime, MediaItemId, MediaKind, Orientation, PixelSize, RelativePath,
     UtcOffset,
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
     LibraryStore, StoreError, StoreResult,
@@ -58,33 +58,13 @@ type TimelineColumns = (i64, Option<i64>, Option<i64>, i64, Option<i64>);
 impl LibraryStore {
     /// The absolute path the items' relative paths start from, once set.
     pub fn library_root(&self) -> StoreResult<Option<PathBuf>> {
-        let root: Option<Vec<u8>> = self
-            .connection
-            .query_row("SELECT root FROM library WHERE id = 1", [], |row| {
-                row.get(0)
-            })
-            .optional()?;
-        Ok(root.map(|bytes| PathBuf::from(OsStr::from_bytes(&bytes))))
+        library_root(&self.connection)
     }
 
-    /// Record `root` as the library root. It is set once: setting the same
-    /// root again is accepted, another one is refused, since every stored
-    /// path is relative to it.
+    /// Record the library root once. A different root would reinterpret
+    /// every stored relative path.
     pub fn set_library_root(&mut self, root: &Path) -> StoreResult<()> {
-        if !root.is_absolute() {
-            return Err(StoreError::LibraryRootNotAbsolute(root.to_owned()));
-        }
-        match self.library_root()? {
-            Some(recorded) if recorded == root => Ok(()),
-            Some(recorded) => Err(StoreError::LibraryRootDiffers { recorded }),
-            None => {
-                self.connection.execute(
-                    "INSERT INTO library (id, root) VALUES (1, ?1)",
-                    [root.as_os_str().as_bytes()],
-                )?;
-                Ok(())
-            }
-        }
+        ensure_library_root(&self.connection, root, true)
     }
 
     /// Every item whose file has not been read yet, newest first, so the
@@ -194,5 +174,35 @@ impl LibraryStore {
         }
         transaction.commit()?;
         Ok(changed)
+    }
+}
+
+fn library_root(connection: &Connection) -> StoreResult<Option<PathBuf>> {
+    let root: Option<Vec<u8>> = connection
+        .query_row("SELECT root FROM library WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(root.map(|bytes| PathBuf::from(OsStr::from_bytes(&bytes))))
+}
+
+pub(super) fn ensure_library_root(
+    connection: &Connection,
+    root: &Path,
+    record_if_missing: bool,
+) -> StoreResult<()> {
+    if !root.is_absolute() {
+        return Err(StoreError::LibraryRootNotAbsolute(root.to_owned()));
+    }
+    match library_root(connection)? {
+        Some(recorded) if recorded != root => Err(StoreError::LibraryRootDiffers { recorded }),
+        None if record_if_missing => {
+            connection.execute(
+                "INSERT INTO library (id, root) VALUES (1, ?1)",
+                [root.as_os_str().as_bytes()],
+            )?;
+            Ok(())
+        }
+        _ => Ok(()),
     }
 }

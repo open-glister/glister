@@ -27,7 +27,11 @@
 //! - tag memberships, only ever added, never removed;
 //! - items and events deleted in Glister, which stay deleted.
 
-use std::{collections::HashMap, os::unix::ffi::OsStrExt, path::PathBuf};
+use std::{
+    collections::HashMap,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+};
 
 use glister_domain::{EventId, MediaItem, MediaItemId, MediaKind, PixelSize, UtcOffset};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -35,6 +39,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use crate::{
     LibraryStore, StoreResult,
     codec::{insert_item, kind_to_db, path_to_db},
+    file_facts::ensure_library_root,
 };
 
 /// A row of Shotwell's `PhotoTable` (kind [`MediaKind::Photo`]) or
@@ -103,20 +108,26 @@ pub struct ShotwellMergeCounts {
 }
 
 impl LibraryStore {
-    /// Merge `batch` in one transaction: all of it, or nothing.
-    pub fn merge_shotwell(&mut self, batch: &ShotwellBatch) -> StoreResult<ShotwellMergeCounts> {
+    /// Merge `batch` relative to `root` in one transaction. The first
+    /// batch to insert or update items records the root their paths resolve against.
+    pub fn merge_shotwell(
+        &mut self,
+        batch: &ShotwellBatch,
+        root: &Path,
+    ) -> StoreResult<ShotwellMergeCounts> {
         let mut counts = ShotwellMergeCounts::default();
         let transaction = self.connection.transaction()?;
         let events = merge_events(&transaction, &batch.events, &mut counts)?;
         let items = merge_items(&transaction, &batch.items, &events, &mut counts)?;
         set_event_keys(&transaction, &batch.events, &events, &items)?;
         merge_tags(&transaction, &batch.tags, &items, &mut counts)?;
+        ensure_library_root(&transaction, root, !items.is_empty())?;
         transaction.commit()?;
         Ok(counts)
     }
 }
 
-/// What the mapping table says about a Shotwell event: `None` if it was
+/// What the mapping table says about a Shotwell item or event: `None` if it was
 /// never imported, `Some(None)` if it was and Glister has deleted it since.
 type Mapped = Option<Option<i64>>;
 
@@ -166,11 +177,10 @@ fn merge_items(
     events: &HashMap<i64, EventId>,
     counts: &mut ShotwellMergeCounts,
 ) -> rusqlite::Result<HashMap<ShotwellSourceId, MediaItemId>> {
-    // The mapped item (NULL once Glister deleted it) and the Shotwell path
-    // recorded when the row was imported.
+    // The mapped item, or NULL once Glister deleted it.
     let mut lookup = transaction.prepare(
-        "SELECT item_id, shotwell_path FROM shotwell_items \
-         WHERE shotwell_kind = ?1 AND shotwell_id = ?2",
+        "SELECT item_id FROM shotwell_items \
+         WHERE shotwell_kind = ?1 AND shotwell_id = ?2 AND shotwell_path = ?3",
     )?;
     let mut path_taken = transaction
         .prepare("SELECT EXISTS (SELECT 1 FROM media_items WHERE relative_path = ?1)")?;
@@ -195,8 +205,7 @@ fn merge_items(
             (shotwell_kind, shotwell_id, item_id, shotwell_path, flags, rating, \
              transformations, editable_path) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
-         ON CONFLICT (shotwell_kind, shotwell_id) DO UPDATE SET \
-            item_id = excluded.item_id, shotwell_path = excluded.shotwell_path, \
+         ON CONFLICT (shotwell_kind, shotwell_id, shotwell_path) DO UPDATE SET \
             flags = excluded.flags, rating = excluded.rating, \
             transformations = excluded.transformations, \
             editable_path = excluded.editable_path",
@@ -208,16 +217,12 @@ fn merge_items(
             .shotwell_event
             .and_then(|shotwell_event| events.get(&shotwell_event).copied());
         let shotwell_path = shotwell.shotwell_path.as_os_str().as_bytes();
-        let mapped: Option<(Option<i64>, Vec<u8>)> = lookup
-            .query_row(params![kind_to_db(source.kind), source.id], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
+        let mapped: Mapped = lookup
+            .query_row(
+                params![kind_to_db(source.kind), source.id, shotwell_path],
+                |row| row.get(0),
+            )
             .optional()?;
-        // A recorded path that differs means Shotwell reused the id for
-        // another file: that row is new.
-        let mapped = mapped
-            .filter(|(_, recorded)| recorded == shotwell_path)
-            .map(|(item_id, _)| item_id);
         let id = match mapped {
             Some(Some(id)) => {
                 let item = &shotwell.item;

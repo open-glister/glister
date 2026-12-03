@@ -9,7 +9,7 @@ use rusqlite::Connection;
 
 use crate::{
     StoreError, StoreResult,
-    schema::{SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL},
+    schema::{SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL},
 };
 
 struct Migration {
@@ -34,9 +34,14 @@ const MIGRATIONS: &[Migration] = &[
         description: "people: faces, persons and the face scanner's state",
         sql: SCHEMA_V3_SQL,
     },
+    Migration {
+        version: 4,
+        description: "keep Shotwell import records when an id is reused",
+        sql: SCHEMA_V4_SQL,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -54,7 +59,7 @@ pub(crate) fn apply_pending(connection: &mut Connection) -> StoreResult<()> {
 
 /// Apply the migrations up to `target`; tests stop early to build a
 /// database as an older build left it.
-fn apply_through(connection: &mut Connection, target: u32) -> StoreResult<()> {
+pub(super) fn apply_through(connection: &mut Connection, target: u32) -> StoreResult<()> {
     let current = user_version(connection)?;
     if current > CURRENT_SCHEMA_VERSION {
         return Err(StoreError::DatabaseAhead {

@@ -234,3 +234,24 @@ CREATE TABLE face_scans (
     embedder TEXT NOT NULL
 );
 "#;
+
+/// Migration 4: Shotwell can assign the same id to a different file.
+pub(crate) const SCHEMA_V4_SQL: &str = r#"
+CREATE TABLE shotwell_items_v4 (
+    shotwell_kind INTEGER NOT NULL CHECK (shotwell_kind IN (0, 1)),
+    shotwell_id INTEGER NOT NULL,
+    item_id INTEGER UNIQUE REFERENCES media_items (id) ON DELETE SET NULL,
+    shotwell_path BLOB NOT NULL,
+    flags INTEGER NOT NULL,
+    rating INTEGER NOT NULL,
+    transformations TEXT,
+    editable_path BLOB,
+    PRIMARY KEY (shotwell_kind, shotwell_id, shotwell_path)
+) WITHOUT ROWID;
+
+INSERT INTO shotwell_items_v4
+    SELECT shotwell_kind, shotwell_id, item_id, shotwell_path, flags, rating,
+           transformations, editable_path FROM shotwell_items;
+DROP TABLE shotwell_items;
+ALTER TABLE shotwell_items_v4 RENAME TO shotwell_items;
+"#;

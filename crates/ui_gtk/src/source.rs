@@ -173,7 +173,7 @@ pub trait LibrarySource {
     /// once the library is read; each later one once the timeline has
     /// changed since the previous call's items (newly read file facts can
     /// move or reshape items), and never if it does not change.
-    fn timeline(&self) -> LocalFuture<Vec<TimelineItem>>;
+    fn timeline(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>>;
 
     /// The hover card's facts about `id`, or `None` if it is gone.
     fn details(&self, id: ItemId) -> LocalFuture<Option<ItemDetails>>;
