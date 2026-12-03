@@ -11,7 +11,7 @@
 //!   needs the whole file in memory and has no HEIF support; `nom-exif` adds
 //!   video containers we do not need here.
 //! - XMP: no pure-Rust crate reads XMP from all these containers, so
-//!   [`container`] locates the packet (JPEG `APP1`, PNG `iTXt`, TIFF tag 700)
+//!   the `container` module locates the packet (JPEG `APP1`, PNG `iTXt`, TIFF tag 700)
 //!   and `roxmltree` parses it namespace-aware: prefixes vary between writers,
 //!   namespace URIs do not.
 //! - Pixel dimensions: `imagesize` reads them from the container header
