@@ -11,6 +11,8 @@ use glister_domain::{
 };
 use rusqlite::{Connection, Row, params, types::Type};
 
+use crate::{EditedFacts, edits::Described};
+
 /// Every `media_items` column but `id`, in the order [`item_from_row`]
 /// reads and [`insert_item`] binds them.
 macro_rules! item_columns {
@@ -23,6 +25,15 @@ macro_rules! item_columns {
     };
 }
 pub(crate) use item_columns;
+
+/// The describing columns, then `edited`, as [`described_from_row`] reads
+/// them.
+macro_rules! described_columns {
+    () => {
+        "captured_local, captured_utc_offset, latitude, longitude, title, comment, edited"
+    };
+}
+pub(crate) use described_columns;
 
 pub(crate) const fn kind_to_db(kind: MediaKind) -> i64 {
     match kind {
@@ -111,17 +122,20 @@ pub(crate) fn path_from_db(row: &Row<'_>, index: usize) -> rusqlite::Result<Rela
     })
 }
 
-/// A whole `media_items` row selected as [`item_columns!`].
-pub(crate) fn item_from_row(row: &Row<'_>) -> rusqlite::Result<MediaItem> {
-    let path = path_from_db(row, 1)?;
-    let captured = row
-        .get::<_, Option<i64>>(4)?
+/// A capture time stored as `captured_local` at `index` and
+/// `captured_utc_offset` after it.
+pub(crate) fn captured_from_db(
+    row: &Row<'_>,
+    index: usize,
+) -> rusqlite::Result<Option<CaptureTime>> {
+    row.get::<_, Option<i64>>(index)?
         .map(|local| -> rusqlite::Result<CaptureTime> {
             let utc_offset = row
-                .get::<_, Option<i32>>(5)?
+                .get::<_, Option<i32>>(index + 1)?
                 .map(|seconds| {
-                    UtcOffset::from_seconds(seconds)
-                        .ok_or(rusqlite::Error::IntegralValueOutOfRange(5, seconds.into()))
+                    UtcOffset::from_seconds(seconds).ok_or(
+                        rusqlite::Error::IntegralValueOutOfRange(index + 1, seconds.into()),
+                    )
                 })
                 .transpose()?;
             Ok(CaptureTime {
@@ -129,9 +143,66 @@ pub(crate) fn item_from_row(row: &Row<'_>) -> rusqlite::Result<MediaItem> {
                 utc_offset,
             })
         })
-        .transpose()?;
-    let latitude: Option<f64> = row.get(24)?;
-    let longitude: Option<f64> = row.get(25)?;
+        .transpose()
+}
+
+/// A location stored as `latitude` at `index` and `longitude` after it.
+pub(crate) fn location_from_db(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<GeoPoint>> {
+    let latitude: Option<f64> = row.get(index)?;
+    let longitude: Option<f64> = row.get(index + 1)?;
+    Ok(latitude
+        .zip(longitude)
+        .and_then(|(latitude, longitude)| GeoPoint::new(latitude, longitude)))
+}
+
+/// The [`described_columns!`] selected from `first` on.
+pub(crate) fn described_from_row(
+    row: &Row<'_>,
+    first: usize,
+) -> rusqlite::Result<(Described, EditedFacts)> {
+    Ok((
+        Described {
+            captured: captured_from_db(row, first)?,
+            location: location_from_db(row, first + 2)?,
+            title: row.get(first + 4)?,
+            comment: row.get(first + 5)?,
+        },
+        EditedFacts::from_bits(row.get(first + 6)?),
+    ))
+}
+
+pub(crate) fn write_described(
+    connection: &Connection,
+    id: MediaItemId,
+    described: &Described,
+    edited: EditedFacts,
+) -> rusqlite::Result<()> {
+    connection
+        .prepare_cached(
+            "UPDATE media_items SET captured_local = ?2, captured_utc_offset = ?3, \
+                latitude = ?4, longitude = ?5, title = ?6, comment = ?7, edited = ?8 \
+             WHERE id = ?1",
+        )?
+        .execute(params![
+            id.get(),
+            described.captured.map(|captured| captured.local.seconds()),
+            described
+                .captured
+                .and_then(|captured| captured.utc_offset)
+                .map(UtcOffset::seconds),
+            described.location.map(|location| location.latitude),
+            described.location.map(|location| location.longitude),
+            described.title,
+            described.comment,
+            edited.bits(),
+        ])?;
+    Ok(())
+}
+
+/// A whole `media_items` row selected as [`item_columns!`].
+pub(crate) fn item_from_row(row: &Row<'_>) -> rusqlite::Result<MediaItem> {
+    let path = path_from_db(row, 1)?;
+    let captured = captured_from_db(row, 4)?;
     Ok(MediaItem {
         kind: kind_from_db(row, 0)?,
         path,
@@ -156,9 +227,7 @@ pub(crate) fn item_from_row(row: &Row<'_>) -> rusqlite::Result<MediaItem> {
             iso: row.get(21)?,
             focal_length_mm: row.get(22)?,
             focal_length_35mm: row.get(23)?,
-            location: latitude
-                .zip(longitude)
-                .and_then(|(latitude, longitude)| GeoPoint::new(latitude, longitude)),
+            location: location_from_db(row, 24)?,
             modes: CaptureModes::from_bits(row.get(26)?),
         },
     })

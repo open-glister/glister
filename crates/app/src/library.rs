@@ -16,11 +16,12 @@
 use std::{path::PathBuf, sync::mpsc, thread, time::Instant};
 
 use glister_library_store::LibraryStore;
+use jiff::tz::TimeZone;
 
 use crate::facts;
 
 /// Files read between two writes.
-const INDEX_BATCH: usize = 256;
+pub(crate) const INDEX_BATCH: usize = 256;
 
 /// The open library, as jobs see it.
 pub struct Opened {
@@ -123,9 +124,14 @@ pub fn spawn_indexer(library: Library, changed: async_channel::Sender<()>) {
             if files.is_empty() {
                 return;
             }
+            // The zone Shotwell's times were shown in at import: this
+            // computer's.
+            let zone = TimeZone::system();
             for batch in files.chunks(INDEX_BATCH) {
-                let facts = facts::read_files(&root, batch);
-                let recorded = library.run(move |opened| opened.store.record_file_facts(&facts));
+                let facts = facts::read_files(&root, batch, &zone);
+                let zone = zone.clone();
+                let recorded =
+                    library.run(move |opened| opened.store.record_file_facts(&facts, &zone));
                 match recorded.recv_blocking() {
                     Ok(Ok(timeline_changed)) => {
                         if timeline_changed {

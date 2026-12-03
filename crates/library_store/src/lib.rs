@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 
 mod codec;
+mod edits;
 mod faces;
 mod file_facts;
 mod items;
@@ -24,6 +25,7 @@ mod people;
 mod schema;
 mod shotwell;
 
+pub use edits::{EditCounts, EditedFacts};
 pub use faces::{FaceStats, FaceToEmbed, UnscannedPhoto};
 pub use file_facts::{FileFacts, UnreadFile};
 pub use items::{MonthCount, TimelineEntry};

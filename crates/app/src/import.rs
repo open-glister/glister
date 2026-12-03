@@ -7,8 +7,47 @@
 
 use std::path::Path;
 
-use glister_library_store::LibraryStore;
+use glister_library_store::{EditCounts, LibraryStore};
 use glister_shotwell_import::{ImportOptions, ImportSummary, import_shotwell};
+use jiff::tz::TimeZone;
+
+use crate::{facts, library::INDEX_BATCH};
+
+/// What reading the files the library had not read yet found.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FilesRead {
+    pub read: usize,
+    /// Files not found now (an unmounted disk): left to read later.
+    pub not_found: usize,
+    /// The values, across the library, kept from Shotwell as the user's
+    /// corrections because the files say otherwise or nothing.
+    pub kept: EditCounts,
+}
+
+/// Read the files the library at `database` has not read yet, as the
+/// window does in the background, and store what they say.
+pub fn read_new_files(database: &Path) -> Result<FilesRead, String> {
+    let mut store = LibraryStore::open(database).map_err(|error| error.to_string())?;
+    let root = store
+        .library_root()
+        .map_err(|error| error.to_string())?
+        .ok_or("the library has no root yet")?;
+    let unread = store.unread_files().map_err(|error| error.to_string())?;
+    let zone = TimeZone::system();
+    let mut read = 0;
+    for batch in unread.chunks(INDEX_BATCH) {
+        let facts = facts::read_files(&root, batch, &zone);
+        read += facts.len();
+        store
+            .record_file_facts(&facts, &zone)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(FilesRead {
+        read,
+        not_found: unread.len() - read,
+        kept: store.edit_counts().map_err(|error| error.to_string())?,
+    })
+}
 
 /// Import the Shotwell database `shotwell` into the library database at
 /// `database`, whose root is `library_root`, or the one it already has.

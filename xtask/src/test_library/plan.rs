@@ -76,7 +76,7 @@ pub(super) struct VideoPlan {
 }
 
 pub(super) enum Kind {
-    Photo(PhotoPlan),
+    Photo(Box<PhotoPlan>),
     Video(VideoPlan),
 }
 
@@ -292,7 +292,12 @@ pub(super) fn plan(photo_count: usize) -> Vec<PlannedItem> {
                 videos_left -= 1;
                 Kind::Video(video_plan(&mut Rng::new(seed)))
             } else {
-                Kind::Photo(photo_plan(&mut Rng::new(seed), camera, place, time))
+                Kind::Photo(Box::new(photo_plan(
+                    &mut Rng::new(seed),
+                    camera,
+                    place,
+                    time,
+                )))
             };
             items.push(PlannedItem {
                 number: 0,
@@ -450,6 +455,8 @@ fn photo_plan(
         focal_length_mm: None,
         focal_length_35mm: None,
         gps: None,
+        title: None,
+        comment: None,
         capture_modes: CaptureModes {
             panorama,
             ..CaptureModes::default()
@@ -497,8 +504,18 @@ fn photo_plan(
             metadata.capture_modes.motion_photo = rng.chance(0.1);
         }
     }
+    // Some photos were titled and described in an editor that wrote both
+    // to the file.
+    if rng.chance(0.1) {
+        metadata.title = Some((*rng.pick(TITLES)).to_owned());
+        metadata.comment = Some((*rng.pick(COMMENTS)).to_owned());
+    }
     PhotoPlan { format, metadata }
 }
+
+const TITLES: &[&str] = &["Sunset", "Picnic", "First steps", "Été à la plage"];
+/// One is not ASCII: EXIF stores it as UCS-2.
+const COMMENTS: &[&str] = &["Taken from the terrace", "Tout le monde était là"];
 
 fn video_plan(rng: &mut Rng) -> VideoPlan {
     let (width, height) = if rng.chance(0.3) {
@@ -543,7 +560,7 @@ pub(super) fn days_from_civil(year: u16, month: u8, day: u8) -> i64 {
 
 /// Central European Time with EU summer time (last Sunday of March to last
 /// Sunday of October), to the day.
-fn paris_offset(time: CaptureTime) -> i16 {
+pub(super) fn paris_offset(time: CaptureTime) -> i16 {
     let last_sunday = |month: u8| {
         let last = days_in_month(time.year, month);
         // 1970-01-01 was a Thursday (weekday 4, Sunday = 0).

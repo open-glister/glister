@@ -1,0 +1,500 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! The values the user set, and when two values of a fact agree.
+//!
+//! Four facts describe an item both here and in its file: its capture
+//! time, location, title and comment. Until Glister first reads the file,
+//! they hold what an import knew: Shotwell's values, which are the file's
+//! unless the user corrected them in Shotwell. So the first read compares
+//! the two. Where the file agrees, its value is kept (with its UTC offset,
+//! which Shotwell's lacks); where it disagrees or records nothing, the
+//! imported value is the user's correction: it is kept and marked edited.
+//!
+//! An edited value is never replaced by reading the file. The metadata
+//! mirror (#27) is to write it to the file's XMP sidecar; the original is
+//! never written. A later Shotwell import replaces a value only where
+//! Shotwell's no longer agrees with it: the user corrected it again there.
+//!
+//! A value Shotwell read from a tag Glister does not read (EXIF IFD0
+//! `DateTime`, IPTC captions) also counts as a correction: it is kept the
+//! same, only marked.
+
+use glister_domain::{CaptureTime, GeoPoint};
+use jiff::{
+    Timestamp,
+    tz::{AmbiguousOffset, Offset, TimeZone},
+};
+
+/// Which of an item's describing facts the user set, in Glister or in
+/// Shotwell, without its file holding it.
+///
+/// The bits are stored in the library database: never renumber one.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub struct EditedFacts(u32);
+
+impl EditedFacts {
+    pub const CAPTURE_TIME: Self = Self(1 << 0);
+    pub const LOCATION: Self = Self(1 << 1);
+    pub const TITLE: Self = Self(1 << 2);
+    pub const COMMENT: Self = Self(1 << 3);
+
+    pub const fn empty() -> Self {
+        Self(0)
+    }
+
+    /// Keeps every bit, including ones a newer build defined.
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
+
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    pub const fn contains(self, facts: Self) -> bool {
+        self.0 & facts.0 == facts.0
+    }
+
+    pub const fn union(self, facts: Self) -> Self {
+        Self(self.0 | facts.0)
+    }
+
+    fn with(self, facts: Self, on: bool) -> Self {
+        if on { self.union(facts) } else { self }
+    }
+}
+
+/// How many items have each fact edited.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct EditCounts {
+    pub capture_time: u32,
+    pub location: u32,
+    pub title: u32,
+    pub comment: u32,
+}
+
+/// Two positions closer than this, in degrees of latitude and longitude
+/// (about a metre), are the same place: an editor's rounding, not a move.
+const SAME_PLACE_DEGREES: f64 = 1e-5;
+
+/// The instants `time` may stand for, in Unix seconds: each instant at
+/// which a clock in `zone` shows its wall-clock time (one, or two in the
+/// hour a change to winter time repeats), and its own when its UTC offset
+/// is known. A wall-clock time that a change to summer time skips stands
+/// for the two instants a clock set either side of the change would give
+/// (a camera left on winter time shows it).
+fn instants(time: CaptureTime, zone: &TimeZone) -> [Option<i64>; 3] {
+    let own = time.instant_unix();
+    let local = time.local.seconds();
+    let Ok(as_if_utc) = Timestamp::from_second(local) else {
+        return [own, None, None];
+    };
+    let at = |offset: Offset| Some(local - i64::from(offset.seconds()));
+    match zone
+        .to_ambiguous_timestamp(Offset::UTC.to_datetime(as_if_utc))
+        .offset()
+    {
+        AmbiguousOffset::Unambiguous { offset } => [own, at(offset), None],
+        AmbiguousOffset::Gap { before, after } | AmbiguousOffset::Fold { before, after } => {
+            [own, at(before), at(after)]
+        }
+    }
+}
+
+/// Whether `a` and `b` may be the same moment: some instant can be both,
+/// reading a time without an offset on a clock in `zone`.
+///
+/// Shotwell stores a capture time as Unix seconds: the file's wall-clock
+/// time read in the zone of the computer that imported it, or, from an XMP
+/// date or a video, the instant the file states. The import shows it as a
+/// wall-clock time in `zone`, without an offset. So the file's time agrees
+/// when its own instant is that one, or when its wall-clock time, read in
+/// `zone`, is: Shotwell ignores the offset of an EXIF date.
+pub(crate) fn same_moment(a: CaptureTime, b: CaptureTime, zone: &TimeZone) -> bool {
+    let theirs = instants(b, zone);
+    instants(a, zone)
+        .into_iter()
+        .flatten()
+        .any(|instant| theirs.contains(&Some(instant)))
+}
+
+pub(crate) fn same_place(a: GeoPoint, b: GeoPoint) -> bool {
+    (a.latitude - b.latitude).abs() < SAME_PLACE_DEGREES
+        && (a.longitude - b.longitude).abs() < SAME_PLACE_DEGREES
+}
+
+/// Titles compare without their surrounding white space.
+pub(crate) fn same_text(a: &str, b: &str) -> bool {
+    a.trim() == b.trim()
+}
+
+/// Shotwell keeps the first 1,024 bytes of a comment it reads from a file
+/// (`DEFAULT_USER_TEXT_INPUT_LENGTH`), counted with the `charset=Unicode `
+/// prefix (at most 16 bytes) exiv2 puts first and Shotwell then removes.
+const SHOTWELL_COMMENT_KEPT_BYTES: usize = 1024 - "charset=Unicode ".len();
+
+/// Comments compare as Shotwell reads them from a file: line breaks as
+/// spaces, without the surrounding white space. A comment as long as
+/// Shotwell keeps agrees with any longer one it begins: cameras write
+/// blocks of many kilobytes there, which Shotwell cut.
+pub(crate) fn same_comment(a: &str, b: &str) -> bool {
+    let flat = |text: &str| text.replace(['\r', '\n'], " ").trim().to_owned();
+    let (a, b) = (flat(a), flat(b));
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    short == long || (short.len() >= SHOTWELL_COMMENT_KEPT_BYTES && long.starts_with(&short))
+}
+
+/// An item's describing facts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Described {
+    pub(crate) captured: Option<CaptureTime>,
+    pub(crate) location: Option<GeoPoint>,
+    pub(crate) title: Option<String>,
+    pub(crate) comment: Option<String>,
+}
+
+/// Where new values of the describing facts come from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Incoming {
+    /// The file, read for the first time: the stored values are an
+    /// import's, to compare with.
+    FirstRead,
+    /// The file, read again.
+    Reread,
+    /// A Shotwell import, after the file was read.
+    Shotwell,
+}
+
+/// The stored facts and their edited marks once `incoming` values from
+/// `source` are taken into account.
+pub(crate) fn reconcile(
+    stored: Described,
+    edited: EditedFacts,
+    incoming: Described,
+    source: Incoming,
+    zone: &TimeZone,
+) -> (Described, EditedFacts) {
+    let (captured, time_edited) = field(
+        stored.captured,
+        incoming.captured,
+        edited.contains(EditedFacts::CAPTURE_TIME),
+        source,
+        |a, b| same_moment(*a, *b, zone),
+    );
+    let (location, location_edited) = field(
+        stored.location,
+        incoming.location,
+        edited.contains(EditedFacts::LOCATION),
+        source,
+        |a, b| same_place(*a, *b),
+    );
+    let (title, title_edited) = field(
+        stored.title,
+        incoming.title,
+        edited.contains(EditedFacts::TITLE),
+        source,
+        |a, b| same_text(a, b),
+    );
+    let (comment, comment_edited) = field(
+        stored.comment,
+        incoming.comment,
+        edited.contains(EditedFacts::COMMENT),
+        source,
+        |a, b| same_comment(a, b),
+    );
+    let all = EditedFacts::CAPTURE_TIME
+        .union(EditedFacts::LOCATION)
+        .union(EditedFacts::TITLE)
+        .union(EditedFacts::COMMENT);
+    // Bits a newer build defined stay as they are.
+    let edited = EditedFacts::from_bits(edited.bits() & !all.bits())
+        .with(EditedFacts::CAPTURE_TIME, time_edited)
+        .with(EditedFacts::LOCATION, location_edited)
+        .with(EditedFacts::TITLE, title_edited)
+        .with(EditedFacts::COMMENT, comment_edited);
+    (
+        Described {
+            captured,
+            location,
+            title,
+            comment,
+        },
+        edited,
+    )
+}
+
+/// One fact: its value and whether it is edited.
+fn field<T>(
+    stored: Option<T>,
+    incoming: Option<T>,
+    edited: bool,
+    source: Incoming,
+    same: impl Fn(&T, &T) -> bool,
+) -> (Option<T>, bool) {
+    let agrees = |stored: &T| incoming.as_ref().is_some_and(|value| same(stored, value));
+    match source {
+        Incoming::FirstRead | Incoming::Reread if edited => (stored, true),
+        Incoming::FirstRead if stored.as_ref().is_some_and(|value| !agrees(value)) => {
+            (stored, true)
+        }
+        Incoming::FirstRead | Incoming::Reread => (incoming.or(stored), false),
+        Incoming::Shotwell => match incoming {
+            Some(value) if !stored.as_ref().is_some_and(|stored| same(stored, &value)) => {
+                (Some(value), true)
+            }
+            _ => (stored, edited),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glister_domain::{LocalDateTime, UtcOffset};
+    use jiff::civil;
+
+    use super::*;
+
+    fn paris() -> TimeZone {
+        TimeZone::get("Europe/Paris").expect("the Paris zone")
+    }
+
+    /// A wall-clock time as the library stores it.
+    fn wall_clock(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> LocalDateTime {
+        let civil = civil::datetime(year, month, day, hour, minute, 0, 0);
+        LocalDateTime::from_seconds(
+            Offset::UTC
+                .to_timestamp(civil)
+                .expect("in range")
+                .as_second(),
+        )
+    }
+
+    fn time(local: LocalDateTime, offset_hours: Option<i32>) -> CaptureTime {
+        CaptureTime {
+            local,
+            utc_offset: offset_hours.and_then(|hours| UtcOffset::from_seconds(hours * 3600)),
+        }
+    }
+
+    /// What the import makes of Shotwell's `exposure_time`: the instant's
+    /// wall-clock time in `zone`, without an offset.
+    fn from_shotwell(unix: i64, zone: &TimeZone) -> CaptureTime {
+        let offset = zone.to_offset(Timestamp::from_second(unix).expect("in range"));
+        time(
+            LocalDateTime::from_seconds(unix + i64::from(offset.seconds())),
+            None,
+        )
+    }
+
+    /// Shotwell's `exposure_time` for a wall-clock time read in `zone`, as
+    /// GLib's `DateTime (local, ...)` resolves it.
+    fn shotwell_seconds(local: LocalDateTime, zone: &TimeZone) -> i64 {
+        let civil =
+            Offset::UTC.to_datetime(Timestamp::from_second(local.seconds()).expect("in range"));
+        zone.to_ambiguous_timestamp(civil)
+            .compatible()
+            .expect("resolved")
+            .as_second()
+    }
+
+    #[test]
+    fn a_time_without_an_offset_agrees_with_shotwell_on_the_same_wall_clock() {
+        let zone = paris();
+        // Winter, summer, and either side of both changes of 2024.
+        for local in [
+            wall_clock(2024, 1, 15, 12, 0),
+            wall_clock(2024, 7, 14, 18, 30),
+            wall_clock(2024, 3, 31, 1, 59),
+            wall_clock(2024, 3, 31, 3, 0),
+            wall_clock(2024, 10, 27, 1, 59),
+            wall_clock(2024, 10, 27, 3, 0),
+        ] {
+            let file = time(local, None);
+            let shotwell = from_shotwell(shotwell_seconds(local, &zone), &zone);
+            assert_eq!(shotwell, file);
+            assert!(same_moment(shotwell, file, &zone), "{local:?}");
+        }
+    }
+
+    #[test]
+    fn a_time_with_an_offset_agrees_whichever_way_shotwell_read_it() {
+        let zone = paris();
+        // 18:30 in Tokyo is 11:30 in Paris (summer time).
+        let file = time(wall_clock(2024, 7, 14, 18, 30), Some(9));
+        // From EXIF, Shotwell ignores the offset: 18:30 Paris time.
+        let exif = from_shotwell(
+            shotwell_seconds(wall_clock(2024, 7, 14, 18, 30), &zone),
+            &zone,
+        );
+        // From XMP, it keeps the instant: shown as 11:30 in Paris.
+        let xmp = from_shotwell(file.instant_unix().expect("instant"), &zone);
+        assert_eq!(xmp.local, wall_clock(2024, 7, 14, 11, 30));
+
+        assert!(same_moment(exif, file, &zone));
+        assert!(same_moment(xmp, file, &zone));
+    }
+
+    #[test]
+    fn the_hour_winter_time_repeats_agrees_with_either_instant() {
+        let zone = paris();
+        // 02:30 on 2024-10-27 happens at 00:30 and at 01:30 UTC.
+        let local = wall_clock(2024, 10, 27, 2, 30);
+        let summer = time(local, Some(2));
+        let winter = time(local, Some(1));
+        let shotwell = from_shotwell(shotwell_seconds(local, &zone), &zone);
+
+        assert!(same_moment(shotwell, summer, &zone));
+        assert!(same_moment(shotwell, winter, &zone));
+        assert!(same_moment(time(local, None), winter, &zone));
+        // An hour later on the wall clock is another moment.
+        let later = time(wall_clock(2024, 10, 27, 3, 30), None);
+        assert!(!same_moment(shotwell, later, &zone));
+    }
+
+    #[test]
+    fn a_skipped_hour_agrees_with_the_time_shotwell_moved_it_to() {
+        let zone = paris();
+        // A camera left on winter time shows 02:30 on 2024-03-31, an hour
+        // the change to summer time skips: GLib reads it as 03:30.
+        let file = time(wall_clock(2024, 3, 31, 2, 30), None);
+        let shotwell = from_shotwell(shotwell_seconds(file.local, &zone), &zone);
+        assert_eq!(shotwell.local, wall_clock(2024, 3, 31, 3, 30));
+
+        assert!(same_moment(shotwell, file, &zone));
+        assert!(same_moment(file, shotwell, &zone));
+        // A correction of an hour elsewhere in the day is not mistaken.
+        let noon = time(wall_clock(2024, 3, 31, 12, 0), None);
+        let corrected = time(wall_clock(2024, 3, 31, 13, 0), None);
+        assert!(!same_moment(noon, corrected, &zone));
+    }
+
+    #[test]
+    fn a_corrected_time_does_not_agree() {
+        let zone = paris();
+        let file = time(wall_clock(2024, 7, 14, 18, 30), Some(2));
+        for corrected in [
+            wall_clock(2024, 7, 14, 18, 31),
+            wall_clock(2024, 7, 14, 19, 30),
+            wall_clock(1998, 7, 14, 18, 30),
+        ] {
+            assert!(!same_moment(time(corrected, None), file, &zone));
+        }
+        // Without an offset either.
+        let file = time(wall_clock(2024, 7, 14, 18, 30), None);
+        assert!(!same_moment(
+            time(wall_clock(2024, 7, 14, 20, 30), None),
+            file,
+            &zone
+        ));
+    }
+
+    #[test]
+    fn places_and_texts_agree_despite_rounding_and_white_space() {
+        let place = GeoPoint::new(48.858_37, 2.294_48).expect("place");
+        let rounded = GeoPoint::new(48.858_370_4, 2.294_479_6).expect("place");
+        let elsewhere = GeoPoint::new(48.86, 2.294_48).expect("place");
+        assert!(same_place(place, rounded));
+        assert!(!same_place(place, elsewhere));
+        assert!(same_text(" Beach ", "Beach"));
+        assert!(!same_text("Beach", "beach"));
+    }
+
+    #[test]
+    fn a_comment_agrees_with_shotwells_reading_of_it() {
+        assert!(same_comment("Two\nlines ", "Two lines"));
+        assert!(!same_comment("Two lines", "Two lines, and more"));
+        // A camera's 15 kB block, which Shotwell cut after 1,010 bytes.
+        let block = "k=v;".repeat(4000);
+        let cut = &block[..1024 - "charset=Ascii ".len()];
+        assert!(same_comment(cut, &block));
+        assert!(same_comment(&block, cut));
+        assert!(!same_comment(&block[..500], &block));
+    }
+
+    fn described(captured: Option<CaptureTime>, title: Option<&str>) -> Described {
+        Described {
+            captured,
+            title: title.map(str::to_owned),
+            ..Described::default()
+        }
+    }
+
+    #[test]
+    fn the_first_read_keeps_what_the_file_contradicts_or_lacks() {
+        let zone = TimeZone::UTC;
+        let shotwell = time(wall_clock(1998, 7, 14, 18, 30), None);
+        let file = time(wall_clock(2024, 7, 14, 18, 30), Some(2));
+
+        let (kept, edited) = reconcile(
+            described(Some(shotwell), Some("Beach")),
+            EditedFacts::empty(),
+            described(Some(file), None),
+            Incoming::FirstRead,
+            &zone,
+        );
+        assert_eq!(kept, described(Some(shotwell), Some("Beach")));
+        assert_eq!(edited, EditedFacts::CAPTURE_TIME.union(EditedFacts::TITLE));
+
+        // Where they agree, the file's value, with its offset, is kept.
+        let agreeing = time(wall_clock(2024, 7, 14, 16, 30), None);
+        let (kept, edited) = reconcile(
+            described(Some(agreeing), Some("Beach")),
+            EditedFacts::empty(),
+            described(Some(file), Some(" Beach")),
+            Incoming::FirstRead,
+            &zone,
+        );
+        assert_eq!(kept, described(Some(file), Some(" Beach")));
+        assert_eq!(edited, EditedFacts::empty());
+    }
+
+    #[test]
+    fn reading_again_never_replaces_an_edit() {
+        let zone = TimeZone::UTC;
+        let edit = time(wall_clock(1998, 7, 14, 18, 30), None);
+        let file = time(wall_clock(2024, 7, 14, 18, 30), None);
+        let newer_bit = EditedFacts::from_bits(1 << 20);
+
+        let (kept, edited) = reconcile(
+            described(Some(edit), None),
+            EditedFacts::CAPTURE_TIME.union(newer_bit),
+            described(Some(file), Some("From the file")),
+            Incoming::Reread,
+            &zone,
+        );
+
+        assert_eq!(kept, described(Some(edit), Some("From the file")));
+        assert_eq!(edited, EditedFacts::CAPTURE_TIME.union(newer_bit));
+    }
+
+    #[test]
+    fn shotwell_replaces_only_what_it_no_longer_agrees_with() {
+        let zone = TimeZone::UTC;
+        let file = time(wall_clock(2024, 7, 14, 18, 30), Some(2));
+        let same = time(wall_clock(2024, 7, 14, 16, 30), None);
+        let corrected = time(wall_clock(1998, 7, 14, 18, 30), None);
+
+        let unchanged = reconcile(
+            described(Some(file), Some("Beach")),
+            EditedFacts::empty(),
+            described(Some(same), None),
+            Incoming::Shotwell,
+            &zone,
+        );
+        assert_eq!(
+            unchanged,
+            (described(Some(file), Some("Beach")), EditedFacts::empty())
+        );
+
+        let (kept, edited) = reconcile(
+            described(Some(file), Some("Beach")),
+            EditedFacts::empty(),
+            described(Some(corrected), Some("Shore")),
+            Incoming::Shotwell,
+            &zone,
+        );
+        assert_eq!(kept, described(Some(corrected), Some("Shore")));
+        assert_eq!(edited, EditedFacts::CAPTURE_TIME.union(EditedFacts::TITLE));
+    }
+}

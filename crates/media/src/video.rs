@@ -163,9 +163,13 @@ pub struct VideoMetadata {
     /// container's rotation tag (phones record portrait clips this way).
     pub orientation: Orientation,
     pub duration: Option<std::time::Duration>,
+    /// When recording started, in Unix seconds: the container's creation
+    /// time (MP4 and QuickTime `mvhd`, Matroska `DateUTC`), as GStreamer
+    /// reads it. Cameras without a clock write zero: that is none.
+    pub created_unix: Option<i64>,
 }
 
-/// Reads a video's size, rotation and duration with GStreamer's
+/// Reads a video's size, rotation, duration and creation time with GStreamer's
 /// discoverer, on the calling (worker) thread. It prerolls the streams but
 /// decodes no more than a frame.
 pub fn read_video_metadata(path: &Path) -> Result<VideoMetadata, MetadataError> {
@@ -205,6 +209,14 @@ pub fn read_video_metadata(path: &Path) -> Result<VideoMetadata, MetadataError> 
             .duration()
             .filter(|duration| !duration.is_zero())
             .map(|duration| std::time::Duration::from_nanos(duration.nseconds())),
+        created_unix: info.tags().and_then(|tags| {
+            let created = tags.get::<gst::tags::DateTime>()?.get();
+            if !created.has_time() {
+                return None;
+            }
+            let unix = created.to_g_date_time().ok()?.to_unix();
+            (unix > 0).then_some(unix)
+        }),
     })
 }
 
@@ -251,13 +263,19 @@ mod tests {
     }
 
     #[test]
-    fn video_metadata_reads_size_rotation_and_duration() {
+    fn video_metadata_reads_size_rotation_duration_and_creation_time() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("clip.mov");
         rotated_clip(&path);
+        // 2024-07-14 09:30:05 UTC.
+        let created = 1_720_949_405;
+        let mut bytes = std::fs::read(&path).expect("read");
+        crate::synthetic::set_mp4_creation_time(&mut bytes, created).expect("mvhd");
+        std::fs::write(&path, bytes).expect("write");
 
         let metadata = read_video_metadata(&path).expect("metadata");
 
+        assert_eq!(metadata.created_unix, Some(created));
         assert_eq!((metadata.width, metadata.height), (320, 240));
         assert_eq!(metadata.orientation, Orientation::Rotate90);
         assert_eq!(

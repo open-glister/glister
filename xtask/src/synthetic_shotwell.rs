@@ -8,10 +8,15 @@
 //! runs without anyone's real pictures.
 //!
 //! From the library's `manifest.json`: every photo and video, with the
-//! dimensions, orientation and capture time Shotwell reads; events split
-//! where more than four hours pass between two shots, as Shotwell does; a
-//! handful of tags; and some favourites, five-star, rejected and hidden
-//! items.
+//! dimensions, orientation, capture time, location, title and comment
+//! Shotwell reads; events split where more than four hours pass between
+//! two shots, as Shotwell does; a handful of tags; and some favourites,
+//! five-star, rejected and hidden items.
+//!
+//! Some values were then corrected in Shotwell without writing them to the
+//! files, as Shotwell does by default: capture times moved (and undated
+//! photos dated), places set on photos without one, and titles and
+//! comments added or changed.
 
 use std::{
     fs,
@@ -32,6 +37,11 @@ use serde::Deserialize;
 const EVENT_GAP_SECONDS: i64 = 4 * 3600;
 /// Shotwell imported each file this long after it was taken.
 const IMPORT_DELAY_SECONDS: i64 = 24 * 3600;
+/// How far the user moved a capture time: a camera clock two hours and a
+/// quarter off.
+const TIME_CORRECTION_SECONDS: i64 = 2 * 3600 + 15 * 60;
+/// Where the user placed photos the camera had not placed.
+const PLACED_AT: (f64, f64) = (45.832_622, 6.865_174);
 const TAGS: [&str; 5] = [
     "Family",
     "Holidays",
@@ -57,6 +67,8 @@ struct ManifestItem {
     captured: Option<String>,
     file_time: String,
     gps: Option<ManifestGps>,
+    title: Option<String>,
+    comment: Option<String>,
     duration_ms: Option<u32>,
     bytes: u64,
 }
@@ -156,6 +168,30 @@ fn shotwell_seconds(iso: &str, time_zone: &TimeZone) -> Result<i64, String> {
         .as_second())
 }
 
+/// A clip's time from the manifest (`2024-07-14T11:30:05+02:00`): the
+/// instant its container states, which Shotwell stores as it is.
+fn instant_seconds(iso: &str) -> Result<i64, String> {
+    iso.parse::<jiff::Timestamp>()
+        .map(jiff::Timestamp::as_second)
+        .map_err(|error| format!("bad time {iso}: {error}"))
+}
+
+/// What the user typed in Shotwell over the file's `value`, if anything:
+/// a new text for one item in `period`, chosen with `salt`.
+fn corrected_text(
+    value: Option<&str>,
+    number: u32,
+    salt: u32,
+    period: u32,
+    text: &str,
+) -> Option<String> {
+    if one_in(number, salt, period) {
+        Some(format!("{text} {number}"))
+    } else {
+        value.map(str::to_owned)
+    }
+}
+
 /// A deterministic choice per item and purpose: whether `number` falls in
 /// one `period`th of the items.
 fn one_in(number: u32, salt: u32, period: u32) -> bool {
@@ -193,14 +229,20 @@ fn build(
             .last_mut()
             .expect("an event was just pushed");
         let filename = library.join(&item.path).to_string_lossy().into_owned();
+        let title = corrected_text(item.title.as_deref(), item.number, 22, 6, "Title");
+        let comment = corrected_text(item.comment.as_deref(), item.number, 23, 7, "Note");
         let source_id = if item.kind == "video" {
             let id = shotwell.videos.len() as i64 + 1;
+            let mut exposure_time = item.captured.as_deref().map(instant_seconds).transpose()?;
+            if one_in(item.number, 20, 3) {
+                exposure_time = exposure_time.map(|time| time + TIME_CORRECTION_SECONDS);
+            }
             shotwell.videos.push(SyntheticVideo {
                 width: i64::from(item.width),
                 height: i64::from(item.height),
                 clip_duration: f64::from(item.duration_ms.unwrap_or(0)) / 1000.0,
                 filesize: item.bytes as i64,
-                exposure_time: Some(time),
+                exposure_time,
                 event_id: event.id,
                 time_created: time + IMPORT_DELAY_SECONDS,
                 flags: if one_in(item.number, 1, 40) {
@@ -208,16 +250,28 @@ fn build(
                 } else {
                     0
                 },
+                title,
+                comment,
                 ..SyntheticVideo::new(id, filename)
             });
             video_source_id(id)
         } else {
             let id = shotwell.photos.len() as i64 + 1;
-            let captured = item
+            let mut captured = item
                 .captured
                 .as_deref()
                 .map(|captured| shotwell_seconds(captured, time_zone))
                 .transpose()?;
+            if captured.is_none() && one_in(item.number, 20, 2) {
+                // Dated by hand: the day it was taken, at noon.
+                captured = Some(time - time.rem_euclid(86_400) + 12 * 3600);
+            } else if one_in(item.number, 20, 5) {
+                captured = captured.map(|time| time + TIME_CORRECTION_SECONDS);
+            }
+            let gps = match &item.gps {
+                Some(gps) => Some((gps.latitude, gps.longitude)),
+                None => one_in(item.number, 21, 4).then_some(PLACED_AT),
+            };
             let mut photo_flags = 0;
             let mut rating = 0;
             if one_in(item.number, 1, 40) {
@@ -249,7 +303,9 @@ fn build(
                     "tiff" => 3,
                     _ => 0,
                 },
-                gps: item.gps.as_ref().map(|gps| (gps.latitude, gps.longitude)),
+                gps,
+                title,
+                comment,
                 ..SyntheticPhoto::new(id, filename)
             });
             photo_source_id(id)

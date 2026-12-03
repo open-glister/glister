@@ -41,6 +41,8 @@ fn full_metadata() -> PhotoMetadata {
             longitude: -2.294_48,
             altitude_m: Some(-12.5),
         }),
+        title: Some("Champ-de-Mars & <Tour>".into()),
+        comment: Some("Ciel dégagé, 23 °C".into()),
         capture_modes: CaptureModes::default(),
     }
 }
@@ -61,6 +63,8 @@ fn bare_metadata(format: ImageFormat) -> PhotoMetadata {
         focal_length_mm: None,
         focal_length_35mm: None,
         gps: None,
+        title: None,
+        comment: None,
         capture_modes: CaptureModes::default(),
     }
 }
@@ -323,4 +327,76 @@ fn non_images_are_rejected() {
         read_photo_metadata(&path),
         Err(MetadataError::UnsupportedFormat)
     ));
+}
+
+#[test]
+fn the_title_is_the_default_language_then_the_headline_on_one_line() {
+    let packet = |title: &str| {
+        format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description xmlns:dc="{NS_DC}" xmlns:photoshop="{NS_PHOTOSHOP}">{title}
+              <photoshop:Headline>Headline</photoshop:Headline>
+            </rdf:Description></rdf:RDF></x:xmpmeta>"#,
+            NS_DC = xmp::NS_DC,
+            NS_PHOTOSHOP = xmp::NS_PHOTOSHOP,
+        )
+    };
+    let title = |dc_title: &str| {
+        Xmp::parse(packet(dc_title).as_bytes())
+            .expect("parse")
+            .title()
+            .map(str::to_owned)
+    };
+    let alternatives = r#"<dc:title><rdf:Alt><rdf:li xml:lang="fr-FR">Plage</rdf:li>
+        <rdf:li xml:lang="x-default">Beach</rdf:li></rdf:Alt></dc:title>"#;
+    assert_eq!(title(alternatives).as_deref(), Some("Beach"));
+    let one = r#"<dc:title><rdf:Alt><rdf:li xml:lang="fr-FR">Plage</rdf:li></rdf:Alt></dc:title>"#;
+    assert_eq!(title(one).as_deref(), Some("Plage"));
+    let blank =
+        r#"<dc:title><rdf:Alt><rdf:li xml:lang="x-default"> </rdf:li></rdf:Alt></dc:title>"#;
+    assert_eq!(title(blank).as_deref(), Some("Headline"));
+    assert_eq!(title("").as_deref(), Some("Headline"));
+    assert_eq!(one_line(" Beach\n"), Some("Beach".to_owned()));
+    assert_eq!(one_line("Two\nlines"), None);
+}
+
+#[test]
+fn a_user_comment_is_read_in_its_character_code() {
+    let comment = |code: &[u8], text: &[u8], little_endian: bool| {
+        user_comment(&Value::Undefined([code, text].concat(), 0), little_endian)
+    };
+    assert_eq!(
+        comment(b"ASCII\0\0\0", b"Hello ", false).as_deref(),
+        Some("Hello")
+    );
+    let utf16 = |text: &str, little: bool| -> Vec<u8> {
+        text.encode_utf16()
+            .flat_map(|unit| {
+                if little {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                }
+            })
+            .collect()
+    };
+    for little_endian in [false, true] {
+        assert_eq!(
+            comment(b"UNICODE\0", &utf16("Été", little_endian), little_endian).as_deref(),
+            Some("Été")
+        );
+    }
+    assert_eq!(
+        comment(&[0; 8], "Café".as_bytes(), false).as_deref(),
+        Some("Café")
+    );
+    // Cameras pad an empty comment.
+    assert_eq!(comment(b"ASCII\0\0\0", &[b' '; 32], false), None);
+    assert_eq!(comment(&[0; 8], &[0; 32], false), None);
+    assert_eq!(
+        comment(b"ASCII\0\0\0", b"Kept\0left-over", false).as_deref(),
+        Some("Kept")
+    );
+    assert_eq!(comment(b"JIS\0\0\0\0\0", b"\x1b$B", false), None);
+    assert_eq!(comment(b"ASCII", b"", false), None);
 }

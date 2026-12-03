@@ -210,6 +210,11 @@ fn write_item(item: &PlannedItem, out: &Path, motion_video: &[u8]) -> Result<u64
                 &caption,
             );
             video::encode_mp4(&path, &canvas, plan.frames, plan.fps)?;
+            // The muxer stamps the time it ran: the clip gets its own.
+            let mut bytes = fs::read(&path).map_err(|error| error.to_string())?;
+            synthetic::set_mp4_creation_time(&mut bytes, video_instant(item.time))
+                .map_err(|error| error.to_string())?;
+            fs::write(&path, &bytes).map_err(|error| error.to_string())?;
         }
     }
     let file = fs::File::options()
@@ -254,6 +259,16 @@ fn stored_canvas(metadata: &PhotoMetadata, seed: u64, label: &str, caption: &str
     }
 }
 
+/// When a clip planned at the wall-clock `time` started, in Unix seconds:
+/// the clips are recorded in Paris.
+fn video_instant(time: CaptureTime) -> i64 {
+    plan::days_from_civil(time.year, time.month, time.day) * 86_400
+        + i64::from(time.hour) * 3600
+        + i64::from(time.minute) * 60
+        + i64::from(time.second)
+        - i64::from(plan::paris_offset(time)) * 60
+}
+
 /// The shot's wall-clock time, as UTC when no offset is known.
 fn file_time(item: &PlannedItem) -> SystemTime {
     let time = item.time;
@@ -280,8 +295,9 @@ struct ManifestGps {
 }
 
 /// One file as written. `captured` is ISO 8601 local time with the UTC
-/// offset when the file states one; `file_time` is the local wall-clock
-/// time also used for the folder and the file's modification time.
+/// offset when the file states one (a clip states its instant: it is given
+/// with the Paris offset); `file_time` is the local wall-clock time also
+/// used for the folder and the file's modification time.
 #[derive(Serialize)]
 struct ManifestItem<'a> {
     path: &'a str,
@@ -303,6 +319,8 @@ struct ManifestItem<'a> {
     focal_length_mm: Option<f64>,
     focal_length_35mm: Option<u16>,
     gps: Option<ManifestGps>,
+    title: Option<&'a str>,
+    comment: Option<&'a str>,
     ultra_hdr: bool,
     motion_photo: bool,
     panorama: bool,
@@ -351,7 +369,6 @@ fn manifest_item(item: &PlannedItem, bytes: u64) -> ManifestItem<'_> {
         width: 0,
         height: 0,
         orientation: 1,
-        // The clips carry no capture-date tag; only their file time.
         captured: None,
         file_time,
         camera_make: None,
@@ -363,6 +380,8 @@ fn manifest_item(item: &PlannedItem, bytes: u64) -> ManifestItem<'_> {
         focal_length_mm: None,
         focal_length_35mm: None,
         gps: None,
+        title: None,
+        comment: None,
         ultra_hdr: false,
         motion_photo: false,
         panorama: false,
@@ -374,6 +393,11 @@ fn manifest_item(item: &PlannedItem, bytes: u64) -> ManifestItem<'_> {
             record.width = video.width;
             record.height = video.height;
             record.duration_ms = Some(video.frames * 1000 / video.fps);
+            record.captured = Some(iso_time(CaptureTime {
+                nanosecond: 0,
+                utc_offset_minutes: Some(plan::paris_offset(item.time)),
+                ..item.time
+            }));
         }
         Kind::Photo(photo) => {
             let metadata = &photo.metadata;
@@ -402,6 +426,8 @@ fn manifest_item(item: &PlannedItem, bytes: u64) -> ManifestItem<'_> {
                 longitude: gps.longitude,
                 altitude_m: gps.altitude_m,
             });
+            record.title = metadata.title.as_deref();
+            record.comment = metadata.comment.as_deref();
             record.ultra_hdr = metadata.capture_modes.ultra_hdr;
             record.motion_photo = metadata.capture_modes.motion_photo;
             record.panorama = metadata.capture_modes.panorama;

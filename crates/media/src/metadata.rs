@@ -207,6 +207,10 @@ pub struct PhotoMetadata {
     pub focal_length_mm: Option<f64>,
     pub focal_length_35mm: Option<u16>,
     pub gps: Option<GpsPosition>,
+    /// XMP `dc:title` or `photoshop:Headline`, on one line.
+    pub title: Option<String>,
+    /// EXIF `UserComment`.
+    pub comment: Option<String>,
     pub capture_modes: CaptureModes,
 }
 
@@ -313,6 +317,8 @@ pub fn read_photo_metadata(path: &Path) -> Result<PhotoMetadata, MetadataError> 
         focal_length_mm: None,
         focal_length_35mm: None,
         gps: None,
+        title: None,
+        comment: None,
         capture_modes: CaptureModes::default(),
     };
     if let Some(exif) = &exif {
@@ -326,6 +332,7 @@ pub fn read_photo_metadata(path: &Path) -> Result<PhotoMetadata, MetadataError> 
     if metadata.captured.is_none() {
         metadata.captured = xmp.as_ref().and_then(Xmp::capture_time);
     }
+    metadata.title = xmp.as_ref().and_then(Xmp::title).and_then(one_line);
     // ISO 21496-1 gain maps need no XMP: the APP2 marker and MPF suffice.
     metadata.capture_modes = capture_modes(xmp.as_ref(), &jpeg, format, &mut reader, file_len)?;
     Ok(metadata)
@@ -418,6 +425,45 @@ fn apply_exif(metadata: &mut PhotoMetadata, exif: &Exif) {
         .and_then(|mm| u16::try_from(mm).ok())
         .filter(|&mm| mm > 0);
     metadata.gps = gps_position(exif);
+    metadata.comment =
+        field(Tag::UserComment).and_then(|value| user_comment(value, exif.little_endian()));
+}
+
+/// A title is one line: Shotwell drops one that spans several.
+fn one_line(title: &str) -> Option<String> {
+    let title = title.trim();
+    (!title.is_empty() && !title.contains(['\n', '\r'])).then(|| title.to_owned())
+}
+
+/// EXIF `UserComment` (EXIF 2.32, 4.6.5): an 8-byte character code, then
+/// the text. Unicode is UCS-2 in the file's byte order; an undefined code
+/// is read as UTF-8, as exiv2 does. JIS is not read. Cameras pad an empty
+/// comment with spaces or NULs: that is no comment.
+fn user_comment(value: &Value, little_endian: bool) -> Option<String> {
+    let Value::Undefined(bytes, _) = value else {
+        return None;
+    };
+    let (code, text) = bytes.split_at_checked(8)?;
+    let text = match code {
+        b"ASCII\0\0\0" | [0, 0, 0, 0, 0, 0, 0, 0] => String::from_utf8(text.to_vec()).ok()?,
+        b"UNICODE\0" => {
+            let units = text.chunks_exact(2).map(|pair| {
+                let pair = [pair[0], pair[1]];
+                if little_endian {
+                    u16::from_le_bytes(pair)
+                } else {
+                    u16::from_be_bytes(pair)
+                }
+            });
+            char::decode_utf16(units)
+                .collect::<Result<String, _>>()
+                .ok()?
+        }
+        _ => return None,
+    };
+    // The text ends at its first NUL, as for the C readers (exiv2).
+    let text = text.split('\0').next().unwrap_or_default().trim();
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 fn capture_time(
@@ -461,7 +507,8 @@ fn ascii(value: &Value) -> Option<String> {
         return None;
     };
     let text = String::from_utf8_lossy(strings.first()?);
-    let text = text.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    // The text ends at its first NUL, as for the C readers (exiv2).
+    let text = text.split('\0').next().unwrap_or_default().trim();
     (!text.is_empty()).then(|| text.to_owned())
 }
 

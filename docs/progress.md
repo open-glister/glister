@@ -244,6 +244,32 @@
   0.57 → 0.63 ms, photos 0.46 → 0.47 ms; first paint person 16.7 → 17.0 ms, photos 26.9 →
   27.1 ms.
 
+- 2026-12-03: values corrected in Shotwell are kept (#49, branch `shotwell-import`). Schema v8
+  (`media_items.edited`): capture time, place, title and comment each carry a "set by the user"
+  mark. A file's first read compares the imported (Shotwell) value with the file's: agreeing, the
+  file's wins (with its UTC offset); contradicted or absent from the file, Shotwell's stays, marked,
+  and no later read replaces it (the #27 sidecar will write it). A re-import replaces a value only
+  where Shotwell's changed since. Times agree when some instant fits both: Shotwell's wall clock in
+  this computer's zone against the file's wall clock read in that zone (both instants in the hour
+  that repeats, the clocks either side of the skipped hour) or the file's own instant (XMP, or an
+  EXIF offset Shotwell ignores). Places agree within 1e-5° (about a metre); comments as Shotwell
+  reads them (line breaks as spaces, cut at 1,024 bytes). Shotwell's `has_gps` at 0, 0 is no place
+  (gexiv2 sets it for altitude-only GPS data). The reader now gives titles (XMP `dc:title`
+  x-default, `photoshop:Headline`, one line), comments (EXIF `UserComment`: ASCII, UCS-2 in the
+  file's byte order, undefined as UTF-8, to the first NUL) and a video's capture time (container
+  creation time, on this computer's clock without an offset, as Shotwell shows it; no file-time
+  fallback). `--import-shotwell` now also reads the new files and prints what it kept. The synthetic
+  library gains titles, comments and clip times; the synthetic Shotwell database gains moved
+  times, hand-dated photos, placed photos, titles and notes, checked end to end across reading,
+  restart and re-import. Real library (counts only, isolated home, release, AC, balanced, load
+  average 4–10 from other agents): import 290 ms, reading 51,495 files 86 s (100 missing),
+  re-import 361 ms; Shotwell database byte-identical (size, mtime, SHA-256) after. Kept as
+  corrections: 110 capture times (photos: 97 from EXIF IFD0 `DateTime`, which Glister does not
+  read, 2 with no date at all, 3 truly moved; videos: 2 without a container time, 6 differing),
+  0 places, 33 titles (all from IPTC Caption or Headline, which Glister does not read), 6 comments.
+  Before the two fixes above, 1,508 places and 103 comments were wrongly counted. Cross-review
+  not run: Codex's usage limit was reached mid-review (resets 00:00); a self-review changed nothing.
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
@@ -272,7 +298,6 @@
 ## Known limits (declined at review, M0 scope)
 - A thumbnail that failed once (file missing, drive unmounted) stays blank until restart.
 - A running window does not see a Shotwell import made by another `glister` process.
-- Values corrected in Shotwell (time, GPS) are not kept yet, and video capture time is not read: #49.
 - Importing a database onto itself (`--import-shotwell` pointing at Glister's own database).
 
 ## Backlog

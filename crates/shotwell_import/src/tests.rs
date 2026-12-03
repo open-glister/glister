@@ -466,3 +466,25 @@ fn a_legacy_event_key_is_a_photo_id() {
     let id = store.timeline().expect("timeline")[0].id;
     assert_eq!(store.events().expect("events")[0].key_item, Some(id));
 }
+
+#[test]
+fn shotwells_place_at_zero_zero_is_no_place() {
+    let mut nowhere = SyntheticPhoto::new(1, in_root("a.jpg"));
+    nowhere.gps = Some((0.0, 0.0));
+    let mut placed = SyntheticPhoto::new(2, in_root("b.jpg"));
+    placed.gps = Some((0.0, 2.35));
+    let scratch = Scratch::new("zero-zero");
+    let shotwell = scratch.shotwell(&SyntheticShotwellLibrary {
+        photos: vec![nowhere, placed],
+        ..SyntheticShotwellLibrary::default()
+    });
+    let mut store = LibraryStore::open_in_memory().expect("store");
+
+    import(&shotwell, &mut store);
+
+    assert_eq!(item_at(&store, "a.jpg").facts.location, None);
+    assert_eq!(
+        item_at(&store, "b.jpg").facts.location,
+        GeoPoint::new(0.0, 2.35)
+    );
+}

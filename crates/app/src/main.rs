@@ -24,8 +24,9 @@ Usage: glister [--profile] [--models DIR]
 
   (no option)            Browse the library. When People is on, faces are
                          scanned in the background.
-  --import-shotwell PATH Import the Shotwell database PATH, read-only, and
-                         exit. Its files are adopted where they are.
+  --import-shotwell PATH Import the Shotwell database PATH, read-only, read
+                         the new files, and exit. The files are adopted
+                         where they are, and only read.
   --library-root DIR     The folder holding the library's files; set once,
                          with the first import.
   --demo                 Browse a synthetic library of 50,000 items.
@@ -195,10 +196,32 @@ fn import_shotwell(database: &Path, library_root: Option<PathBuf>, shotwell: &Pa
                 merged.events_inserted + merged.events_updated,
                 summary.tags_read,
             );
-            ExitCode::SUCCESS
         }
         Err(error) => {
             eprintln!("glister: the Shotwell import failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
+    let started = std::time::Instant::now();
+    match import::read_new_files(database) {
+        Ok(files) => {
+            let kept = files.kept;
+            println!(
+                "Read {} files in {:.1} s; {} not found, left to read later. Kept from \
+                 Shotwell as your corrections, where the files say otherwise or nothing: \
+                 {} capture times, {} places, {} titles, {} comments.",
+                files.read,
+                started.elapsed().as_secs_f64(),
+                files.not_found,
+                kept.capture_time,
+                kept.location,
+                kept.title,
+                kept.comment,
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("glister: reading the files failed: {error}");
             ExitCode::FAILURE
         }
     }

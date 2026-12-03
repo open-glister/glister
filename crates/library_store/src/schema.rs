@@ -296,3 +296,14 @@ ALTER TABLE persons
 -- For the foreign key, when faces are deleted.
 CREATE INDEX persons_main_face ON persons (main_face_id) WHERE main_face_id IS NOT NULL;
 "#;
+
+/// Migration 8: the values the user corrected, which reading the file
+/// never replaces (`crate::EditedFacts`).
+pub(crate) const SCHEMA_V8_SQL: &str = r#"
+-- Which of the item's capture time (1), location (2), title (4) and
+-- comment (8) the user set, in Glister or in Shotwell, without the file
+-- holding it: reading the file never replaces them, and the metadata
+-- mirror is to write them to its XMP sidecar. A Shotwell import makes the
+-- first read of each file compare the two.
+ALTER TABLE media_items ADD COLUMN edited INTEGER NOT NULL DEFAULT 0;
+"#;

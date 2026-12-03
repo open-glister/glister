@@ -6,7 +6,10 @@
 //! An item's file-derived columns first hold what the import knew (for a
 //! Shotwell import, Shotwell's values). Reading the file then replaces
 //! each fact the file records, and marks the item read: from then on a
-//! Shotwell import no longer touches them.
+//! Shotwell import no longer touches them. The describing facts (capture
+//! time, location, title, comment) are compared first: an imported value
+//! the file contradicts or lacks is the user's correction, and stays (see
+//! [`crate::edits`]).
 
 use std::{
     ffi::OsStr,
@@ -17,13 +20,17 @@ use std::{
 
 use glister_domain::{
     CaptureFacts, CaptureTime, MediaItemId, MediaKind, Orientation, PixelSize, RelativePath,
-    UtcOffset,
 };
+use jiff::tz::TimeZone;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
-    LibraryStore, StoreError, StoreResult,
-    codec::{id_from_db, kind_from_db, path_from_db},
+    EditedFacts, LibraryStore, StoreError, StoreResult,
+    codec::{
+        described_columns, described_from_row, id_from_db, kind_from_db, path_from_db,
+        write_described,
+    },
+    edits::{Described, Incoming, reconcile},
 };
 
 /// An item whose file has not been read yet.
@@ -50,6 +57,8 @@ pub struct FileFacts {
     /// was read: they replace the stored ones, which only a file provides.
     /// The location replaces the stored one only when the file has one.
     pub capture: Option<CaptureFacts>,
+    pub title: Option<String>,
+    pub comment: Option<String>,
 }
 
 /// The timeline columns of one item, compared before and after an update.
@@ -90,7 +99,16 @@ impl LibraryStore {
     /// Store what reading each file established and mark the items read,
     /// in one transaction. Returns whether the timeline changed: an item's
     /// time, shape or duration.
-    pub fn record_file_facts(&mut self, facts: &[(MediaItemId, FileFacts)]) -> StoreResult<bool> {
+    ///
+    /// On an item's first read, an imported capture time, location, title
+    /// or comment that the file contradicts or lacks is kept as the user's
+    /// edit; a capture time without an offset is compared as a time on a
+    /// clock in `zone`, this computer's. An edited value is never replaced.
+    pub fn record_file_facts(
+        &mut self,
+        facts: &[(MediaItemId, FileFacts)],
+        zone: &TimeZone,
+    ) -> StoreResult<bool> {
         let transaction = self.connection.transaction()?;
         let mut changed = false;
         {
@@ -99,28 +117,29 @@ impl LibraryStore {
                         video_duration_ms \
                  FROM media_items WHERE id = ?1",
             )?;
+            let mut stored = transaction.prepare_cached(concat!(
+                "SELECT file_facts_read, ",
+                described_columns!(),
+                " FROM media_items WHERE id = ?1"
+            ))?;
             let mut update = transaction.prepare_cached(
                 "UPDATE media_items SET \
                     file_size = COALESCE(?2, file_size), \
                     mime_type = COALESCE(?3, mime_type), \
-                    captured_local = CASE WHEN ?4 IS NULL THEN captured_local ELSE ?4 END, \
-                    captured_utc_offset = CASE WHEN ?4 IS NULL THEN captured_utc_offset \
-                                               ELSE ?5 END, \
-                    width = COALESCE(?6, width), height = COALESCE(?7, height), \
+                    width = COALESCE(?4, width), height = COALESCE(?5, height), \
                     orientation = CASE \
                         WHEN EXISTS (SELECT 1 FROM shotwell_items WHERE item_id = ?1) \
-                        THEN orientation ELSE COALESCE(?8, orientation) END, \
-                    video_duration_ms = COALESCE(?9, video_duration_ms), \
-                    camera_make = CASE WHEN ?10 THEN ?11 ELSE camera_make END, \
-                    camera_model = CASE WHEN ?10 THEN ?12 ELSE camera_model END, \
-                    lens = CASE WHEN ?10 THEN ?13 ELSE lens END, \
-                    f_number = CASE WHEN ?10 THEN ?14 ELSE f_number END, \
-                    exposure_time_seconds = CASE WHEN ?10 THEN ?15 ELSE exposure_time_seconds END, \
-                    iso = CASE WHEN ?10 THEN ?16 ELSE iso END, \
-                    focal_length_mm = CASE WHEN ?10 THEN ?17 ELSE focal_length_mm END, \
-                    focal_length_35mm = CASE WHEN ?10 THEN ?18 ELSE focal_length_35mm END, \
-                    latitude = COALESCE(?19, latitude), longitude = COALESCE(?20, longitude), \
-                    capture_modes = CASE WHEN ?10 THEN ?21 ELSE capture_modes END, \
+                        THEN orientation ELSE COALESCE(?6, orientation) END, \
+                    video_duration_ms = COALESCE(?7, video_duration_ms), \
+                    camera_make = CASE WHEN ?8 THEN ?9 ELSE camera_make END, \
+                    camera_model = CASE WHEN ?8 THEN ?10 ELSE camera_model END, \
+                    lens = CASE WHEN ?8 THEN ?11 ELSE lens END, \
+                    f_number = CASE WHEN ?8 THEN ?12 ELSE f_number END, \
+                    exposure_time_seconds = CASE WHEN ?8 THEN ?13 ELSE exposure_time_seconds END, \
+                    iso = CASE WHEN ?8 THEN ?14 ELSE iso END, \
+                    focal_length_mm = CASE WHEN ?8 THEN ?15 ELSE focal_length_mm END, \
+                    focal_length_35mm = CASE WHEN ?8 THEN ?16 ELSE focal_length_35mm END, \
+                    capture_modes = CASE WHEN ?8 THEN ?17 ELSE capture_modes END, \
                     file_facts_read = 1 \
                  WHERE id = ?1",
             )?;
@@ -139,17 +158,34 @@ impl LibraryStore {
                         .optional()
                 };
                 let before: Option<TimelineColumns> = read(&mut timeline_columns)?;
+                let Some((already_read, described, edited)) = stored
+                    .query_row([id.get()], |row| {
+                        let (described, edited) = described_from_row(row, 1)?;
+                        Ok((row.get::<_, bool>(0)?, described, edited))
+                    })
+                    .optional()?
+                else {
+                    // Deleted meanwhile.
+                    continue;
+                };
                 let capture = facts.capture.as_ref();
-                let location = capture.and_then(|capture| capture.location);
+                let from_file = Described {
+                    captured: facts.captured,
+                    location: capture.and_then(|capture| capture.location),
+                    title: facts.title.clone(),
+                    comment: facts.comment.clone(),
+                };
+                let source = if already_read {
+                    Incoming::Reread
+                } else {
+                    Incoming::FirstRead
+                };
+                let (described, edited) = reconcile(described, edited, from_file, source, zone);
+                write_described(&transaction, *id, &described, edited)?;
                 update.execute(params![
                     id.get(),
                     facts.file_size.map(|size| size as i64),
                     facts.mime_type,
-                    facts.captured.map(|captured| captured.local.seconds()),
-                    facts
-                        .captured
-                        .and_then(|captured| captured.utc_offset)
-                        .map(UtcOffset::seconds),
                     facts.pixel_size.map(PixelSize::width),
                     facts.pixel_size.map(PixelSize::height),
                     facts.orientation.map(Orientation::exif),
@@ -165,8 +201,6 @@ impl LibraryStore {
                     capture.and_then(|capture| capture.iso),
                     capture.and_then(|capture| capture.focal_length_mm),
                     capture.and_then(|capture| capture.focal_length_35mm),
-                    location.map(|location| location.latitude),
-                    location.map(|location| location.longitude),
                     capture.map(|capture| capture.modes.bits()),
                 ])?;
                 changed |= read(&mut timeline_columns)? != before;
@@ -174,6 +208,37 @@ impl LibraryStore {
         }
         transaction.commit()?;
         Ok(changed)
+    }
+
+    /// Which describing facts of `id` the user edited.
+    pub fn edited_facts(&self, id: MediaItemId) -> StoreResult<EditedFacts> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT edited FROM media_items WHERE id = ?1",
+                [id.get()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .map_or(EditedFacts::empty(), EditedFacts::from_bits))
+    }
+
+    /// How many items have each describing fact edited.
+    pub fn edit_counts(&self) -> StoreResult<crate::EditCounts> {
+        Ok(self.connection.query_row(
+            "SELECT COALESCE(SUM(edited & 1 <> 0), 0), COALESCE(SUM(edited & 2 <> 0), 0), \
+                    COALESCE(SUM(edited & 4 <> 0), 0), COALESCE(SUM(edited & 8 <> 0), 0) \
+             FROM media_items",
+            [],
+            |row| {
+                Ok(crate::EditCounts {
+                    capture_time: row.get(0)?,
+                    location: row.get(1)?,
+                    title: row.get(2)?,
+                    comment: row.get(3)?,
+                })
+            },
+        )?)
     }
 }
 

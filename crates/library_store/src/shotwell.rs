@@ -12,9 +12,13 @@
 //! exceptions:
 //!
 //! - the facts read from the file itself, once Glister has read it (see
-//!   [`LibraryStore::record_file_facts`]): size, type, capture time, pixel
-//!   size, duration, location. The orientation stays Shotwell's: it holds
-//!   the rotations made there;
+//!   [`LibraryStore::record_file_facts`]): size, type, pixel size,
+//!   duration. The orientation stays Shotwell's: it holds the rotations
+//!   made there;
+//! - the capture time, location, title and comment, once the file was
+//!   read: Shotwell's replaces the stored one only where they disagree, and
+//!   is then marked as the user's edit (see [`crate::edits`]). A value
+//!   Shotwell no longer has is kept;
 //! - the file path, which Glister owns once the item is in the library,
 //!   so an item Glister has moved is still matched by its mapping. A
 //!   Shotwell row whose Shotwell path differs from the one recorded at its
@@ -34,11 +38,15 @@ use std::{
 };
 
 use glister_domain::{EventId, MediaItem, MediaItemId, MediaKind, PixelSize, UtcOffset};
+use jiff::tz::TimeZone;
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::{
     LibraryStore, StoreResult,
-    codec::{insert_item, kind_to_db, path_to_db},
+    codec::{
+        described_columns, described_from_row, insert_item, kind_to_db, path_to_db, write_described,
+    },
+    edits::{Described, Incoming, reconcile},
     file_facts::ensure_library_root,
 };
 
@@ -85,11 +93,15 @@ pub struct ShotwellTag {
 
 /// Everything one Shotwell import merges. Event keys and tag members
 /// that are not among `items` are ignored.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ShotwellBatch {
     pub items: Vec<ShotwellItem>,
     pub events: Vec<ShotwellEvent>,
     pub tags: Vec<ShotwellTag>,
+    /// The zone the items' capture times are wall-clock times in: that of
+    /// the computer that imported them into Shotwell. A time without an
+    /// offset compares with another as a time on a clock there.
+    pub time_zone: TimeZone,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -118,7 +130,7 @@ impl LibraryStore {
         let mut counts = ShotwellMergeCounts::default();
         let transaction = self.connection.transaction()?;
         let events = merge_events(&transaction, &batch.events, &mut counts)?;
-        let items = merge_items(&transaction, &batch.items, &events, &mut counts)?;
+        let items = merge_items(&transaction, batch, &events, &mut counts)?;
         set_event_keys(&transaction, &batch.events, &events, &items)?;
         merge_tags(&transaction, &batch.tags, &items, &mut counts)?;
         ensure_library_root(&transaction, root, !items.is_empty())?;
@@ -173,10 +185,11 @@ fn merge_events(
 
 fn merge_items(
     transaction: &Transaction<'_>,
-    items: &[ShotwellItem],
+    batch: &ShotwellBatch,
     events: &HashMap<i64, EventId>,
     counts: &mut ShotwellMergeCounts,
 ) -> rusqlite::Result<HashMap<ShotwellSourceId, MediaItemId>> {
+    let items = &batch.items;
     // The mapped item, or NULL once Glister deleted it.
     let mut lookup = transaction.prepare(
         "SELECT item_id FROM shotwell_items \
@@ -189,16 +202,22 @@ fn merge_items(
             imported_at_unix = ?2, favourite = ?3, \
             trashed_at_unix = CASE WHEN ?4 IS NULL THEN NULL \
                                    ELSE COALESCE(trashed_at_unix, ?4) END, \
-            title = ?5, comment = ?6, event_id = ?7, orientation = ?8 \
+            event_id = ?5, orientation = ?6 \
          WHERE id = ?1",
     )?;
+    let mut stored = transaction.prepare(concat!(
+        "SELECT file_facts_read, ",
+        described_columns!(),
+        " FROM media_items WHERE id = ?1"
+    ))?;
     // Shotwell's view of the file, until Glister has read the file itself.
     let mut update_file_facts = transaction.prepare(
         "UPDATE media_items SET \
             file_size = ?2, mime_type = ?3, captured_local = ?4, captured_utc_offset = ?5, \
             width = ?6, height = ?7, video_duration_ms = ?8, \
-            latitude = COALESCE(?9, latitude), longitude = COALESCE(?10, longitude) \
-         WHERE id = ?1 AND file_facts_read = 0",
+            latitude = COALESCE(?9, latitude), longitude = COALESCE(?10, longitude), \
+            title = ?11, comment = ?12 \
+         WHERE id = ?1",
     )?;
     let mut remember = transaction.prepare(
         "INSERT INTO shotwell_items \
@@ -232,28 +251,50 @@ fn merge_items(
                     item.imported_at_unix,
                     item.favourite,
                     item.trashed_at_unix,
-                    item.title,
-                    item.comment,
                     event.map(EventId::get),
                     item.orientation.exif(),
                 ])?;
-                update_file_facts.execute(params![
-                    id,
-                    item.file_size as i64,
-                    item.mime_type,
-                    item.captured.map(|captured| captured.local.seconds()),
-                    item.captured
-                        .and_then(|captured| captured.utc_offset)
-                        .map(UtcOffset::seconds),
-                    item.pixel_size.map(PixelSize::width),
-                    item.pixel_size.map(PixelSize::height),
-                    item.video_duration
-                        .map(|duration| duration.as_millis() as i64),
-                    location.map(|location| location.latitude),
-                    location.map(|location| location.longitude),
-                ])?;
+                let (read, described, edited) = stored.query_row([id], |row| {
+                    let (described, edited) = described_from_row(row, 1)?;
+                    Ok((row.get::<_, bool>(0)?, described, edited))
+                })?;
+                let id = MediaItemId::new(id).expect("SQLite rowids are positive");
+                if read {
+                    let from_shotwell = Described {
+                        captured: item.captured,
+                        location,
+                        title: item.title.clone(),
+                        comment: item.comment.clone(),
+                    };
+                    let (described, edited) = reconcile(
+                        described,
+                        edited,
+                        from_shotwell,
+                        Incoming::Shotwell,
+                        &batch.time_zone,
+                    );
+                    write_described(transaction, id, &described, edited)?;
+                } else {
+                    update_file_facts.execute(params![
+                        id.get(),
+                        item.file_size as i64,
+                        item.mime_type,
+                        item.captured.map(|captured| captured.local.seconds()),
+                        item.captured
+                            .and_then(|captured| captured.utc_offset)
+                            .map(UtcOffset::seconds),
+                        item.pixel_size.map(PixelSize::width),
+                        item.pixel_size.map(PixelSize::height),
+                        item.video_duration
+                            .map(|duration| duration.as_millis() as i64),
+                        location.map(|location| location.latitude),
+                        location.map(|location| location.longitude),
+                        item.title,
+                        item.comment,
+                    ])?;
+                }
                 counts.items_updated += 1;
-                MediaItemId::new(id).expect("SQLite rowids are positive")
+                id
             }
             Some(None) => {
                 counts.items_deleted_in_glister += 1;

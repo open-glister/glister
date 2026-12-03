@@ -11,6 +11,8 @@ const NS_X: &str = "adobe:ns:meta/";
 pub(crate) const NS_XMP: &str = "http://ns.adobe.com/xap/1.0/";
 pub(crate) const NS_EXIF: &str = "http://ns.adobe.com/exif/1.0/";
 pub(crate) const NS_PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
+pub(crate) const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
+const NS_XML: &str = "http://www.w3.org/XML/1998/namespace";
 /// Adobe gain map namespace used by Ultra HDR.
 pub(crate) const NS_HDRGM: &str = "http://ns.adobe.com/hdr-gain-map/1.0/";
 pub(crate) const NS_GCAMERA: &str = "http://ns.google.com/photos/1.0/camera/";
@@ -36,6 +38,8 @@ pub(crate) struct Xmp {
     /// `(namespace URI, local name, value)` of every simple property.
     properties: Vec<(String, String, String)>,
     items: Vec<ContainerItem>,
+    /// `dc:title`, a language alternative.
+    title: Option<String>,
 }
 
 impl Xmp {
@@ -82,6 +86,9 @@ impl Xmp {
             if name.namespace() == Some(NS_CONTAINER) && name.name() == "Item" {
                 xmp.items.push(container_item(node));
             }
+            if name.namespace() == Some(NS_DC) && name.name() == "title" && xmp.title.is_none() {
+                xmp.title = language_alternative(node);
+            }
         }
         Some(xmp)
     }
@@ -121,6 +128,19 @@ impl Xmp {
         self.property(NS_GPANO, "ProjectionType")
     }
 
+    /// The title, as Shotwell reads it: `dc:title`, then
+    /// `photoshop:Headline`, the first that is not blank.
+    pub(crate) fn title(&self) -> Option<&str> {
+        [
+            self.title.as_deref(),
+            self.property(NS_DC, "title"),
+            self.property(NS_PHOTOSHOP, "Headline"),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|title| !title.trim().is_empty())
+    }
+
     /// Capture time from XMP, for files without the EXIF fields (PNG often):
     /// `exif:DateTimeOriginal`, then `photoshop:DateCreated`, then
     /// `xmp:CreateDate`. Date-only values are rejected rather than read as
@@ -134,6 +154,23 @@ impl Xmp {
         .into_iter()
         .find_map(|(namespace, name)| parse_date_time(self.property(namespace, name)?))
     }
+}
+
+/// A language alternative (XMP part 1, 8.2.2.4): its `x-default` entry,
+/// else its first.
+fn language_alternative(node: roxmltree::Node<'_, '_>) -> Option<String> {
+    let entries: Vec<_> = node
+        .descendants()
+        .filter(|entry| {
+            entry.tag_name().namespace() == Some(NS_RDF) && entry.tag_name().name() == "li"
+        })
+        .collect();
+    entries
+        .iter()
+        .find(|entry| entry.attribute((NS_XML, "lang")) == Some("x-default"))
+        .or(entries.first())
+        .and_then(|entry| entry.text())
+        .map(str::to_owned)
 }
 
 /// `Item:*` values may be attributes of `Container:Item` or child elements.

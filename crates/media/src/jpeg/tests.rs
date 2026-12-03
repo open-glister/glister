@@ -44,6 +44,8 @@ fn metadata(orientation: Orientation) -> PhotoMetadata {
         focal_length_mm: None,
         focal_length_35mm: None,
         gps: None,
+        title: None,
+        comment: None,
         capture_modes: CaptureModes::default(),
     }
 }

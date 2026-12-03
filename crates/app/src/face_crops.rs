@@ -364,6 +364,8 @@ mod tests {
             focal_length_mm: None,
             focal_length_35mm: None,
             gps: None,
+            title: None,
+            comment: None,
             capture_modes: CaptureModes::default(),
         };
         let jpeg = synthetic::jpeg(&vec![128; 64 * 48 * 3], 64, 48, &metadata, None).expect("jpeg");

@@ -15,6 +15,11 @@
 //!   Unix seconds in the importing computer's zone. Converting back in that
 //!   zone ([`ImportOptions::time_zone`]) restores the wall-clock time. The
 //!   offset is left unknown: Shotwell assumed it, the file did not prove it.
+//! - Values the user may have corrected in Shotwell without writing them to
+//!   the file (capture time, location, title, comment): when the file is
+//!   first read and disagrees, or has none, Shotwell's value is kept as the
+//!   user's edit, which reading the file again never replaces
+//!   ([`LibraryStore::record_file_facts`]).
 //! - Favourite: Shotwell's "flagged" mark, its deprecated favourite flag, or
 //!   a five-star rating (what Shotwell turns that flag into).
 //! - Trash: the item enters Glister's Trash on the first import that sees
@@ -222,6 +227,7 @@ pub fn import_shotwell(
             items,
             events,
             tags,
+            time_zone: options.time_zone.clone(),
         },
         &options.library_root,
     )?;
@@ -290,8 +296,8 @@ fn convert(
         video_duration: source.clip_duration,
         favourite,
         trashed_at_unix: trashed.then_some(now_unix),
-        title: source.title.filter(|title| !title.is_empty()),
-        comment: source.comment.filter(|comment| !comment.is_empty()),
+        title: source.title.filter(|title| !title.trim().is_empty()),
+        comment: source.comment.filter(|comment| !comment.trim().is_empty()),
         event: None,
         facts: CaptureFacts {
             location: source

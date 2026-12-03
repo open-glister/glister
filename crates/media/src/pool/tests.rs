@@ -24,6 +24,8 @@ fn photo(path: &Path, width: u16, height: u16, orientation: Orientation) {
         focal_length_mm: None,
         focal_length_35mm: None,
         gps: None,
+        title: None,
+        comment: None,
         capture_modes: CaptureModes::default(),
     };
     // Left half red, right half blue, to check the orientation.

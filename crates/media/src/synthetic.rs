@@ -16,7 +16,7 @@ use std::io::{Cursor, Write};
 use exif::{Context, Field, In, Rational, Tag, Value};
 use jpeg_encoder::{ColorType, Encoder};
 
-use crate::metadata::xmp::{NS_CONTAINER, NS_GCAMERA, NS_GPANO, NS_HDRGM, NS_ITEM};
+use crate::metadata::xmp::{NS_CONTAINER, NS_DC, NS_GCAMERA, NS_GPANO, NS_HDRGM, NS_ITEM};
 use crate::metadata::{CaptureTime, PhotoMetadata};
 
 /// Quality of synthetic originals: high, with 4:2:0 chroma as phones write.
@@ -194,6 +194,9 @@ fn exif_tiff(
     if let Some(lens) = &metadata.lens {
         fields.push(field(Tag::LensModel, ascii(lens)));
     }
+    if let Some(comment) = &metadata.comment {
+        fields.push(field(Tag::UserComment, user_comment(comment)));
+    }
     if let Some(time) = metadata.captured {
         fields.push(field(Tag::DateTimeOriginal, ascii(&exif_date_time(time))));
         if time.nanosecond > 0 {
@@ -285,6 +288,18 @@ fn exif_tiff(
     Ok(out.into_inner())
 }
 
+/// EXIF `UserComment`: ASCII when it can be, else UCS-2, big-endian as
+/// the TIFF structures written here are.
+fn user_comment(text: &str) -> Value {
+    let bytes = if text.is_ascii() {
+        [b"ASCII\0\0\0".as_slice(), text.as_bytes()].concat()
+    } else {
+        let units = text.encode_utf16().flat_map(u16::to_be_bytes);
+        b"UNICODE\0".iter().copied().chain(units).collect()
+    };
+    Value::Undefined(bytes, 0)
+}
+
 fn exif_date_time(time: CaptureTime) -> String {
     format!(
         "{:04}:{:02}:{:02} {:02}:{:02}:{:02}",
@@ -319,8 +334,8 @@ fn dms(degrees: f64) -> Value {
     ])
 }
 
-/// The primary image's XMP: capture-mode declarations only, `None` when
-/// there is nothing to declare.
+/// The primary image's XMP: the title and capture-mode declarations,
+/// `None` when there is nothing to declare.
 fn xmp_packet(
     metadata: &PhotoMetadata,
     width: u32,
@@ -329,7 +344,11 @@ fn xmp_packet(
     video_length: Option<usize>,
 ) -> Option<String> {
     let modes = metadata.capture_modes;
-    if !modes.panorama && gain_map_length.is_none() && video_length.is_none() {
+    if !modes.panorama
+        && gain_map_length.is_none()
+        && video_length.is_none()
+        && metadata.title.is_none()
+    {
         return None;
     }
     let mut attributes = String::new();
@@ -355,6 +374,12 @@ fn xmp_packet(
         ));
     }
     let mut directory = String::new();
+    if let Some(title) = &metadata.title {
+        directory.push_str(&format!(
+            "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt></dc:title>",
+            xml_text(title)
+        ));
+    }
     if gain_map_length.is_some() || video_length.is_some() {
         let item = |semantic: &str, mime: &str, length: Option<usize>| {
             let length = length
@@ -380,10 +405,80 @@ fn xmp_packet(
          <x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n\
          <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n\
          <rdf:Description rdf:about=\"\" xmlns:hdrgm=\"{NS_HDRGM}\" xmlns:GCamera=\"{NS_GCAMERA}\" \
-         xmlns:GPano=\"{NS_GPANO}\" xmlns:Container=\"{NS_CONTAINER}\" xmlns:Item=\"{NS_ITEM}\"\
+         xmlns:GPano=\"{NS_GPANO}\" xmlns:Container=\"{NS_CONTAINER}\" xmlns:Item=\"{NS_ITEM}\" \
+         xmlns:dc=\"{NS_DC}\"\
          {attributes}>{directory}</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n\
          <?xpacket end=\"w\"?>"
     ))
+}
+
+/// `text` as XML character data.
+fn xml_text(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Seconds from 1904-01-01, the MP4 epoch, to 1970-01-01.
+const MP4_EPOCH_TO_UNIX: i64 = 2_082_844_800;
+
+/// Sets an MP4 or QuickTime file's creation and modification times
+/// (`moov/mvhd`, ISO 14496-12, 8.2.2) to `unix` seconds, as a camera
+/// writes them. Muxers stamp the time they ran, so a synthetic clip gets
+/// the time its story needs this way.
+pub fn set_mp4_creation_time(file: &mut [u8], unix: i64) -> Result<(), SyntheticError> {
+    let missing = || SyntheticError::Encode("no moov/mvhd box".to_owned());
+    let moov = find_box(file, b"moov").ok_or_else(missing)?;
+    let mvhd = moov.start
+        + find_box(&file[moov.clone()], b"mvhd")
+            .ok_or_else(missing)?
+            .start;
+    let seconds = unix + MP4_EPOCH_TO_UNIX;
+    // A full box: version and three bytes of flags, then both times.
+    let times: Vec<u8> = match file.get(mvhd) {
+        Some(0) => u32::try_from(seconds)
+            .map_err(encode_error)?
+            .to_be_bytes()
+            .repeat(2),
+        Some(1) => u64::try_from(seconds)
+            .map_err(encode_error)?
+            .to_be_bytes()
+            .repeat(2),
+        _ => return Err(missing()),
+    };
+    file.get_mut(mvhd + 4..mvhd + 4 + times.len())
+        .ok_or_else(missing)?
+        .copy_from_slice(&times);
+    Ok(())
+}
+
+/// The content (after the header) of the first box of type `kind` among
+/// the boxes that fill `boxes`.
+fn find_box(boxes: &[u8], kind: &[u8; 4]) -> Option<std::ops::Range<usize>> {
+    let mut start = 0;
+    while let Some(header) = boxes.get(start..start + 8) {
+        let (size, header_len) = match u32::from_be_bytes(header[..4].try_into().ok()?) {
+            // To the end of the file.
+            0 => (boxes.len() - start, 8),
+            // A 64-bit size follows the type.
+            1 => {
+                let large = boxes.get(start + 8..start + 16)?;
+                (
+                    usize::try_from(u64::from_be_bytes(large.try_into().ok()?)).ok()?,
+                    16,
+                )
+            }
+            size => (size as usize, 8),
+        };
+        if size < header_len {
+            return None;
+        }
+        if &header[4..8] == kind {
+            return Some(start + header_len..start.saturating_add(size).min(boxes.len()));
+        }
+        start = start.checked_add(size)?;
+    }
+    None
 }
 
 /// A quarter-resolution grey gain map with its own `hdrgm` metadata.

@@ -11,7 +11,7 @@ use crate::{
     StoreError, StoreResult,
     schema::{
         SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
-        SCHEMA_V7_SQL,
+        SCHEMA_V7_SQL, SCHEMA_V8_SQL,
     },
 };
 
@@ -57,9 +57,14 @@ const MIGRATIONS: &[Migration] = &[
         description: "people: the main face the user chose for a person",
         sql: SCHEMA_V7_SQL,
     },
+    Migration {
+        version: 8,
+        description: "the values the user corrected",
+        sql: SCHEMA_V8_SQL,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 7;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 8;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -299,6 +304,30 @@ mod tests {
             .query_row("SELECT main_face_id FROM persons", [], |row| row.get(0))
             .expect("read");
         assert_eq!(main_face, None);
+    }
+
+    #[test]
+    fn a_version_7_library_keeps_its_items_with_nothing_edited() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 7).expect("version 7");
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (kind, relative_path, file_size, mime_type, \
+                    imported_at_unix, captured_local, title, file_facts_read) \
+                    VALUES (0, X'612E6A7067', 10, 'image/jpeg', 0, 100, 'A', 1);",
+            )
+            .expect("insert");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let (edited, captured, title): (i64, i64, String) = connection
+            .query_row(
+                "SELECT edited, captured_local, title FROM media_items",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("read");
+        assert_eq!((edited, captured, title.as_str()), (0, 100, "A"));
     }
 
     #[test]

@@ -3,11 +3,12 @@
 
 //! Reading the facts the library keeps from the files themselves: size,
 //! type, capture time, pixel size, orientation, duration, camera, exposure,
-//! location and capture modes. Files are only read, never written.
+//! location, title, comment and capture modes. Files are only read, never
+//! written.
 //!
-//! A video's capture time is not read: containers record a UTC instant
-//! without the zone it was taken in, so the wall-clock time the timeline
-//! needs is unknown. The imported one stays.
+//! A video's container records when recording started as a UTC instant,
+//! without the zone it was taken in. Its capture time is that instant on
+//! this computer's clock, without an offset, as Shotwell shows it.
 
 use std::{ffi::OsStr, fs, path::Path};
 
@@ -17,19 +18,32 @@ use glister_domain::{
 };
 use glister_library_store::{FileFacts, UnreadFile};
 use glister_media::metadata::{self, ImageFormat, MetadataError, PhotoMetadata};
-use jiff::{civil, tz::Offset};
+use jiff::{
+    Timestamp, civil,
+    tz::{Offset, TimeZone},
+};
 
-/// Read the files of `files`, under `root`. A file that cannot be found
-/// now (an unmounted disk) is left out, to be read another time.
-pub fn read_files(root: &Path, files: &[UnreadFile]) -> Vec<(MediaItemId, FileFacts)> {
+/// Read the files of `files`, under `root`, placing a video's capture time
+/// on a clock in `zone`. A file that cannot be found now (an unmounted
+/// disk) is left out, to be read another time.
+pub fn read_files(
+    root: &Path,
+    files: &[UnreadFile],
+    zone: &TimeZone,
+) -> Vec<(MediaItemId, FileFacts)> {
     files
         .iter()
-        .filter_map(|file| Some((file.id, read_file(&file.path.resolve(root), file.kind)?)))
+        .filter_map(|file| {
+            Some((
+                file.id,
+                read_file(&file.path.resolve(root), file.kind, zone)?,
+            ))
+        })
         .collect()
 }
 
 /// What `path` says about itself, or `None` if it cannot be read now.
-pub fn read_file(path: &Path, kind: MediaKind) -> Option<FileFacts> {
+pub fn read_file(path: &Path, kind: MediaKind, zone: &TimeZone) -> Option<FileFacts> {
     let file_size = fs::metadata(path).ok()?.len();
     let facts = match kind {
         MediaKind::Photo => match metadata::read_photo_metadata(path) {
@@ -42,6 +56,9 @@ pub fn read_file(path: &Path, kind: MediaKind) -> Option<FileFacts> {
                 pixel_size: PixelSize::new(metadata.width, metadata.height),
                 orientation: Orientation::from_exif(metadata.orientation.exif_value()),
                 video_duration: metadata.duration,
+                captured: metadata
+                    .created_unix
+                    .and_then(|unix| wall_clock(unix, zone)),
                 ..FileFacts::default()
             },
             Err(MetadataError::Io(_)) => return None,
@@ -79,6 +96,8 @@ fn photo_facts(path: &Path, metadata: &PhotoMetadata) -> FileFacts {
         },
         orientation: Orientation::from_exif(metadata.orientation.exif_value()),
         video_duration: None,
+        title: metadata.title.clone(),
+        comment: metadata.comment.clone(),
         capture: Some(CaptureFacts {
             camera_make: metadata.camera_make.clone(),
             camera_model: metadata.camera_model.clone(),
@@ -119,6 +138,16 @@ fn capture_time(time: metadata::CaptureTime) -> Option<CaptureTime> {
         utc_offset: time
             .utc_offset_minutes
             .and_then(|minutes| UtcOffset::from_seconds(i32::from(minutes) * 60)),
+    })
+}
+
+/// The wall-clock time a clock in `zone` showed at `unix`, without an
+/// offset: the zone is this computer's, not necessarily the camera's.
+fn wall_clock(unix: i64, zone: &TimeZone) -> Option<CaptureTime> {
+    let offset = zone.to_offset(Timestamp::from_second(unix).ok()?);
+    Some(CaptureTime {
+        local: LocalDateTime::from_seconds(unix + i64::from(offset.seconds())),
+        utc_offset: None,
     })
 }
 
@@ -174,6 +203,8 @@ mod tests {
                 longitude: 2.35,
                 altitude_m: None,
             }),
+            title: Some("Bastille Day".to_owned()),
+            comment: Some("Fireworks at 23:00".to_owned()),
             capture_modes: metadata::CaptureModes::default(),
         }
     }
@@ -186,7 +217,7 @@ mod tests {
         let jpeg = synthetic::jpeg(&vec![128; 64 * 48 * 3], 64, 48, &written, None).expect("jpeg");
         fs::write(&path, &jpeg).expect("write");
 
-        let facts = read_file(&path, MediaKind::Photo).expect("facts");
+        let facts = read_file(&path, MediaKind::Photo, &TimeZone::UTC).expect("facts");
 
         assert_eq!(facts.file_size, Some(jpeg.len() as u64));
         assert_eq!(facts.mime_type.as_deref(), Some("image/jpeg"));
@@ -206,20 +237,49 @@ mod tests {
         assert_eq!(capture.focal_length_35mm, Some(24));
         assert_eq!(capture.location, GeoPoint::new(48.85, 2.35));
         assert!(capture.modes.is_empty());
+        assert_eq!(facts.title.as_deref(), Some("Bastille Day"));
+        assert_eq!(facts.comment.as_deref(), Some("Fireworks at 23:00"));
+    }
+
+    #[test]
+    fn a_video_is_dated_on_this_computers_clock() {
+        let paris = TimeZone::get("Europe/Paris").expect("Paris");
+        // 2024-07-14 09:30:05 UTC is 11:30:05 in Paris, summer time.
+        assert_eq!(
+            wall_clock(1_720_949_405, &paris),
+            Some(CaptureTime {
+                local: LocalDateTime::from_seconds(1_720_949_405 + 7200),
+                utc_offset: None,
+            })
+        );
+        // Either side of the end of summer time, 2024-10-27 01:00 UTC.
+        let change = 1_729_990_800;
+        assert_eq!(
+            wall_clock(change - 1, &paris).map(|time| time.local),
+            Some(LocalDateTime::from_seconds(change - 1 + 7200))
+        );
+        assert_eq!(
+            wall_clock(change, &paris).map(|time| time.local),
+            Some(LocalDateTime::from_seconds(change + 3600))
+        );
     }
 
     #[test]
     fn a_missing_file_is_left_for_later_and_a_foreign_one_is_read_empty() {
         let dir = tempfile::tempdir().expect("temp dir");
         assert_eq!(
-            read_file(&dir.path().join("gone.jpg"), MediaKind::Photo),
+            read_file(
+                &dir.path().join("gone.jpg"),
+                MediaKind::Photo,
+                &TimeZone::UTC
+            ),
             None
         );
 
         let text = dir.path().join("notes.jpg");
         fs::write(&text, b"not a picture").expect("write");
         assert_eq!(
-            read_file(&text, MediaKind::Photo),
+            read_file(&text, MediaKind::Photo, &TimeZone::UTC),
             Some(FileFacts {
                 file_size: Some(13),
                 ..FileFacts::default()
@@ -238,7 +298,7 @@ mod tests {
         let tiff = synthetic::tiff(&vec![128; 64 * 48 * 3], 64, 48, &written).expect("tiff");
         fs::write(&path, &tiff).expect("write");
 
-        let facts = read_file(&path, MediaKind::Photo).expect("facts");
+        let facts = read_file(&path, MediaKind::Photo, &TimeZone::UTC).expect("facts");
 
         assert_eq!(facts.mime_type, None);
         assert_eq!(facts.pixel_size, None);

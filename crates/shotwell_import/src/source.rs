@@ -37,7 +37,7 @@ pub(crate) struct SourceItem {
     pub file_format: Option<i64>,
     pub title: Option<String>,
     pub comment: Option<String>,
-    /// Only when `has_gps` is 1.
+    /// Only when `has_gps` is 1, and not at 0, 0.
     pub gps: Option<(f64, f64)>,
     pub clip_duration: Option<Duration>,
     /// The absolute path of the externally edited copy, verbatim.
@@ -168,9 +168,14 @@ fn item_from_row(row: &Row<'_>, kind: MediaKind) -> rusqlite::Result<SourceItem>
         file_format: row.get(12)?,
         title: row.get(13)?,
         comment: row.get(14)?,
+        // Shotwell also sets `has_gps` for a file with GPS data but no
+        // position (gexiv2's `get_gps_info` succeeds on the altitude
+        // alone), storing 0, 0: no place. In a real library, 1,508 of the
+        // 1,847 rows with `has_gps` were these, their files stating none.
         gps: (has_gps == Some(1))
             .then(|| latitude.zip(longitude))
-            .flatten(),
+            .flatten()
+            .filter(|&place| place != (0.0, 0.0)),
         clip_duration: clip_duration
             .filter(|seconds| *seconds > 0.0)
             .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok()),

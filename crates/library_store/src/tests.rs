@@ -11,6 +11,8 @@ use glister_domain::{
     MediaItemId, MediaKind, Orientation, PixelSize, RelativePath, Tag, UtcOffset,
 };
 
+use jiff::tz::TimeZone;
+
 use super::*;
 
 /// 2026-11-28 00:00:00 on the wall clock.
@@ -471,6 +473,7 @@ fn shotwell_batch() -> ShotwellBatch {
                 id: 1,
             }],
         }],
+        time_zone: TimeZone::UTC,
     }
 }
 
@@ -636,7 +639,9 @@ fn reusing_a_shotwell_id_preserves_each_photos_import_metadata() {
     new.editable_path = Some("/shotwell/new-edit.jpg".into());
     let batch = ShotwellBatch {
         items: vec![new],
-        ..Default::default()
+        events: Vec::new(),
+        tags: Vec::new(),
+        time_zone: TimeZone::UTC,
     };
     let root = Path::new("/shotwell");
     assert_eq!(
@@ -832,6 +837,8 @@ fn read_facts() -> FileFacts {
             modes: CaptureModes::MOTION_PHOTO,
             ..CaptureFacts::default()
         }),
+        title: None,
+        comment: None,
     }
 }
 
@@ -851,7 +858,10 @@ fn file_facts_replace_what_the_file_records_and_keep_the_rest() {
         .expect("a.jpg")
         .id;
 
-    assert_eq!(store.record_file_facts(&[(a, read_facts())]), Ok(true));
+    assert_eq!(
+        store.record_file_facts(&[(a, read_facts())], &TimeZone::UTC),
+        Ok(true)
+    );
 
     let item = store.item(a).expect("item").expect("a.jpg");
     assert_eq!(item.file_size, 3_500_000);
@@ -860,11 +870,15 @@ fn file_facts_replace_what_the_file_records_and_keep_the_rest() {
     assert_eq!(item.orientation, batch.items[0].item.orientation);
     assert_eq!(item.facts.camera_model.as_deref(), Some("Pixel 8"));
     assert_eq!(item.facts.modes, CaptureModes::MOTION_PHOTO);
-    // The file has no location: Shotwell's stays.
+    // The file has no location: Shotwell's stays, as the user's.
     assert_eq!(item.facts.location, GeoPoint::new(48.85, 2.35));
+    assert_eq!(store.edited_facts(a), Ok(EditedFacts::LOCATION));
     assert_eq!(store.unread_files().expect("unread").len(), 1);
     // The same facts again change nothing on the timeline.
-    assert_eq!(store.record_file_facts(&[(a, read_facts())]), Ok(false));
+    assert_eq!(
+        store.record_file_facts(&[(a, read_facts())], &TimeZone::UTC),
+        Ok(false)
+    );
 }
 
 #[test]
@@ -872,7 +886,7 @@ fn an_item_not_from_shotwell_takes_the_files_orientation() {
     let (mut store, ids) = store_with(&[photo("a.jpg", Some(NOV_28_2026))]);
 
     store
-        .record_file_facts(&[(ids[0], read_facts())])
+        .record_file_facts(&[(ids[0], read_facts())], &TimeZone::UTC)
         .expect("facts");
 
     let item = store.item(ids[0]).expect("item").expect("a.jpg");
@@ -888,7 +902,10 @@ fn an_unreadable_file_keeps_every_stored_fact() {
         file_size: Some(3_400_000),
         ..FileFacts::default()
     };
-    assert_eq!(store.record_file_facts(&[(ids[0], unreadable)]), Ok(false));
+    assert_eq!(
+        store.record_file_facts(&[(ids[0], unreadable)], &TimeZone::UTC),
+        Ok(false)
+    );
 
     assert_eq!(store.item(ids[0]).expect("item"), before);
     assert_eq!(store.unread_files(), Ok(Vec::new()));
@@ -908,7 +925,7 @@ fn a_shotwell_import_never_overwrites_file_facts() {
         .expect("a.jpg")
         .id;
     store
-        .record_file_facts(&[(a, read_facts())])
+        .record_file_facts(&[(a, read_facts())], &TimeZone::UTC)
         .expect("facts");
     let mut again = shotwell_batch();
     again.items[0].item.favourite = true;
@@ -932,6 +949,162 @@ fn a_shotwell_import_never_overwrites_file_facts() {
         store.item(b).expect("item").expect("b.jpg").orientation,
         Orientation::Normal
     );
+}
+
+fn path_id(store: &LibraryStore, path: &str) -> MediaItemId {
+    store
+        .timeline()
+        .expect("timeline")
+        .into_iter()
+        .find(|entry| entry.path.as_path() == Path::new(path))
+        .expect("the item")
+        .id
+}
+
+/// `a.jpg` of [`shotwell_batch`] as the user corrected it in Shotwell
+/// without writing to the file: re-dated a year back, placed, titled and
+/// commented.
+fn corrected_in_shotwell() -> ShotwellBatch {
+    let mut batch = shotwell_batch();
+    let item = &mut batch.items[0].item;
+    item.captured = Some(CaptureTime {
+        local: LocalDateTime::from_seconds(NOV_28_2026 - 365 * DAY),
+        utc_offset: None,
+    });
+    item.facts.location = GeoPoint::new(48.85, 2.35);
+    item.title = Some("Beach".to_owned());
+    item.comment = Some("Everyone came".to_owned());
+    batch
+}
+
+#[test]
+fn values_corrected_in_shotwell_survive_reading_and_importing_again() {
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let database = folder.path().join("library.db");
+    let batch = corrected_in_shotwell();
+    let mut store = LibraryStore::open(&database).expect("store");
+    store
+        .merge_shotwell(&batch, Path::new("/shotwell"))
+        .expect("merge");
+    let (a, b) = (path_id(&store, "a.jpg"), path_id(&store, "b.jpg"));
+    let corrected = store.item(a).expect("item").expect("a.jpg");
+    let all = EditedFacts::CAPTURE_TIME
+        .union(EditedFacts::LOCATION)
+        .union(EditedFacts::TITLE)
+        .union(EditedFacts::COMMENT);
+
+    // The file has another time and nothing else: Shotwell's values stay.
+    // b.jpg's file agrees with Shotwell: its own time, with its offset.
+    store
+        .record_file_facts(&[(a, read_facts()), (b, read_facts())], &TimeZone::UTC)
+        .expect("first read");
+    let item = store.item(a).expect("item").expect("a.jpg");
+    assert_eq!(item.captured, corrected.captured);
+    assert_eq!(item.facts.location, corrected.facts.location);
+    assert_eq!(item.title.as_deref(), Some("Beach"));
+    assert_eq!(item.comment.as_deref(), Some("Everyone came"));
+    assert_eq!(item.facts.camera_model.as_deref(), Some("Pixel 8"));
+    assert_eq!(store.edited_facts(a), Ok(all));
+    let other = store.item(b).expect("item").expect("b.jpg");
+    assert_eq!(other.captured, read_facts().captured);
+    assert_eq!(store.edited_facts(b), Ok(EditedFacts::empty()));
+
+    // Reading the file again, even one that now has values, replaces none.
+    let mut rewritten = read_facts();
+    rewritten.title = Some("From the file".to_owned());
+    rewritten.capture.as_mut().expect("capture").location = GeoPoint::new(1.0, 1.0);
+    store
+        .record_file_facts(&[(a, rewritten)], &TimeZone::UTC)
+        .expect("read again");
+    assert_eq!(store.item(a).expect("item").expect("a.jpg"), item);
+
+    // Nor does importing the same Shotwell library again, after a restart.
+    drop(store);
+    let mut store = LibraryStore::open(&database).expect("reopen");
+    store
+        .merge_shotwell(&batch, Path::new("/shotwell"))
+        .expect("merge again");
+    assert_eq!(store.item(a).expect("item").expect("a.jpg"), item);
+    assert_eq!(store.edited_facts(a), Ok(all));
+    assert_eq!(store.item(b).expect("item").expect("b.jpg"), other);
+    assert_eq!(
+        store.edit_counts(),
+        Ok(EditCounts {
+            capture_time: 1,
+            location: 1,
+            title: 1,
+            comment: 1,
+        })
+    );
+}
+
+#[test]
+fn a_correction_made_in_shotwell_after_the_first_read_replaces_the_files_value() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    store
+        .merge_shotwell(&shotwell_batch(), Path::new("/shotwell"))
+        .expect("merge");
+    let a = path_id(&store, "a.jpg");
+    let mut file = read_facts();
+    file.title = Some("Shore".to_owned());
+    store
+        .record_file_facts(&[(a, file)], &TimeZone::UTC)
+        .expect("read");
+    assert_eq!(store.edited_facts(a), Ok(EditedFacts::empty()));
+
+    // Shotwell has the file's title, and a time the user changed since.
+    let mut again = corrected_in_shotwell();
+    again.items[0].item.title = Some("Shore".to_owned());
+    again.items[0].item.comment = None;
+    store
+        .merge_shotwell(&again, Path::new("/shotwell"))
+        .expect("merge again");
+
+    let item = store.item(a).expect("item").expect("a.jpg");
+    assert_eq!(item.captured, again.items[0].item.captured);
+    assert_eq!(item.facts.location, GeoPoint::new(48.85, 2.35));
+    assert_eq!(item.title.as_deref(), Some("Shore"));
+    assert_eq!(item.comment, None);
+    assert_eq!(
+        store.edited_facts(a),
+        Ok(EditedFacts::CAPTURE_TIME.union(EditedFacts::LOCATION))
+    );
+}
+
+#[test]
+fn a_photo_taken_abroad_keeps_its_offset_whatever_zone_shotwell_read_it_in() {
+    let paris = TimeZone::get("Europe/Paris").expect("Paris");
+    // 2024-07-14 18:30:05 in Tokyo (+09:00), 11:30:05 in Paris (+02:00).
+    let tokyo_wall_clock = 1_720_981_805;
+    let file = FileFacts {
+        captured: Some(CaptureTime {
+            local: LocalDateTime::from_seconds(tokyo_wall_clock),
+            utc_offset: UtcOffset::from_seconds(9 * 3600),
+        }),
+        ..FileFacts::default()
+    };
+    // Shotwell read the EXIF wall clock as Paris time, or the XMP instant.
+    for shotwell_wall_clock in [tokyo_wall_clock, tokyo_wall_clock - 7 * 3600] {
+        let mut batch = shotwell_batch();
+        batch.time_zone = paris.clone();
+        batch.items[0].item.captured = Some(CaptureTime {
+            local: LocalDateTime::from_seconds(shotwell_wall_clock),
+            utc_offset: None,
+        });
+        let mut store = LibraryStore::open_in_memory().expect("store");
+        store
+            .merge_shotwell(&batch, Path::new("/shotwell"))
+            .expect("merge");
+        let a = path_id(&store, "a.jpg");
+
+        store
+            .record_file_facts(&[(a, file.clone())], &paris)
+            .expect("read");
+
+        let item = store.item(a).expect("item").expect("a.jpg");
+        assert_eq!(item.captured, file.captured);
+        assert_eq!(store.edited_facts(a), Ok(EditedFacts::empty()));
+    }
 }
 
 #[test]
