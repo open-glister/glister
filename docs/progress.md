@@ -56,8 +56,22 @@
   so a 50k backfill would take about an hour, not the study's 12 min. Recompute of 10k
   faces: 0.6 s. Provisional: re-measure with `face_throughput` on an idle machine.
 
+- 2026-12-03: M0 re-measured on an idle machine (release cb692b4, synthetic 52,000 items, headless
+  GNOME Shell, **on battery, balanced**: the earlier figures were on AC, so the two sets do not
+  compare directly; load average 1.7–2.0 before each run, 1.7–2.8 after). Warm start to first
+  idle 128–161 ms (median 153) at 3440x1440@100 and 127–175 ms (median 156) at 2880x1800 scale 2,
+  within the 225 ms budget. First screen of thumbnails, warm cache: 112–144 ms default window,
+  117–133 ms maximised, 112–176 ms at scale 2; cold cache: 1.62–1.73 s (47 tiles, default window).
+  Scrolling at 1,250 px/s, per-second windows min / median: default 1400x900 window Mosaic 92 / 97,
+  Square 90 / 96, Whole 88 / 95 fps; maximised 3440x1440 Mosaic 82 / 87, Square 71 / 79, Whole
+  70 / 86 fps; scale 2 Mosaic 83 / 93, Square 75 / 85, Whole 76 / 82 fps. Every configuration
+  has single frames of 35–64 ms. With a cold cache (renderers busy) the default window drops to
+  50–96 fps (median 67). Style switch: first paint 4–24 ms from disk, 0.6–2.4 ms from memory,
+  within the 50 ms budget.
+
 ## Next (M0)
-1. Re-measure on an idle machine; maximised window and HiDPI (only the default window was driven).
+1. Scrolling misses 90 fps when maximised and at scale 2, and while thumbnails render (idle
+   figures above, on battery): re-measure on AC, then profile the frame drops.
 2. Thumbnail rendering throughput (about 30/s cold with 8 renderers) dominates the cold first
    screen: #2.
 
