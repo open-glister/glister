@@ -1,0 +1,32 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Runs a command (tests, a headless Glister) cut off from the user's session
+# and profile: a fresh HOME and XDG directories, its own D-Bus and its own
+# X display, at idle priority on half the cores. Everything it creates is
+# removed afterwards unless GLISTER_ISOLATED_KEEP=1.
+#
+#   tools/isolated cargo test --workspace
+#   tools/isolated ./target/release/glister --demo
+set -euo pipefail
+
+root=$(mktemp -d -t glister-isolated.XXXXXX)
+[ "${GLISTER_ISOLATED_KEEP:-0}" = 1 ] || trap 'rm -rf "$root"' EXIT
+
+# Toolchain paths come from the real home before HOME changes.
+export CARGO_HOME=${CARGO_HOME:-$HOME/.cargo} RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}
+export PATH=$CARGO_HOME/bin:$PATH
+
+# Isolate before the private bus starts: services it activates inherit this.
+export HOME=$root/home XDG_RUNTIME_DIR=$root/run XDG_CONFIG_HOME=$root/config \
+    XDG_CACHE_HOME=$root/cache XDG_STATE_HOME=$root/state XDG_DATA_HOME=$root/data
+mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" \
+    "$XDG_STATE_HOME" "$XDG_DATA_HOME"
+chmod 700 "$XDG_RUNTIME_DIR"
+unset DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY DISPLAY GNOME_KEYRING_CONTROL SSH_AUTH_SOCK \
+    GPG_AGENT_INFO SESSION_MANAGER XDG_SESSION_ID
+export GDK_BACKEND=x11 GSETTINGS_BACKEND=memory
+half=$(( $(nproc) / 2 )); [ "$half" -ge 1 ] || half=1
+export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-$half} RUST_TEST_THREADS=${RUST_TEST_THREADS:-$half}
+
+nice -n 19 ionice -c3 xvfb-run -a -s "-screen 0 1920x1200x24" dbus-run-session -- "$@"

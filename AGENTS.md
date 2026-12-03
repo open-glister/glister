@@ -239,11 +239,14 @@ performance only when the machine is otherwise idle. Report the load, the
 power source (AC or battery) and the power profile with every number, and
 never compare numbers taken on different power states without saying so.
 
-Headless or test GUI runs never touch the maintainer's session or profile.
-Export an isolated `HOME` and every `XDG_*_HOME` *before* starting
+Headless or test GUI runs never touch the maintainer's session or profile:
+run them through `tools/isolated` (for example `tools/isolated cargo test
+--workspace`), which does all of the following. If you must do it by hand,
+export an isolated `HOME` and every `XDG_*_HOME` *before* starting
 `dbus-run-session`: services the bus starts (GNOME Online Accounts,
 Evolution, portals) inherit the bus's environment, and with the real `HOME`
-they open the maintainer's accounts. Never use his session bus. Stop the
+they open the maintainer's accounts. Unset `GNOME_KEYRING_CONTROL` and
+`SSH_AUTH_SOCK`. Never use his session bus. Stop the
 private buses and shells you started when you are done.
 
 ## Showing the app
