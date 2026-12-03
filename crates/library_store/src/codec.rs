@@ -100,17 +100,20 @@ fn duration_to_db(duration: Option<Duration>) -> Option<i64> {
     duration.map(|duration| duration.as_millis() as i64)
 }
 
+pub(crate) fn path_from_db(row: &Row<'_>, index: usize) -> rusqlite::Result<RelativePath> {
+    let bytes: Vec<u8> = row.get(index)?;
+    RelativePath::new(PathBuf::from(OsStr::from_bytes(&bytes))).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            Type::Blob,
+            "the stored path is not a plain relative path".into(),
+        )
+    })
+}
+
 /// A whole `media_items` row selected as [`item_columns!`].
 pub(crate) fn item_from_row(row: &Row<'_>) -> rusqlite::Result<MediaItem> {
-    let path_bytes: Vec<u8> = row.get(1)?;
-    let path =
-        RelativePath::new(PathBuf::from(OsStr::from_bytes(&path_bytes))).ok_or_else(|| {
-            rusqlite::Error::FromSqlConversionFailure(
-                1,
-                Type::Blob,
-                "the stored path is not a plain relative path".into(),
-            )
-        })?;
+    let path = path_from_db(row, 1)?;
     let captured = row
         .get::<_, Option<i64>>(4)?
         .map(|local| -> rusqlite::Result<CaptureTime> {

@@ -11,6 +11,9 @@
 //! On a new merge, Shotwell's values replace the ones stored, with these
 //! exceptions:
 //!
+//! - the facts read from the file itself, once Glister has read it (see
+//!   [`LibraryStore::record_file_facts`]): size, type, capture time, pixel
+//!   size, orientation, duration, location;
 //! - the file path, which Glister owns once the item is in the library,
 //!   so an item Glister has moved is still matched by its mapping. A
 //!   Shotwell row whose Shotwell path differs from the one recorded at its
@@ -172,14 +175,19 @@ fn merge_items(
         .prepare("SELECT EXISTS (SELECT 1 FROM media_items WHERE relative_path = ?1)")?;
     let mut update_item = transaction.prepare(
         "UPDATE media_items SET \
-            file_size = ?2, mime_type = ?3, captured_local = ?4, captured_utc_offset = ?5, \
-            imported_at_unix = ?6, width = ?7, height = ?8, orientation = ?9, \
-            video_duration_ms = ?10, favourite = ?11, \
-            trashed_at_unix = CASE WHEN ?12 IS NULL THEN NULL \
-                                   ELSE COALESCE(trashed_at_unix, ?12) END, \
-            title = ?13, comment = ?14, event_id = ?15, \
-            latitude = COALESCE(?16, latitude), longitude = COALESCE(?17, longitude) \
+            imported_at_unix = ?2, favourite = ?3, \
+            trashed_at_unix = CASE WHEN ?4 IS NULL THEN NULL \
+                                   ELSE COALESCE(trashed_at_unix, ?4) END, \
+            title = ?5, comment = ?6, event_id = ?7 \
          WHERE id = ?1",
+    )?;
+    // Shotwell's view of the file, until Glister has read the file itself.
+    let mut update_file_facts = transaction.prepare(
+        "UPDATE media_items SET \
+            file_size = ?2, mime_type = ?3, captured_local = ?4, captured_utc_offset = ?5, \
+            width = ?6, height = ?7, orientation = ?8, video_duration_ms = ?9, \
+            latitude = COALESCE(?10, latitude), longitude = COALESCE(?11, longitude) \
+         WHERE id = ?1 AND file_facts_read = 0",
     )?;
     let mut remember = transaction.prepare(
         "INSERT INTO shotwell_items \
@@ -215,23 +223,26 @@ fn merge_items(
                 let location = item.facts.location;
                 update_item.execute(params![
                     id,
+                    item.imported_at_unix,
+                    item.favourite,
+                    item.trashed_at_unix,
+                    item.title,
+                    item.comment,
+                    event.map(EventId::get),
+                ])?;
+                update_file_facts.execute(params![
+                    id,
                     item.file_size as i64,
                     item.mime_type,
                     item.captured.map(|captured| captured.local.seconds()),
                     item.captured
                         .and_then(|captured| captured.utc_offset)
                         .map(UtcOffset::seconds),
-                    item.imported_at_unix,
                     item.pixel_size.map(PixelSize::width),
                     item.pixel_size.map(PixelSize::height),
                     item.orientation.exif(),
                     item.video_duration
                         .map(|duration| duration.as_millis() as i64),
-                    item.favourite,
-                    item.trashed_at_unix,
-                    item.title,
-                    item.comment,
-                    event.map(EventId::get),
                     location.map(|location| location.latitude),
                     location.map(|location| location.longitude),
                 ])?;

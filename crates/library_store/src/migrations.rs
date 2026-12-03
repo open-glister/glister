@@ -7,7 +7,10 @@
 
 use rusqlite::Connection;
 
-use crate::{StoreError, StoreResult, schema::SCHEMA_V1_SQL};
+use crate::{
+    StoreError, StoreResult,
+    schema::{SCHEMA_V1_SQL, SCHEMA_V2_SQL},
+};
 
 struct Migration {
     version: u32,
@@ -15,13 +18,20 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    description: "initial schema",
-    sql: SCHEMA_V1_SQL,
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        description: "initial schema",
+        sql: SCHEMA_V1_SQL,
+    },
+    Migration {
+        version: 2,
+        description: "file facts and the library root",
+        sql: SCHEMA_V2_SQL,
+    },
+];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -34,6 +44,12 @@ const _: () = {
 
 /// Bring the database to the current schema version.
 pub(crate) fn apply_pending(connection: &mut Connection) -> StoreResult<()> {
+    apply_through(connection, CURRENT_SCHEMA_VERSION)
+}
+
+/// Apply the migrations up to `target`; tests stop early to build a
+/// database as an older build left it.
+fn apply_through(connection: &mut Connection, target: u32) -> StoreResult<()> {
     let current = user_version(connection)?;
     if current > CURRENT_SCHEMA_VERSION {
         return Err(StoreError::DatabaseAhead {
@@ -44,7 +60,10 @@ pub(crate) fn apply_pending(connection: &mut Connection) -> StoreResult<()> {
     if current == 0 && has_tables(connection)? {
         return Err(StoreError::UnversionedDatabaseNotEmpty);
     }
-    for migration in MIGRATIONS.iter().filter(|m| m.version > current) {
+    for migration in MIGRATIONS
+        .iter()
+        .filter(|m| m.version > current && m.version <= target)
+    {
         let failed = |error: rusqlite::Error| StoreError::MigrationFailed {
             version: migration.version,
             description: migration.description,
@@ -102,6 +121,7 @@ mod tests {
                 "albums",
                 "events",
                 "item_tags",
+                "library",
                 "media_items",
                 "shotwell_events",
                 "shotwell_items",
@@ -126,6 +146,30 @@ mod tests {
 
         assert_eq!(tables(&connection), before);
         assert_eq!(user_version(&connection), Ok(CURRENT_SCHEMA_VERSION));
+    }
+
+    #[test]
+    fn a_version_1_library_upgrades_and_keeps_its_items() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 1).expect("version 1");
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (kind, relative_path, file_size, mime_type, \
+                    imported_at_unix) VALUES (0, X'612E6A7067', 10, 'image/jpeg', 0);",
+            )
+            .expect("insert");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        assert_eq!(user_version(&connection), Ok(CURRENT_SCHEMA_VERSION));
+        let unread: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM media_items WHERE file_facts_read = 0",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count");
+        assert_eq!(unread, 1);
     }
 
     #[test]

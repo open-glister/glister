@@ -5,21 +5,25 @@
 
 use std::time::Duration;
 
-use glister_domain::{LocalDateTime, MediaItem, MediaItemId, MediaKind, displayed_aspect_ratio};
+use glister_domain::{
+    LocalDateTime, MediaItem, MediaItemId, MediaKind, RelativePath, displayed_aspect_ratio,
+};
 use rusqlite::{OptionalExtension, params};
 
 use crate::{
     LibraryStore, StoreResult,
     codec::{
         duration_from_db, id_from_db, insert_item, item_columns, item_from_row, kind_from_db,
-        orientation_from_db, pixel_size_from_db,
+        orientation_from_db, path_from_db, pixel_size_from_db,
     },
 };
 
-/// One thumbnail of the timeline: just what the grid lays out and badges.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// One thumbnail of the timeline: what the grid lays out and badges, and
+/// the file its thumbnail is made from.
+#[derive(Clone, Debug, PartialEq)]
 pub struct TimelineEntry {
     pub id: MediaItemId,
+    pub path: RelativePath,
     /// [`MediaItem::timeline_time`]: the capture time, or the import time
     /// for an item without one.
     pub time: LocalDateTime,
@@ -43,7 +47,7 @@ pub struct MonthCount {
 /// The ORDER BY and WHERE repeat the `media_items_timeline` index exactly,
 /// so SQLite walks the index instead of sorting.
 pub(crate) const TIMELINE_SQL: &str = "SELECT id, COALESCE(captured_local, imported_at_unix), kind, width, height, \
-            orientation, video_duration_ms, favourite \
+            orientation, video_duration_ms, favourite, relative_path \
      FROM media_items \
      WHERE trashed_at_unix IS NULL \
      ORDER BY COALESCE(captured_local, imported_at_unix) DESC, id DESC";
@@ -90,6 +94,7 @@ impl LibraryStore {
                     ),
                     video_duration: duration_from_db(row, 6)?,
                     favourite: row.get(7)?,
+                    path: path_from_db(row, 8)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

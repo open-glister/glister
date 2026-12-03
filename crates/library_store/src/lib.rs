@@ -10,17 +10,19 @@
 
 #![forbid(unsafe_code)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
 mod codec;
+mod file_facts;
 mod items;
 mod migrations;
 mod organisation;
 mod schema;
 mod shotwell;
 
+pub use file_facts::{FileFacts, UnreadFile};
 pub use items::{MonthCount, TimelineEntry};
 pub use organisation::{EventSummary, TagSummary};
 pub use shotwell::{
@@ -44,6 +46,12 @@ pub enum StoreError {
         description: &'static str,
         detail: String,
     },
+    LibraryRootNotAbsolute(PathBuf),
+    /// The library already has another root: its items' paths are
+    /// relative to that one.
+    LibraryRootDiffers {
+        recorded: PathBuf,
+    },
 }
 
 impl std::fmt::Display for StoreError {
@@ -63,6 +71,14 @@ impl std::fmt::Display for StoreError {
                 description,
                 detail,
             } => write!(f, "migration {version} ({description}) failed: {detail}"),
+            Self::LibraryRootNotAbsolute(root) => {
+                write!(f, "the library root {} is not absolute", root.display())
+            }
+            Self::LibraryRootDiffers { recorded } => write!(
+                f,
+                "the library already has its root at {}",
+                recorded.display()
+            ),
         }
     }
 }

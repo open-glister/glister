@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-use std::time::Duration;
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use glister_domain::{
     CaptureFacts, CaptureModes, CaptureTime, Event, EventId, GeoPoint, LocalDateTime, MediaItem,
@@ -57,7 +60,10 @@ fn store_with(items: &[MediaItem]) -> (LibraryStore, Vec<MediaItemId>) {
 fn a_new_library_is_empty_and_current() {
     let store = LibraryStore::open_in_memory().expect("store");
 
-    assert_eq!(store.schema_version(), Ok(1));
+    assert_eq!(
+        store.schema_version(),
+        Ok(migrations::CURRENT_SCHEMA_VERSION)
+    );
     assert_eq!(store.timeline(), Ok(Vec::new()));
     assert_eq!(store.month_counts(), Ok(Vec::new()));
     assert_eq!(store.events(), Ok(Vec::new()));
@@ -85,7 +91,10 @@ fn a_library_file_uses_wal_and_reopens() {
 
     let reopened = LibraryStore::open(&path).expect("reopen");
 
-    assert_eq!(reopened.schema_version(), Ok(1));
+    assert_eq!(
+        reopened.schema_version(),
+        Ok(migrations::CURRENT_SCHEMA_VERSION)
+    );
     assert!(reopened.item(id).expect("read").is_some());
     drop(reopened);
     std::fs::remove_dir_all(folder).expect("clean up");
@@ -647,4 +656,142 @@ fn a_merge_skips_a_path_already_in_the_library() {
     assert_eq!(counts.items_path_taken, 1);
     assert_eq!(counts.items_inserted, 1);
     assert_eq!(store.timeline().expect("timeline").len(), 2);
+}
+
+#[test]
+fn the_library_root_is_set_once() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    assert_eq!(store.library_root(), Ok(None));
+
+    store
+        .set_library_root(Path::new("/photos"))
+        .expect("first root");
+    store
+        .set_library_root(Path::new("/photos"))
+        .expect("same root again");
+
+    assert_eq!(store.library_root(), Ok(Some(PathBuf::from("/photos"))));
+    assert_eq!(
+        store.set_library_root(Path::new("/elsewhere")),
+        Err(StoreError::LibraryRootDiffers {
+            recorded: PathBuf::from("/photos")
+        })
+    );
+    assert_eq!(
+        store.set_library_root(Path::new("relative")),
+        Err(StoreError::LibraryRootNotAbsolute(PathBuf::from(
+            "relative"
+        )))
+    );
+}
+
+/// What reading `a.jpg` of [`shotwell_batch`] finds: another time, with
+/// its offset, a quarter turn, the camera and a Motion Photo.
+fn read_facts() -> FileFacts {
+    FileFacts {
+        file_size: Some(3_500_000),
+        mime_type: Some("image/jpeg".to_owned()),
+        captured: Some(CaptureTime {
+            local: LocalDateTime::from_seconds(NOV_28_2026 + 3600),
+            utc_offset: UtcOffset::from_seconds(3600),
+        }),
+        pixel_size: PixelSize::new(4000, 3000),
+        orientation: Some(Orientation::Rotate90),
+        video_duration: None,
+        capture: Some(CaptureFacts {
+            camera_make: Some("Google".to_owned()),
+            camera_model: Some("Pixel 8".to_owned()),
+            iso: Some(100),
+            modes: CaptureModes::MOTION_PHOTO,
+            ..CaptureFacts::default()
+        }),
+    }
+}
+
+#[test]
+fn file_facts_replace_what_the_file_records_and_keep_the_rest() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    let mut batch = shotwell_batch();
+    batch.items[0].item.facts.location = GeoPoint::new(48.85, 2.35);
+    store.merge_shotwell(&batch).expect("merge");
+    let unread = store.unread_files().expect("unread");
+    assert_eq!(unread.len(), 2);
+    let a = unread
+        .iter()
+        .find(|file| file.path.as_path() == Path::new("a.jpg"))
+        .expect("a.jpg")
+        .id;
+
+    assert_eq!(store.record_file_facts(&[(a, read_facts())]), Ok(true));
+
+    let item = store.item(a).expect("item").expect("a.jpg");
+    assert_eq!(item.file_size, 3_500_000);
+    assert_eq!(item.captured, read_facts().captured);
+    assert_eq!(item.orientation, Orientation::Rotate90);
+    assert_eq!(item.facts.camera_model.as_deref(), Some("Pixel 8"));
+    assert_eq!(item.facts.modes, CaptureModes::MOTION_PHOTO);
+    // The file has no location: Shotwell's stays.
+    assert_eq!(item.facts.location, GeoPoint::new(48.85, 2.35));
+    assert_eq!(store.unread_files().expect("unread").len(), 1);
+    // The same facts again change nothing on the timeline.
+    assert_eq!(store.record_file_facts(&[(a, read_facts())]), Ok(false));
+}
+
+#[test]
+fn an_unreadable_file_keeps_every_stored_fact() {
+    let (mut store, ids) = store_with(&[photo("a.raw", Some(NOV_28_2026))]);
+    let before = store.item(ids[0]).expect("item");
+
+    let unreadable = FileFacts {
+        file_size: Some(3_400_000),
+        ..FileFacts::default()
+    };
+    assert_eq!(store.record_file_facts(&[(ids[0], unreadable)]), Ok(false));
+
+    assert_eq!(store.item(ids[0]).expect("item"), before);
+    assert_eq!(store.unread_files(), Ok(Vec::new()));
+}
+
+#[test]
+fn a_shotwell_import_never_overwrites_file_facts() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    store.merge_shotwell(&shotwell_batch()).expect("merge");
+    let a = store
+        .unread_files()
+        .expect("unread")
+        .into_iter()
+        .find(|file| file.path.as_path() == Path::new("a.jpg"))
+        .expect("a.jpg")
+        .id;
+    store
+        .record_file_facts(&[(a, read_facts())])
+        .expect("facts");
+    let mut again = shotwell_batch();
+    again.items[0].item.favourite = true;
+    again.items[0].item.file_size = 1;
+    again.items[0].item.orientation = Orientation::Rotate180;
+
+    store.merge_shotwell(&again).expect("merge again");
+
+    let item = store.item(a).expect("item").expect("a.jpg");
+    assert!(item.favourite);
+    assert_eq!(item.file_size, 3_500_000);
+    assert_eq!(item.orientation, Orientation::Rotate90);
+    assert_eq!(item.captured, read_facts().captured);
+    assert_eq!(item.facts.camera_model.as_deref(), Some("Pixel 8"));
+    // The unread item still follows Shotwell.
+    let b = store.unread_files().expect("unread")[0].id;
+    assert_eq!(
+        store.item(b).expect("item").expect("b.jpg").orientation,
+        Orientation::Normal
+    );
+}
+
+#[test]
+fn timeline_entries_name_their_file() {
+    let (store, _) = store_with(&[photo("2026/a.jpg", Some(NOV_28_2026))]);
+
+    let timeline = store.timeline().expect("timeline");
+
+    assert_eq!(timeline[0].path.as_path(), Path::new("2026/a.jpg"));
 }

@@ -119,3 +119,23 @@ CREATE TABLE shotwell_events (
     event_id INTEGER UNIQUE REFERENCES events (id) ON DELETE SET NULL
 );
 "#;
+
+/// Migration 2: file facts and the library root.
+pub(crate) const SCHEMA_V2_SQL: &str = r#"
+-- 1 once the file-derived columns were read from the file itself: size,
+-- MIME type, capture time, pixel size, orientation, video duration, camera
+-- and exposure facts, location and capture modes. Until then they hold
+-- what the import knew (Shotwell's values). A Shotwell import never
+-- overwrites them afterwards.
+ALTER TABLE media_items
+    ADD COLUMN file_facts_read INTEGER NOT NULL DEFAULT 0 CHECK (file_facts_read IN (0, 1));
+
+CREATE INDEX media_items_file_facts_unread ON media_items (id) WHERE file_facts_read = 0;
+
+-- The one library the database describes: the raw bytes of the absolute
+-- path its items' relative paths start from.
+CREATE TABLE library (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    root BLOB NOT NULL
+);
+"#;
