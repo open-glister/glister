@@ -2066,6 +2066,52 @@ fn an_empty_or_invalid_field_changes_nothing() {
 }
 
 #[gtk::test]
+fn typing_a_year_keeps_a_leap_day() {
+    use crate::source::CivilDateTime;
+    let leap_day = |year| {
+        LocalDateTime::from_civil(CivilDateTime {
+            year,
+            month: 2,
+            day: 29,
+            hour: 10,
+            minute: 0,
+            second: 0,
+        })
+    };
+    let mut items = generate_items(20, 7);
+    // The newest, on 29 February 2028.
+    items[0].captured_at = leap_day(2028);
+    let library = Rc::new(SmallLibrary::new(items.clone()));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    click(&view, 0, NONE);
+    assert!(press_shortcut(&window, "<Shift><Control>d"));
+    let dialog = date_dialog(&window)
+        .expect("the dialog")
+        .upcast::<gtk::Widget>();
+    descendants::<gtk::ToggleButton>(&dialog)
+        .into_iter()
+        .find(|toggle| toggle.label().as_deref() == Some("Set"))
+        .expect("the Set mode")
+        .set_active(true);
+
+    // Years 2, 20 and 202 have no 29 February; 2024 has.
+    let year = date_field(&dialog, "Year");
+    for typed in ["2", "20", "202", "2024"] {
+        type_into(&year, typed);
+    }
+    assert_eq!(date_field(&dialog, "Day").value() as u32, 29);
+    press_enter_in(&year);
+
+    assert_eq!(
+        *library.date_changes.borrow(),
+        [(vec![items[0].id], DateChange::Set(leap_day(2024)))]
+    );
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
 fn the_viewer_sets_the_date_and_time_of_its_picture() {
     let items = generate_items(20, 7);
     let library = Rc::new(SmallLibrary::new(items.clone()));

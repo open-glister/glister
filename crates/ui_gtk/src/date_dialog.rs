@@ -237,7 +237,9 @@ impl Fields {
     }
 
     /// The date and time typed, a day the month lacks taken as its last;
-    /// `None` while a field is empty or out of its range.
+    /// `None` while a field is empty or out of its range. The day field
+    /// goes to 31 whatever the month, so that typing a year digit by digit
+    /// (2, 20, 202, 2028) never loses a 29 February on the way.
     fn chosen(&self) -> Option<CivilDateTime> {
         let (year, month) = (typed(&self.year)?, typed(&self.month)? as u32);
         Some(CivilDateTime {
@@ -252,11 +254,6 @@ impl Fields {
 
     /// Shows `date`, leaving alone a field already showing its value.
     fn show(&self, date: CivilDateTime) {
-        self.showing.set(true);
-        let days = days_in_month(date.year, date.month);
-        if self.day.range().1 != f64::from(days) {
-            self.day.set_range(1.0, f64::from(days));
-        }
         let values = [
             date.year,
             date.month as i32,
@@ -265,6 +262,7 @@ impl Fields {
             date.minute as i32,
             date.second as i32,
         ];
+        self.showing.set(true);
         for (spin, value) in self.all().into_iter().zip(values) {
             if typed(spin) != Some(value) {
                 spin.set_value(f64::from(value));
@@ -386,9 +384,6 @@ pub fn open(
                 fields.show(with_year(reference, year).civil());
             }
             let chosen = fields.chosen();
-            if let Some(chosen) = chosen {
-                fields.show(chosen);
-            }
             for spin in fields.all().into_iter().skip(1) {
                 spin.set_sensitive(mode != Mode::Year);
             }
