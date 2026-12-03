@@ -232,6 +232,11 @@ When the maintainer is at the office, build and run on his workstation
 rsync (excluding `target/`), then launch with
 `XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0`.
 
+Show the maintainer the preview library, not the 50k synthetic one: the
+approved demo pictures under fake dates plus the NASA face photos, in an
+isolated home. `../glister-private/preview/build.sh WORKTREE` rebuilds it and
+`show.sh WORKTREE` launches it. Its README is `../glister-private/demo-pictures.md`.
+
 ## Work log and backlog
 
 `docs/progress.md` records what is done, what is next and open blockers. Keep
