@@ -46,12 +46,28 @@ code and plan disagree, raise it instead of silently picking one.
 - Viewer bonus: hide the header after 1 s without pointer movement.
 - Sidebar: Library, Devices, Albums, Tags; People (faces) arrives with local AI.
 
+## Privacy
+
+Privacy is a feature, like performance.
+
+- Local and offline. No network request unless the user asks for one: no
+  telemetry, no default map tiles, no cloud model, and no model download.
+- Machine-learning results (face boxes, embeddings, people) stay in the
+  library database. Nothing leaves the machine, and one action deletes all
+  face data.
+- Export removes location by default and can remove all metadata.
+- Public issues, docs and commits never quote the maintainer's library: no
+  names, places, file names or pictures, and no counts beyond those already
+  in `docs/plan.html`.
+
 ## Library and Files
 
 - SQLite is the source of truth for every value the library holds.
 - Metadata changes are mirrored into the file's EXIF/XMP: write to a temporary
   file and atomically replace, never edit in place. Formats that cannot be
   written safely stay database-only. Do not invent custom tags.
+- Exception: People (face boxes, names, embeddings) stay database-only and are
+  never written to files as XMP face regions.
 - Edits replace the file unless "Preserve originals" is on.
 - Preserve every embedded structure the app does not own, especially Pixel
   Ultra HDR gain maps and Motion Photo payloads. Round-trip tests on real files
@@ -180,10 +196,20 @@ When the maintainer is at the office, build and run on his workstation
 rsync (excluding `target/`), then launch with
 `XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0`.
 
-## Work log
+## Work log and backlog
 
 `docs/progress.md` records what is done, what is next and open blockers. Keep
 it current so any session can resume.
+
+The backlog lives in GitHub issues on `open-glister/glister`, one issue per
+feature or decision, not in docs.
+
+- Milestones follow `docs/plan.html` (M1 to M5). The label `alpha` marks what
+  the first public alpha needs, and `alpha-nice` what it may include.
+- The label `decision` marks a question for the maintainer. Write the
+  recommendation in the issue, and do not build on it until it is decided.
+- When you find new backlog work, open an issue instead of widening the
+  current change. Close issues from commits (`Fixes #n`).
 
 ## Cross-review by another AI lab's model
 
