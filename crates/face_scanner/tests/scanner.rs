@@ -356,6 +356,55 @@ fn dropping_the_scanner_stops_the_worker_and_keeps_what_it_found() {
     assert!(0 < left && left < 40, "{left} photos left");
 }
 
+#[test]
+fn the_scanner_stops_even_if_its_last_answers_cannot_be_stored() {
+    let folder = tempfile::tempdir().expect("folder");
+    let files: Vec<String> = (0..40).map(|i| format!("{i}.jpg")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let database = library(folder.path(), folder.path(), &files, true);
+    let worker = fake_worker(folder.path(), "");
+    let script = std::fs::read_to_string(&worker).expect("script");
+    let script = script.replace("printf '{\"faces\"", "sleep 0.05; printf '{\"faces\"");
+    std::fs::write(&worker, script).expect("script");
+    let (sender, started) = std::sync::mpsc::channel();
+    let scanner = Scanner::start(config(database.clone(), worker), move |state| {
+        let _ = sender.send(state);
+    });
+    assert!(
+        matches!(
+            started.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(ScanState::Scanning(_))
+        ),
+        "started"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // From now on, storing a scan fails.
+    rusqlite::Connection::open(&database)
+        .expect("connection")
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON face_scans \
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .expect("trigger");
+
+    let (dropped, stopped) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(scanner);
+        let _ = dropped.send(());
+    });
+
+    assert_eq!(
+        stopped.recv_timeout(std::time::Duration::from_secs(10)),
+        Ok(()),
+        "the scanner stopped"
+    );
+    let store = LibraryStore::open(&database).expect("store");
+    assert_eq!(
+        store.unscanned_photos(Models::EMBEDDER_ID).map(|p| p.len()),
+        Ok(40)
+    );
+}
+
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }

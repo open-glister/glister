@@ -279,8 +279,8 @@ impl LibraryStore {
     }
 
     /// Applies the user's corrections in order, in one transaction: all of
-    /// them, or none if one names an unknown face or person, or merges
-    /// into a person that no longer exists. Merged and
+    /// them, or none if People is off, or one names an unknown face or
+    /// person, or merges into a person that no longer exists. Merged and
     /// deleted people are removed. Machine state is left for
     /// [`LibraryStore::recompute_faces`].
     pub fn apply_face_corrections(&mut self, corrections: &[Correction]) -> StoreResult<()> {
@@ -306,9 +306,12 @@ impl LibraryStore {
     }
 
     /// A box the user drew around a face the detector missed, in the photo
-    /// `item`.
+    /// `item`. Refused when People is off.
     pub fn draw_face(&mut self, item: MediaItemId, bounds: Rect) -> StoreResult<FaceId> {
         let transaction = self.connection.transaction()?;
+        if !enabled(&transaction)? {
+            return Err(StoreError::PeopleOff);
+        }
         let before = load(&transaction)?;
         let mut after = before.clone();
         let face = after.draw(photo_id(item), bounds);
@@ -387,8 +390,11 @@ impl LibraryStore {
 }
 
 /// Applies the user's corrections in order, in `transaction`: all of them,
-/// or an error if one names an unknown face or person.
+/// or an error if People is off or one names an unknown face or person.
 fn apply_corrections(transaction: &Transaction<'_>, corrections: &[Correction]) -> StoreResult<()> {
+    if !enabled(transaction)? {
+        return Err(StoreError::PeopleOff);
+    }
     let before = load(transaction)?;
     let mut after = before.clone();
     for &correction in corrections {

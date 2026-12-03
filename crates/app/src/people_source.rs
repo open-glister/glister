@@ -12,7 +12,9 @@
 //!   holds it for its recompute (issue #56). The window stays usable, and
 //!   the change lands once the lock is free. Each change is a user fact,
 //!   which no later scan undoes. A run of changes is followed by one
-//!   recompute of the automatic assignments and groups.
+//!   recompute of the automatic assignments and groups. The application
+//!   keeps running until the changes made are stored, even once its last
+//!   window is closed.
 //! - **The scanner** runs in the background while the window is open and
 //!   scans again when People is turned on or a face is drawn.
 //!
@@ -39,7 +41,8 @@ use glister_ui_gtk::people_source::{
     Person, PersonId, ScanStatus,
 };
 use glister_ui_gtk::source::{ItemId, LocalFuture};
-use gtk::gdk;
+use gtk::gio::prelude::ApplicationExtManual;
+use gtk::{gdk, gio, glib};
 
 use crate::{
     face_crops::{CropEraser, FaceCrops, Region, face_cache},
@@ -149,10 +152,25 @@ impl StorePeople {
     }
 
     fn write(&self, write: Write) -> async_channel::Receiver<Result<(), String>> {
-        let (reply, result) = async_channel::bounded(1);
+        let (reply, stored) = async_channel::bounded(1);
         let _ = self.writes.send(WriteJob { write, reply });
-        result
+        until_stored(stored)
     }
+}
+
+/// The answer to a change, `stored`, passed on by the GTK thread, which
+/// holds the application until it comes: closing the last window while a
+/// change waits for the write lock does not lose the change.
+fn until_stored(
+    stored: async_channel::Receiver<Result<(), String>>,
+) -> async_channel::Receiver<Result<(), String>> {
+    let (forward, result) = async_channel::bounded(1);
+    let hold = gio::Application::default().map(|application| application.hold());
+    glib::spawn_future_local(async move {
+        let _ = forward.try_send(stored.recv().await.unwrap_or(Err(stopped())));
+        drop(hold);
+    });
+    result
 }
 
 fn report_scan(state: &ScanState) {
@@ -423,8 +441,19 @@ fn apply(store: &mut LibraryStore, crops: &CropEraser, write: Write) -> Result<b
         Write::DeleteAll => {
             let emptied = store.delete_all_face_data();
             // The crops go too, whatever the database said.
-            crops.erase();
-            emptied.map(|_| false)
+            let erased = crops.erase();
+            return match (emptied, erased) {
+                (Ok(_), Ok(())) => Ok(false),
+                (Ok(_), Err(crops)) => Err(format!(
+                    "The face data was deleted from the library and People is off, but {crops}."
+                )),
+                (Err(error), Ok(())) => Err(format!(
+                    "The face crops were deleted, but not the face data in the library: {error}"
+                )),
+                (Err(error), Err(crops)) => Err(format!(
+                    "The face data in the library could not be deleted ({error}), and {crops}."
+                )),
+            };
         }
         Write::Change(change) => match change {
             PeopleChange::Name { faces, name } => {
@@ -503,6 +532,72 @@ fn apply(store: &mut LibraryStore, crops: &CropEraser, write: Write) -> Result<b
         StoreError::UnknownPerson(_) => {
             "That person no longer exists; nothing was changed.".to_owned()
         }
+        StoreError::PeopleOff => "People is off; nothing was changed.".to_owned(),
         error => format!("Cannot store the change: {error}"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use glister_media::ThumbnailCache;
+    use gtk::gio::prelude::ApplicationExt;
+
+    use super::*;
+
+    #[test]
+    fn the_application_runs_until_a_change_is_stored() {
+        let application = gio::Application::new(None, gio::ApplicationFlags::NON_UNIQUE);
+        let result = Rc::new(RefCell::new(None));
+        let kept = Rc::clone(&result);
+        // No window holds the application: it would stop after activate.
+        application.connect_activate(move |_| {
+            let (reply, stored) = async_channel::bounded(1);
+            *kept.borrow_mut() = Some(until_stored(stored));
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                let _ = reply.send_blocking(Ok(()));
+            });
+        });
+
+        application.run_with_args::<&str>(&[]);
+
+        let result = result.borrow_mut().take().expect("activated");
+        assert_eq!(result.try_recv(), Ok(Ok(())));
+    }
+
+    #[test]
+    fn deleting_all_says_which_part_failed_and_nothing_is_stored_after() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mut store = LibraryStore::open(folder.path().join("library.db")).expect("store");
+        store.set_people_enabled(true).expect("on");
+        // A file where the crops' folder should be cannot be deleted as one.
+        let root = folder.path().join("faces");
+        std::fs::write(&root, b"").expect("write");
+        let eraser = FaceCrops::new(ThumbnailCache::new(root)).eraser();
+
+        let error = apply(&mut store, &eraser, Write::DeleteAll).expect_err("reported");
+
+        assert!(
+            error.starts_with(
+                "The face data was deleted from the library and People is off, but the face \
+                 crops in "
+            ),
+            "{error}"
+        );
+        assert_eq!(store.people_enabled(), Ok(false));
+        // A face drawn while the deletion waited is dropped.
+        let drawn = PeopleChange::Draw {
+            item: ItemId(1),
+            bounds: FaceBox {
+                x: 0.25,
+                y: 0.25,
+                width: 0.5,
+                height: 0.5,
+            },
+        };
+        assert_eq!(
+            apply(&mut store, &eraser, Write::Change(drawn)),
+            Err("People is off; nothing was changed.".to_owned())
+        );
+    }
 }

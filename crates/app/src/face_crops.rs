@@ -18,6 +18,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use fast_image_resize as resize;
@@ -72,8 +73,12 @@ struct Shared {
     queue: Mutex<Queue>,
     ready: Condvar,
     cache: ThumbnailCache,
-    /// Erasures of the cache so far; held while a crop is stored.
-    erasures: Mutex<u64>,
+    /// Erasures of the cache so far, read by the GTK thread without
+    /// waiting.
+    erasures: AtomicU64,
+    /// Held by the crop threads while storing a crop, and by an erasure
+    /// while it counts itself and deletes the cache.
+    writing: Mutex<()>,
 }
 
 pub struct FaceCrops {
@@ -86,7 +91,8 @@ impl FaceCrops {
             queue: Mutex::default(),
             ready: Condvar::new(),
             cache,
-            erasures: Mutex::new(0),
+            erasures: AtomicU64::new(0),
+            writing: Mutex::new(()),
         });
         for index in 0..THREADS {
             let shared = Arc::clone(&shared);
@@ -133,7 +139,7 @@ impl FaceCrops {
 
     fn request(&self, path: PathBuf, what: What) -> async_channel::Receiver<Option<Thumbnail>> {
         let (reply, receiver) = async_channel::bounded(1);
-        let erasures = *self.shared.erasures.lock().expect("crop erasures");
+        let erasures = self.shared.erasures.load(Ordering::SeqCst);
         self.shared
             .queue
             .lock()
@@ -166,19 +172,28 @@ pub struct CropEraser {
 
 impl CropEraser {
     /// Deletes every cached crop; those being made are not cached.
-    pub fn erase(&self) {
-        let mut erasures = self.shared.erasures.lock().expect("crop erasures");
-        *erasures += 1;
-        delete(&self.shared.cache);
+    pub fn erase(&self) -> Result<(), String> {
+        // It guards no data: a crop thread that panicked leaves nothing
+        // half done.
+        let _writing = self
+            .shared
+            .writing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.shared.erasures.fetch_add(1, Ordering::SeqCst);
+        delete(&self.shared.cache)
     }
 }
 
-/// Deletes the cache of face crops, `cache`.
-pub fn delete(cache: &ThumbnailCache) {
-    if let Err(error) = std::fs::remove_dir_all(cache.root())
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        eprintln!("glister: cannot delete the face crops: {error}");
+/// Deletes the cache of face crops, `cache`. The error says what was not
+/// deleted, for the end of a sentence.
+pub fn delete(cache: &ThumbnailCache) -> Result<(), String> {
+    match std::fs::remove_dir_all(cache.root()) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!(
+            "the face crops in {} could not be deleted ({error})",
+            cache.root().display()
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -186,9 +201,9 @@ impl Shared {
     fn render(&self, request: &Request) -> Option<Thumbnail> {
         let (crop, key, fingerprint) = render(&self.cache, &request.path, &request.what)?;
         if let Some((key, fingerprint)) = key.zip(fingerprint) {
-            let erasures = self.erasures.lock().expect("crop erasures");
+            let _writing = self.writing.lock().expect("crop writing");
             // A crop that cannot be cached is made again next time.
-            if *erasures == request.erasures {
+            if self.erasures.load(Ordering::SeqCst) == request.erasures {
                 let _ = self.cache.store(key, fingerprint, &crop);
             }
         }
@@ -397,14 +412,14 @@ mod tests {
                         height: 0.5,
                     },
                 },
-                erasures: *shared.erasures.lock().expect("erasures"),
+                erasures: shared.erasures.load(Ordering::SeqCst),
                 reply,
             }
         };
         let fingerprint = SourceFingerprint::of(&photo).expect("fingerprint");
 
         let before = request(1);
-        crops.eraser().erase();
+        crops.eraser().erase().expect("erase");
         let after = request(2);
 
         assert!(shared.render(&before).is_some(), "still shown");
@@ -414,5 +429,22 @@ mod tests {
         );
         assert!(shared.render(&after).is_some());
         assert!(shared.cache.load("face-2", fingerprint).is_some());
+    }
+
+    #[test]
+    fn a_cache_that_cannot_be_deleted_is_reported() {
+        let folder = tempfile::tempdir().expect("folder");
+        // Not there: nothing to delete.
+        assert_eq!(
+            delete(&ThumbnailCache::new(folder.path().join("missing"))),
+            Ok(())
+        );
+        // A file where the folder should be cannot be deleted as one.
+        let root = folder.path().join("faces");
+        std::fs::write(&root, b"").expect("write");
+        let crops = FaceCrops::new(ThumbnailCache::new(root.clone()));
+        let error = crops.eraser().erase().expect_err("reported");
+        assert!(error.starts_with("the face crops in "), "{error}");
+        assert!(root.exists());
     }
 }

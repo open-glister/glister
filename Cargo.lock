@@ -918,6 +918,7 @@ dependencies = [
  "glister-domain",
  "glister-faces",
  "glister-library-store",
+ "rusqlite",
  "serde_json",
  "tempfile",
 ]

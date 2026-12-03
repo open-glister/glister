@@ -110,7 +110,9 @@ pub fn delete(database: &Path) -> Result<(), String> {
     let emptied = LibraryStore::open(database)
         .and_then(|mut store| store.delete_all_face_data())
         .map_err(|error| error.to_string())?;
-    crate::face_crops::delete(&crate::face_crops::face_cache());
+    crate::face_crops::delete(&crate::face_crops::face_cache()).map_err(|error| {
+        format!("the face data was deleted from the library and People is off, but {error}")
+    })?;
     println!("All face data deleted; People is off.");
     if !emptied {
         println!(

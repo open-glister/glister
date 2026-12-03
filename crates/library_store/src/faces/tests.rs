@@ -423,6 +423,25 @@ fn deleting_all_face_data_leaves_nothing_behind() {
     assert!(!folder.path().join("library.db-wal").exists());
 }
 
+/// A correction queued behind "Delete all face data" stores nothing.
+#[test]
+fn no_correction_is_stored_once_people_is_off() {
+    let mut store = library(1);
+    store
+        .record_face_scans(MODEL, &SFACE, &[(id(1), vec![odd_face(0)])])
+        .expect("record");
+    assert_eq!(store.delete_all_face_data(), Ok(true));
+
+    assert_eq!(store.draw_face(id(1), rect(0)), Err(StoreError::PeopleOff));
+    assert_eq!(store.name_faces("A", &[]), Err(StoreError::PeopleOff));
+    assert_eq!(
+        store.apply_face_corrections(&[Correction::Ignore { face: 1 }]),
+        Err(StoreError::PeopleOff)
+    );
+    let stats = store.face_stats(MODEL).expect("stats");
+    assert_eq!((stats.faces, stats.people), (0, 0));
+}
+
 #[test]
 fn a_detection_matching_a_kept_box_is_described_by_that_box() {
     // The analysis of a drawn face takes the drawn box, so one box is

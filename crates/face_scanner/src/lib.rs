@@ -435,7 +435,14 @@ impl Session<'_> {
                 Ok(Event::Response { .. } | Event::WorkerGone { .. })
                 | Err(RecvTimeoutError::Timeout) => {}
                 Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => {
-                    self.store(store, &embedder, &thresholds)?;
+                    // Stopping is final, or the scanner's owner would wait
+                    // for it forever: answers that cannot be stored are
+                    // analysed again next time.
+                    if let Err(error) = self.store(store, &embedder, &thresholds) {
+                        eprintln!(
+                            "glister: the face scanner could not store its last answers: {error}"
+                        );
+                    }
                     return Ok(Outcome::Stopped);
                 }
             }
