@@ -10,7 +10,7 @@
 //! then its cached thumbnail. An item whose file is missing already loses
 //! its record too. An item whose file cannot be deleted, or is refused
 //! (not a regular file, or not inside the library folder once symbolic
-//! links are resolved), stays in the Trash. See [`delete_file`].
+//! links are resolved), stays in the Trash. See `delete_file`.
 //!
 //! It runs on the library thread, never on the GTK main thread.
 
