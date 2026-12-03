@@ -34,6 +34,11 @@ code and plan disagree, raise it instead of silently picking one.
 - Picture first: frosted ("glass") header and panels, with content sliding
   underneath, in the viewer too. Maximise picture area and colour.
 - Keep the OS's native window buttons (GNOME decoration layout), as Sustain does.
+- Header layout: a view's action buttons sit centred in the header, easy to
+  spot; common interface elements stay at the left and right. Offer a view's
+  options in one place (the header), not both in the header and in the window.
+  Header buttons are the same height as the toggle groups; only the elements at
+  the left and the menu and window buttons at the right keep their own size.
 - First-class native light and dark appearance that respects the system accent
   colour. No theme picker. Every CSS colour works in both themes.
 - The viewer shows one picture at full size. The filmstrip appears only on
