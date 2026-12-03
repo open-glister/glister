@@ -243,6 +243,26 @@
   2.3–5.6, 2 interleaved sessions of 6 rounds each, medians): person 1.33 → 1.31 ms, people
   0.57 → 0.63 ms, photos 0.46 → 0.47 ms; first paint person 16.7 → 17.0 ms, photos 26.9 →
   27.1 ms.
+- 2026-12-03: favourites and albums (#10, decision in #22, branch `favourites`), in the database
+  only, never written to files. Schema v8 rebuilds `albums` with AUTOINCREMENT (a deleted
+  album's id is never reused, for undo, #16) and a non-empty name; the store changes a set of
+  items in one call and one transaction (`set_favourite`, `create_album`, `add_to_album`,
+  `remove_from_album`, `rename_album`, `delete_album`), returning what changed. A heart toggles
+  favourites from the selection (header, context menu), the viewer's header and Ctrl+D
+  (GNOME's bookmark shortcut): it adds until all of the selection is a favourite, then removes.
+  Tiles and the viewer's filmstrip show a small white heart at the bottom right; the hearts are
+  bundled symbolic icons (`ui_gtk/resources`), as Adwaita has none. The sidebar lists
+  Favourites, the albums by name and "New album"; Favourites and an album show their pictures
+  in the timeline grid, in its order, with a hint while empty. "Add to album…" picks an album or
+  names a new one; an album's page adds "Remove from album", "Rename…" and "Delete album…",
+  whose confirmation says the pictures stay. A change shows at once everywhere, without
+  reading the timeline again. Every timeline now starts in Mosaic, the person page included.
+  Landmarks (release, demo 50,000 items, Xvfb, AC, balanced, load average 34–43 from other
+  builds): `favourites: N items added/removed` 2.3–3.3 ms for all 50,000 (one 12 ms outlier),
+  `selection: 50000 selected` 0.5–0.7 ms, `view: collection switched` 0.9–2.0 ms, first paint
+  29–58 ms against Photos' 22–25 ms in the same run (the first opening lays out 1,500
+  favourites and loads their thumbnails). Not done: album covers (no albums overview yet),
+  the inspector's album chips, undo (#16), the "Flagged in Shotwell" album.
 
 - 2026-12-03: values corrected in Shotwell are kept (#49, branch `shotwell-import`). Schema v8
   (`media_items.edited`): capture time, place, title and comment each carry a "set by the user"
