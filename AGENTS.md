@@ -45,6 +45,10 @@ code and plan disagree, raise it instead of silently picking one.
 - Hover card arrow: GTK places the popover's arrow; `GlassPopover` draws card and arrow as one
   frosted shape, because GTK's own arrow node cannot be frosted.
 - Viewer bonus: hide the header after 1 s without pointer movement.
+- Picture views open inside the main window, never in a separate dialog or
+  window: the picture fills the content area under the frosted header, with a
+  close control, and any instructions float over the bottom of the picture.
+  Faces on a photo are a mode of the viewer, not a dialog.
 - Sidebar: Library, Devices, Albums, Tags; People (faces) arrives with local AI.
 
 ## Privacy
