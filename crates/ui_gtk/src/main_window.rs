@@ -180,12 +180,10 @@ impl Navigation {
         self.back.set_visible(!self.history.borrow().is_empty());
         let mut timeline = page == Page::Photos;
         let mut actions = Vec::new();
-        // The thumbnail controls, hidden with a person's faces, come first:
-        // the Photos/Faces switch then stays put when they hide.
+        // A person's Photos/Faces switch comes first, then the thumbnail
+        // controls, the most permanent, next to the menu. With a person's
+        // faces those hide and the switch moves right (maintainer's choice).
         let mut controls: Vec<gtk::Widget> = Vec::new();
-        if matches!(page, Page::Photos | Page::Person(_)) {
-            controls.push(self.timeline_controls.clone().upcast());
-        }
         let title = match (page, &self.people) {
             (Page::Photos, _) => "Photos".to_owned(),
             (Page::Settings, _) => "Settings".to_owned(),
@@ -195,6 +193,7 @@ impl Navigation {
                     Page::Person(_) => {
                         actions = people.person.header_items(self.selection.header_items());
                         controls.push(people.person.view_switch());
+                        controls.push(self.timeline_controls.clone().upcast());
                         timeline = !people.person.showing_faces();
                     }
                     Page::Group(_) => actions = people.group.header_items(),
@@ -206,6 +205,7 @@ impl Navigation {
         };
         if page == Page::Photos {
             actions = self.selection.header_items();
+            controls.push(self.timeline_controls.clone().upcast());
         }
         self.actions.set_items(actions);
         set_view_controls(&self.view_controls, &controls);

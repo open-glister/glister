@@ -804,11 +804,18 @@ fn view_controls_sit_at_the_right_and_only_actions_are_centred() {
         bounds_in(&switch, root).x()
     };
     let photos_at = switch_at(&root, "Photos");
+    assert!(
+        photos_at < bounds_in(&toggle_labelled(&root, "Square"), &root).x(),
+        "the switch sits just left of the thumbnail controls"
+    );
     button_labelled(&root, "Back").expect("Back").emit_clicked();
     run_for(Duration::from_millis(100));
     select_adas_second_face(&root);
     assert_at_the_right(&root, &toggle_labelled(&root, "Faces"), "Faces");
-    assert_eq!(switch_at(&root, "Faces"), photos_at, "the switch stays put");
+    assert!(
+        switch_at(&root, "Faces") > photos_at,
+        "with the thumbnail controls hidden, the switch moves right"
+    );
     let confirm = header_button(&root, "Confirm").expect("Confirm");
     assert!(
         confirm.is_ancestor(&header_actions(&root)),
