@@ -23,7 +23,7 @@ use std::{
 use glister_library_store::LibraryStore;
 use jiff::tz::TimeZone;
 
-use crate::facts;
+use crate::{facts, source::Reload};
 
 /// Files read between two writes.
 pub(crate) const INDEX_BATCH: usize = 256;
@@ -119,7 +119,7 @@ struct IndexerState {
 impl Indexer {
     /// Read the unread files. `changed` gets a message after each batch
     /// that changed the timeline.
-    pub fn request(&self, library: &Library, changed: &async_channel::Sender<()>) {
+    pub fn request(&self, library: &Library, changed: &async_channel::Sender<Reload>) {
         {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.running {
@@ -145,7 +145,7 @@ impl Indexer {
     }
 }
 
-fn index_unread(library: &Library, changed: &async_channel::Sender<()>) {
+fn index_unread(library: &Library, changed: &async_channel::Sender<Reload>) {
     let started = Instant::now();
     let unread = library.run(|opened| {
         opened
@@ -176,7 +176,7 @@ fn index_unread(library: &Library, changed: &async_channel::Sender<()>) {
         match recorded.recv_blocking() {
             Ok(Ok(timeline_changed)) => {
                 if timeline_changed {
-                    let _ = changed.try_send(());
+                    let _ = changed.try_send(Reload::Soon);
                 }
             }
             Ok(Err(error)) => {

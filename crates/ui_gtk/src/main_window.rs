@@ -16,10 +16,12 @@
 //! The timeline shown (Photos, or a person's photos) has the window's
 //! selection actions ([`SelectionActions`]): in the header while something
 //! is selected, and in the menu of a secondary click on a picture.
+//! "Change date and time…" also works on the picture the viewer shows,
+//! from its header or Ctrl+Shift+D.
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::{Rc, Weak},
     time::{Duration, Instant},
 };
@@ -27,7 +29,7 @@ use std::{
 use gtk::{gio, glib, prelude::*};
 
 use crate::{
-    frame_profile,
+    date_dialog, frame_profile,
     glass::{GlassFrame, Pane},
     header::{DEFAULT_STYLE, HEADER_HEIGHT, Header, set_view_controls},
     header_actions::HeaderActions,
@@ -112,6 +114,10 @@ struct Navigation {
     history: RefCell<Vec<Page>>,
     /// Whether People is on.
     enabled: Cell<bool>,
+    source: Rc<dyn LibrarySource>,
+    notifications: Notifications,
+    /// How "Change date and time…" opens: as last used.
+    date_mode: Rc<Cell<date_dialog::Mode>>,
 }
 
 impl Navigation {
@@ -320,11 +326,53 @@ impl Navigation {
                     );
                 }
             }
+            Action::ChangeDate => self.change_dates(view.selected_items()),
             Action::SelectAll => view.select_all(),
             Action::SelectNone => {
                 view.clear_selection();
             }
         }
+    }
+
+    /// Opens "Change date and time…" for `items`, in timeline order, then
+    /// changes them as the user chose. The timeline then reloads, with the
+    /// selection kept, and the viewer shows the new date.
+    fn change_dates(self: &Rc<Self>, items: Vec<TimelineItem>) {
+        let Some(window) = self.stack.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let navigation = Rc::downgrade(self);
+        let changing = items.clone();
+        let mode = Rc::clone(&self.date_mode);
+        date_dialog::open(&window, items, mode, move |ids, change| {
+            let Some(changes) = navigation
+                .upgrade()
+                .map(|navigation| navigation.source.change_dates(ids, change))
+            else {
+                return;
+            };
+            let (navigation, items) = (navigation.clone(), changing.clone());
+            glib::spawn_future_local(async move {
+                let changed = changes.await;
+                let Some(navigation) = navigation.upgrade() else {
+                    return;
+                };
+                match changed {
+                    Ok(changed) => {
+                        navigation.viewer.dates_changed(&changed);
+                        let ids: HashSet<ItemId> = changed.iter().map(|(id, _)| *id).collect();
+                        let items: Vec<TimelineItem> = items
+                            .into_iter()
+                            .filter(|item| ids.contains(&item.id))
+                            .collect();
+                        navigation
+                            .notifications
+                            .show(&date_dialog::changed_note(&items));
+                    }
+                    Err(error) => navigation.notifications.show(&error),
+                }
+            });
+        });
     }
 
     /// People was turned on or off, or deleted.
@@ -511,6 +559,9 @@ pub fn build(
         current: Cell::new(Page::Photos),
         history: RefCell::default(),
         enabled: Cell::new(false),
+        source: source.clone(),
+        notifications: notifications.clone(),
+        date_mode: Rc::default(),
     });
     window.insert_action_group(selection_actions::GROUP, Some(&navigation.selection.group));
     navigation
@@ -616,6 +667,12 @@ pub fn build(
         }
     });
     let weak = Rc::downgrade(&navigation);
+    viewer.connect_change_date(move |item| {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.change_dates(vec![item]);
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
     viewer.connect_closing(move || {
         if let Some(navigation) = weak.upgrade() {
             navigation.viewer_closing();
@@ -634,6 +691,31 @@ pub fn build(
                 navigation.back();
             }
             glib::Propagation::Stop
+        })),
+    ));
+    // Ctrl+Shift+D changes the date of the picture the viewer shows, else
+    // of the selection.
+    let weak = Rc::downgrade(&navigation);
+    shortcuts.add_shortcut(gtk::Shortcut::new(
+        Action::ChangeDate
+            .accel()
+            .and_then(gtk::ShortcutTrigger::parse_string),
+        Some(gtk::CallbackAction::new(move |_, _| {
+            let Some(navigation) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if let Some(item) = navigation
+                .viewer
+                .current()
+                .filter(|_| navigation.viewer.is_open())
+            {
+                navigation.change_dates(vec![item]);
+                glib::Propagation::Stop
+            } else if navigation.selection.activate(Action::ChangeDate) {
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
         })),
     ));
     window.add_controller(shortcuts);
@@ -724,6 +806,12 @@ pub fn build(
             let count = timeline.len();
             items.replace(timeline.clone());
             view.set_items(timeline);
+            // A person's photos are taken from the timeline: they follow it.
+            if let Some(navigation) = first_run.upgrade()
+                && navigation.current.get().is_people()
+            {
+                navigation.refresh();
+            }
             glister_profiler::profile_mark!(origin, "timeline: {count} items received");
             if std::mem::take(&mut first) && count == 0 {
                 let (first_run, import, source) =

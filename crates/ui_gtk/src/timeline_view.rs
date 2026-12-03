@@ -40,7 +40,7 @@ use crate::{
         group_by_month,
     },
     selection::Selection,
-    source::{ItemId, LibrarySource, TimelineItem},
+    source::{ItemId, LibrarySource, LocalDateTime, TimelineItem},
     thumbnails::{self, ThumbnailCache},
     tile::Tile,
 };
@@ -563,7 +563,9 @@ impl TimelineView {
     }
 
     /// Show `items`, newest first. When they replace others, the item at
-    /// the top of the content stays there.
+    /// the top of the content stays there. If its time changed, as when its
+    /// date was changed, it moves away and the next item that kept its time
+    /// stays there instead: the view keeps the user's place.
     pub fn set_items(&self, items: Vec<TimelineItem>) {
         let started = Instant::now();
         let imp = self.imp();
@@ -571,20 +573,34 @@ impl TimelineView {
         self.end_hover();
         let mut guard = imp.state.borrow_mut();
         let state = &mut *guard;
-        // The anchor's item, to find it among the new items.
+        // The anchor and its item's index, to find it among the new items.
         let anchored = state.layout.as_ref().and_then(|layout| {
             let anchor = layout.anchor_at(top)?;
-            let index = anchor.item_index(&state.sections);
-            Some((anchor, state.items.get(index as usize)?.id))
+            Some((anchor, anchor.item_index(&state.sections) as usize))
+        });
+        let new_places: HashMap<ItemId, (usize, LocalDateTime)> = items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (item.id, (index, item.captured_at)))
+            .collect();
+        let old_items = &state.items;
+        let kept_place = anchored.and_then(|(anchor, index)| {
+            let from_anchor = old_items.get(index..)?;
+            let index = from_anchor
+                .iter()
+                .find_map(|item| match new_places.get(&item.id) {
+                    Some(&(index, time)) if time == item.captured_at => Some(index),
+                    _ => None,
+                })
+                .or_else(|| Some(new_places.get(&from_anchor.first()?.id)?.0))?;
+            Some((anchor, index))
         });
         state.release_all();
         state.current = None;
         state.aspects = items.iter().map(|item| item.aspect_ratio).collect();
         state.sections = group_by_month(&items);
-        state.pending_anchor = anchored.and_then(|(anchor, id)| {
-            let index = items.iter().position(|item| item.id == id)?;
-            Some(anchor.moved_to(index as u32, &state.sections))
-        });
+        state.pending_anchor =
+            kept_place.map(|(anchor, index)| anchor.moved_to(index as u32, &state.sections));
         state.selection.retain(&items);
         state.items = items;
         state.layout = None;
@@ -1256,6 +1272,17 @@ impl TimelineView {
     /// How many items the view shows.
     pub fn item_count(&self) -> usize {
         self.imp().state.borrow().items.len()
+    }
+
+    /// The selected items, in timeline order.
+    pub fn selected_items(&self) -> Vec<TimelineItem> {
+        let state = self.imp().state.borrow();
+        state
+            .items
+            .iter()
+            .filter(|item| state.selection.contains(item.id))
+            .cloned()
+            .collect()
     }
 
     /// The selected item and its index, while exactly one is selected.

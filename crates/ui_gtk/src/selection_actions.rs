@@ -25,6 +25,7 @@ pub const GROUP: &str = "selection";
 pub enum Action {
     Open,
     Faces,
+    ChangeDate,
     SelectAll,
     SelectNone,
 }
@@ -53,9 +54,10 @@ pub struct Selected {
 
 impl Action {
     /// Every action, in the menu's order; the header keeps it.
-    pub const ALL: [Action; 4] = [
+    pub const ALL: [Action; 5] = [
         Action::Open,
         Action::Faces,
+        Action::ChangeDate,
         Action::SelectAll,
         Action::SelectNone,
     ];
@@ -64,6 +66,7 @@ impl Action {
         match self {
             Action::Open => "open",
             Action::Faces => "faces",
+            Action::ChangeDate => "change-date",
             Action::SelectAll => "select-all",
             Action::SelectNone => "select-none",
         }
@@ -73,6 +76,7 @@ impl Action {
         match self {
             Action::Open => "Open",
             Action::Faces => "Faces in this photo…",
+            Action::ChangeDate => "Change date and time…",
             Action::SelectAll => "Select all",
             Action::SelectNone => "Select none",
         }
@@ -82,16 +86,25 @@ impl Action {
     /// itself.
     fn section(self) -> u8 {
         match self {
-            Action::Open | Action::Faces => 0,
+            Action::Open | Action::Faces | Action::ChangeDate => 0,
             Action::SelectAll | Action::SelectNone => 1,
         }
     }
 
     fn in_header(self) -> InHeader {
         match self {
-            Action::Open | Action::Faces => InHeader::Label,
+            Action::Open | Action::Faces | Action::ChangeDate => InHeader::Label,
             Action::SelectAll => InHeader::No,
             Action::SelectNone => InHeader::Icon("window-close-symbolic"),
+        }
+    }
+
+    /// The window's shortcut for the action, which the menu shows. The
+    /// date's is Shotwell's, for its "Adjust Date and Time".
+    pub fn accel(self) -> Option<&'static str> {
+        match self {
+            Action::ChangeDate => Some("<Control><Shift>d"),
+            _ => None,
         }
     }
 
@@ -106,6 +119,7 @@ impl Action {
                         .as_ref()
                         .is_some_and(|item| item.kind == MediaKind::Photo)
             }
+            Action::ChangeDate => selected.count > 0,
             Action::SelectAll => selected.count < selected.total,
             Action::SelectNone => selected.count > 0,
         }
@@ -147,6 +161,9 @@ impl SelectionActions {
             }
             let item = gio::MenuItem::new(Some(action.label()), Some(&detailed));
             item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+            if let Some(accel) = action.accel() {
+                item.set_attribute_value("accel", Some(&accel.to_variant()));
+            }
             section.append_item(&item);
 
             let button = match action.in_header() {
@@ -264,16 +281,29 @@ mod tests {
         // Faces needs People, and a photo.
         assert_eq!(
             applying(&selected(1, photo, false)),
-            [Action::Open, Action::SelectAll, Action::SelectNone]
+            [
+                Action::Open,
+                Action::ChangeDate,
+                Action::SelectAll,
+                Action::SelectNone
+            ]
         );
         assert_eq!(
             applying(&selected(1, video, true)),
-            [Action::Open, Action::SelectAll, Action::SelectNone]
+            [
+                Action::Open,
+                Action::ChangeDate,
+                Action::SelectAll,
+                Action::SelectNone
+            ]
         );
         assert_eq!(
             applying(&selected(3, None, true)),
-            [Action::SelectAll, Action::SelectNone]
+            [Action::ChangeDate, Action::SelectAll, Action::SelectNone]
         );
-        assert_eq!(applying(&selected(10, None, true)), [Action::SelectNone]);
+        assert_eq!(
+            applying(&selected(10, None, true)),
+            [Action::ChangeDate, Action::SelectNone]
+        );
     }
 }

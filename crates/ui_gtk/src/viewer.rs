@@ -31,13 +31,13 @@ use crate::{
     format, frame_profile,
     glass::{GlassFrame, Pane},
     header::{HEADER_HEIGHT, bar, icon_button, view_controls, window_controls},
-    header_actions::HeaderActions,
+    header_actions::{HeaderActions, HeaderItem},
     item_facts::ItemFacts,
     layout::TileStyle,
     notifications::Notifications,
     people_pages::PeopleContext,
     picture_view::PictureView,
-    source::{ItemId, LibrarySource, MediaKind, TimelineItem},
+    source::{ItemId, LibrarySource, LocalDateTime, MediaKind, TimelineItem},
     thumbnails::{self, ThumbnailCache},
     tile::Tile,
     timeline_view::TimelineView,
@@ -109,6 +109,9 @@ struct State {
     pending: Option<Pending>,
 }
 
+/// Called with the item shown.
+type ItemCallback = Box<dyn Fn(TimelineItem)>;
+
 pub struct Viewer {
     /// The viewer, to lay over the window's content; hidden while closed.
     pub widget: GlassFrame,
@@ -133,6 +136,8 @@ pub struct Viewer {
     closing: RefCell<Option<Box<dyn Fn()>>>,
     /// Goes back one level: Esc and the back button.
     back: RefCell<Option<Box<dyn Fn()>>>,
+    /// Opens "Change date and time…" for the item shown.
+    change_date: RefCell<Option<ItemCallback>>,
 }
 
 fn toggle(icon: &str, tooltip: &str) -> gtk::ToggleButton {
@@ -164,14 +169,17 @@ impl Viewer {
         let controls = view_controls();
         controls.append(&faces_button);
         controls.append(&info_button);
-        // The viewer has no actions yet: the centre stays empty.
+        let change_date = gtk::Button::with_label("Change date and time…");
+        change_date.set_focus_on_click(false);
+        let actions = HeaderActions::default();
+        actions.set_items(vec![HeaderItem::Button(change_date.clone())]);
         let header = bar(
             &[
                 window_controls(gtk::PackType::Start).upcast_ref(),
                 back.upcast_ref(),
                 title.upcast_ref(),
             ],
-            &HeaderActions::default(),
+            &actions,
             &[
                 controls.upcast_ref(),
                 window_controls(gtk::PackType::End).upcast_ref(),
@@ -257,8 +265,18 @@ impl Viewer {
             state: RefCell::default(),
             closing: RefCell::default(),
             back: RefCell::default(),
+            change_date: RefCell::default(),
         });
         viewer.connect_controls(&back);
+        let weak = Rc::downgrade(&viewer);
+        change_date.connect_clicked(move |_| {
+            if let Some(viewer) = weak.upgrade()
+                && let Some(item) = viewer.current()
+                && let Some(change_date) = viewer.change_date.borrow().as_ref()
+            {
+                change_date(item);
+            }
+        });
         viewer
     }
 
@@ -270,6 +288,11 @@ impl Viewer {
     /// `callback` goes back one level, as Esc does.
     pub fn connect_back(&self, callback: impl Fn() + 'static) {
         self.back.replace(Some(Box::new(callback)));
+    }
+
+    /// `callback` opens "Change date and time…" for the item shown.
+    pub fn connect_change_date(&self, callback: impl Fn(TimelineItem) + 'static) {
+        self.change_date.replace(Some(Box::new(callback)));
     }
 
     pub fn is_open(&self) -> bool {
@@ -498,9 +521,37 @@ impl Viewer {
     }
 
     /// The item shown.
-    fn current(&self) -> Option<TimelineItem> {
+    pub fn current(&self) -> Option<TimelineItem> {
         let state = self.state.borrow();
         state.items.get(state.index).cloned()
+    }
+
+    /// The items of `changed` now have these times: the viewer shows them,
+    /// keeping the order it opened with.
+    pub fn dates_changed(self: &Rc<Self>, changed: &[(ItemId, LocalDateTime)]) {
+        let times: HashMap<ItemId, LocalDateTime> = changed.iter().copied().collect();
+        let mut state = self.state.borrow_mut();
+        for item in &mut state.items {
+            if let Some(time) = times.get(&item.id) {
+                item.captured_at = *time;
+            }
+        }
+        let shown = state.items.get(state.index).cloned();
+        drop(state);
+        if let Some(item) = shown.filter(|item| times.contains_key(&item.id)) {
+            self.show_title(&item);
+            self.show_details();
+        }
+    }
+
+    /// The header's title: when `item` was captured.
+    fn show_title(&self, item: &TimelineItem) {
+        let captured = item.captured_at.civil();
+        self.title.set_label(&format!(
+            "{} · {}",
+            format::short_date(captured),
+            format::time_of_day(captured)
+        ));
     }
 
     /// Moves `delta` items on, if there are any.
@@ -532,12 +583,7 @@ impl Viewer {
         let Some(item) = self.current() else {
             return;
         };
-        let captured = item.captured_at.civil();
-        self.title.set_label(&format!(
-            "{} · {}",
-            format::short_date(captured),
-            format::time_of_day(captured)
-        ));
+        self.show_title(&item);
         match item.kind {
             MediaKind::Video { duration } => {
                 self.video

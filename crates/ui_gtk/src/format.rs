@@ -65,6 +65,19 @@ fn plural(count: u32, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
+/// "142 photos and 3 videos", for a sentence.
+pub fn photos_and_videos(photos: u32, videos: u32) -> String {
+    match (photos, videos) {
+        (_, 0) => plural(photos, "photo", "photos"),
+        (0, _) => plural(videos, "video", "videos"),
+        _ => format!(
+            "{} and {}",
+            plural(photos, "photo", "photos"),
+            plural(videos, "video", "videos")
+        ),
+    }
+}
+
 /// "142 photos · 3 videos".
 pub fn photo_and_video_counts(photos: u32, videos: u32) -> String {
     match (photos, videos) {

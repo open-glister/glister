@@ -22,8 +22,8 @@ use std::{
 use gtk::{gdk, glib, prelude::*};
 
 use crate::source::{
-    BadgeKind, CaptureBadge, CivilDateTime, ImportReport, ImportStep, ItemDetails, ItemId,
-    LibrarySource, LocalDateTime, LocalFuture, MediaKind, ShotwellSearch, TimelineItem,
+    BadgeKind, CaptureBadge, CivilDateTime, DateChange, ImportReport, ImportStep, ItemDetails,
+    ItemId, LibrarySource, LocalDateTime, LocalFuture, MediaKind, ShotwellSearch, TimelineItem,
 };
 
 /// How many items the demo library holds.
@@ -535,6 +535,16 @@ impl LibrarySource for DemoSource {
     fn shotwell(&self) -> LocalFuture<Result<ShotwellSearch, String>> {
         Box::pin(std::future::ready(Err(
             "The demo library imports nothing.".to_owned()
+        )))
+    }
+
+    fn change_dates(
+        &self,
+        _ids: Vec<ItemId>,
+        _change: DateChange,
+    ) -> LocalFuture<Result<Vec<(ItemId, LocalDateTime)>, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library's dates cannot change.".to_owned(),
         )))
     }
 

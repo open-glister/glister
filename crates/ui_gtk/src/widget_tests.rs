@@ -23,25 +23,33 @@ use crate::{
         PeopleSource, Person, PersonId, ScanStatus,
     },
     source::{
-        ImportReport, ImportStep, ItemDetails, ItemId, LibrarySource, LocalFuture, ShotwellLibrary,
-        ShotwellSearch, TimelineItem,
+        DateChange, ImportReport, ImportStep, ItemDetails, ItemId, LibrarySource, LocalDateTime,
+        LocalFuture, ShotwellLibrary, ShotwellSearch, TimelineItem,
     },
     tile::Tile,
     timeline_view::TimelineView,
 };
 
 /// A library whose timeline arrives at once, and changes only with a
-/// Shotwell import, which brings in `shotwell_items`.
+/// Shotwell import, which brings in `shotwell_items`, or a change of
+/// dates, which it records.
 struct SmallLibrary {
     items: Vec<TimelineItem>,
     /// Whether it also holds items in the Trash.
     trash: bool,
+    /// The timeline as last changed.
+    current: RefCell<Vec<TimelineItem>>,
+    date_changes: RefCell<Vec<(Vec<ItemId>, DateChange)>>,
     delivered: Cell<bool>,
     details_delay: Cell<Option<async_channel::Receiver<()>>>,
     blurred_fill: Cell<bool>,
     shotwell: Option<ShotwellLibrary>,
     shotwell_items: Vec<TimelineItem>,
-    imported: (async_channel::Sender<()>, async_channel::Receiver<()>),
+    /// Each timeline after the first, as it changes.
+    reloads: (
+        async_channel::Sender<Vec<TimelineItem>>,
+        async_channel::Receiver<Vec<TimelineItem>>,
+    ),
     /// The import's last step waits for a message here, when set.
     import_gate: Option<async_channel::Receiver<()>>,
 }
@@ -49,6 +57,8 @@ struct SmallLibrary {
 impl SmallLibrary {
     fn new(items: Vec<TimelineItem>) -> Self {
         Self {
+            current: RefCell::new(items.clone()),
+            date_changes: RefCell::default(),
             items,
             trash: false,
             delivered: Cell::new(false),
@@ -56,7 +66,7 @@ impl SmallLibrary {
             blurred_fill: Cell::new(true),
             shotwell: None,
             shotwell_items: Vec::new(),
-            imported: async_channel::bounded(1),
+            reloads: async_channel::unbounded(),
             import_gate: None,
         }
     }
@@ -65,10 +75,10 @@ impl SmallLibrary {
 impl LibrarySource for SmallLibrary {
     fn timeline(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {
         if self.delivered.replace(true) {
-            let (imported, items) = (self.imported.1.clone(), self.shotwell_items.clone());
+            let reloads = self.reloads.1.clone();
             Box::pin(async move {
-                match imported.recv().await {
-                    Ok(()) => Ok(items),
+                match reloads.recv().await {
+                    Ok(items) => Ok(items),
                     Err(_) => std::future::pending().await,
                 }
             })
@@ -122,12 +132,34 @@ impl LibrarySource for SmallLibrary {
         })))
     }
 
+    fn change_dates(
+        &self,
+        ids: Vec<ItemId>,
+        change: DateChange,
+    ) -> LocalFuture<Result<Vec<(ItemId, LocalDateTime)>, String>> {
+        self.date_changes.borrow_mut().push((ids.clone(), change));
+        let mut items = self.current.borrow().clone();
+        let mut changed = Vec::new();
+        for item in &mut items {
+            if ids.contains(&item.id) {
+                item.captured_at = crate::date_dialog::moved(change, item.captured_at);
+                changed.push((item.id, item.captured_at));
+            }
+        }
+        items.sort_by_key(|item| std::cmp::Reverse((item.captured_at, item.id)));
+        self.current.replace(items.clone());
+        let _ = self.reloads.0.try_send(items);
+        ready(Ok(changed))
+    }
+
     fn import_shotwell(
         &self,
         step: Box<dyn Fn(ImportStep)>,
     ) -> LocalFuture<Result<ImportReport, String>> {
-        let (imported, gate) = (self.imported.0.clone(), self.import_gate.clone());
+        let (reloads, gate) = (self.reloads.0.clone(), self.import_gate.clone());
         let added = self.shotwell_items.len() as u32;
+        let items = self.shotwell_items.clone();
+        self.current.replace(items.clone());
         Box::pin(async move {
             step(ImportStep::Checking);
             step(ImportStep::Importing);
@@ -135,7 +167,7 @@ impl LibrarySource for SmallLibrary {
             if let Some(gate) = gate {
                 let _ = gate.recv().await;
             }
-            let _ = imported.try_send(());
+            let _ = reloads.try_send(items);
             Ok(ImportReport {
                 added,
                 updated: 0,
@@ -1589,6 +1621,7 @@ fn the_header_counts_the_selection_and_offers_its_actions() {
     click(&view, next, CTRL);
     assert!(shown("2 selected"));
     assert!(header_button(&root, "Open").is_none(), "Open is for one");
+    assert!(header_button(&root, "Change date and time…").is_some());
 
     // The clear button empties it; the view's options stay at the right.
     descendants::<gtk::Button>(actions.upcast_ref())
@@ -1644,14 +1677,29 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
     // On a selected picture, the selection stays.
     right_click(second);
     assert_eq!(selected(&view), [first, second]);
-    assert_eq!(menu_entries(&root), ["Select all", "Select none"]);
+    assert_eq!(
+        menu_entries(&root),
+        [
+            "Change date and time…",
+            "Select all",
+            "Select none",
+            "Shift+Ctrl+D"
+        ]
+    );
 
     // On another, only it is selected.
     right_click(third);
     assert_eq!(selected(&view), [third]);
     assert_eq!(
         menu_entries(&root),
-        ["Faces in this photo…", "Open", "Select all", "Select none"]
+        [
+            "Change date and time…",
+            "Faces in this photo…",
+            "Open",
+            "Select all",
+            "Select none",
+            "Shift+Ctrl+D"
+        ]
     );
 
     // The menu key opens it on the picture last clicked.
@@ -1850,4 +1898,185 @@ fn an_empty_library_without_shotwells_says_where_it_looked() {
     press_escape(&window);
     assert_eq!(header_title(&root), "Photos");
     window.close();
+}
+
+/// The "Change date and time…" dialog shown over `parent`.
+fn date_dialog(parent: &gtk::ApplicationWindow) -> Option<gtk::Window> {
+    gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|window| window.downcast::<gtk::Window>().ok())
+        .find(|window| {
+            window.is_visible()
+                && window.title().as_deref() == Some("Change Date and Time")
+                && window.transient_for().as_ref() == Some(parent.upcast_ref())
+        })
+}
+
+/// The dialog's field with tooltip `name`.
+fn date_field(dialog: &gtk::Widget, name: &str) -> gtk::SpinButton {
+    descendants::<gtk::SpinButton>(dialog)
+        .into_iter()
+        .find(|spin| spin.tooltip_text().as_deref() == Some(name))
+        .expect("the field")
+}
+
+/// Types `text` into `field`, as the keyboard would, without confirming.
+fn type_into(field: &gtk::SpinButton, text: &str) {
+    field.grab_focus();
+    field.set_text(text);
+    run_for(Duration::from_millis(20));
+}
+
+fn click_button(root: &gtk::Widget, text: &str) {
+    button_labelled(root, text)
+        .expect("the button")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+}
+
+#[gtk::test]
+fn ctrl_shift_d_sets_the_year_of_a_selection_which_moves_and_stays_selected() {
+    let items = generate_items(60, 7);
+    let library = Rc::new(SmallLibrary::new(items.clone()));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    // Nothing selected: nothing to change.
+    assert!(!press_shortcut(&window, "<Shift><Control>d"));
+    assert!(date_dialog(&window).is_none());
+    // The three newest, at the top of the view.
+    click(&view, 0, NONE);
+    click(&view, 2, SHIFT);
+    let ids: Vec<ItemId> = items[..3].iter().map(|item| item.id).collect();
+
+    assert!(press_shortcut(&window, "<Shift><Control>d"));
+    let dialog = date_dialog(&window)
+        .expect("the dialog")
+        .upcast::<gtk::Widget>();
+    // It opens on the year, focused, showing the first item's date.
+    let year = date_field(&dialog, "Year");
+    let focus = dialog
+        .downcast_ref::<gtk::Window>()
+        .and_then(GtkWindowExt::focus)
+        .expect("a focus");
+    assert!(focus.is_ancestor(&year), "{focus:?}");
+    let reference = items[0].captured_at.civil();
+    assert_eq!(year.value() as i32, reference.year);
+    assert!(!date_field(&dialog, "Day").is_sensitive());
+    type_into(&year, "1990");
+    let preview = label_starting(&dialog, "3 photos: ").expect("the preview");
+    assert!(preview.ends_with(" 1990"), "{preview}");
+    assert_eq!(date_field(&dialog, "Day").value() as u32, reference.day);
+    // Enter confirms.
+    let enter = year
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .find_map(|controller| controller.downcast::<gtk::ShortcutController>().ok())
+        .and_then(|controller| controller.item(0).and_downcast::<gtk::Shortcut>())
+        .and_then(|shortcut| shortcut.action())
+        .expect("the year's Enter");
+    enter.activate(gtk::ShortcutActionFlags::empty(), &year, None);
+    run_for(Duration::from_millis(100));
+
+    assert!(date_dialog(&window).is_none());
+    assert_eq!(
+        *library.date_changes.borrow(),
+        [(ids.clone(), DateChange::Year(1990))]
+    );
+    // They moved to 1990, at the end; the view stayed at the top, and they
+    // are still selected for a follow-up.
+    let shown = view.items();
+    assert_eq!(shown[0].id, items[3].id);
+    for id in &ids {
+        let item = shown
+            .iter()
+            .find(|item| item.id == *id)
+            .expect("still shown");
+        assert_eq!(item.captured_at.civil().year, 1990);
+        assert!(view.is_selected(*id));
+    }
+    assert_eq!(view.selection_count(), 3);
+    assert!(view.vadjustment().expect("scrolls").value() < 1.0);
+    assert!(label_shown(&root, "Changed the date of 3 photos"));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn the_viewer_sets_the_date_and_time_of_its_picture() {
+    let items = generate_items(20, 7);
+    let library = Rc::new(SmallLibrary::new(items.clone()));
+    let (window, root) = small_window(Rc::clone(&library));
+    open_first_photo(&root);
+    let photo = items
+        .iter()
+        .find(|item| item.kind == crate::source::MediaKind::Photo)
+        .expect("a photo")
+        .id;
+
+    // Ctrl+Shift+D opens the dialog there too; Cancel changes nothing.
+    assert!(press_shortcut(&window, "<Shift><Control>d"));
+    click_button(
+        date_dialog(&window).expect("the dialog").upcast_ref(),
+        "Cancel",
+    );
+    assert!(date_dialog(&window).is_none());
+    assert!(library.date_changes.borrow().is_empty());
+
+    click_button(&root, "Change date and time…");
+    let dialog = date_dialog(&window)
+        .expect("the dialog")
+        .upcast::<gtk::Widget>();
+    descendants::<gtk::ToggleButton>(&dialog)
+        .into_iter()
+        .find(|toggle| toggle.label().as_deref() == Some("Set"))
+        .expect("the Set mode")
+        .set_active(true);
+    for (field, value) in [
+        ("Year", "1990"),
+        ("Month", "2"),
+        ("Day", "28"),
+        ("Hours", "9"),
+        ("Minutes", "5"),
+        ("Seconds", "0"),
+    ] {
+        type_into(&date_field(&dialog, field), value);
+    }
+    assert!(date_field(&dialog, "Day").is_sensitive());
+    let preview = label_starting(&dialog, "1 photo: ").expect("the preview");
+    assert!(preview.ends_with(" 1990 09:05"), "{preview}");
+    click_button(&dialog, "Change");
+
+    let set = crate::source::LocalDateTime::from_civil(crate::source::CivilDateTime {
+        year: 1990,
+        month: 2,
+        day: 28,
+        hour: 9,
+        minute: 5,
+        second: 0,
+    });
+    assert_eq!(
+        *library.date_changes.borrow(),
+        [(vec![photo], DateChange::Set(set))]
+    );
+    // The viewer shows the new date, and stays on the picture.
+    assert!(viewer_shown(&root));
+    let title = descendants::<gtk::Label>(&root)
+        .into_iter()
+        .find(|label| label.has_css_class("header-title") && label.is_drawable())
+        .expect("the viewer's title")
+        .label();
+    assert!(title.contains("1990"), "{title}");
+    assert!(label_shown(&root, "Changed the date of 1 photo"));
+
+    // The dialog opens again as last used, in Set.
+    assert!(press_shortcut(&window, "<Shift><Control>d"));
+    let dialog = date_dialog(&window)
+        .expect("the dialog")
+        .upcast::<gtk::Widget>();
+    assert!(date_field(&dialog, "Day").is_sensitive());
+    assert_eq!(date_field(&dialog, "Year").value() as i32, 1990);
+    click_button(&dialog, "Cancel");
+    window.close();
+    run_for(Duration::from_millis(50));
 }

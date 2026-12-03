@@ -17,14 +17,15 @@ use std::{
 
 use glister_domain::{MediaItemId, MediaKind};
 use glister_face_scanner::Scanner;
+use glister_library_store::CaptureTimeChange;
 use glister_media::{
     PaddedThumbnail, PoolConfig, Thumbnail, ThumbnailCache, ThumbnailError, ThumbnailPool,
     ThumbnailTicket,
 };
 use glister_shotwell_import::{ImportOptions, import_shotwell, survey_shotwell};
 use glister_ui_gtk::source::{
-    ImportReport, ImportStep, ItemDetails, ItemId, LibrarySource, LocalFuture, ShotwellLibrary,
-    ShotwellSearch, TimelineItem,
+    DateChange, ImportReport, ImportStep, ItemDetails, ItemId, LibrarySource, LocalDateTime,
+    LocalFuture, ShotwellLibrary, ShotwellSearch, TimelineItem,
 };
 use gtk::{gdk, glib, prelude::*};
 
@@ -39,6 +40,15 @@ use crate::{
 /// How long the timeline waits after a change before it is read again, so
 /// that a run of changes (the indexer's batches) costs one reload.
 const RELOAD_DELAY: Duration = Duration::from_secs(1);
+
+/// When the timeline is read again after a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reload {
+    /// After [`RELOAD_DELAY`]: more changes may follow.
+    Soon,
+    /// At once: the user changed items and waits to see them move.
+    Now,
+}
 
 /// What a thumbnail is made from.
 pub(crate) struct ThumbnailFile {
@@ -60,8 +70,8 @@ pub struct StoreSource {
     files: Rc<RefCell<HashMap<ItemId, ThumbnailFile>>>,
     /// Gets a message when the timeline changed; the indexer holds a
     /// sender once it runs.
-    changed: async_channel::Sender<()>,
-    changes: async_channel::Receiver<()>,
+    changed: async_channel::Sender<Reload>,
+    changes: async_channel::Receiver<Reload>,
     indexer: Indexer,
     /// Where to look for a Shotwell library, first found first.
     shotwell: Rc<[PathBuf]>,
@@ -95,7 +105,7 @@ impl StoreSource {
                 }
             }
         });
-        let (changed, changes) = async_channel::bounded(1);
+        let (changed, changes) = async_channel::unbounded();
         let (library, first_timeline) = Library::open(database, read_timeline);
         Self {
             library,
@@ -307,8 +317,9 @@ impl LibrarySource for StoreSource {
                 Some(reading) => reading,
                 None => {
                     // The source holds a sender: this waits for a change.
-                    let _ = changes.recv().await;
-                    glib::timeout_future(RELOAD_DELAY).await;
+                    if changes.recv().await != Ok(Reload::Now) {
+                        glib::timeout_future(RELOAD_DELAY).await;
+                    }
                     while changes.try_recv().is_ok() {}
                     library.run(read_timeline)
                 }
@@ -419,6 +430,51 @@ impl LibrarySource for StoreSource {
         })
     }
 
+    fn change_dates(
+        &self,
+        ids: Vec<ItemId>,
+        change: DateChange,
+    ) -> LocalFuture<Result<Vec<(ItemId, LocalDateTime)>, String>> {
+        let change = match change {
+            DateChange::Set(time) => {
+                CaptureTimeChange::Set(glister_domain::LocalDateTime::from_seconds(time.0))
+            }
+            DateChange::Shift { seconds } => CaptureTimeChange::Shift { seconds },
+            DateChange::Year(year) => CaptureTimeChange::Year(year),
+        };
+        let ids: Vec<MediaItemId> = ids
+            .iter()
+            .filter_map(|id| MediaItemId::new(i64::try_from(id.0).ok()?))
+            .collect();
+        let started = Instant::now();
+        let write = self
+            .library
+            .run(move |opened| opened.store.change_capture_times(&ids, change));
+        let changed = self.changed.clone();
+        Box::pin(async move {
+            let changes = write
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot change the dates: {error}"))?;
+            glister_profiler::profile!(
+                "dates: {} items changed in {:.1}ms",
+                changes.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            let _ = changed.try_send(Reload::Now);
+            Ok(changes
+                .into_iter()
+                .map(|change| {
+                    (
+                        ItemId(change.id.get() as u64),
+                        LocalDateTime(change.captured.local.seconds()),
+                    )
+                })
+                .collect())
+        })
+    }
+
     fn import_shotwell(
         &self,
         step: Box<dyn Fn(ImportStep)>,
@@ -446,7 +502,7 @@ impl LibrarySource for StoreSource {
                 .await
                 .map_err(|_| "The library is not open.".to_owned())??;
             // The timeline reads the new items, and the indexer their files.
-            let _ = changed.try_send(());
+            let _ = changed.try_send(Reload::Soon);
             indexer.request(&library, &changed);
             // The scanner does nothing while People is off.
             if report.added > 0
@@ -481,6 +537,67 @@ mod tests {
                     .expect_err("open failed");
                 assert!(error.contains("Cannot open the library"), "{error}");
                 assert!(error.contains("not a database"), "{error}");
+            })
+            .expect("thread default context");
+    }
+
+    fn photo(path: &str, captured: i64) -> glister_domain::MediaItem {
+        glister_domain::MediaItem {
+            kind: MediaKind::Photo,
+            path: glister_domain::RelativePath::new(path).expect("path"),
+            file_size: 3_400_000,
+            mime_type: "image/jpeg".to_owned(),
+            captured: Some(glister_domain::CaptureTime {
+                local: glister_domain::LocalDateTime::from_seconds(captured),
+                utc_offset: None,
+            }),
+            imported_at_unix: 1_800_000_000,
+            pixel_size: glister_domain::PixelSize::new(4000, 3000),
+            orientation: glister_domain::Orientation::Normal,
+            video_duration: None,
+            favourite: false,
+            trashed_at_unix: None,
+            title: None,
+            comment: None,
+            event: None,
+            facts: glister_domain::CaptureFacts::default(),
+        }
+    }
+
+    #[test]
+    fn a_date_change_reaches_the_timeline_at_once() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let database = dir.path().join("library.db");
+        {
+            let mut store = glister_library_store::LibraryStore::open(&database).expect("store");
+            store.set_library_root(dir.path()).expect("root");
+            // 2012-03-12 and 2012-03-11, at noon.
+            store
+                .insert_items(&[photo("a.jpg", 1_331_553_600), photo("b.jpg", 1_331_467_200)])
+                .expect("items");
+        }
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let source = StoreSource::open(
+                    database,
+                    ThumbnailCache::new(dir.path().join("cache")),
+                    Vec::new(),
+                );
+                let first = context.block_on(source.timeline()).expect("timeline");
+                let newest = first[0].id;
+
+                let started = Instant::now();
+                let changed = context
+                    .block_on(source.change_dates(vec![newest], DateChange::Year(1990)))
+                    .expect("changed");
+                let reloaded = context.block_on(source.timeline()).expect("timeline");
+
+                assert!(started.elapsed() < RELOAD_DELAY, "{:?}", started.elapsed());
+                // 1990-03-12 at noon, now the oldest.
+                assert_eq!(changed, [(newest, LocalDateTime(637_243_200))]);
+                assert_eq!(reloaded[1].id, newest);
+                assert_eq!(reloaded[1].captured_at, LocalDateTime(637_243_200));
             })
             .expect("thread default context");
     }

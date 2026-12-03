@@ -116,6 +116,20 @@ fn civil_from_days(days: i64) -> (i32, u32, u32) {
     (year as i32, month, day)
 }
 
+/// How the capture date and time of a set of items change. A change
+/// starts from each item's time on the timeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DateChange {
+    /// Every item gets this date and time.
+    Set(LocalDateTime),
+    /// Every item moves by this many seconds, so the set keeps its order
+    /// and spacing.
+    Shift { seconds: i64 },
+    /// Every item gets this year and keeps its month, day and time of day.
+    /// 29 February becomes 28 February in a common year.
+    Year(i32),
+}
+
 /// One photo or video on the timeline.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TimelineItem {
@@ -254,6 +268,15 @@ pub trait LibrarySource {
     /// Whether there is a Shotwell library on this computer, and what it
     /// holds.
     fn shotwell(&self) -> LocalFuture<Result<ShotwellSearch, String>>;
+
+    /// Changes the capture date and time of `ids` as `change` says.
+    /// Completes with each changed item's new time; the timeline changes
+    /// at once.
+    fn change_dates(
+        &self,
+        ids: Vec<ItemId>,
+        change: DateChange,
+    ) -> LocalFuture<Result<Vec<(ItemId, LocalDateTime)>, String>>;
 
     /// Imports the Shotwell library [`LibrarySource::shotwell`] found,
     /// reading it only; `step` is told each step as it starts. The
