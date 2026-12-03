@@ -426,6 +426,7 @@ fn shotwell_photo(id: i64, path: &str) -> ShotwellItem {
         },
         item: photo(path, Some(NOV_28_2026)),
         shotwell_event: Some(1),
+        shotwell_path: format!("/shotwell/{path}").into(),
         flags: 0,
         rating: 0,
         transformations: None,
@@ -555,6 +556,7 @@ fn a_reused_shotwell_id_is_a_new_item() {
         .expect("a.jpg");
     // Shotwell deleted photo 1 and gave its id to another file.
     let mut reused = shotwell_batch();
+    reused.items[0].shotwell_path = "/shotwell/other.jpg".into();
     reused.items[0].item.path = RelativePath::new("other.jpg").expect("path");
     reused.items[0].item.title = Some("Other".to_owned());
 
@@ -585,6 +587,36 @@ fn a_reused_shotwell_id_is_a_new_item() {
         )
         .expect("mapping");
     assert_eq!(mapped, 1);
+}
+
+#[test]
+fn an_item_glister_moved_is_still_matched_by_its_mapping() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    store
+        .merge_shotwell(&shotwell_batch())
+        .expect("first merge");
+    // Glister files a.jpg elsewhere; Shotwell still knows the old path.
+    store
+        .connection
+        .execute(
+            "UPDATE media_items SET relative_path = CAST('2026/11/a.jpg' AS BLOB) \
+             WHERE relative_path = CAST('a.jpg' AS BLOB)",
+            [],
+        )
+        .expect("move");
+
+    let counts = store.merge_shotwell(&shotwell_batch()).expect("re-run");
+
+    assert_eq!(counts.items_inserted, 0);
+    assert_eq!(counts.items_updated, 2);
+    let paths: Vec<_> = store
+        .timeline()
+        .expect("timeline")
+        .into_iter()
+        .map(|entry| store.item(entry.id).expect("item").expect("exists").path)
+        .collect();
+    assert_eq!(paths.len(), 2);
+    assert!(paths.contains(&RelativePath::new("2026/11/a.jpg").expect("path")));
 }
 
 #[test]

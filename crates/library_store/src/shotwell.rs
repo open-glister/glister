@@ -11,10 +11,11 @@
 //! On a new merge, Shotwell's values replace the ones stored, with these
 //! exceptions:
 //!
-//! - the file path, which Glister owns once the item is in the library.
-//!   A Shotwell row whose file path no longer matches the item it maps to
-//!   is a reused Shotwell id: it is imported as a new item and the old one
-//!   is left untouched;
+//! - the file path, which Glister owns once the item is in the library,
+//!   so an item Glister has moved is still matched by its mapping. A
+//!   Shotwell row whose Shotwell path differs from the one recorded at its
+//!   import is a reused Shotwell id: it is imported as a new item and the
+//!   old one is left untouched;
 //! - capture facts Shotwell does not record (camera, lens, exposure), and
 //!   the location when Shotwell has none;
 //! - the time an item entered the Trash, kept while Shotwell still has it
@@ -48,6 +49,8 @@ pub struct ShotwellItem {
     pub item: MediaItem,
     /// The Shotwell `EventTable` id of its event.
     pub shotwell_event: Option<i64>,
+    /// The absolute path Shotwell records for the file (`filename`).
+    pub shotwell_path: PathBuf,
     /// Shotwell's `flags`, `rating` and `transformations`, kept verbatim.
     pub flags: i64,
     pub rating: i64,
@@ -159,12 +162,11 @@ fn merge_items(
     events: &HashMap<i64, EventId>,
     counts: &mut ShotwellMergeCounts,
 ) -> rusqlite::Result<HashMap<ShotwellSourceId, MediaItemId>> {
-    // The mapped item and its path: `None` if the row was never imported,
-    // `Some((None, None))` if it was and Glister has deleted the item since.
+    // The mapped item (NULL once Glister deleted it) and the Shotwell path
+    // recorded when the row was imported.
     let mut lookup = transaction.prepare(
-        "SELECT s.item_id, m.relative_path \
-         FROM shotwell_items AS s LEFT JOIN media_items AS m ON m.id = s.item_id \
-         WHERE s.shotwell_kind = ?1 AND s.shotwell_id = ?2",
+        "SELECT item_id, shotwell_path FROM shotwell_items \
+         WHERE shotwell_kind = ?1 AND shotwell_id = ?2",
     )?;
     let mut path_taken = transaction
         .prepare("SELECT EXISTS (SELECT 1 FROM media_items WHERE relative_path = ?1)")?;
@@ -181,11 +183,12 @@ fn merge_items(
     )?;
     let mut remember = transaction.prepare(
         "INSERT INTO shotwell_items \
-            (shotwell_kind, shotwell_id, item_id, flags, rating, transformations, \
-             editable_path) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+            (shotwell_kind, shotwell_id, item_id, shotwell_path, flags, rating, \
+             transformations, editable_path) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
          ON CONFLICT (shotwell_kind, shotwell_id) DO UPDATE SET \
-            item_id = excluded.item_id, flags = excluded.flags, rating = excluded.rating, \
+            item_id = excluded.item_id, shotwell_path = excluded.shotwell_path, \
+            flags = excluded.flags, rating = excluded.rating, \
             transformations = excluded.transformations, \
             editable_path = excluded.editable_path",
     )?;
@@ -195,13 +198,19 @@ fn merge_items(
         let event = shotwell
             .shotwell_event
             .and_then(|shotwell_event| events.get(&shotwell_event).copied());
-        let mapped: Option<(Option<i64>, Option<Vec<u8>>)> = lookup
+        let shotwell_path = shotwell.shotwell_path.as_os_str().as_bytes();
+        let mapped: Option<(Option<i64>, Vec<u8>)> = lookup
             .query_row(params![kind_to_db(source.kind), source.id], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })
             .optional()?;
+        // A recorded path that differs means Shotwell reused the id for
+        // another file: that row is new.
+        let mapped = mapped
+            .filter(|(_, recorded)| recorded == shotwell_path)
+            .map(|(item_id, _)| item_id);
         let id = match mapped {
-            Some((Some(id), Some(path))) if path == path_to_db(&shotwell.item.path) => {
+            Some(Some(id)) => {
                 let item = &shotwell.item;
                 let location = item.facts.location;
                 update_item.execute(params![
@@ -229,12 +238,11 @@ fn merge_items(
                 counts.items_updated += 1;
                 MediaItemId::new(id).expect("SQLite rowids are positive")
             }
-            Some((None, _)) => {
+            Some(None) => {
                 counts.items_deleted_in_glister += 1;
                 continue;
             }
-            // Never imported, or a reused Shotwell id now naming another file.
-            _ => {
+            None => {
                 if path_taken.query_row([path_to_db(&shotwell.item.path)], |row| row.get(0))? {
                     counts.items_path_taken += 1;
                     continue;
@@ -251,6 +259,7 @@ fn merge_items(
             kind_to_db(source.kind),
             source.id,
             id.get(),
+            shotwell_path,
             shotwell.flags,
             shotwell.rating,
             shotwell.transformations,

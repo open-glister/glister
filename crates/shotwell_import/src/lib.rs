@@ -301,6 +301,7 @@ fn convert(
         source: source.source,
         item,
         shotwell_event: source.event_id.filter(|id| *id > 0),
+        shotwell_path: source.filename,
         flags,
         rating: source.rating,
         transformations: source.transformations,

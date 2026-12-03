@@ -93,6 +93,9 @@ CREATE INDEX item_tags_item ON item_tags (item_id);
 -- Which Shotwell row each imported item came from, so a new import
 -- updates it rather than adding it again. `item_id` becomes NULL when the
 -- item is deleted from Glister, and a new import then leaves it deleted.
+-- `shotwell_path` is the raw bytes of Shotwell's absolute `filename` at
+-- import: a row whose path differs is a Shotwell id reused for another
+-- file. Glister's own path may change without breaking the mapping.
 -- `flags`, `rating` and `transformations` are Shotwell's values verbatim:
 -- the hidden, offline and rating states Glister has no equivalent for,
 -- and the edits a later milestone renders. `editable_path` holds the raw
@@ -102,6 +105,7 @@ CREATE TABLE shotwell_items (
     shotwell_kind INTEGER NOT NULL CHECK (shotwell_kind IN (0, 1)),
     shotwell_id INTEGER NOT NULL,
     item_id INTEGER UNIQUE REFERENCES media_items (id) ON DELETE SET NULL,
+    shotwell_path BLOB NOT NULL,
     flags INTEGER NOT NULL,
     rating INTEGER NOT NULL,
     transformations TEXT,
