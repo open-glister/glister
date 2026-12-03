@@ -194,7 +194,9 @@ timings and counts, nothing else.
 Agents run on the maintainer's working computer. Run heavy local jobs (test
 library generation, thumbnail warm-ups, benchmarks, long test runs) under
 `nice -n 19 ionice -c3`, and cap their threads to half the cores. Measure
-performance only when the machine is otherwise idle, and report the load.
+performance only when the machine is otherwise idle. Report the load, the
+power source (AC or battery) and the power profile with every number, and
+never compare numbers taken on different power states without saying so.
 
 ## Showing the app
 
