@@ -1568,6 +1568,52 @@ fn a_year_out_of_range_changes_nothing() {
 }
 
 #[test]
+fn a_shift_past_year_1_or_9999_changes_nothing() {
+    let (mut store, ids) = dated_photos();
+    let before: Vec<_> = ids.iter().map(|id| store.item(*id)).collect();
+    // The first to 0001-01-01 05:00 takes the second, 9 h 30 min earlier,
+    // to the year 0.
+    let back = wall_clock(1, 1, 1, 5, 0).seconds() - wall_clock(2012, 3, 12, 18, 30).seconds();
+    // The undated one, at its import time, to 10000-01-01 (jiff's
+    // timestamps end on 30 December 9999: a day is added to it).
+    const DAY: i64 = 86_400;
+    let forward =
+        wall_clock(9999, 12, 30, 12, 0).seconds() + DAY - wall_clock(2014, 5, 31, 12, 0).seconds();
+
+    for (seconds, year) in [(back, 0), (forward, 10_000)] {
+        assert_eq!(
+            store.change_capture_times(&ids, CaptureTimeChange::Shift { seconds }),
+            Err(StoreError::YearOutOfRange(year))
+        );
+    }
+
+    let after: Vec<_> = ids.iter().map(|id| store.item(*id)).collect();
+    assert_eq!(after, before);
+    assert_eq!(store.edited_facts(ids[0]), Ok(EditedFacts::empty()));
+    // The first second of year 1 and the last of 9999 are fine.
+    let first = wall_clock(1, 1, 1, 0, 0);
+    store
+        .change_capture_times(&ids[..1], CaptureTimeChange::Set(first))
+        .expect("year 1");
+    // 9999-12-31 23:59:59.
+    let last = LocalDateTime::from_seconds(253_402_300_799);
+    store
+        .change_capture_times(&ids[..1], CaptureTimeChange::Set(last))
+        .expect("year 9999");
+    assert_eq!(
+        store.change_capture_times(
+            &ids[..1],
+            CaptureTimeChange::Set(LocalDateTime::from_seconds(last.seconds() + 1))
+        ),
+        Err(StoreError::YearOutOfRange(10_000))
+    );
+    assert_eq!(
+        item_of(&store, ids[0]).captured.map(|time| time.local),
+        Some(last)
+    );
+}
+
+#[test]
 fn the_previous_values_restore_each_item_exactly() {
     let (mut store, ids) = dated_photos();
     // One time already corrected, with a newer build's bit.

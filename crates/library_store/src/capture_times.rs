@@ -51,6 +51,25 @@ pub struct CaptureTimeChanged {
 /// The years SQLite's date functions handle.
 const YEARS: std::ops::RangeInclusive<i32> = 1..=9999;
 
+/// The wall-clock times of those years: from 0001-01-01 00:00:00 to
+/// 9999-12-31 23:59:59.
+const TIMES: std::ops::RangeInclusive<i64> = -62_135_596_800..=253_402_300_799;
+
+/// The proleptic Gregorian year of a wall-clock time, however far out of
+/// [`TIMES`] it is (Howard Hinnant's `civil_from_days`).
+fn year_of(seconds: i64) -> i32 {
+    let days = seconds.div_euclid(86_400) + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    // Counted from March: January and February belong to the next year.
+    let from_march = (5 * day_of_year + 2) / 153;
+    let year = era * 400 + year_of_era + i64::from(from_march >= 10);
+    year.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
 /// The new `captured_local` of a row, in SQL, from `?2`. `COALESCE(...)`
 /// is the timeline time. A year is added to the date as SQLite counts
 /// years, with `floor` turning a 29 February that does not exist into
@@ -72,8 +91,9 @@ impl LibraryStore {
     /// Changes the capture time of the items `ids` as `change` says, in
     /// one transaction, and marks it set in Glister: reading the file or
     /// importing from Shotwell again never replaces it. Ids of items that
-    /// no longer exist are skipped. Returns each item changed, in no
-    /// particular order.
+    /// no longer exist are skipped. If any item would leave the years 1 to
+    /// 9999, nothing changes. Returns each item changed, in no particular
+    /// order.
     pub fn change_capture_times(
         &mut self,
         ids: &[MediaItemId],
@@ -117,6 +137,12 @@ impl LibraryStore {
                 let captured = captured_from_db(row, 1)?.ok_or_else(|| {
                     rusqlite::Error::InvalidColumnType(1, "captured_local".to_owned(), Type::Null)
                 })?;
+                if !TIMES.contains(&captured.local.seconds()) {
+                    // Dropping the transaction rolls the whole set back.
+                    return Err(StoreError::YearOutOfRange(year_of(
+                        captured.local.seconds(),
+                    )));
+                }
                 let (previous, previous_edited) = previous[&id];
                 changed.push(CaptureTimeChanged {
                     id,
