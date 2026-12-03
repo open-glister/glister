@@ -30,8 +30,8 @@ use crate::{
     faces_mode::FacesMode,
     format, frame_profile,
     glass::{GlassFrame, Pane},
-    header::{HEADER_HEIGHT, bar, icon_button, window_controls},
-    header_actions::{HeaderActions, HeaderItem},
+    header::{HEADER_HEIGHT, bar, icon_button, view_controls, window_controls},
+    header_actions::HeaderActions,
     item_facts::ItemFacts,
     layout::TileStyle,
     notifications::Notifications,
@@ -161,19 +161,21 @@ impl Viewer {
         let faces_button = toggle("auth-face-symbolic", "Faces in this photo");
         faces_button.set_visible(false);
         let info_button = toggle("help-about-symbolic", "Information");
-        let actions = HeaderActions::default();
-        actions.set_items(vec![
-            HeaderItem::Pinned(faces_button.clone().upcast()),
-            HeaderItem::Pinned(info_button.clone().upcast()),
-        ]);
+        let controls = view_controls();
+        controls.append(&faces_button);
+        controls.append(&info_button);
+        // The viewer has no actions yet: the centre stays empty.
         let header = bar(
             &[
                 window_controls(gtk::PackType::Start).upcast_ref(),
                 back.upcast_ref(),
                 title.upcast_ref(),
             ],
-            &actions,
-            &[window_controls(gtk::PackType::End).upcast_ref()],
+            &HeaderActions::default(),
+            &[
+                controls.upcast_ref(),
+                window_controls(gtk::PackType::End).upcast_ref(),
+            ],
         );
 
         let strip = gtk::Box::new(gtk::Orientation::Horizontal, SLOT_GAP);

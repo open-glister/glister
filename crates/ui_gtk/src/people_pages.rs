@@ -930,13 +930,11 @@ impl PersonPage {
         self.grid.action(&choose);
     }
 
-    /// The page's actions, for the header: photos or faces, the actions on
-    /// the selected photos or faces, whichever are shown, then those on the
-    /// person. `photos` are the photos' selection items, which show while
-    /// photos are selected. The timeline controls follow them.
+    /// The page's actions, for the header: those on the selected photos or
+    /// faces, whichever are shown, then those on the person. `photos` are
+    /// the photos' selection items, which show while photos are selected.
     pub fn header_items(&self, photos: Vec<HeaderItem>) -> Vec<HeaderItem> {
-        let mut items = vec![HeaderItem::Pinned(self.switch.clone().upcast())];
-        items.extend(photos);
+        let mut items = photos;
         items.extend(self.grid.header_items());
         items.extend(
             [&self.automatic, &self.rename, &self.merge, &self.hide]
@@ -944,6 +942,11 @@ impl PersonPage {
                 .map(|button| HeaderItem::Button(button.clone())),
         );
         items
+    }
+
+    /// Photos or faces: a control for the header's right side.
+    pub fn view_switch(&self) -> gtk::Widget {
+        self.switch.clone().upcast()
     }
 
     fn show_faces(&self, faces: bool) {

@@ -28,8 +28,8 @@ use gtk::{gio, glib, prelude::*};
 use crate::{
     frame_profile,
     glass::{GlassFrame, Pane},
-    header::{DEFAULT_STYLE, HEADER_HEIGHT, Header},
-    header_actions::{HeaderActions, HeaderItem},
+    header::{DEFAULT_STYLE, HEADER_HEIGHT, Header, set_view_controls},
+    header_actions::HeaderActions,
     notifications::{NOTE_RADIUS, Notifications},
     people_pages::{PeopleContext, PeoplePages},
     people_source::{GroupId, PeopleSource, PersonId},
@@ -87,6 +87,8 @@ struct Navigation {
     back: gtk::Button,
     title: gtk::Label,
     actions: HeaderActions,
+    /// The header's slot for the page's controls.
+    view_controls: gtk::Box,
     timeline_controls: gtk::Box,
     sidebar: Rc<Sidebar>,
     people: Option<Rc<PeoplePages>>,
@@ -178,6 +180,12 @@ impl Navigation {
         self.back.set_visible(!self.history.borrow().is_empty());
         let mut timeline = page == Page::Photos;
         let mut actions = Vec::new();
+        // The thumbnail controls, hidden with a person's faces, come first:
+        // the Photos/Faces switch then stays put when they hide.
+        let mut controls: Vec<gtk::Widget> = Vec::new();
+        if matches!(page, Page::Photos | Page::Person(_)) {
+            controls.push(self.timeline_controls.clone().upcast());
+        }
         let title = match (page, &self.people) {
             (Page::Photos, _) => "Photos".to_owned(),
             (Page::Settings, _) => "Settings".to_owned(),
@@ -186,6 +194,7 @@ impl Navigation {
                 match page {
                     Page::Person(_) => {
                         actions = people.person.header_items(self.selection.header_items());
+                        controls.push(people.person.view_switch());
                         timeline = !people.person.showing_faces();
                     }
                     Page::Group(_) => actions = people.group.header_items(),
@@ -195,14 +204,11 @@ impl Navigation {
             }
             (_, None) => "People".to_owned(),
         };
-        match page {
-            Page::Photos => actions = self.photos_items(),
-            Page::Person(_) => {
-                actions.push(HeaderItem::Pinned(self.timeline_controls.clone().upcast()));
-            }
-            _ => {}
+        if page == Page::Photos {
+            actions = self.selection.header_items();
         }
         self.actions.set_items(actions);
+        set_view_controls(&self.view_controls, &controls);
         self.title.set_label(&title);
         self.timeline_controls.set_visible(timeline);
         self.stack.set_visible_child_name(page.name());
@@ -256,14 +262,6 @@ impl Navigation {
                 navigation.title.set_label(&people.title(page));
             }
         });
-    }
-
-    /// The header's items on Photos: the selection's, then the timeline
-    /// controls.
-    fn photos_items(&self) -> Vec<HeaderItem> {
-        let mut items = self.selection.header_items();
-        items.push(HeaderItem::Pinned(self.timeline_controls.clone().upcast()));
-        items
     }
 
     /// The timeline shown, if any, and not under the viewer: Photos, or a
@@ -481,6 +479,7 @@ pub fn build(
         back: header.back.clone(),
         title: header.title.clone(),
         actions: header.actions.clone(),
+        view_controls: header.view_controls.clone(),
         timeline_controls: header.timeline_controls.clone(),
         sidebar: Rc::clone(&sidebar),
         people: pages.clone(),
@@ -502,7 +501,9 @@ pub fn build(
         enabled: Cell::new(false),
     });
     window.insert_action_group(selection_actions::GROUP, Some(&navigation.selection.group));
-    navigation.actions.set_items(navigation.photos_items());
+    navigation
+        .actions
+        .set_items(navigation.selection.header_items());
     follow_selection(&view, &photos, &navigation);
     let weak_viewer = Rc::downgrade(&viewer);
     let weak = Rc::downgrade(&navigation);

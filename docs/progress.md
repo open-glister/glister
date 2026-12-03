@@ -233,6 +233,16 @@
   on a selected tile, Esc during a drag). Not done: only month headers exist, so no day headers
   to click; a press on a selected picture selects only it at once (not on release, so dragging a
   selection will need that when drag and drop comes).
+- 2026-12-03: header, view controls at the right (branch `header-right`, AGENTS.md "Header
+  layout"): Photos/Faces, Square/Whole/Mosaic, the thumbnail size and the viewer's faces and ⓘ
+  toggles leave the centred `HeaderActions` for a right-hand slot before the spinner, the menu
+  and the window buttons (`header::view_controls`); only actions stay centred. The slot is as
+  tall as the toggle groups (28 px) and never shrinks: in a narrow window the actions fold into
+  ⋮ first, then the title shortens. The Photos/Faces switch follows the thumbnail controls, so it
+  stays put when they hide (from the gpt-6.2-sol review, its one finding). View switches (release, Xvfb, AC, balanced, load average
+  2.3–5.6, 2 interleaved sessions of 6 rounds each, medians): person 1.33 → 1.31 ms, people
+  0.57 → 0.63 ms, photos 0.46 → 0.47 ms; first paint person 16.7 → 17.0 ms, photos 26.9 →
+  27.1 ms.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

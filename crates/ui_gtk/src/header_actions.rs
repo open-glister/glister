@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! A view's actions, centred in the header ([`crate::header::bar`]).
+//! A view's actions, centred in the header ([`crate::header::bar`]). The
+//! view's controls (Photos or Faces, the thumbnail style and size, the
+//! viewer's toggles) are not actions: they sit at the right.
 //!
-//! Pinned items (toggle groups, the selection count, the thumbnail
-//! controls) always show. Buttons show in order while they fit; when the
-//! window is too narrow, the last ones move to the "More actions" menu,
-//! which takes the place of the first of them, so the first buttons, the
-//! most used, stay in sight. Nothing is clipped: the minimum width holds
+//! Pinned items (the selection count, a group's suggestion) always show.
+//! Buttons show in order while they fit; when the window is too narrow,
+//! the last ones move to the "More actions" menu, which takes the place of
+//! the first of them, so the first buttons, the most used, stay in sight. Nothing is clipped: the minimum width holds
 //! the pinned items and the menu; only then does the title shorten. Hidden
 //! items take no part.
 //!
 //! Every button here is as tall as the toggle groups: the stylesheet sizes
-//! `.header-actions` once for all of them.
+//! `.header-actions` and the view's controls once for all of them.
 
 use std::cell::RefCell;
 

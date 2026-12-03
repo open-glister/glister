@@ -102,17 +102,19 @@ scrubber {
     background-color: transparent;
 }
 
-/* A view's actions, centred in the header (header_actions.rs): every
-   button exactly as tall as the toggle groups, whose track adds 2px above
-   and below their buttons. Only the elements at the left and the menu and
-   window buttons at the right keep the theme's size. */
-.header-actions button {
+/* A view's actions, centred in the header (header_actions.rs), and its
+   controls at the right (header.rs): every button exactly as tall as the
+   toggle groups, whose track adds 2px above and below their buttons. Only
+   the elements at the left and the menu and window buttons at the right
+   keep the theme's size. */
+.header-actions button,
+.view-controls button {
     min-height: 28px;
     padding-top: 0;
     padding-bottom: 0;
 }
 
-.header-actions .style-switch > button {
+.view-controls .style-switch > button {
     min-height: 24px;
     padding-top: 0;
     padding-bottom: 0;

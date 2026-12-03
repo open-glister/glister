@@ -3,18 +3,21 @@
 
 //! The frosted header floating over the top of the window. At the left,
 //! the sidebar toggle, a back button and the view's title; centred, the
-//! view's own actions ([`HeaderActions`]: the thumbnail style and size for
-//! timelines, a person's or a group's corrections); at the right, changes
-//! waiting to be stored, the main menu and the desktop's window buttons.
-//! It is also the handle that moves the window.
+//! view's actions ([`HeaderActions`]: the selection count, a person's or a
+//! group's corrections); at the right, the view's controls (Photos or
+//! Faces, the thumbnail style and size, the viewer's faces and ⓘ toggles),
+//! changes waiting to be stored, the main menu and the desktop's window
+//! buttons. It is also the handle that moves the window.
+//!
+//! The view's controls and actions are as tall as the toggle groups; only
+//! the elements at the left and the menu and window buttons keep their own
+//! size. When the window narrows, the view's controls stay in sight: the
+//! actions fold into their "More actions" menu first, then the title
+//! shortens.
 
 use gtk::prelude::*;
 
-use crate::{
-    header_actions::{HeaderActions, HeaderItem},
-    layout::TileStyle,
-    timeline_view::DEFAULT_TILE_SIZE,
-};
+use crate::{header_actions::HeaderActions, layout::TileStyle, timeline_view::DEFAULT_TILE_SIZE};
 
 /// The header's height.
 pub const HEADER_HEIGHT: i32 = 50;
@@ -32,8 +35,10 @@ pub struct Header {
     pub sidebar_toggle: gtk::ToggleButton,
     pub back: gtk::Button,
     pub title: gtk::Label,
-    /// The page's own actions, centred.
+    /// The page's actions, centred.
     pub actions: HeaderActions,
+    /// The page's controls, at the right ([`set_view_controls`]).
+    pub view_controls: gtk::Box,
     /// The style and size of timeline thumbnails.
     pub timeline_controls: gtk::Box,
     /// Spins while changes wait to be stored.
@@ -57,9 +62,28 @@ pub fn window_controls(side: gtk::PackType) -> gtk::WindowControls {
     controls
 }
 
+/// The right-hand slot for a view's controls, as tall as the toggle
+/// groups. It goes first in [`bar`]'s `end`.
+pub fn view_controls() -> gtk::Box {
+    let slot = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    slot.add_css_class("view-controls");
+    slot.set_valign(gtk::Align::Center);
+    slot
+}
+
+/// Shows `controls`, in order, in `slot` in place of the previous ones.
+pub fn set_view_controls(slot: &gtk::Box, controls: &[gtk::Widget]) {
+    while let Some(child) = slot.first_child() {
+        slot.remove(&child);
+    }
+    for control in controls {
+        slot.append(control);
+    }
+}
+
 /// A header: `start` at the left, `center` centred while there is room,
-/// `end` at the right. The centre gives way first, so the title stays
-/// legible as long as it can.
+/// `end` at the right. The centre gives way first, then the start side (the
+/// title shortens); `end` holds what must stay in sight.
 pub fn bar(
     start: &[&gtk::Widget],
     center: &HeaderActions,
@@ -167,7 +191,8 @@ impl Header {
         timeline_controls.append(&switch);
         timeline_controls.append(&size);
         let actions = HeaderActions::default();
-        actions.set_items(vec![HeaderItem::Pinned(timeline_controls.clone().upcast())]);
+        let view_controls = view_controls();
+        set_view_controls(&view_controls, &[timeline_controls.clone().upcast()]);
         let pending = gtk::Spinner::new();
         pending.set_tooltip_text(Some("Storing changes"));
         pending.set_visible(false);
@@ -190,6 +215,7 @@ impl Header {
             ],
             &actions,
             &[
+                view_controls.upcast_ref(),
                 pending.upcast_ref(),
                 menu.upcast_ref(),
                 window_controls(gtk::PackType::End).upcast_ref(),
@@ -201,6 +227,7 @@ impl Header {
             back,
             title,
             actions,
+            view_controls,
             timeline_controls,
             pending,
             menu,

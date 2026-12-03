@@ -613,6 +613,60 @@ fn bounds_in(widget: &impl IsA<gtk::Widget>, root: &gtk::Widget) -> gtk::graphen
     widget.compute_bounds(root).expect("bounds")
 }
 
+/// The drawn heights (borders and padding included) of the toggle groups
+/// and of every other button in `widget`.
+fn heights(widget: &impl IsA<gtk::Widget>) -> (Vec<f32>, Vec<f32>) {
+    let widget = widget.upcast_ref();
+    let groups = descendants::<gtk::Box>(widget)
+        .into_iter()
+        .filter(|group| group.is_drawable() && group.has_css_class("style-switch"))
+        .map(|group| bounds_in(&group, widget).height())
+        .collect();
+    let buttons = descendants::<gtk::Button>(widget)
+        .into_iter()
+        .filter(|button| {
+            button.is_drawable()
+                && !button
+                    .parent()
+                    .is_some_and(|parent| parent.has_css_class("style-switch"))
+        })
+        .map(|button| bounds_in(&button, widget).height())
+        .collect();
+    (groups, buttons)
+}
+
+/// The header's slot for the controls of the view shown.
+fn view_controls(root: &gtk::Widget) -> gtk::Box {
+    descendants::<gtk::Box>(root)
+        .into_iter()
+        .find(|slot| slot.is_drawable() && slot.has_css_class("view-controls"))
+        .expect("the view's controls")
+}
+
+/// Checks that `control` sits in the header's controls at the right, not
+/// among the centred actions.
+fn assert_at_the_right(root: &gtk::Widget, control: &impl IsA<gtk::Widget>, what: &str) {
+    let control = control.upcast_ref();
+    assert!(control.is_drawable(), "{what} shown");
+    let slot = view_controls(root);
+    assert!(control.is_ancestor(&slot), "{what} in the view's controls");
+    let actions = header_actions(root);
+    assert!(!control.is_ancestor(&actions), "{what} not centred");
+    let bar = slot
+        .ancestor(gtk::CenterBox::static_type())
+        .and_downcast::<gtk::CenterBox>()
+        .expect("the header");
+    assert!(
+        slot.is_ancestor(&bar.end_widget().expect("the right side")),
+        "{what} at the right"
+    );
+    let (shown, centre) = (bounds_in(control, root), bounds_in(&actions, root));
+    assert!(
+        shown.x() >= centre.x() + centre.width() - 0.5,
+        "{what} right of the actions"
+    );
+}
+
 #[gtk::test]
 fn actions_sit_in_the_header_as_tall_as_the_toggle_groups() {
     let items = generate_items(20, 7);
@@ -625,34 +679,35 @@ fn actions_sit_in_the_header_as_tall_as_the_toggle_groups() {
             .is_some_and(|bar| bar.has_css_class("glass-header")),
         "centred in the header"
     );
-    // The drawn heights (borders and padding included) of the toggle groups
-    // and of every other button in the header's actions.
-    let heights = |actions: &HeaderActions| {
-        let groups: Vec<f32> = descendants::<gtk::Box>(actions.upcast_ref())
-            .into_iter()
-            .filter(|group| group.is_drawable() && group.has_css_class("style-switch"))
-            .map(|group| bounds_in(&group, actions.upcast_ref()).height())
-            .collect();
-        let buttons: Vec<f32> = descendants::<gtk::Button>(actions.upcast_ref())
-            .into_iter()
-            .filter(|button| {
-                button.is_drawable()
-                    && !button
-                        .parent()
-                        .is_some_and(|parent| parent.has_css_class("style-switch"))
-            })
-            .map(|button| bounds_in(&button, actions.upcast_ref()).height())
-            .collect();
-        (groups, buttons)
-    };
-    // The timeline's size buttons beside its style group.
-    let (groups, buttons) = heights(&actions);
+    // The timeline's style group, its size buttons and the selection's
+    // actions.
+    let view = shown_timeline(&root);
+    click(&view, photos(&view)[0] as usize, NONE);
+    let (groups, controls) = heights(&view_controls(&root));
     assert_eq!(groups.len(), 1);
+    assert!(controls.len() >= 2);
+    let (none, buttons) = heights(&actions);
+    assert!(none.is_empty(), "no toggle group among the actions");
     assert!(buttons.len() >= 2);
     assert!(
-        buttons.iter().all(|height| *height == groups[0]),
-        "{buttons:?} {groups:?}"
+        controls
+            .iter()
+            .chain(&buttons)
+            .all(|height| *height == groups[0]),
+        "{controls:?} {buttons:?} {groups:?}"
     );
+    view.clear_selection();
+    let group = groups[0];
+
+    // The viewer's toggles.
+    open_first_photo(&root);
+    let (_, toggles) = heights(&view_controls(&root));
+    assert!(!toggles.is_empty());
+    assert!(
+        toggles.iter().all(|height| *height == group),
+        "{toggles:?} {group}"
+    );
+    press_escape(&window);
 
     open_people(&root);
     select_adas_second_face(&root);
@@ -672,12 +727,13 @@ fn actions_sit_in_the_header_as_tall_as_the_toggle_groups() {
             .all(|button| button.label().as_deref() != Some("Confirm")),
         "no actions in the page itself"
     );
-    let (groups, buttons) = heights(&actions);
-    assert_eq!(groups.len(), 1, "photos or faces");
+    let (groups, _) = heights(&view_controls(&root));
+    assert_eq!(groups, [group], "photos or faces");
+    let (_, buttons) = heights(&actions);
     assert!(buttons.len() >= 5);
     assert!(
-        buttons.iter().all(|height| *height == groups[0]),
-        "{buttons:?} {groups:?}"
+        buttons.iter().all(|height| *height == group),
+        "{buttons:?} {group}"
     );
 
     // "Select one face first", from the header too.
@@ -692,6 +748,89 @@ fn actions_sit_in_the_header_as_tall_as_the_toggle_groups() {
     run_for(Duration::from_millis(50));
     assert!(label_shown(&root, "Select one face first."));
     assert!(people.changes.borrow().is_empty());
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// The toggle labelled `text` or with the tooltip `text`, shown.
+fn toggle_labelled(root: &gtk::Widget, text: &str) -> gtk::ToggleButton {
+    descendants::<gtk::ToggleButton>(root)
+        .into_iter()
+        .find(|toggle| {
+            toggle.is_drawable()
+                && (toggle.label().as_deref() == Some(text)
+                    || toggle.tooltip_text().as_deref() == Some(text))
+        })
+        .expect(text)
+}
+
+#[gtk::test]
+fn view_controls_sit_at_the_right_and_only_actions_are_centred() {
+    let items = generate_items(20, 7);
+    let people = Rc::new(FakePeople::new(&items));
+    let (window, root) = people_window(Rc::clone(&people));
+    let scale = |root: &gtk::Widget| {
+        descendants::<gtk::Scale>(root)
+            .into_iter()
+            .find(|scale| scale.is_drawable())
+            .expect("the thumbnail size")
+    };
+
+    // The timeline, with a picture selected.
+    let view = shown_timeline(&root);
+    click(&view, photos(&view)[0] as usize, NONE);
+    assert_at_the_right(&root, &toggle_labelled(&root, "Mosaic"), "the style");
+    assert_at_the_right(&root, &scale(&root), "the size slider");
+    assert_at_the_right(
+        &root,
+        &button_labelled(&root, "Larger thumbnails").expect("larger"),
+        "the larger button",
+    );
+    assert!(label_shown(
+        header_actions(&root).upcast_ref(),
+        "1 selected"
+    ));
+    view.clear_selection();
+
+    // A person's photos, then their faces with one selected.
+    open_people(&root);
+    button_labelled(&root, "Ada").expect("Ada").emit_clicked();
+    run_for(Duration::from_millis(150));
+    assert_at_the_right(&root, &toggle_labelled(&root, "Photos"), "Photos");
+    assert_at_the_right(&root, &toggle_labelled(&root, "Mosaic"), "the style");
+    assert_at_the_right(&root, &scale(&root), "the size slider");
+    let switch_at = |root: &gtk::Widget, text: &str| {
+        let switch = toggle_labelled(root, text).parent().expect("the switch");
+        bounds_in(&switch, root).x()
+    };
+    let photos_at = switch_at(&root, "Photos");
+    button_labelled(&root, "Back").expect("Back").emit_clicked();
+    run_for(Duration::from_millis(100));
+    select_adas_second_face(&root);
+    assert_at_the_right(&root, &toggle_labelled(&root, "Faces"), "Faces");
+    assert_eq!(switch_at(&root, "Faces"), photos_at, "the switch stays put");
+    let confirm = header_button(&root, "Confirm").expect("Confirm");
+    assert!(
+        confirm.is_ancestor(&header_actions(&root)),
+        "Confirm centred"
+    );
+    assert!(
+        !descendants::<gtk::Scale>(view_controls(&root).upcast_ref())
+            .iter()
+            .any(|scale| scale.is_drawable()),
+        "no thumbnail size for faces"
+    );
+
+    // The viewer.
+    toggle_labelled(&root, "Photos").set_active(true);
+    run_for(Duration::from_millis(100));
+    open_first_photo(&root);
+    assert_at_the_right(&root, &toggle_labelled(&root, "Information"), "ⓘ");
+    assert_at_the_right(
+        &root,
+        &toggle_labelled(&root, "Faces in this photo"),
+        "the faces toggle",
+    );
     window.close();
     run_for(Duration::from_millis(50));
 }
@@ -734,6 +873,9 @@ fn a_narrow_window_folds_the_last_actions_into_a_menu() {
         assert!(shown.x() >= center.x() - 0.5);
         assert!(shown.x() + shown.width() <= center.x() + center.width() + 0.5);
     }
+    // The view's controls stay in sight, at the right, in the window.
+    assert_at_the_right(&root, &toggle_labelled(&root, "Faces"), "Faces");
+    assert!(end.x() + end.width() <= root.width() as f32 + 0.5);
 
     // The menu's entry does what the button does.
     more.popup();
@@ -1377,7 +1519,7 @@ fn the_header_counts_the_selection_and_offers_its_actions() {
     assert!(shown("2 selected"));
     assert!(header_button(&root, "Open").is_none(), "Open is for one");
 
-    // The clear button empties it; the header shows the view's options.
+    // The clear button empties it; the view's options stay at the right.
     descendants::<gtk::Button>(actions.upcast_ref())
         .into_iter()
         .find(|button| {
@@ -1388,7 +1530,7 @@ fn the_header_counts_the_selection_and_offers_its_actions() {
     run_for(Duration::from_millis(50));
     assert!(selected(&view).is_empty());
     assert!(!shown("2 selected") && !shown("0 selected"));
-    assert!(label_shown(actions.upcast_ref(), "Mosaic"));
+    assert!(label_shown(view_controls(&root).upcast_ref(), "Mosaic"));
     window.close();
     run_for(Duration::from_millis(50));
 }
