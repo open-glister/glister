@@ -197,10 +197,10 @@ impl PeopleContext {
     }
 
     /// Assigns `faces` to the chosen person, or names them as a new one.
-    pub fn assign(self: &Rc<Self>, faces: Vec<FaceInfo>, choice: Choice) {
+    pub fn assign(self: &Rc<Self>, faces: Vec<FaceInfo>, choice: Choice<PersonId>) {
         let ids = faces.iter().map(|face| face.face.id).collect();
         match choice {
-            Choice::Person(person) => {
+            Choice::Existing(person) => {
                 let done = format!("{} {}.", faces_text(faces.len()), self.name_of(person));
                 self.change(PeopleChange::Assign { faces: ids, person }, done, |_| {});
             }
@@ -851,7 +851,7 @@ impl PersonPage {
         let page = Rc::downgrade(self);
         confirm.connect_clicked(on_selection(context, grid, move |context, faces| {
             if let Some(person) = page.upgrade().and_then(|page| page.person.get()) {
-                context.assign(faces, Choice::Person(person));
+                context.assign(faces, Choice::Existing(person));
             }
         }));
         let page = Rc::downgrade(self);
@@ -878,7 +878,7 @@ impl PersonPage {
             let except = page.upgrade().and_then(|page| page.person.get());
             let assign = Rc::downgrade(context);
             let anchor = header_actions::anchor(&anchor);
-            name_chooser::choose(&anchor, context.people_but(except), true, move |choice| {
+            name_chooser::choose_person(&anchor, context.people_but(except), true, move |choice| {
                 if let Some(context) = assign.upgrade() {
                     context.assign(faces.clone(), choice);
                 }
@@ -1023,12 +1023,12 @@ fn rename_person(context: &Rc<PeopleContext>, anchor: &gtk::Widget, person: Pers
 fn merge_person(context: &Rc<PeopleContext>, anchor: &gtk::Widget, from: PersonId) {
     let weak = Rc::downgrade(context);
     let parent = anchor.root().and_downcast::<gtk::Window>();
-    name_chooser::choose(
+    name_chooser::choose_person(
         anchor,
         context.people_but(Some(from)),
         false,
         move |choice| {
-            let (Some(context), Choice::Person(into)) = (weak.upgrade(), choice) else {
+            let (Some(context), Choice::Existing(into)) = (weak.upgrade(), choice) else {
                 return;
             };
             let (from_name, into_name) = (context.name_of(from), context.name_of(into));
@@ -1116,7 +1116,7 @@ impl GroupPage {
                 faces = page.grid.all();
             }
             let assign = Rc::downgrade(&context);
-            name_chooser::choose(button, context.people_but(None), true, move |choice| {
+            name_chooser::choose_person(button, context.people_but(None), true, move |choice| {
                 if let Some(context) = assign.upgrade() {
                     context.assign(faces.clone(), choice);
                 }
@@ -1134,7 +1134,7 @@ impl GroupPage {
                 };
                 let faces = page.grid.all();
                 if yes {
-                    context.assign(faces, Choice::Person(person));
+                    context.assign(faces, Choice::Existing(person));
                 } else {
                     let done = format!("Not {}.", context.name_of(person));
                     context.change(

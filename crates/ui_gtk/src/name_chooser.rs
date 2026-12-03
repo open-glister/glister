@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Who is this? A popover with a name field over the list of people: type
-//! to narrow the list, pick someone, or press Enter on a new name.
+//! Who is this, or which album? A popover with a name field over a list of
+//! names: type to narrow the list, pick one, or press Enter on a new name.
 
 use std::rc::Rc;
 
@@ -11,47 +11,70 @@ use gtk::{glib, prelude::*};
 use crate::people_source::{Person, PersonId};
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Choice {
-    Person(PersonId),
-    /// A name nobody has yet.
+pub enum Choice<T> {
+    /// One of those listed: a person, an album.
+    Existing(T),
+    /// A name none of them has yet.
     New(String),
 }
 
-/// Whether `name` is `person`'s, ignoring case and surrounding spaces.
-fn same_name(person: &Person, name: &str) -> bool {
-    person.name.to_lowercase() == name.trim().to_lowercase()
+/// Whether `name` is `typed`, ignoring case and surrounding spaces.
+fn same_name(name: &str, typed: &str) -> bool {
+    name.to_lowercase() == typed.trim().to_lowercase()
 }
 
-/// What Enter on `typed` chooses among `people`: someone of that name,
-/// else a new person if `allow_new`.
-pub fn choice_for(people: &[Person], typed: &str, allow_new: bool) -> Option<Choice> {
-    if let Some(person) = people.iter().find(|person| same_name(person, typed)) {
-        return Some(Choice::Person(person.id));
+/// What Enter on `typed` chooses among `entries`: the one of that name,
+/// else a new one if `allow_new`.
+pub fn choice_for<T: Copy>(
+    entries: &[(T, String)],
+    typed: &str,
+    allow_new: bool,
+) -> Option<Choice<T>> {
+    if let Some((id, _)) = entries.iter().find(|(_, name)| same_name(name, typed)) {
+        return Some(Choice::Existing(*id));
     }
     let name = typed.trim();
     (allow_new && !name.is_empty()).then(|| Choice::New(name.to_owned()))
 }
 
-/// Opens the chooser under `anchor`, listing `people`. `on_choice` gets
-/// the choice; closing it otherwise chooses nothing.
-pub fn choose(
+/// Who is this? Opens the chooser under `anchor`, listing `people`; a new
+/// name is a choice when `allow_new`.
+pub fn choose_person(
     anchor: &impl IsA<gtk::Widget>,
     people: Vec<Person>,
     allow_new: bool,
-    on_choice: impl Fn(Choice) + 'static,
+    on_choice: impl Fn(Choice<PersonId>) + 'static,
 ) {
-    let on_choice = Rc::new(on_choice);
-    let entry = gtk::SearchEntry::new();
-    entry.set_placeholder_text(Some(if allow_new {
+    let placeholder = if allow_new {
         "Name, or someone below"
     } else {
         "Search people"
-    }));
+    };
+    let entries = people
+        .into_iter()
+        .map(|person| (person.id, person.name))
+        .collect();
+    choose(anchor, entries, placeholder, allow_new, on_choice);
+}
+
+/// Opens the chooser under `anchor`, listing the names of `entries`, the
+/// field showing `placeholder`. `on_choice` gets the choice; closing it
+/// otherwise chooses nothing.
+pub fn choose<T: Copy + 'static>(
+    anchor: &impl IsA<gtk::Widget>,
+    entries: Vec<(T, String)>,
+    placeholder: &str,
+    allow_new: bool,
+    on_choice: impl Fn(Choice<T>) + 'static,
+) {
+    let on_choice = Rc::new(on_choice);
+    let entry = gtk::SearchEntry::new();
+    entry.set_placeholder_text(Some(placeholder));
     let list = gtk::ListBox::new();
     list.add_css_class("name-list");
     list.set_selection_mode(gtk::SelectionMode::None);
-    for person in &people {
-        let label = gtk::Label::new(Some(&person.name));
+    for (_, name) in &entries {
+        let label = gtk::Label::new(Some(name));
         label.set_xalign(0.0);
         let row = gtk::ListBoxRow::new();
         row.set_child(Some(&label));
@@ -62,7 +85,7 @@ pub fn choose(
     scroller.set_propagate_natural_height(true);
     scroller.set_max_content_height(320);
     scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
-    scroller.set_visible(!people.is_empty());
+    scroller.set_visible(!entries.is_empty());
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
     content.set_size_request(260, -1);
@@ -79,35 +102,39 @@ pub fn choose(
         glib::idle_add_local_once(move || popover.unparent());
     });
 
-    let people = Rc::new(people);
+    let entries = Rc::new(entries);
     let filter_entry = entry.clone();
-    let filter_people = Rc::clone(&people);
+    let filter_entries = Rc::clone(&entries);
     list.set_filter_func(move |row| {
         let typed = filter_entry.text().trim().to_lowercase();
-        filter_people
+        filter_entries
             .get(row.index() as usize)
-            .is_some_and(|person| person.name.to_lowercase().contains(&typed))
+            .is_some_and(|(_, name)| name.to_lowercase().contains(&typed))
     });
     let filtered = list.clone();
     entry.connect_search_changed(move |_| filtered.invalidate_filter());
+    // The search field takes Esc for itself: it closes the chooser, as Esc
+    // closes any popover.
+    let closing = popover.clone();
+    entry.connect_stop_search(move |_| closing.popdown());
 
     let chosen = {
         let popover = popover.clone();
-        move |choice: Choice| {
+        move |choice: Choice<T>| {
             popover.popdown();
             on_choice(choice);
         }
     };
     let chosen = Rc::new(chosen);
     let row_chosen = Rc::clone(&chosen);
-    let row_people = Rc::clone(&people);
+    let row_entries = Rc::clone(&entries);
     list.connect_row_activated(move |_, row| {
-        if let Some(person) = row_people.get(row.index() as usize) {
-            row_chosen(Choice::Person(person.id));
+        if let Some((id, _)) = row_entries.get(row.index() as usize) {
+            row_chosen(Choice::Existing(*id));
         }
     });
     entry.connect_activate(move |entry| {
-        if let Some(choice) = choice_for(&people, &entry.text(), allow_new) {
+        if let Some(choice) = choice_for(&entries, &entry.text(), allow_new) {
             chosen(choice);
         }
     });
@@ -119,23 +146,15 @@ pub fn choose(
 mod tests {
     use super::*;
 
-    fn person(id: u64, name: &str) -> Person {
-        Person {
-            id: PersonId(id),
-            name: name.to_owned(),
-            hidden: false,
-            photos: 1,
-            cover: None,
-            cover_chosen: false,
-        }
-    }
-
     #[test]
-    fn enter_picks_someone_of_that_name_or_a_new_person() {
-        let people = [person(1, "Ada"), person(2, "Grace")];
+    fn enter_picks_the_one_of_that_name_or_a_new_one() {
+        let people = [
+            (PersonId(1), "Ada".to_owned()),
+            (PersonId(2), "Grace".to_owned()),
+        ];
         assert_eq!(
             choice_for(&people, " grace ", true),
-            Some(Choice::Person(PersonId(2)))
+            Some(Choice::Existing(PersonId(2)))
         );
         assert_eq!(
             choice_for(&people, "Alan ", true),

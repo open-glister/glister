@@ -166,7 +166,7 @@ impl FacesMode {
                 if !confirmed {
                     item(
                         &format!("Yes, this is {name}"),
-                        Box::new(move |mode, _| mode.assign(face, Choice::Person(person))),
+                        Box::new(move |mode, _| mode.assign(face, Choice::Existing(person))),
                     );
                 }
                 let not_name = name.clone();
@@ -259,16 +259,16 @@ impl FacesMode {
     fn choose(self: &Rc<Self>, face: FaceInfo, anchor: &gtk::Button, except: Option<PersonId>) {
         let weak = Rc::downgrade(self);
         let people = self.context.people_but(except);
-        name_chooser::choose(anchor, people, true, move |choice: Choice| {
+        name_chooser::choose_person(anchor, people, true, move |choice: Choice<PersonId>| {
             if let Some(mode) = weak.upgrade() {
                 mode.assign(face, choice);
             }
         });
     }
 
-    fn assign(self: &Rc<Self>, face: FaceInfo, choice: Choice) {
+    fn assign(self: &Rc<Self>, face: FaceInfo, choice: Choice<PersonId>) {
         let (change, done) = match choice {
-            Choice::Person(person) => (
+            Choice::Existing(person) => (
                 PeopleChange::Assign {
                     faces: vec![face.face.id],
                     person,
