@@ -4,8 +4,9 @@ Application name: `Glister`. Binary: `glister`. Crate prefix: `glister-*` / `gli
 Application id: `io.github.open_glister.glister`.
 
 A Linux-only, Debian-first photo and video library for a single primary user.
-It is its own product, not a clone of any existing photo application. It owns
-its library: it imports, files, edits, and deletes media itself.
+It is its own product, not a clone of any existing photo application. It
+manages its library itself: it imports, edits and deletes media, and files it
+when the user chooses "Keep my library organised".
 
 NEVER USE CLAUDE MEMORY FEATURE. Your memory is the project's `.md` files,
 GitHub issues and comments. AGENTS.md/CLAUDE.md are symlinks of each other.
