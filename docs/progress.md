@@ -12,4 +12,4 @@
 5. Cold start <= 225 ms and >= 90 fps scrolling at 50k items.
 
 ## Blockers / waiting on the maintainer
-- Logo choice (recommended: concept 1, dawn frame). Org avatar must be set in the GitHub web UI.
+- Org avatar: upload docs/logo/logo-512.png in the GitHub web UI (API cannot set it).
