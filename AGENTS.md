@@ -65,15 +65,43 @@ code and plan disagree, raise it instead of silently picking one.
 
 ## Performance
 
-Performance is a feature. Reference scale: 50,000 photos and 2,000 videos.
+Performance is a feature, and we mean it. Every interaction must feel instant
+on the maintainer's machines. If it is not excellent there, nobody else will
+get decent performance:
 
+- laptop: Ryzen AI Max+ PRO 395 (Juniperus);
+- workstation: Ryzen 9 7900;
+- evaluation host: Ryzen 9 9950X3D2 Proxmox VE with an RTX 4090 (Ulmus), for
+  throwaway LXC/VM tests. It is usually off, and other containers on it use the
+  GPU: never disturb them.
+
+Reference scale: 50,000 photos and 2,000 videos. Target budgets, measured on
+release builds at that scale:
+
+| Interaction | Budget |
+|---|---|
+| Cold start to first idle | 225 ms |
+| Scrolling the grid, frosted glass included | 90 fps or more, no dropped frames |
+| Open (zoom into) a picture | first frame within one frame (thumbnail shown immediately), full resolution within 100 ms |
+| Next / previous picture | full resolution within 50 ms (prefetched) |
+| Close a picture | one frame |
+| Open an album, a tag, an event, or switch views | first paint within 50 ms |
+| Hover card | shown at its delay, never late |
+
+Rules:
+
+- We profile and measure, consistently. Every change that touches a hot path
+  reports before/after numbers from the `--profile` landmarks or frame
+  timings, with the power state noted (`powerprofilesctl get`, AC online).
+  Measure `balanced` on AC; in throttled modes compare against the parent
+  commit instead of the absolute budget.
+- A measured regression blocks the change. Fix it, do not defer it.
+- Add a landmark for every new interaction path; landmarks stay silent unless
+  `--profile` is given.
 - The UI thread never does device, disk, network or decode work. (Shotwell
   freezes for ~40 s listing a phone on its UI thread; that is the anti-goal.)
-- Cold start: reach the GTK first-idle landmark in 225 ms or less (release
-  build, warm cache, on AC power, `balanced` power profile). Measure with
-  `--profile`. In throttled modes, compare against the parent commit instead.
-- Scrolling, including frosted glass: 90 fps or more with GPU acceleration.
-  Optimise rather than degrade.
+- Prefetch what the user is about to see (neighbouring pictures, the next
+  screenful of thumbnails); cancel what scrolled away.
 - Queries are sized for the full library. Never run a query per row.
 
 ## Development Phase
