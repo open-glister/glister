@@ -45,7 +45,7 @@ const RELOAD_DELAY: Duration = Duration::from_secs(1);
 /// When the timeline is read again after a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reload {
-    /// After [`RELOAD_DELAY`]: more changes may follow.
+    /// After a short delay (one second): more changes may follow.
     Soon,
     /// At once: the user changed items and waits to see them move.
     Now,
