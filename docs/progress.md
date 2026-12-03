@@ -29,12 +29,12 @@
   in a headless GNOME Shell, light and dark, below, flipped and at both edges.
 
 ## Next (M0)
-1. UI: wire `glister` to the library store and the thumbnail cache (it runs only on `--demo` now).
+1. UI (#1): wire `glister` to the library store and the thumbnail cache (it runs only on `--demo` now).
 2. Re-measure, on an idle machine, cold start <= 225 ms and >= 90 fps scrolling at 50k items.
 
-## Follow-ups
-- Cold thumbnail throughput (31/s) before M1's first import: investigate the glycin plateau
-  (decode 45 ms, poor scaling past 8 renderers) or a scaled JPEG decode path.
+## Backlog
+GitHub issues on open-glister/glister (milestones M0–M5, labels `alpha`, `alpha-nice`, `later`,
+`decision`). Research behind them: `docs/research/`.
 
 ## Blockers / waiting on the maintainer
 - Org avatar: upload docs/logo/logo-512.png in the GitHub web UI (API cannot set it).
