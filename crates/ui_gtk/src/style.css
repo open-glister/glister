@@ -166,7 +166,7 @@ scrubber {
 
 /* Month headers. */
 .section-header {
-    padding: 0 2px 7px 2px;
+    padding: 0 0 7px 0;
 }
 
 .section-title {

@@ -25,14 +25,17 @@ use gtk::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
 use crate::{
     format,
     hover_card::HoverCard,
-    layout::{Layout, LayoutParams, Rect, RowKind, Section, TileStyle, YearMark, group_by_month},
+    layout::{
+        Layout, LayoutParams, Rect, RowKind, Section, TILE_GAP, TileStyle, YearMark, group_by_month,
+    },
     source::{LibrarySource, TimelineItem},
     thumbnails::{self, ThumbnailCache},
     tile::Tile,
 };
 
-/// Space left and right of the tiles.
-const SIDE_PADDING: f32 = 12.0;
+/// Space left and right of the tiles: the same as between them, so the
+/// grid's edges look like its seams.
+const SIDE_PADDING: f32 = TILE_GAP;
 
 /// Space below the last row.
 const BOTTOM_INSET: f32 = 24.0;
