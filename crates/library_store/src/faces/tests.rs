@@ -461,6 +461,113 @@ fn a_detection_matching_a_kept_box_is_described_by_that_box() {
     assert_eq!(face.analysis_by(MODEL).map(|face| face.bounds), Some(drawn));
 }
 
+/// Issue #58: boxes the user drew, and the other corrections, stay through
+/// every machine pass, a model change and a restart, and their photo keeps
+/// listing them: drawn before or after its scan, over a face it found or
+/// where it never finds one, embedded or not.
+#[test]
+fn drawn_boxes_survive_every_scan_a_model_change_and_a_restart() {
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let path = folder.path().join("library.db");
+    let mut store = LibraryStore::open(&path).expect("store");
+    store
+        .insert_items(&[item(1, MediaKind::Photo), item(2, MediaKind::Photo)])
+        .expect("insert");
+    store.set_people_enabled(true).expect("enable");
+    // Before the scan, where the detector never sees a face.
+    let unseen = store.draw_face(id(1), rect(3)).expect("draw");
+    store
+        .record_face_scans(
+            MODEL,
+            &SFACE,
+            &[(id(1), vec![odd_face(0)]), (id(2), vec![odd_face(1)])],
+        )
+        .expect("scan");
+    // After it: over a face it found, and beside it.
+    let over = store.draw_face(id(2), rect(1)).expect("draw");
+    let missed = store.draw_face(id(2), rect(2)).expect("draw");
+    let person = store.name_faces("A", &[over]).expect("name");
+    let listed = |store: &LibraryStore, item: u64| {
+        store
+            .item_faces(id(item))
+            .expect("faces")
+            .into_iter()
+            .map(|face| (face.face.face, face.face.bounds))
+            .collect::<Vec<_>>()
+    };
+    let detected = listed(&store, 1)
+        .into_iter()
+        .find(|&(face, _)| face != unseen)
+        .expect("the detected face")
+        .0;
+    store
+        .apply_face_corrections(&[
+            Correction::Reject {
+                face: missed,
+                person,
+            },
+            Correction::NotAFace { face: detected },
+        ])
+        .expect("corrections");
+    let facts = store.face_set().expect("load").user_facts();
+    let kept = |store: &LibraryStore, step: &str| {
+        assert_eq!(
+            store.face_set().map(|set| set.user_facts()).as_ref(),
+            Ok(&facts),
+            "{step}"
+        );
+        assert!(listed(store, 1).contains(&(unseen, rect(3))), "{step}");
+        let photo = listed(store, 2);
+        for drawn in [(over, rect(1)), (missed, rect(2))] {
+            assert!(photo.contains(&drawn), "{step}: {drawn:?} in {photo:?}");
+        }
+    };
+    kept(&store, "drawn");
+
+    // Embedded from their boxes, as the worker answers.
+    let embedded: Vec<(FaceId, Face)> = store
+        .unembedded_faces(MODEL)
+        .expect("list")
+        .into_iter()
+        .map(|face| {
+            let mut seen = odd_face(5);
+            seen.bounds = face.bounds;
+            (face.face, seen)
+        })
+        .collect();
+    assert_eq!(embedded.len(), 3);
+    store
+        .record_face_embeddings(MODEL, &SFACE, &embedded)
+        .expect("embed");
+    kept(&store, "embedded");
+    // Scanned again: the detector finds only the face under `over`.
+    store
+        .record_face_scans(
+            MODEL,
+            &SFACE,
+            &[(id(1), vec![]), (id(2), vec![odd_face(1)])],
+        )
+        .expect("rescan");
+    kept(&store, "rescanned");
+    store.recompute_faces(MODEL, &SFACE).expect("recompute");
+    kept(&store, "recomputed");
+    // A new model scans every photo again, then embeds every box again.
+    assert_eq!(store.unscanned_photos("new").map(|p| p.len()), Ok(2));
+    store
+        .record_face_scans(
+            "new",
+            &SFACE,
+            &[(id(1), vec![odd_face(0)]), (id(2), vec![])],
+        )
+        .expect("scan with the new model");
+    kept(&store, "new model");
+    assert_eq!(store.unembedded_faces("new").map(|f| f.len()), Ok(3));
+    drop(store);
+
+    let store = LibraryStore::open(&path).expect("reopen");
+    kept(&store, "restarted");
+}
+
 #[test]
 fn a_photo_that_crashed_the_worker_is_skipped_until_the_embedder_changes() {
     let mut store = library(2);

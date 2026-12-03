@@ -267,6 +267,54 @@ fn a_drawn_box_is_embedded_after_its_photo_is_scanned() {
     assert_eq!(store.unembedded_faces(Models::EMBEDDER_ID), Ok(Vec::new()));
 }
 
+/// Issue #58: a drawn box the worker cannot embed stays, and is tried
+/// again by the next scan.
+#[test]
+fn a_drawn_box_the_worker_cannot_embed_stays() {
+    let folder = tempfile::tempdir().expect("folder");
+    let database = library(folder.path(), folder.path(), &FILES[..1], true);
+    let mut store = LibraryStore::open(&database).expect("store");
+    let photo = store.unscanned_photos(Models::EMBEDDER_ID).expect("list")[0].id;
+    let bounds = embedded_face().bounds;
+    let face = store.draw_face(photo, bounds).expect("draw");
+    let tried = folder.path().join("embeds-tried");
+    let worker = fake_worker(folder.path(), "");
+    let script = std::fs::read_to_string(&worker).expect("script").replace(
+        "    case \"$line\" in\n",
+        &format!(
+            "    case \"$line\" in\n        *'\"embed\"'*)\n            \
+             echo >> '{}'\n            \
+             id=$(printf '%s' \"$line\" | sed 's/.*\"id\":\\([0-9]*\\).*/\\1/')\n            \
+             printf '{{\"failed\":{{\"id\":%s,\"error\":\"no face\"}}}}\\n' \"$id\" ;;\n",
+            tried.display()
+        ),
+    );
+    std::fs::write(&worker, script).expect("script");
+    let config = config(database.clone(), worker);
+
+    for scan_number in 1..=2 {
+        let report = scan(&config, |_| {}).expect("scan");
+
+        assert_eq!(report.outcome, Outcome::Finished);
+        assert_eq!(report.progress.embedded, 0);
+        let tries = std::fs::read_to_string(&tried)
+            .expect("tries")
+            .lines()
+            .count();
+        assert_eq!(tries, scan_number);
+        let set = store.face_set().expect("faces");
+        assert_eq!(set.face(face).map(|face| face.bounds), Some(bounds));
+        let listed = store.item_faces(photo).expect("faces");
+        assert_eq!(
+            listed
+                .iter()
+                .map(|face| (face.face.face, face.face.bounds))
+                .collect::<Vec<_>>(),
+            [(face, bounds)]
+        );
+    }
+}
+
 #[test]
 fn a_running_scanner_scans_again_on_request() {
     let folder = tempfile::tempdir().expect("folder");
@@ -505,6 +553,34 @@ fn the_public_test_photos_end_to_end() {
             .map(|stats| stats.faces_named_by_user),
         Ok(1)
     );
+
+    // Issue #58: a box drawn where the detector sees no face, a corner of
+    // the crew photo, is embedded from the box alone and stays.
+    let crew = glister_domain::MediaItemId::new(1).expect("first photo");
+    let corner = Rect {
+        x: 0.01,
+        y: 0.01,
+        width: 0.08,
+        height: 0.08,
+    };
+    let drawn = store.draw_face(crew, corner).expect("draw");
+    for _ in 0..2 {
+        scan(&config, |_| {}).expect("scan");
+        let set = store.face_set().expect("faces");
+        let face = set.face(drawn).expect("the drawn face");
+        assert_eq!(face.bounds, corner);
+        assert_eq!(
+            face.analysis_by(Models::EMBEDDER_ID).map(|face| face.score),
+            Some(0.0)
+        );
+        assert!(
+            store
+                .item_faces(crew)
+                .expect("faces")
+                .iter()
+                .any(|face| face.face.face == drawn)
+        );
+    }
 
     assert_eq!(store.delete_all_face_data(), Ok(true));
     let stats = store.face_stats(Models::EMBEDDER_ID).expect("stats");
