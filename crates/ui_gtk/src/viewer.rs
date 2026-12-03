@@ -788,6 +788,8 @@ impl Viewer {
         if let Some(task) = self.state.borrow_mut().details.take() {
             task.abort();
         }
+        // Nothing of the previous item while this one's facts are read.
+        self.facts.widget.set_visible(false);
         let Some(item) = self.current().filter(|_| self.inspector.is_visible()) else {
             return;
         };
@@ -802,6 +804,7 @@ impl Viewer {
                     .is_some_and(|current| current.id == item.id)
                 {
                     viewer.facts.show(&item, &details);
+                    viewer.facts.widget.set_visible(true);
                 }
             }
         });

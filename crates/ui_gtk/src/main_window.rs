@@ -86,6 +86,11 @@ struct Navigation {
     viewer: Rc<Viewer>,
     /// The window's header, which the viewer's replaces while open.
     header: gtk::Widget,
+    /// The sidebar and the pages, out of focus's reach while the viewer
+    /// is open.
+    content: gtk::Widget,
+    /// What had the focus when the viewer opened: it gets it back.
+    return_focus: RefCell<Option<glib::WeakRef<gtk::Widget>>>,
     current: Cell<Page>,
     history: RefCell<Vec<Page>>,
     /// Whether People is on.
@@ -129,8 +134,29 @@ impl Navigation {
         origin: Option<&TimelineView>,
         faces: bool,
     ) {
+        if !self.viewer.is_open() {
+            let focus = self.content.root().and_then(|root| root.focus());
+            self.return_focus
+                .replace(focus.map(|widget| widget.downgrade()));
+        }
+        self.content.set_can_focus(false);
         self.header.set_visible(false);
         self.viewer.open(items, index, origin, faces);
+    }
+
+    /// The viewer is closing: the window is usable again, and the focus
+    /// returns where the viewer was opened from.
+    fn viewer_closing(&self) {
+        self.header.set_visible(true);
+        self.content.set_can_focus(true);
+        if let Some(widget) = self
+            .return_focus
+            .take()
+            .and_then(|widget| widget.upgrade())
+            .filter(WidgetExt::is_drawable)
+        {
+            widget.grab_focus();
+        }
     }
 
     fn show(self: &Rc<Self>, page: Page) {
@@ -230,6 +256,9 @@ impl Navigation {
             self.history.borrow_mut().retain(|page| !page.is_people());
             if self.current.get().is_people() {
                 self.show(Page::Photos);
+            } else if self.current.get() == Page::Settings && self.history.borrow().is_empty() {
+                // Back has to lead somewhere: Photos.
+                self.history.borrow_mut().push(Page::Photos);
             }
         }
     }
@@ -394,6 +423,8 @@ pub fn build(
         people: pages.clone(),
         viewer: Rc::clone(&viewer),
         header: header.widget.clone().upcast(),
+        content: pages_and_sidebar.clone().upcast(),
+        return_focus: RefCell::default(),
         current: Cell::new(Page::Photos),
         history: RefCell::default(),
         enabled: Cell::new(false),
@@ -483,8 +514,12 @@ pub fn build(
             navigation.back();
         }
     });
-    let main_header = header.widget.clone();
-    viewer.connect_closing(move || main_header.set_visible(true));
+    let weak = Rc::downgrade(&navigation);
+    viewer.connect_closing(move || {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.viewer_closing();
+        }
+    });
     // Esc goes back, after whatever has focus: a popover, a dialog or an
     // entry takes it first.
     let weak = Rc::downgrade(&navigation);

@@ -201,6 +201,11 @@ fn blurred_fill(renderer: &gsk::Renderer, source: &gdk::Texture) -> gdk::Texture
     renderer.render_texture(&node, Some(&extent))
 }
 
+/// Width over height of `texture`, which is oriented.
+fn aspect_of(texture: &gdk::Texture) -> f32 {
+    texture.width() as f32 / texture.height().max(1) as f32
+}
+
 /// Ease out, cubic.
 fn ease(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
@@ -400,6 +405,8 @@ impl PictureView {
     /// meanwhile if any.
     pub fn show(&self, aspect: f32, texture: Option<gdk::Texture>) {
         let imp = self.imp();
+        // The texture's shape wins: an item not indexed yet has none.
+        let aspect = texture.as_ref().map_or(aspect, aspect_of);
         imp.aspect.set(aspect.max(0.01));
         imp.zoomed.set(None);
         imp.texture.replace(texture);
@@ -474,8 +481,17 @@ impl PictureView {
     }
 
     /// Shows the same item sharper: as large as before.
+    /// A texture of another shape, as an unindexed item's first one, is
+    /// fitted afresh; a thumbnail's rounding is not a new shape.
     pub fn sharpen(&self, texture: gdk::Texture) {
-        self.imp().texture.replace(Some(texture));
+        let imp = self.imp();
+        let aspect = aspect_of(&texture);
+        if (aspect - imp.aspect.get()).abs() > 0.01 * imp.aspect.get() {
+            imp.aspect.set(aspect.max(0.01));
+            imp.zoomed.set(None);
+            self.queue_allocate();
+        }
+        imp.texture.replace(Some(texture));
         self.queue_draw();
     }
 

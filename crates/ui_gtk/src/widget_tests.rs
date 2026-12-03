@@ -643,3 +643,163 @@ fn the_blurred_fill_is_a_setting_on_by_default_even_without_people() {
     window.close();
     run_for(Duration::from_millis(50));
 }
+
+#[gtk::test]
+fn a_box_drawn_before_the_shape_is_known_stays_on_its_face() {
+    use crate::picture_view::{PictureView, face_box};
+    let view = PictureView::default();
+    let window = gtk::Window::new();
+    window.set_child(Some(&view));
+    window.set_default_size(400, 400);
+    window.present();
+    // An item not indexed yet: its shape is unknown, so square.
+    view.show(1.0, None);
+    run_for(Duration::from_millis(100));
+    let square = view.picture_rect();
+    assert_eq!((square.width(), square.height()), (400.0, 400.0));
+    // A face at (0.6, 0.5) of the picture, stretched there; boxed.
+    let (x, y) = (square.x() + 0.6 * 400.0, square.y() + 0.5 * 400.0);
+    let drawn = face_box(&square, (x - 20.0, y - 20.0, x + 20.0, y + 20.0));
+
+    // The decoded picture is twice as wide as high.
+    let texture = gdk::MemoryTexture::new(
+        2,
+        1,
+        gdk::MemoryFormat::R8g8b8,
+        &glib::Bytes::from_owned(vec![0u8; 6]),
+        6,
+    );
+    view.sharpen(texture.upcast());
+    run_for(Duration::from_millis(100));
+    let picture = view.picture_rect();
+    assert_eq!((picture.width(), picture.height()), (400.0, 200.0));
+    let face = (picture.x() + 0.6 * 400.0, picture.y() + 0.5 * 200.0);
+    let left = picture.x() + drawn.x * picture.width();
+    let top = picture.y() + drawn.y * picture.height();
+    assert!(left < face.0 && face.0 < left + drawn.width * picture.width());
+    assert!(top < face.1 && face.1 < top + drawn.height * picture.height());
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// The main window over a small library without People, shown.
+fn small_window(library: Rc<SmallLibrary>) -> (gtk::ApplicationWindow, gtk::Widget) {
+    crate::style::install();
+    let window = crate::main_window::build(&test_application(), library, None, None);
+    window.set_default_size(1000, 700);
+    window.present();
+    run_for(Duration::from_millis(200));
+    let root = window.clone().upcast::<gtk::Widget>();
+    (window, root)
+}
+
+fn shown_timeline(root: &gtk::Widget) -> TimelineView {
+    descendants::<TimelineView>(root)
+        .into_iter()
+        .find(|view| view.is_drawable())
+        .expect("a timeline")
+}
+
+/// The indices of the photos of `view`.
+fn photos(view: &TimelineView) -> Vec<u32> {
+    view.items()
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.kind == crate::source::MediaKind::Photo)
+        .map(|(index, _)| index as u32)
+        .collect()
+}
+
+#[gtk::test]
+fn the_viewer_keeps_the_focus_and_gives_it_back() {
+    let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(20, 7))));
+    let view = shown_timeline(&root);
+    assert!(view.grab_focus());
+    view.emit_by_name::<()>("item-activated", &[&photos(&view)[0]]);
+    run_for(Duration::from_millis(100));
+    assert!(
+        GtkWindowExt::focus(&window)
+            .is_some_and(|focus| focus.is::<crate::picture_view::PictureView>())
+    );
+    // Nothing behind the viewer takes the focus, as Shift+Tab would.
+    assert!(!view.grab_focus());
+
+    press_escape(&window);
+    assert_eq!(
+        GtkWindowExt::focus(&window),
+        Some(view.clone().upcast::<gtk::Widget>())
+    );
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn turning_people_off_in_settings_leaves_a_way_back() {
+    let items = generate_items(20, 7);
+    let (window, root) = people_window(Rc::new(FakePeople::new(&items)));
+    open_people(&root);
+    WidgetExt::activate_action(&window, "win.settings", None).expect("settings");
+    run_for(Duration::from_millis(100));
+    let switch = descendants::<gtk::Switch>(&root)
+        .into_iter()
+        .find(|switch| {
+            switch.is_drawable()
+                && switch
+                    .parent()
+                    .is_some_and(|row| label_shown(&row, "Recognise people"))
+        })
+        .expect("People's switch");
+    switch.set_active(false);
+    run_for(Duration::from_millis(100));
+    assert!(label_shown(&root, "Recognise people"), "still in Settings");
+
+    press_escape(&window);
+    assert!(!label_shown(&root, "Recognise people"));
+    assert!(shown_timeline(&root).is_drawable(), "back to Photos");
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn the_inspector_never_shows_the_previous_photos_facts() {
+    let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let photos = photos(&view);
+    view.emit_by_name::<()>("item-activated", &[&photos[0]]);
+    run_for(Duration::from_millis(100));
+    descendants::<gtk::ToggleButton>(&root)
+        .into_iter()
+        .find(|button| button.tooltip_text().as_deref() == Some("Information"))
+        .expect("the info toggle")
+        .set_active(true);
+    run_for(Duration::from_millis(100));
+    let dates = || {
+        descendants::<gtk::Label>(&root)
+            .into_iter()
+            .filter(|label| label.has_css_class("card-date") && label.is_drawable())
+            .map(|label| label.label().to_string())
+            .collect::<Vec<_>>()
+    };
+    let first = details_for(&view.items()[photos[0] as usize]);
+    assert_eq!(
+        dates(),
+        [crate::format::long_date(first.captured_at.civil())]
+    );
+
+    // The next photo's facts are slow to come: nothing meanwhile.
+    let (release, hold) = async_channel::bounded(1);
+    library.details_delay.set(Some(hold));
+    view.emit_by_name::<()>("item-activated", &[&photos[1]]);
+    run_for(Duration::from_millis(100));
+    assert!(dates().is_empty());
+    release.send_blocking(()).expect("release");
+    run_for(Duration::from_millis(100));
+    let second = details_for(&view.items()[photos[1] as usize]);
+    assert_eq!(
+        dates(),
+        [crate::format::long_date(second.captured_at.civil())]
+    );
+    window.close();
+    run_for(Duration::from_millis(50));
+}
