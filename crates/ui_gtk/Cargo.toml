@@ -17,5 +17,10 @@ glister-profiler = { path = "../profiler" }
 gtk.workspace = true
 hashlink = "0.12.0"
 
+[build-dependencies]
+# Runs glib-compile-resources (libglib2.0-dev-bin, which GTK's own
+# development package already pulls in).
+glib-build-tools = "0.22"
+
 [lints]
 workspace = true

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! The application's CSS, and the desktop's accent colour.
+//! The application's CSS, its own icons, and the desktop's accent colour.
+//!
+//! The icons the theme lacks (the favourite's heart) are bundled into the
+//! binary (`resources/`, built by `build.rs`) and join the icon theme, so
+//! they are recoloured as the theme's symbolic icons are.
 //!
 //! The stylesheet takes every colour from the theme, so it works in light
 //! and dark alike; GTK follows the desktop's colour scheme itself. GTK's
@@ -15,6 +19,9 @@ use std::cell::RefCell;
 
 use gtk::{gdk, gio, prelude::*};
 
+/// Where the bundled resources' icons are, as hicolor subfolders.
+const ICONS_PATH: &str = "/io/github/open_glister/glister/icons";
+
 const INTERFACE_SCHEMA: &str = "org.gnome.desktop.interface";
 const ACCENT_COLOR_KEY: &str = "accent-color";
 
@@ -23,11 +30,19 @@ thread_local! {
     static ACCENT: RefCell<Option<(gio::Settings, gtk::CssProvider)>> = const { RefCell::new(None) };
 }
 
-/// Install the stylesheet and the accent colour on the default display.
+/// Install the stylesheet, the icons and the accent colour on the default
+/// display.
 pub fn install() {
     let Some(display) = gdk::Display::default() else {
         return;
     };
+    // Once per process: tests install the style for each window.
+    static RESOURCES: std::sync::Once = std::sync::Once::new();
+    RESOURCES.call_once(|| {
+        gio::resources_register_include!("glister.gresource")
+            .expect("the bundled resources are valid");
+        gtk::IconTheme::for_display(&display).add_resource_path(ICONS_PATH);
+    });
     let accent = gtk::CssProvider::new();
     let settings = accent_settings();
     accent.load_from_string(&accent_css(

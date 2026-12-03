@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Bundled into the binary by build.rs. Icons under icons/ join the icon
+     theme (style.rs), recoloured like the theme's symbolic icons. -->
+<gresources>
+  <gresource prefix="/io/github/open_glister/glister">
+    <file>icons/scalable/actions/glister-heart-filled-symbolic.svg</file>
+    <file>icons/scalable/actions/glister-heart-outline-symbolic.svg</file>
+  </gresource>
+</gresources>
