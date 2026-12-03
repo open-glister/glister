@@ -344,10 +344,11 @@ pub trait LibrarySource {
         items: Vec<ItemId>,
     ) -> LocalFuture<Result<AlbumId, String>>;
 
-    /// Stores `change`. Completes once stored, or with an error to show.
-    /// The timeline is not read again for it: the interface shows the
-    /// change itself.
-    fn change(&self, change: LibraryChange) -> LocalFuture<Result<(), String>>;
+    /// Stores `change`. Completes once stored with the items it changed
+    /// (none for a rename or a deletion), or with an error to show. The
+    /// timeline is not read again for it: the interface shows the change
+    /// itself.
+    fn change(&self, change: LibraryChange) -> LocalFuture<Result<Vec<ItemId>, String>>;
 }
 
 #[cfg(test)]

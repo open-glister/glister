@@ -462,11 +462,12 @@ impl MemoryAlbums {
         id
     }
 
-    /// Applies `change`. Favourites need nothing: the timeline is never
-    /// read again.
-    pub fn change(&self, change: LibraryChange) -> Result<(), String> {
+    /// Applies `change`; returns the items it changed. Favourites need
+    /// nothing, as the timeline is never read again: all of them count as
+    /// changed.
+    pub fn change(&self, change: LibraryChange) -> Result<Vec<ItemId>, String> {
         let id = match &change {
-            LibraryChange::Favourite { .. } => return Ok(()),
+            LibraryChange::Favourite { items, .. } => return Ok(items.clone()),
             LibraryChange::AddToAlbum { album, .. }
             | LibraryChange::RemoveFromAlbum { album, .. }
             | LibraryChange::RenameAlbum { album, .. }
@@ -478,24 +479,30 @@ impl MemoryAlbums {
             .position(|(album, _)| album.id == id)
             .ok_or_else(|| "The album no longer exists.".to_owned())?;
         let (album, held) = &mut albums[index];
+        let mut changed = Vec::new();
         match change {
             LibraryChange::Favourite { .. } => {}
             LibraryChange::AddToAlbum { items, .. } => {
                 for item in items {
                     if !held.contains(&item) {
                         held.push(item);
+                        changed.push(item);
                     }
                 }
             }
             LibraryChange::RemoveFromAlbum { items, .. } => {
-                held.retain(|item| !items.contains(item));
+                changed = items
+                    .into_iter()
+                    .filter(|item| held.contains(item))
+                    .collect();
+                held.retain(|item| !changed.contains(item));
             }
             LibraryChange::RenameAlbum { name, .. } => album.name = name,
             LibraryChange::DeleteAlbum(_) => {
                 albums.remove(index);
             }
         }
-        Ok(())
+        Ok(changed)
     }
 }
 
@@ -649,7 +656,7 @@ impl LibrarySource for DemoSource {
         Box::pin(std::future::ready(Ok(self.albums.create(name, items))))
     }
 
-    fn change(&self, change: LibraryChange) -> LocalFuture<Result<(), String>> {
+    fn change(&self, change: LibraryChange) -> LocalFuture<Result<Vec<ItemId>, String>> {
         Box::pin(std::future::ready(self.albums.change(change)))
     }
 }

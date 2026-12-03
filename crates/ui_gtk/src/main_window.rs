@@ -400,9 +400,13 @@ impl Navigation {
         self.sidebar.select(current.destination());
     }
 
-    /// Stores `change`, then calls `done`; shows the error instead if it
-    /// could not be stored.
-    fn store(self: &Rc<Self>, change: LibraryChange, done: impl FnOnce(&Rc<Self>) + 'static) {
+    /// Stores `change`, then calls `done` with the items it changed; shows
+    /// the error instead if it could not be stored.
+    fn store(
+        self: &Rc<Self>,
+        change: LibraryChange,
+        done: impl FnOnce(&Rc<Self>, Vec<ItemId>) + 'static,
+    ) {
         let source = self.source.clone();
         let navigation = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -411,7 +415,7 @@ impl Navigation {
                 return;
             };
             match result {
-                Ok(()) => done(&navigation),
+                Ok(changed) => done(&navigation, changed),
                 Err(error) => navigation.notifications.show(&error),
             }
         });
@@ -427,7 +431,8 @@ impl Navigation {
             items: ids.clone(),
             favourite,
         };
-        self.store(change, move |navigation| {
+        // All of them show the change, even those that already had it.
+        self.store(change, move |navigation, _| {
             let count = ids.len();
             navigation.favourites_changed(&ids.into_iter().collect(), favourite);
             glister_profiler::profile!(
@@ -488,18 +493,21 @@ impl Navigation {
 
     fn add_to_album(self: &Rc<Self>, choice: Choice<AlbumId>, items: &[TimelineItem]) {
         let ids: Vec<ItemId> = items.iter().map(|item| item.id).collect();
-        let what = albums::items_text(items);
         match choice {
             Choice::Existing(album) => {
                 let name = self.album_name(album).unwrap_or_default();
                 let change = LibraryChange::AddToAlbum { album, items: ids };
-                self.store(change, move |navigation| {
-                    navigation
-                        .notifications
-                        .show(&format!("Added {what} to “{name}”."));
+                let items = items.to_vec();
+                self.store(change, move |navigation, added| {
+                    let note = match changed_text(&items, &added) {
+                        Some(what) => format!("Added {what} to “{name}”."),
+                        None => format!("Already in “{name}”."),
+                    };
+                    navigation.notifications.show(&note);
                 });
             }
             Choice::New(name) => {
+                let what = albums::items_text(items);
                 let source = self.source.clone();
                 let navigation = Rc::downgrade(self);
                 glib::spawn_future_local(async move {
@@ -508,6 +516,7 @@ impl Navigation {
                         return;
                     };
                     match result {
+                        // A new album holds all of them.
                         Ok(_) => {
                             navigation
                                 .notifications
@@ -523,13 +532,15 @@ impl Navigation {
 
     fn remove_from_album(self: &Rc<Self>, album: AlbumId, items: &[TimelineItem]) {
         let ids: Vec<ItemId> = items.iter().map(|item| item.id).collect();
-        let what = albums::items_text(items);
         let name = self.album_name(album).unwrap_or_default();
         let change = LibraryChange::RemoveFromAlbum { album, items: ids };
-        self.store(change, move |navigation| {
-            navigation
-                .notifications
-                .show(&format!("Removed {what} from “{name}”."));
+        let items = items.to_vec();
+        self.store(change, move |navigation, removed| {
+            let note = match changed_text(&items, &removed) {
+                Some(what) => format!("Removed {what} from “{name}”."),
+                None => format!("Already out of “{name}”."),
+            };
+            navigation.notifications.show(&note);
             navigation.refresh_collection();
         });
     }
@@ -576,7 +587,7 @@ impl Navigation {
             move |name| {
                 if let Some(navigation) = navigation.upgrade() {
                     let change = LibraryChange::RenameAlbum { album, name };
-                    navigation.store(change, |navigation| {
+                    navigation.store(change, |navigation, _| {
                         glib::spawn_future_local(navigation.read_albums());
                     });
                 }
@@ -597,7 +608,7 @@ impl Navigation {
                 return;
             }
             if let Some(navigation) = navigation.upgrade() {
-                navigation.store(LibraryChange::DeleteAlbum(album), move |navigation| {
+                navigation.store(LibraryChange::DeleteAlbum(album), move |navigation, _| {
                     navigation
                         .notifications
                         .show(&format!("Deleted the album “{name}”."));
@@ -771,6 +782,18 @@ impl Navigation {
             }
         }
     }
+}
+
+/// What the `changed` ones among `items` are, in a sentence; `None` if
+/// none changed.
+fn changed_text(items: &[TimelineItem], changed: &[ItemId]) -> Option<String> {
+    let changed: HashSet<ItemId> = changed.iter().copied().collect();
+    let items: Vec<TimelineItem> = items
+        .iter()
+        .filter(|item| changed.contains(&item.id))
+        .cloned()
+        .collect();
+    (!items.is_empty()).then(|| albums::items_text(&items))
 }
 
 /// Opens the viewer on an item of `view` when it is activated.

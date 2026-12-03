@@ -605,12 +605,13 @@ impl LibrarySource for StoreSource {
         })
     }
 
-    fn change(&self, change: LibraryChange) -> LocalFuture<Result<(), String>> {
+    fn change(&self, change: LibraryChange) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let ids = |changed: Vec<MediaItemId>| changed.into_iter().map(item_id).collect();
         match change {
             LibraryChange::Favourite { items, favourite } => {
                 let items = media_items(&items);
                 self.with_store("change the favourites", move |store| {
-                    store.set_favourite(&items, favourite).map(drop)
+                    store.set_favourite(&items, favourite).map(ids)
                 })
             }
             LibraryChange::AddToAlbum { album, items } => {
@@ -618,7 +619,7 @@ impl LibrarySource for StoreSource {
                     return album_gone();
                 };
                 self.with_store("add to the album", move |store| {
-                    store.add_to_album(album, &items).map(drop)
+                    store.add_to_album(album, &items).map(ids)
                 })
             }
             LibraryChange::RemoveFromAlbum { album, items } => {
@@ -626,7 +627,7 @@ impl LibrarySource for StoreSource {
                     return album_gone();
                 };
                 self.with_store("remove from the album", move |store| {
-                    store.remove_from_album(album, &items).map(drop)
+                    store.remove_from_album(album, &items).map(ids)
                 })
             }
             LibraryChange::RenameAlbum { album, name } => {
@@ -634,14 +635,16 @@ impl LibrarySource for StoreSource {
                     return album_gone();
                 };
                 self.with_store("rename the album", move |store| {
-                    store.rename_album(album, &name)
+                    store.rename_album(album, &name).map(|()| Vec::new())
                 })
             }
             LibraryChange::DeleteAlbum(album) => {
                 let Some(album) = store_album(album) else {
                     return album_gone();
                 };
-                self.with_store("delete the album", move |store| store.delete_album(album))
+                self.with_store("delete the album", move |store| {
+                    store.delete_album(album).map(|()| Vec::new())
+                })
             }
         }
     }

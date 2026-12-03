@@ -208,7 +208,7 @@ impl LibrarySource for SmallLibrary {
         Box::pin(std::future::ready(Ok(self.albums.create(name, items))))
     }
 
-    fn change(&self, change: LibraryChange) -> LocalFuture<Result<(), String>> {
+    fn change(&self, change: LibraryChange) -> LocalFuture<Result<Vec<ItemId>, String>> {
         self.changes.borrow_mut().push(change.clone());
         Box::pin(std::future::ready(self.albums.change(change)))
     }
@@ -2482,6 +2482,11 @@ fn an_album_is_made_filled_renamed_and_deleted_without_its_pictures() {
         })
     );
     assert!(label_shown(&root, "Added 2 photos to “Trip”."));
+    // The note counts what was added: here, nothing new.
+    add.emit_clicked();
+    run_for(Duration::from_millis(50));
+    answer_popover(&root, "Trip");
+    assert!(label_shown(&root, "Already in “Trip”."));
     click(&view, photos[0] as usize, NONE);
     header_button(&root, "Add to album…")
         .expect("Add to album")
