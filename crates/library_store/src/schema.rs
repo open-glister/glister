@@ -284,3 +284,15 @@ CREATE TABLE preferences (
 
 INSERT INTO preferences (id) VALUES (1);
 "#;
+
+/// Migration 7: the face the user chose to stand for a person.
+pub(crate) const SCHEMA_V7_SQL: &str = r#"
+-- The person's main face in People, chosen by the user: one of the faces
+-- they assigned to the person. NULL: chosen automatically. Cleared when the
+-- face stops being the person's.
+ALTER TABLE persons
+    ADD COLUMN main_face_id INTEGER REFERENCES faces (id) ON DELETE SET NULL;
+
+-- For the foreign key, when faces are deleted.
+CREATE INDEX persons_main_face ON persons (main_face_id) WHERE main_face_id IS NOT NULL;
+"#;

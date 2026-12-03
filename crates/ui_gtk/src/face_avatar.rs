@@ -109,6 +109,12 @@ impl FaceAvatar {
         })));
     }
 
+    /// The face shown, if any.
+    #[cfg(test)]
+    pub fn face(&self) -> Option<FaceRef> {
+        self.imp().face.get()
+    }
+
     /// Whether the crop is shown.
     #[cfg(test)]
     pub fn has_crop(&self) -> bool {

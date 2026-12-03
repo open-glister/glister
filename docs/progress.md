@@ -188,6 +188,17 @@
   62–78 ms, 120–128 ms on a run's first open (102–116 before); next/previous prefetched 24–37 ms
   (21–32 before; budget 50); close 3.3–4.4 ms.
 
+- 2026-12-03: main face (#60, branch `cover-face`): "Use as main face" on one selected face of a
+  person's Faces page, and in the viewer's face menu for a named face; the People card then shows
+  that crop. "Use automatic main face" (in the page's bar while a choice stands, in the menu on the
+  chosen face) goes back. Choosing a face confirms it as the person's, so it is a user fact no
+  scan, recompute or model change removes. Schema v7: `persons.main_face_id` (foreign key, set to
+  NULL when the face is deleted); a correction that gives the face to someone else, rejects it,
+  marks it not a face or ignores it clears the choice; in the Trash the automatic face stands in.
+  The overview query (release, 300 people over 10,000 faces, AC, balanced, load average 3.4–4.9):
+  11.9–12.8 ms, against 11.9–12.4 ms before. Verified headless (Xvfb, isolated HOME, NASA photos,
+  light and dark, across a restart).
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

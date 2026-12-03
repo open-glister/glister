@@ -11,6 +11,7 @@ use crate::{
     StoreError, StoreResult,
     schema::{
         SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
+        SCHEMA_V7_SQL,
     },
 };
 
@@ -51,9 +52,14 @@ const MIGRATIONS: &[Migration] = &[
         description: "preferences: the viewer's blurred fill",
         sql: SCHEMA_V6_SQL,
     },
+    Migration {
+        version: 7,
+        description: "people: the main face the user chose for a person",
+        sql: SCHEMA_V7_SQL,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 6;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 7;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -277,6 +283,22 @@ mod tests {
             })
             .expect("the preference");
         assert!(on);
+    }
+
+    #[test]
+    fn a_version_6_library_keeps_its_people_with_automatic_main_faces() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 6).expect("version 6");
+        connection
+            .execute_batch("INSERT INTO persons (name) VALUES ('A');")
+            .expect("insert");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let main_face: Option<i64> = connection
+            .query_row("SELECT main_face_id FROM persons", [], |row| row.get(0))
+            .expect("read");
+        assert_eq!(main_face, None);
     }
 
     #[test]

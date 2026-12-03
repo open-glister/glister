@@ -281,6 +281,7 @@ impl PeopleSource for StorePeople {
                     hidden: person.hidden,
                     photos: person.photos,
                     cover: person.cover.as_ref().map(face_ref),
+                    cover_chosen: person.cover_chosen,
                 })
                 .collect();
             let groups = store
@@ -503,6 +504,10 @@ fn apply(store: &mut LibraryStore, crops: &CropEraser, write: Write) -> Result<b
             PeopleChange::Hide { person, hidden } => {
                 store.set_person_hidden(person.0, hidden).map(|()| false)
             }
+            // Choosing a face may confirm it, which moves the others.
+            PeopleChange::MainFace { person, face } => store
+                .set_main_face(person.0, face.map(|face| face.0))
+                .map(|()| face.is_some()),
             PeopleChange::Draw { item, bounds } => {
                 let Some(item) = media_item(item) else {
                     return Err("That photo is not in the library.".to_owned());

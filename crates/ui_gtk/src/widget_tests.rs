@@ -222,13 +222,16 @@ fn replacing_items_cancels_pending_details_and_dismisses_the_card() {
 }
 
 /// People whose changes are recorded, and held until released when
-/// `hold` is set: a scanner holding the database.
+/// `hold` is set: a scanner holding the database. A main face chosen
+/// becomes the person's cover, as in the library.
 struct FakePeople {
-    overview: PeopleOverview,
+    overview: Rc<RefCell<PeopleOverview>>,
     faces: Vec<FaceInfo>,
     person_items: Vec<ItemId>,
     changes: Rc<RefCell<Vec<PeopleChange>>>,
     hold: RefCell<Option<async_channel::Receiver<()>>>,
+    /// Says that People changed, after each change.
+    changed: (async_channel::Sender<()>, async_channel::Receiver<()>),
 }
 
 impl FakePeople {
@@ -259,9 +262,10 @@ impl FakePeople {
             hidden: false,
             photos: 2,
             cover: Some(cover.face),
+            cover_chosen: false,
         };
         Self {
-            overview: PeopleOverview {
+            overview: Rc::new(RefCell::new(PeopleOverview {
                 people: vec![person(1, "Ada", &faces[0]), person(2, "Grace", &faces[1])],
                 groups: vec![Group {
                     id: GroupId(9),
@@ -269,11 +273,12 @@ impl FakePeople {
                     cover: faces[2].face,
                     suggestion: Some(PersonId(2)),
                 }],
-            },
+            })),
             person_items: vec![items[0].id, items[1].id],
             faces,
             changes: Rc::default(),
             hold: RefCell::default(),
+            changed: async_channel::unbounded(),
         }
     }
 }
@@ -296,7 +301,12 @@ impl PeopleSource for FakePeople {
     }
 
     fn changed(&self) -> LocalFuture<()> {
-        Box::pin(std::future::pending())
+        let changed = self.changed.1.clone();
+        Box::pin(async move {
+            if changed.recv().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        })
     }
 
     fn scan_status(&self) -> ScanStatus {
@@ -308,7 +318,7 @@ impl PeopleSource for FakePeople {
     }
 
     fn overview(&self) -> LocalFuture<Result<PeopleOverview, String>> {
-        ready(Ok(self.overview.clone()))
+        ready(Ok(self.overview.borrow().clone()))
     }
 
     fn person_items(&self, _person: PersonId) -> LocalFuture<Result<Vec<ItemId>, String>> {
@@ -347,11 +357,27 @@ impl PeopleSource for FakePeople {
     fn change(&self, change: PeopleChange) -> LocalFuture<Result<(), String>> {
         let hold = self.hold.borrow().clone();
         let changes = self.changes.clone();
+        let overview = self.overview.clone();
+        let faces = self.faces.clone();
+        let changed = self.changed.0.clone();
         Box::pin(async move {
             if let Some(hold) = hold {
                 let _ = hold.recv().await;
             }
+            if let PeopleChange::MainFace { person, face } = &change
+                && let Some(person) = overview
+                    .borrow_mut()
+                    .people
+                    .iter_mut()
+                    .find(|candidate| candidate.id == *person)
+            {
+                if let Some(face) = faces.iter().find(|info| Some(info.face.id) == *face) {
+                    person.cover = Some(face.face);
+                }
+                person.cover_chosen = face.is_some();
+            }
             changes.borrow_mut().push(change);
+            let _ = changed.send_blocking(());
             Ok(())
         })
     }
@@ -489,6 +515,59 @@ fn a_change_waiting_for_the_database_leaves_the_window_usable() {
         .expect("the note");
     assert!(note.is_visible());
     assert!(label_shown(&root, "These 2 faces are Grace."));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_main_face_chosen_on_a_persons_page_shows_on_their_card() {
+    let items = generate_items(20, 7);
+    let people = Rc::new(FakePeople::new(&items));
+    let (window, root) = people_window(Rc::clone(&people));
+    open_people(&root);
+    let card_face = |root: &gtk::Widget| {
+        let card = button_labelled(root, "Ada").expect("Ada's card");
+        descendants::<FaceAvatar>(card.upcast_ref())
+            .pop()
+            .and_then(|avatar| avatar.face())
+            .map(|face| face.id)
+    };
+    assert_eq!(card_face(&root), Some(FaceId(1)), "chosen automatically");
+    button_labelled(&root, "Ada").expect("Ada").emit_clicked();
+    run_for(Duration::from_millis(150));
+    descendants::<gtk::ToggleButton>(&root)
+        .into_iter()
+        .find(|button| button.is_drawable() && button.label().as_deref() == Some("Faces"))
+        .expect("the faces toggle")
+        .set_active(true);
+    run_for(Duration::from_millis(100));
+    assert!(button_labelled(&root, "Use automatic main face").is_none());
+
+    let grid = descendants::<gtk::GridView>(&root)
+        .into_iter()
+        .find(|grid| grid.is_drawable() && grid.has_css_class("face-grid"))
+        .expect("Ada's faces");
+    grid.model().expect("a selection").select_item(1, true);
+    button_labelled(&root, "Use as main face")
+        .expect("the action")
+        .emit_clicked();
+    run_for(Duration::from_millis(150));
+
+    assert_eq!(
+        *people.changes.borrow(),
+        [PeopleChange::MainFace {
+            person: PersonId(1),
+            face: Some(FaceId(2)),
+        }]
+    );
+    assert!(label_shown(&root, "This face now stands for Ada."));
+    assert!(
+        button_labelled(&root, "Use automatic main face").is_some(),
+        "the way back to the automatic choice"
+    );
+    button_labelled(&root, "Back").expect("Back").emit_clicked();
+    run_for(Duration::from_millis(150));
+    assert_eq!(card_face(&root), Some(FaceId(2)));
     window.close();
     run_for(Duration::from_millis(50));
 }

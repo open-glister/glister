@@ -54,6 +54,9 @@ pub struct Person {
     pub photos: u64,
     /// The face that stands for them.
     pub cover: Option<FaceRef>,
+    /// The user chose `cover` as their main face; else it is chosen
+    /// automatically.
+    pub cover_chosen: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -143,6 +146,12 @@ pub enum PeopleChange {
     Hide {
         person: PersonId,
         hidden: bool,
+    },
+    /// `face` stands for `person` in People, which says it is them; `None`
+    /// goes back to the automatic choice.
+    MainFace {
+        person: PersonId,
+        face: Option<FaceId>,
     },
     /// A face the scanner missed, drawn by the user in the photo `item`.
     Draw {

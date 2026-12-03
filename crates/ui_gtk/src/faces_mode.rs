@@ -186,6 +186,36 @@ impl FacesMode {
                     "Someone else…",
                     Box::new(move |mode, anchor| mode.choose(face, anchor, Some(person))),
                 );
+                let main = self
+                    .context
+                    .overview
+                    .borrow()
+                    .person(person)
+                    .is_some_and(|p| p.cover_chosen && p.cover.is_some_and(|cover| cover.id == id));
+                if main {
+                    item(
+                        "Use automatic main face",
+                        Box::new(move |mode, _| {
+                            mode.correct(
+                                PeopleChange::MainFace { person, face: None },
+                                format!("{name}'s main face is chosen automatically again."),
+                            );
+                        }),
+                    );
+                } else {
+                    item(
+                        "Use as main face",
+                        Box::new(move |mode, _| {
+                            mode.correct(
+                                PeopleChange::MainFace {
+                                    person,
+                                    face: Some(id),
+                                },
+                                format!("This face now stands for {name}."),
+                            );
+                        }),
+                    );
+                }
             }
             None if !face.ignored => {
                 item(

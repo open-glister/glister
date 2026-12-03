@@ -126,6 +126,7 @@ mod tests {
             hidden: false,
             photos: 1,
             cover: None,
+            cover_chosen: false,
         }
     }
 

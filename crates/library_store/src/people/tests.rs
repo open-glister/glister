@@ -39,12 +39,25 @@ fn id(photo: u64) -> MediaItemId {
 /// `2p - 1` (identity 0) for `p` ≤ 4, interleaved with identity 1.
 fn scanned_library() -> LibraryStore {
     let mut store = LibraryStore::open_in_memory().expect("store");
+    scan_library(&mut store);
+    store
+}
+
+/// Fills `store` as [`scanned_library`] describes.
+fn scan_library(store: &mut LibraryStore) {
     let items: Vec<MediaItem> = (1..=6).map(photo).collect();
     store.insert_items(&items).expect("insert");
     store.set_people_enabled(true).expect("enable");
+    store
+        .record_face_scans(MODEL, &Thresholds::SFACE, &scans())
+        .expect("record");
+}
+
+/// The detections of [`scanned_library`]'s photos: the same each time.
+fn scans() -> Vec<(MediaItemId, Vec<Face>)> {
     let mut random = Random(7);
     let model = Model::new(MODEL, 2, &mut random);
-    let scans: Vec<(MediaItemId, Vec<Face>)> = (1..=6)
+    (1..=6)
         .map(|p| {
             let mut faces = vec![detection(rect(0), sample(&model.centres[0], &mut random))];
             if p <= 4 {
@@ -52,11 +65,20 @@ fn scanned_library() -> LibraryStore {
             }
             (id(p), faces)
         })
-        .collect();
-    store
-        .record_face_scans(MODEL, &Thresholds::SFACE, &scans)
-        .expect("record");
-    store
+        .collect()
+}
+
+/// `person`'s cover, and whether the user chose it.
+fn cover(store: &LibraryStore, person: PersonId) -> (Option<FaceId>, bool) {
+    let people = store.people().expect("people");
+    let summary = people
+        .iter()
+        .find(|summary| summary.id == person)
+        .expect("the person");
+    (
+        summary.cover.as_ref().map(|cover| cover.face),
+        summary.cover_chosen,
+    )
 }
 
 /// The face in `slot` of photo `item`.
@@ -184,4 +206,133 @@ fn people_are_renamed_and_hidden() {
     );
     // An empty name is refused by the schema.
     assert!(store.rename_person(person, "").is_err());
+}
+
+#[test]
+fn a_chosen_main_face_stands_for_the_person_through_scans_and_reopening() {
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let path = folder.path().join("library.db");
+    let mut store = LibraryStore::open(&path).expect("store");
+    scan_library(&mut store);
+    let named = face_at(&store, 3, 0);
+    let person = store.name_faces("A", &[named]).expect("name");
+    store
+        .recompute_faces(MODEL, &Thresholds::SFACE)
+        .expect("recompute");
+    assert_eq!(cover(&store, person), (Some(named), false));
+    let chosen = face_at(&store, 5, 0);
+    assert_eq!(
+        store.item_faces(id(5)).expect("faces")[0].person,
+        Some((person, false)),
+        "found by the machine"
+    );
+
+    store.set_main_face(person, Some(chosen)).expect("choose");
+
+    assert_eq!(cover(&store, person), (Some(chosen), true));
+    // Choosing it says it is them.
+    assert_eq!(
+        store.item_faces(id(5)).expect("faces")[0].person,
+        Some((person, true))
+    );
+    // A rescan by another model, and its recompute, keep it.
+    store
+        .record_face_scans("other model", &Thresholds::SFACE, &scans())
+        .expect("rescan");
+    store
+        .recompute_faces("other model", &Thresholds::SFACE)
+        .expect("recompute");
+    assert_eq!(cover(&store, person), (Some(chosen), true));
+    // In the Trash, the automatic choice stands in until it comes back.
+    let trash = |store: &LibraryStore, trashed: Option<i64>| {
+        store
+            .connection
+            .execute(
+                "UPDATE media_items SET trashed_at_unix = ?1 WHERE id = 5",
+                [trashed],
+            )
+            .expect("trash");
+    };
+    trash(&store, Some(1));
+    assert_eq!(cover(&store, person), (Some(named), false));
+    trash(&store, None);
+    drop(store);
+    let mut store = LibraryStore::open(&path).expect("reopen");
+    assert_eq!(cover(&store, person), (Some(chosen), true));
+
+    store.set_main_face(person, None).expect("automatic");
+    assert_eq!(cover(&store, person), (Some(named), false));
+}
+
+#[test]
+fn a_main_face_that_stops_being_theirs_falls_back_to_the_automatic_choice() {
+    let mut store = scanned_library();
+    let named = face_at(&store, 3, 0);
+    let person = store.name_faces("A", &[named]).expect("name");
+    let other = store
+        .name_faces("B", &[face_at(&store, 1, 1)])
+        .expect("name");
+    let chosen = face_at(&store, 5, 0);
+    let choose = |store: &mut LibraryStore| {
+        store.set_main_face(person, Some(chosen)).expect("choose");
+        assert_eq!(cover(store, person), (Some(chosen), true));
+    };
+
+    choose(&mut store);
+    store
+        .apply_face_corrections(&[Correction::Assign {
+            face: chosen,
+            person: other,
+        }])
+        .expect("reassign");
+    assert_eq!(cover(&store, person), (Some(named), false));
+    // The choice is gone, not waiting for the face to come back.
+    store
+        .apply_face_corrections(&[Correction::Assign {
+            face: chosen,
+            person,
+        }])
+        .expect("give back");
+    assert_eq!(cover(&store, person), (Some(named), false));
+
+    choose(&mut store);
+    store
+        .apply_face_corrections(&[Correction::Reject {
+            face: chosen,
+            person,
+        }])
+        .expect("not them");
+    assert_eq!(cover(&store, person), (Some(named), false));
+
+    choose(&mut store);
+    store
+        .apply_face_corrections(&[Correction::NotAFace { face: chosen }])
+        .expect("not a face");
+    store
+        .apply_face_corrections(&[Correction::Restore { face: chosen }])
+        .expect("restore");
+    assert_eq!(cover(&store, person), (Some(named), false));
+
+    // Neither an unknown face nor an unknown person changes anything.
+    assert_eq!(
+        store.set_main_face(person, Some(999)),
+        Err(StoreError::UnknownFace(999))
+    );
+    assert_eq!(
+        store.set_main_face(999, Some(chosen)),
+        Err(StoreError::UnknownPerson(999))
+    );
+    assert_eq!(cover(&store, person), (Some(named), false));
+
+    choose(&mut store);
+    store.delete_all_face_data().expect("delete");
+    let chosen_left: i64 = store
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM persons WHERE main_face_id IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(chosen_left, 0);
 }

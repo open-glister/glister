@@ -13,7 +13,8 @@
 //!   assignments and clusters. They are refused, and nothing is written,
 //!   if they changed any user fact ([`FaceSet::user_facts`]).
 //! - **User passes** ([`LibraryStore::apply_face_corrections`],
-//!   [`LibraryStore::draw_face`]) write what the user said.
+//!   [`LibraryStore::draw_face`], [`LibraryStore::set_main_face`]) write
+//!   what the user said.
 //!
 //! Loading reads the faces once per pass, never once per photo; a rescan
 //! then touches only its photo's faces.
@@ -362,6 +363,31 @@ impl LibraryStore {
         )?)
     }
 
+    /// Makes `face` the one that stands for `person` in People, or, with
+    /// `None`, goes back to the automatic choice. Choosing a face says it
+    /// is them: it is assigned to them as the user's own fact, so no rescan,
+    /// recompute or model change takes it away. The choice lasts until the
+    /// user gives the face to someone else, or says it is not a face or
+    /// ignores it. Machine state is left for [`LibraryStore::recompute_faces`].
+    pub fn set_main_face(&mut self, person: PersonId, face: Option<FaceId>) -> StoreResult<()> {
+        let transaction = self.connection.transaction()?;
+        if !transaction
+            .prepare_cached("SELECT 1 FROM persons WHERE id = ?1")?
+            .exists([person as i64])?
+        {
+            return Err(StoreError::UnknownPerson(person));
+        }
+        if let Some(face) = face {
+            apply_corrections(&transaction, &[Correction::Assign { face, person }])?;
+        }
+        transaction.execute(
+            "UPDATE persons SET main_face_id = ?2 WHERE id = ?1",
+            params![person as i64, face.map(|face| face as i64)],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Deletes every face, person, correction, suggestion and scan record,
     /// in one transaction, and turns People off. Deleted rows are
     /// overwritten with zeros (`secure_delete`, on for every connection),
@@ -423,6 +449,15 @@ fn apply_corrections(transaction: &Transaction<'_>, corrections: &[Correction]) 
             _ => {}
         }
     }
+    // A main face given to someone else, "not a face" or ignored no longer
+    // stands for the person: back to the automatic choice.
+    transaction.execute(
+        "UPDATE persons SET main_face_id = NULL \
+         WHERE main_face_id IS NOT NULL \
+           AND NOT EXISTS (SELECT 1 FROM faces WHERE faces.id = persons.main_face_id \
+                             AND faces.person_id = persons.id AND faces.status = 0)",
+        [],
+    )?;
     Ok(())
 }
 

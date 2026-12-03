@@ -37,9 +37,13 @@ pub struct PersonSummary {
     pub hidden: bool,
     /// Photos outside the Trash showing them.
     pub photos: u64,
-    /// Their best face: one the user named, then the largest frontal one.
-    /// `None` while every face of theirs is in the Trash.
+    /// The face that stands for them: the main face the user chose
+    /// ([`LibraryStore::set_main_face`]), else one the user named, then the
+    /// largest frontal one. `None` while every face of theirs is in the
+    /// Trash.
     pub cover: Option<FaceInPhoto>,
+    /// Whether `cover` is the main face the user chose.
+    pub cover_chosen: bool,
 }
 
 /// An unnamed group (machine cluster), as the People view lists them.
@@ -123,17 +127,20 @@ impl LibraryStore {
         let mut statement = self.connection.prepare_cached(&format!(
             "WITH shown AS ( \
                  SELECT {FACE_COLUMNS}, faces.person_id, \
-                        ROW_NUMBER() OVER (PARTITION BY faces.person_id ORDER BY {COVER_ORDER}) \
+                        faces.id IS persons.main_face_id AS chosen, \
+                        ROW_NUMBER() OVER (PARTITION BY faces.person_id \
+                            ORDER BY faces.id IS persons.main_face_id DESC, {COVER_ORDER}) \
                             AS rank \
                  FROM faces JOIN media_items ON media_items.id = faces.item_id \
-                 WHERE faces.person_id IS NOT NULL AND status = 0 \
+                     JOIN persons ON persons.id = faces.person_id \
+                 WHERE status = 0 \
                    AND trashed_at_unix IS NULL), \
              counts AS ( \
                  SELECT person_id, COUNT(DISTINCT item_id) AS photos FROM shown \
                  GROUP BY person_id) \
              SELECT persons.id, persons.name, persons.hidden, COALESCE(counts.photos, 0), \
                     cover.id, cover.item_id, cover.relative_path, cover.x, cover.y, \
-                    cover.width, cover.height \
+                    cover.width, cover.height, COALESCE(cover.chosen, 0) \
              FROM persons \
              LEFT JOIN counts ON counts.person_id = persons.id \
              LEFT JOIN shown AS cover ON cover.person_id = persons.id AND cover.rank = 1 \
@@ -151,6 +158,7 @@ impl LibraryStore {
                     hidden: row.get(2)?,
                     photos: u64_at(row, 3)?,
                     cover,
+                    cover_chosen: row.get(11)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

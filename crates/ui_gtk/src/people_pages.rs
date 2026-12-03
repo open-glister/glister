@@ -79,6 +79,7 @@ fn change_name(change: &PeopleChange) -> &'static str {
         PeopleChange::Merge { .. } => "merge",
         PeopleChange::Rename { .. } => "rename",
         PeopleChange::Hide { .. } => "hide",
+        PeopleChange::MainFace { .. } => "main face",
         PeopleChange::Draw { .. } => "draw",
     }
 }
@@ -695,6 +696,8 @@ pub struct PersonPage {
     grid: Rc<FaceGrid>,
     faces_toggle: gtk::ToggleButton,
     hide: gtk::Button,
+    /// "Use automatic main face", shown while the user's choice stands.
+    automatic: gtk::Button,
     /// The header's timeline controls, shown with the photos.
     timeline_controls: gtk::Widget,
     person: Cell<Option<PersonId>>,
@@ -748,6 +751,7 @@ impl PersonPage {
             grid,
             faces_toggle,
             hide,
+            automatic: flat_button("Use automatic main face"),
             timeline_controls,
             person: Cell::new(None),
         });
@@ -856,6 +860,47 @@ impl PersonPage {
         grid.action(&not_them);
         grid.action(&move_to);
         common_actions(context, grid);
+        self.add_main_face_actions(context);
+    }
+
+    /// "Use as main face" on one selected face, and back to automatic.
+    fn add_main_face_actions(self: &Rc<Self>, context: &Rc<PeopleContext>) {
+        let choose = flat_button("Use as main face");
+        choose.set_tooltip_text(Some("Show this face for them in People"));
+        let page = Rc::downgrade(self);
+        let weak_context = Rc::downgrade(context);
+        choose.connect_clicked(move |_| {
+            let (Some(page), Some(context)) = (page.upgrade(), weak_context.upgrade()) else {
+                return;
+            };
+            let Some(person) = page.person.get() else {
+                return;
+            };
+            let &[face] = page.grid.selected().as_slice() else {
+                context.notifications.show("Select one face first.");
+                return;
+            };
+            let done = format!("This face now stands for {}.", context.name_of(person));
+            let face = Some(face.face.id);
+            context.change(PeopleChange::MainFace { person, face }, done, |_| {});
+        });
+        let page = Rc::downgrade(self);
+        let weak_context = Rc::downgrade(context);
+        self.automatic.connect_clicked(move |_| {
+            let (Some(page), Some(context)) = (page.upgrade(), weak_context.upgrade()) else {
+                return;
+            };
+            if let Some(person) = page.person.get() {
+                let done = format!(
+                    "{}'s main face is chosen automatically again.",
+                    context.name_of(person)
+                );
+                let change = PeopleChange::MainFace { person, face: None };
+                context.change(change, done, |_| {});
+            }
+        });
+        self.grid.action(&choose);
+        self.grid.action(&self.automatic);
     }
 
     fn show_faces(&self, faces: bool) {
@@ -864,18 +909,24 @@ impl PersonPage {
         self.timeline_controls.set_visible(!faces);
     }
 
-    /// Opens on `person`, showing their photos.
-    fn open(&self, person: PersonId, hidden: bool) {
+    /// Opens on `person`, showing their photos. `summary` is what the
+    /// overview read of them.
+    fn open(&self, person: PersonId, summary: Option<&Person>) {
         if self.person.replace(Some(person)) != Some(person) {
             self.timeline.set_items(Vec::new());
             self.grid.clear();
         }
         self.faces_toggle.set_active(false);
         self.show_faces(false);
-        self.set_hidden(hidden);
+        self.show_state(summary);
     }
 
-    fn set_hidden(&self, hidden: bool) {
+    /// Shows whether they are hidden and whether the user chose their main
+    /// face.
+    fn show_state(&self, summary: Option<&Person>) {
+        let hidden = summary.is_some_and(|person| person.hidden);
+        self.automatic
+            .set_visible(summary.is_some_and(|person| person.cover_chosen));
         self.hide.set_label(if hidden { "Show" } else { "Hide" });
         self.hide.set_tooltip_text(Some(if hidden {
             "Show in People again"
@@ -1118,13 +1169,8 @@ impl PeoplePages {
     pub fn open(&self, page: Page) {
         match page {
             Page::Person(person) => {
-                let hidden = self
-                    .context
-                    .overview
-                    .borrow()
-                    .person(person)
-                    .is_some_and(|person| person.hidden);
-                self.person.open(person, hidden);
+                let overview = self.context.overview.borrow();
+                self.person.open(person, overview.person(person));
             }
             Page::Group(group) => self.group.open(group),
             _ => {}
@@ -1165,16 +1211,13 @@ impl PeoplePages {
             pages.context.overview.replace(overview);
             match page {
                 Page::Person(person) => {
-                    let Some(hidden) = pages
-                        .context
-                        .overview
-                        .borrow()
-                        .person(person)
-                        .map(|person| person.hidden)
-                    else {
-                        return Some(Page::People);
-                    };
-                    pages.person.set_hidden(hidden);
+                    {
+                        let overview = pages.context.overview.borrow();
+                        let Some(summary) = overview.person(person) else {
+                            return Some(Page::People);
+                        };
+                        pages.person.show_state(Some(summary));
+                    }
                     let (items, faces) = (source.person_items(person), source.person_faces(person));
                     let (items, faces) = (items.await, faces.await);
                     if pages.reads.get() != read || pages.person.person.get() != Some(person) {
