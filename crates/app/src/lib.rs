@@ -14,6 +14,7 @@ pub mod library;
 pub mod people;
 pub mod people_source;
 mod pictures;
+pub mod sidecars;
 pub mod source;
 
 use std::path::PathBuf;

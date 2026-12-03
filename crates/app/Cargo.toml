@@ -26,6 +26,7 @@ glister-face-scanner = { path = "../face_scanner" }
 glister-faces = { path = "../faces" }
 glister-library-store = { path = "../library_store" }
 glister-media = { path = "../media" }
+glister-metadata-writer = { path = "../metadata_writer" }
 glister-profiler = { path = "../profiler" }
 glister-shotwell-import = { path = "../shotwell_import" }
 glister-ui-gtk = { path = "../ui_gtk" }

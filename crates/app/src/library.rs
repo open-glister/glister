@@ -11,7 +11,8 @@
 //!
 //! The [`Indexer`] reads the files the library has not read yet (see
 //! [`crate::facts`]) on a thread of its own, newest first, and stores what
-//! they say in batches.
+//! they say in batches. The [`SidecarWriter`] writes the edited values to
+//! the files' sidecars on another (see [`crate::sidecars`]).
 
 use std::{
     path::PathBuf,
@@ -23,7 +24,7 @@ use std::{
 use glister_library_store::LibraryStore;
 use jiff::tz::TimeZone;
 
-use crate::{facts, source::Reload};
+use crate::{facts, sidecars::SidecarWriter, source::Reload};
 
 /// Files read between two writes.
 pub(crate) const INDEX_BATCH: usize = 256;
@@ -101,25 +102,24 @@ fn open(path: PathBuf) -> Result<Opened, String> {
     Ok(Opened { store, root })
 }
 
-/// Reads the files the library has not read yet, on a thread of its own,
-/// and stores what they say. One runs at a time: asked while it runs, it
-/// looks again once done, so the files an import added meanwhile are read
-/// too.
+/// Work that runs on a thread of its own, one run at a time: asked while
+/// it runs, it runs once more when done, so it sees what changed
+/// meanwhile.
 #[derive(Clone, Default)]
-pub struct Indexer {
-    state: Arc<Mutex<IndexerState>>,
+pub(crate) struct Rerun {
+    state: Arc<Mutex<RerunState>>,
 }
 
 #[derive(Default)]
-struct IndexerState {
+struct RerunState {
     running: bool,
     again: bool,
 }
 
-impl Indexer {
-    /// Read the unread files. `changed` gets a message after each batch
-    /// that changed the timeline.
-    pub fn request(&self, library: &Library, changed: &async_channel::Sender<Reload>) {
+impl Rerun {
+    /// Run `work` on a thread named `thread`, unless it is running: then
+    /// it runs again once done.
+    pub(crate) fn request(&self, thread: &str, work: impl Fn() + Send + 'static) {
         {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.running {
@@ -128,12 +128,12 @@ impl Indexer {
             }
             state.running = true;
         }
-        let (state, library, changed) = (Arc::clone(&self.state), library.clone(), changed.clone());
+        let state = Arc::clone(&self.state);
         thread::Builder::new()
-            .name("glister-indexer".to_owned())
+            .name(thread.to_owned())
             .spawn(move || {
                 loop {
-                    index_unread(&library, &changed);
+                    work();
                     let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
                     if !std::mem::take(&mut state.again) {
                         state.running = false;
@@ -141,7 +141,38 @@ impl Indexer {
                     }
                 }
             })
-            .expect("spawn the indexer thread");
+            .expect("spawn a library worker thread");
+    }
+}
+
+/// Reads the files the library has not read yet, on a thread of its own,
+/// and stores what they say, then has the sidecars written: reading files
+/// imported from Shotwell finds the values corrected there. One runs at a
+/// time: asked while it runs, it looks again once done, so the files an
+/// import added meanwhile are read too.
+#[derive(Clone)]
+pub struct Indexer {
+    rerun: Rerun,
+    sidecars: SidecarWriter,
+}
+
+impl Indexer {
+    pub fn new(sidecars: SidecarWriter) -> Self {
+        Self {
+            rerun: Rerun::default(),
+            sidecars,
+        }
+    }
+
+    /// Read the unread files. `changed` gets a message after each batch
+    /// that changed the timeline.
+    pub fn request(&self, library: &Library, changed: &async_channel::Sender<Reload>) {
+        let (library, changed, sidecars) =
+            (library.clone(), changed.clone(), self.sidecars.clone());
+        self.rerun.request("glister-indexer", move || {
+            index_unread(&library, &changed);
+            sidecars.request(&library);
+        });
     }
 }
 

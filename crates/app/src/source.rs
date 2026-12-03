@@ -35,6 +35,7 @@ use crate::{
     library::{Indexer, Library, Opened},
     people_source::StorePeople,
     pictures::Pictures,
+    sidecars::SidecarWriter,
 };
 
 /// How long the timeline waits after a change before it is read again, so
@@ -73,6 +74,8 @@ pub struct StoreSource {
     changed: async_channel::Sender<Reload>,
     changes: async_channel::Receiver<Reload>,
     indexer: Indexer,
+    /// Writes the edited values to the files' sidecars once committed.
+    sidecars: SidecarWriter,
     /// Where to look for a Shotwell library, first found first.
     shotwell: Rc<[PathBuf]>,
     /// The first timeline, read from the moment the library opens, until
@@ -107,6 +110,7 @@ impl StoreSource {
         });
         let (changed, changes) = async_channel::unbounded();
         let (library, first_timeline) = Library::open(database, read_timeline);
+        let sidecars = SidecarWriter::default();
         Self {
             library,
             pool,
@@ -115,7 +119,8 @@ impl StoreSource {
             files: Rc::default(),
             changed,
             changes,
-            indexer: Indexer::default(),
+            indexer: Indexer::new(sidecars.clone()),
+            sidecars,
             shotwell: shotwell.into(),
             first_timeline: RefCell::new(Some(first_timeline)),
             scanner: RefCell::default(),
@@ -507,7 +512,11 @@ impl LibrarySource for StoreSource {
         let write = self
             .library
             .run(move |opened| opened.store.change_capture_times(&ids, change));
-        let changed = self.changed.clone();
+        let (library, changed, sidecars) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.sidecars.clone(),
+        );
         Box::pin(async move {
             let changes = write
                 .recv()
@@ -520,6 +529,8 @@ impl LibrarySource for StoreSource {
                 started.elapsed().as_secs_f64() * 1000.0
             );
             let _ = changed.try_send(Reload::Now);
+            // Committed: the sidecars follow, on their own thread.
+            sidecars.request(&library);
             Ok(changes
                 .into_iter()
                 .map(|change| {
@@ -711,6 +722,10 @@ mod tests {
                 .insert_items(&[photo("a.jpg", 1_331_553_600), photo("b.jpg", 1_331_467_200)])
                 .expect("items");
         }
+        let pictures = [dir.path().join("a.jpg"), dir.path().join("b.jpg")];
+        for picture in &pictures {
+            std::fs::write(picture, b"picture").expect("picture");
+        }
         let context = glib::MainContext::new();
         context
             .with_thread_default(|| {
@@ -736,6 +751,21 @@ mod tests {
                 assert_eq!(changed, [(newest, LocalDateTime(637_243_200))]);
                 assert_eq!(reloaded[1].id, newest);
                 assert_eq!(reloaded[1].captured_at, LocalDateTime(637_243_200));
+
+                // The sidecar follows, written on its own thread.
+                let sidecar = dir.path().join("a.jpg.xmp");
+                let written = || {
+                    std::fs::read_to_string(&sidecar)
+                        .is_ok_and(|text| text.contains("\"1990-03-12T12:00:00\""))
+                };
+                let waiting = Instant::now();
+                while !written() && waiting.elapsed() < Duration::from_secs(10) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(written());
+                for picture in &pictures {
+                    assert_eq!(std::fs::read(picture).expect("picture"), b"picture");
+                }
             })
             .expect("thread default context");
     }
