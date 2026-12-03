@@ -27,7 +27,6 @@ use glister_media::metadata::{CaptureTime, Orientation, PhotoMetadata};
 use glister_media::synthetic;
 use serde::Serialize;
 
-use crate::workspace_root;
 use plan::{FileFormat, Kind, PlannedItem};
 
 const DEFAULT_COUNT: usize = 50_000;

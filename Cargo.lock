@@ -912,7 +912,7 @@ name = "glister-faces"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fast_image_resize",
- "gio 0.22.11",
+ "gio",
  "glister-media",
  "libc",
  "ort",
