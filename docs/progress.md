@@ -290,6 +290,16 @@
   library store on a synthetic Shotwell database (Shotwell's fingerprint equal before and after,
   files read). Synthetic run, 250 items: imported in under 0.1 s. The window was not run on the
   real library.
+- 2026-12-04: review fixes (branch `shotwell-import`). Shotwell's database is read from a private
+  copy (`photo.db` and its `-wal`, the copy retried once if they changed meanwhile), by the window
+  and `--import-shotwell` alike: a WAL-mode database gets no new file beside it. Schema v8 also
+  records Shotwell's raw values at the last import (`exposure_time` in Unix seconds, place, title,
+  comment); a re-import compares them, not converted times, so a changed time zone moves nothing.
+  A value Shotwell changed is taken unmarked and its file compared once more (agreeing, the file's
+  value and offset return); a value Shotwell cleared is cleared, marked. Upgrading from v7 queues
+  read Shotwell items for that comparison. An import that adds items asks the face scanner to look
+  again. An empty first `--import-shotwell` succeeds. The import page opens by itself only when the
+  library has no item at all, Trash included.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
