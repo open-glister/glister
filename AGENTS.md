@@ -211,6 +211,11 @@ Use the schema and aggregate counts only, and verify visual work against the
 synthetic test library (`cargo xtask test-library`). Real-library runs report
 timings and counts, nothing else.
 
+One exception: the maintainer approved a small set of his pictures for demos
+and screenshots. The set and its rules are in a private file outside the
+repository, `../glister-private/demo-pictures.md`. Use only those pictures,
+and never write their names, places or other details into the repository.
+
 ## Sharing the maintainer's machine
 
 Agents run on the maintainer's working computer. Run heavy local jobs (test
