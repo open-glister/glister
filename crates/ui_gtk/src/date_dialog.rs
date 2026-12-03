@@ -117,7 +117,8 @@ fn counted(items: &[TimelineItem]) -> String {
 }
 
 /// What the first of `items` becomes: "128 photos: Mon 12 Mar 2012 →
-/// Mon 12 Mar 1990", with the times of day when they differ.
+/// Mon 12 Mar 1990", with the times of day when they differ, to the
+/// second when the seconds do.
 pub fn preview(items: &[TimelineItem], change: DateChange) -> String {
     let Some(reference) = items.first() else {
         return String::new();
@@ -126,7 +127,14 @@ pub fn preview(items: &[TimelineItem], change: DateChange) -> String {
         reference.captured_at.civil(),
         moved(change, reference.captured_at, reference.captured_at).civil(),
     );
-    let (from_time, to_time) = (format::time_of_day(from), format::time_of_day(to));
+    let time_of_day = |date: CivilDateTime| {
+        if from.second == to.second {
+            format::time_of_day(date)
+        } else {
+            format!("{}:{:02}", format::time_of_day(date), date.second)
+        }
+    };
+    let (from_time, to_time) = (time_of_day(from), time_of_day(to));
     let shown = |date, time: &str| {
         if from_time == to_time {
             format::short_date(date)
@@ -534,6 +542,16 @@ mod tests {
         assert!(text.starts_with("1 photo and 1 video: "), "{text}");
         assert!(
             text.contains("14:15") && text.ends_with("1990 08:00"),
+            "{text}"
+        );
+
+        // A change of seconds alone shows.
+        let text = preview(
+            &photos[..1],
+            DateChange::Set(LocalDateTime(at(2012, 3, 12, 14, 15).0 + 30)),
+        );
+        assert!(
+            text.contains("2012 14:15:00 → ") && text.ends_with("2012 14:15:30"),
             "{text}"
         );
     }

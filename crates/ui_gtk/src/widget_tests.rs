@@ -2051,7 +2051,8 @@ fn the_viewer_sets_the_date_and_time_of_its_picture() {
     }
     assert!(date_field(&dialog, "Day").is_sensitive());
     let preview = label_starting(&dialog, "1 photo: ").expect("the preview");
-    assert!(preview.ends_with(" 1990 09:05"), "{preview}");
+    // To the second if the photo's seconds were not 00.
+    assert!(preview.contains(" 1990 09:05"), "{preview}");
     click_button(&dialog, "Change");
 
     let set = crate::source::LocalDateTime::from_civil(crate::source::CivilDateTime {
