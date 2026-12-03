@@ -142,20 +142,17 @@ impl LibraryStore {
     }
 
     /// Empties the Trash of the items trashed
-    /// [`TRASH_RETENTION_SECONDS`] or more before `now_unix`, as
-    /// [`Self::delete_from_trash`] does. An item trashed after `now_unix`
-    /// (the clock was ahead then, or is behind now) counts as trashed at
-    /// `now_unix`, and is stored so: its 30 days start again.
+    /// [`TRASH_RETENTION_SECONDS`] or more before `now_unix`, by their
+    /// stored date, as [`Self::delete_from_trash`] does. An item trashed
+    /// after `now_unix` (the clock was ahead then, or is behind now) is not
+    /// due: it counts as just trashed. Its date is not changed, so a clock
+    /// set back for a while never brings anything's turn forward.
     pub fn empty_expired_trash(
         &mut self,
         now_unix: i64,
         delete_file: impl FnMut(MediaItemId, &Path) -> bool,
     ) -> StoreResult<Vec<MediaItemId>> {
         let transaction = self.connection.transaction()?;
-        transaction.execute(
-            "UPDATE media_items SET trashed_at_unix = ?1 WHERE trashed_at_unix > ?1",
-            [now_unix],
-        )?;
         let deleted = delete_selected(
             &transaction,
             "SELECT id, relative_path FROM media_items WHERE trashed_at_unix <= ?1",

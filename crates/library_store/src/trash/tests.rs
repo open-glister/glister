@@ -279,24 +279,29 @@ fn the_trash_empties_itself_after_thirty_days_by_the_stored_date() {
         .expect("emptied");
 
     // Exactly 30 days goes; a second less stays, and so does the item
-    // trashed in the future, which counts from now instead.
+    // trashed in the future, which counts as just trashed.
     assert_eq!(asked, [1]);
     assert_eq!(sorted(deleted), [1]);
     assert_eq!(trashed_at(&store, 2), Some(thirty_days_ago + 1));
-    assert_eq!(trashed_at(&store, 3), Some(NOW));
+    assert_eq!(trashed_at(&store, 3), Some(NOW + 3600));
     assert_eq!(trashed_at(&store, 4), None);
 
-    // A clock that went back deletes nothing more.
+    // A clock that went back deletes nothing more, and changes no date.
     let deleted = store
         .empty_expired_trash(NOW - 365 * 24 * 3600, |_, _| true)
         .expect("emptied");
     assert!(deleted.is_empty());
+    assert_eq!(trashed_at(&store, 2), Some(thirty_days_ago + 1));
 
-    // 30 days later, both are due.
+    // 30 days later, item 2 is due; item 3 an hour after.
     let deleted = store
         .empty_expired_trash(NOW + TRASH_RETENTION_SECONDS, |_, _| true)
         .expect("emptied");
-    assert_eq!(sorted(deleted), [2, 3]);
+    assert_eq!(sorted(deleted), [2]);
+    let deleted = store
+        .empty_expired_trash(NOW + 3600 + TRASH_RETENTION_SECONDS, |_, _| true)
+        .expect("emptied");
+    assert_eq!(sorted(deleted), [3]);
     assert_eq!(ids(store.timeline()), [4]);
 }
 
