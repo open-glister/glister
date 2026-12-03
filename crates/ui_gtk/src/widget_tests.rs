@@ -70,6 +70,10 @@ impl LibrarySource for SmallLibrary {
     fn thumbnail(&self, _id: ItemId, _edge: u32) -> LocalFuture<Option<gdk::Texture>> {
         Box::pin(std::future::ready(None))
     }
+
+    fn picture(&self, _id: ItemId) -> LocalFuture<Option<gdk::Texture>> {
+        Box::pin(std::future::ready(None))
+    }
 }
 
 /// Run the main loop for `duration`.

@@ -31,6 +31,9 @@ pub const DEMO_ITEMS: usize = 50_000;
 
 const PAINTER_THREADS: usize = 4;
 
+/// The longer edge of a demo item's full picture.
+const DEMO_PICTURE_EDGE: u32 = 2048;
+
 /// Above this many queued requests, the queue drops the abandoned ones.
 const QUEUE_PRUNE_LENGTH: usize = 512;
 
@@ -503,6 +506,14 @@ impl LibrarySource for DemoSource {
             reply,
         });
         Box::pin(async move { texture.recv().await.ok() })
+    }
+
+    /// A larger painting, as a photo would be.
+    fn picture(&self, id: ItemId) -> LocalFuture<Option<gdk::Texture>> {
+        match self.item(id) {
+            Some(item) if item.kind == MediaKind::Photo => self.thumbnail(id, DEMO_PICTURE_EDGE),
+            _ => Box::pin(std::future::ready(None)),
+        }
     }
 }
 

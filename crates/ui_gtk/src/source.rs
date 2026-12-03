@@ -2,8 +2,9 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! What the user interface needs from a library: the timeline rows, the
-//! facts the hover card shows, and thumbnails. The application implements
-//! [`LibrarySource`] over the library store and the thumbnail cache;
+//! facts the hover card shows, thumbnails, and full pictures. The
+//! application implements [`LibrarySource`] over the library store, the
+//! thumbnail cache and the originals;
 //! `glister --demo` runs the interface over a synthetic library.
 //!
 //! Every method returns a future the GTK main loop polls. An
@@ -184,6 +185,11 @@ pub trait LibrarySource {
     /// nobody waits on any more, because fast scrolling abandons most of
     /// them.
     fn thumbnail(&self, id: ItemId, edge: u32) -> LocalFuture<Option<gdk::Texture>>;
+
+    /// The photo `id` at full resolution, decoded from the original, or
+    /// `None` if it cannot be, or is a video, whose poster is its
+    /// thumbnail. Dropping the future cancels the decode.
+    fn picture(&self, id: ItemId) -> LocalFuture<Option<gdk::Texture>>;
 }
 
 #[cfg(test)]

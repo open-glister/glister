@@ -13,6 +13,7 @@ pub mod import;
 pub mod library;
 pub mod people;
 pub mod people_source;
+mod pictures;
 pub mod source;
 
 use std::path::PathBuf;

@@ -3,8 +3,8 @@
 
 //! The user interface's view of the library: the timeline and the hover
 //! card's facts from the library thread, thumbnails from the thumbnail
-//! pool. Everything is awaited on the GTK main loop; nothing here blocks
-//! it.
+//! pool, full pictures from the viewer's decoders. Everything is awaited
+//! on the GTK main loop; nothing here blocks it.
 
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
 
@@ -20,6 +20,7 @@ use crate::{
     details::{item_details, timeline_item},
     library::{Library, Opened, spawn_indexer},
     people_source::StorePeople,
+    pictures::Pictures,
 };
 
 /// How long the timeline waits after a change before it is read again, so
@@ -42,6 +43,7 @@ pub struct StoreSource {
     library: Library,
     pool: ThumbnailPool,
     waiting: Waiting,
+    pictures: Pictures,
     files: Rc<RefCell<HashMap<ItemId, ThumbnailFile>>>,
     /// Gets a message when the timeline changed; the indexer holds a
     /// sender once it runs.
@@ -79,6 +81,7 @@ impl StoreSource {
             library,
             pool,
             waiting,
+            pictures: Pictures::new(),
             files: Rc::default(),
             changed,
             changes,
@@ -253,6 +256,15 @@ impl LibrarySource for StoreSource {
             drop(pending);
             outcome.ok()?.ok().map(padded_texture)
         })
+    }
+
+    fn picture(&self, id: ItemId) -> LocalFuture<Option<gdk::Texture>> {
+        match self.files.borrow().get(&id) {
+            Some(file) if file.kind == glister_media::MediaKind::Photo => {
+                self.pictures.picture(file.path.clone())
+            }
+            _ => Box::pin(std::future::ready(None)),
+        }
     }
 }
 
