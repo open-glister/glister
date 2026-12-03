@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! Writes metadata beside the originals, which stay untouched byte for
+//! byte: the values the user edited go to the file's XMP sidecar
+//! ([`write_capture_time`]), with standard properties only.
+//!
+//! Writing into the files themselves ("Flatten") is a later part of this
+//! crate (`docs/research/metadata-writer.md`).
+
+#![forbid(unsafe_code)]
+
+mod sidecar;
+mod xmp_text;
+
+pub use sidecar::{Refusal, SidecarError, Written, sidecar_path, write_capture_time, xmp_date};
+pub use xmp_text::Unsupported;
+
+#[cfg(test)]
+mod fixtures;

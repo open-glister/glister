@@ -980,6 +980,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "glister-metadata-writer"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "glister-domain",
+ "jiff",
+ "libc",
+ "roxmltree",
+ "tempfile",
+]
+
+[[package]]
 name = "glister-places"
 version = "0.1.0-alpha.1"
 

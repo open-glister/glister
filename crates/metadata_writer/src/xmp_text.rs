@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! Editing an XMP document as text. `roxmltree` finds where a property's
+//! value lies, and only those bytes change: the document is never
+//! re-serialised, so everything another program wrote (darktable's edit
+//! history, digiKam's tags, its formatting, its comments) stays byte for
+//! byte.
+//!
+//! Only the simple properties of the top-level `rdf:Description` elements
+//! are edited, in their two plain forms: an attribute
+//! (`exif:DateTimeOriginal="..."`) or an element holding only text
+//! (`<exif:DateTimeOriginal>...</exif:DateTimeOriginal>`). A property
+//! missing from the document is added as an attribute of the first
+//! `rdf:Description`. Anything else (a property given twice, in another
+//! form, a document that is not XMP) is refused: never guessed at.
+
+use std::ops::Range;
+
+use roxmltree::{Document, Node};
+
+const NS_RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+const NS_X: &str = "adobe:ns:meta/";
+const NS_EXIF: &str = "http://ns.adobe.com/exif/1.0/";
+const NS_PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
+
+/// Larger documents are refused, as the reader refuses them.
+pub(crate) const MAX_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_NODES: u32 = 100_000;
+
+/// A simple XMP property: its namespace, the prefix it gets when the
+/// document does not declare that namespace yet, and its name.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Property {
+    namespace: &'static str,
+    prefix: &'static str,
+    name: &'static str,
+}
+
+/// When the picture was taken, as the Exif schema states it.
+pub(crate) const DATE_TIME_ORIGINAL: Property = Property {
+    namespace: NS_EXIF,
+    prefix: "exif",
+    name: "DateTimeOriginal",
+};
+
+/// When the picture's content was created: the XMP form of the original
+/// date in the Metadata Working Group's guidelines.
+pub(crate) const DATE_CREATED: Property = Property {
+    namespace: NS_PHOTOSHOP,
+    prefix: "photoshop",
+    name: "DateCreated",
+};
+
+/// A new sidecar, before its properties are added. Both namespaces Glister
+/// writes are declared, so the properties line up below them.
+pub(crate) const NEW_SIDECAR: &str = concat!(
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+    "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n",
+    " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n",
+    "  <rdf:Description rdf:about=\"\"\n",
+    "    xmlns:exif=\"http://ns.adobe.com/exif/1.0/\"\n",
+    "    xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\"/>\n",
+    " </rdf:RDF>\n",
+    "</x:xmpmeta>\n",
+);
+
+/// Why an XMP document cannot be edited safely.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Unsupported {
+    /// Not UTF-8, not well-formed XML, too large, or with a DTD.
+    NotXml,
+    /// Well-formed, but without the `rdf:RDF` and `rdf:Description`
+    /// elements of XMP, or with other elements at their level.
+    NotXmp,
+    /// A property Glister writes is given more than once, or in a form
+    /// other than an attribute or an element holding only text.
+    PropertyForm,
+    /// The prefix Glister would declare already names another namespace.
+    PrefixTaken,
+    /// The edited document did not read back as intended: a bug, caught
+    /// before anything was written.
+    NotVerified,
+}
+
+impl std::fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotXml => "not well-formed XML",
+            Self::NotXmp => "not an XMP document",
+            Self::PropertyForm => "a date property in a form Glister does not edit",
+            Self::PrefixTaken => "a namespace prefix used for another namespace",
+            Self::NotVerified => "the edit did not read back as intended",
+        })
+    }
+}
+
+/// `text` with `property` set to `value`, or `None` when it holds exactly
+/// that value already.
+pub(crate) fn set_property(
+    text: &str,
+    property: Property,
+    value: &str,
+) -> Result<Option<String>, Unsupported> {
+    let document = parse(text)?;
+    let descriptions = top_level_descriptions(&document)?;
+    let edited = match find(text, &descriptions, property)? {
+        Some(found) if found.value == value => return Ok(None),
+        Some(found) => splice(text, found.range, &escape(value)),
+        None => insert(text, descriptions[0], property, value)?,
+    };
+    // Read the result back: it must parse, and say what was written.
+    let document = parse(&edited).map_err(|_| Unsupported::NotVerified)?;
+    let descriptions = top_level_descriptions(&document).map_err(|_| Unsupported::NotVerified)?;
+    match find(&edited, &descriptions, property) {
+        Ok(Some(found)) if found.value == value => Ok(Some(edited)),
+        _ => Err(Unsupported::NotVerified),
+    }
+}
+
+fn parse(text: &str) -> Result<Document<'_>, Unsupported> {
+    if text.len() > MAX_DOCUMENT_BYTES {
+        return Err(Unsupported::NotXml);
+    }
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: false,
+        nodes_limit: MAX_NODES,
+        ..roxmltree::ParsingOptions::default()
+    };
+    Document::parse_with_options(text, options).map_err(|_| Unsupported::NotXml)
+}
+
+fn is(node: Node<'_, '_>, namespace: &str, name: &str) -> bool {
+    node.is_element()
+        && node.tag_name().namespace() == Some(namespace)
+        && node.tag_name().name() == name
+}
+
+/// The top-level `rdf:Description` elements: those of `rdf:RDF`, itself
+/// the root or inside `x:xmpmeta`.
+fn top_level_descriptions<'a, 'input>(
+    document: &'a Document<'input>,
+) -> Result<Vec<Node<'a, 'input>>, Unsupported> {
+    let root = document.root_element();
+    let rdf = if is(root, NS_RDF, "RDF") {
+        root
+    } else if is(root, NS_X, "xmpmeta") {
+        let mut elements = root.children().filter(Node::is_element);
+        match (elements.next(), elements.next()) {
+            (Some(rdf), None) if is(rdf, NS_RDF, "RDF") => rdf,
+            _ => return Err(Unsupported::NotXmp),
+        }
+    } else {
+        return Err(Unsupported::NotXmp);
+    };
+    let elements: Vec<_> = rdf.children().filter(Node::is_element).collect();
+    if elements.is_empty() || !elements.iter().all(|node| is(*node, NS_RDF, "Description")) {
+        return Err(Unsupported::NotXmp);
+    }
+    Ok(elements)
+}
+
+/// Where a property's value lies in the text, and the value.
+struct Found {
+    range: Range<usize>,
+    value: String,
+}
+
+/// The one occurrence of `property` among the top-level descriptions.
+fn find(
+    text: &str,
+    descriptions: &[Node<'_, '_>],
+    property: Property,
+) -> Result<Option<Found>, Unsupported> {
+    let mut found = Vec::new();
+    for description in descriptions {
+        for attribute in description.attributes() {
+            if attribute.namespace() == Some(property.namespace)
+                && attribute.name() == property.name
+            {
+                found.push(Found {
+                    range: attribute.range_value(),
+                    value: attribute.value().to_owned(),
+                });
+            }
+        }
+        for element in description.children() {
+            if is(element, property.namespace, property.name) {
+                found.push(text_element(text, element)?);
+            }
+        }
+    }
+    match found.len() {
+        0 => Ok(None),
+        1 => Ok(found.pop()),
+        _ => Err(Unsupported::PropertyForm),
+    }
+}
+
+/// An element holding only text, written as it reads: no attributes, no
+/// child elements, no character references or CDATA section.
+fn text_element(text: &str, element: Node<'_, '_>) -> Result<Found, Unsupported> {
+    let mut children = element.children();
+    match (children.next(), children.next()) {
+        (Some(child), None) if child.is_text() && element.attributes().len() == 0 => {
+            let range = child.range();
+            let value = child.text().unwrap_or_default();
+            if text.get(range.clone()) == Some(value) {
+                Ok(Found {
+                    range,
+                    value: value.to_owned(),
+                })
+            } else {
+                Err(Unsupported::PropertyForm)
+            }
+        }
+        _ => Err(Unsupported::PropertyForm),
+    }
+}
+
+/// Adds `property` as the last attribute of `description`, declaring its
+/// namespace there if no prefix names it yet. A tag laid out one attribute
+/// per line gets one more line, indented as its last one.
+fn insert(
+    text: &str,
+    description: Node<'_, '_>,
+    property: Property,
+    value: &str,
+) -> Result<String, Unsupported> {
+    let declared = description
+        .namespaces()
+        .find(|namespace| namespace.uri() == property.namespace && namespace.name().is_some())
+        .and_then(|namespace| namespace.name());
+    let (prefix, declare) = match declared {
+        Some(prefix) => (prefix, false),
+        None if description
+            .lookup_namespace_uri(Some(property.prefix))
+            .is_some() =>
+        {
+            return Err(Unsupported::PrefixTaken);
+        }
+        None => (property.prefix, true),
+    };
+    let start = description.range().start;
+    let at = start_tag_content_end(text, start).ok_or(Unsupported::NotXml)?;
+    let separator = attribute_separator(&text[start..at]);
+    let mut addition = String::new();
+    if declare {
+        addition.push_str(&format!(
+            "{separator}xmlns:{prefix}=\"{}\"",
+            property.namespace
+        ));
+    }
+    addition.push_str(&format!(
+        "{separator}{prefix}:{}=\"{}\"",
+        property.name,
+        escape(value)
+    ));
+    Ok(splice(text, at..at, &addition))
+}
+
+/// Where the attributes of the start tag beginning at `start` end: before
+/// the white space, if any, that precedes its closing `>` or `/>`.
+fn start_tag_content_end(text: &str, start: usize) -> Option<usize> {
+    let mut quote = None;
+    for (offset, byte) in text.as_bytes()[start..].iter().enumerate() {
+        match (quote, byte) {
+            (None, b'"' | b'\'') => quote = Some(*byte),
+            (Some(open), _) if open == *byte => quote = None,
+            (None, b'>') => {
+                let close = start + offset;
+                let close = if text[..close].ends_with('/') {
+                    close - 1
+                } else {
+                    close
+                };
+                return Some(text[..close].trim_end().len());
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// What goes before a new attribute: a line break and the last line's
+/// indentation in a tag spread over several lines, else one space.
+fn attribute_separator(tag: &str) -> String {
+    let Some((_, last_line)) = tag.rsplit_once('\n') else {
+        return " ".to_owned();
+    };
+    let newline = if tag.contains("\r\n") { "\r\n" } else { "\n" };
+    let indentation = &last_line[..last_line.len() - last_line.trim_start().len()];
+    format!("{newline}{indentation}")
+}
+
+fn splice(text: &str, range: Range<usize>, replacement: &str) -> String {
+    let mut edited = String::with_capacity(text.len() + replacement.len());
+    edited.push_str(&text[..range.start]);
+    edited.push_str(replacement);
+    edited.push_str(&text[range.end..]);
+    edited
+}
+
+/// `value` as attribute or element text, whichever quote surrounds it.
+fn escape(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&apos;"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+#[cfg(test)]
+mod tests;

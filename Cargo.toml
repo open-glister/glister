@@ -6,6 +6,7 @@ members = [
   "crates/faces",
   "crates/library_store",
   "crates/media",
+  "crates/metadata_writer",
   "crates/places",
   "crates/profiler",
   "crates/shotwell_import",

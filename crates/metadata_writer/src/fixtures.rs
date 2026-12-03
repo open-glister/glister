@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! Sidecars as other programs write them, built by hand from their
+//! documented layouts (no real user file).
+
+/// A sidecar laid out as darktable writes one (exiv2, no packet wrapper,
+/// its date in Exif's own form), with an edit history.
+pub(crate) const DARKTABLE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="XMP Core 4.4.0-Exiv2">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:exif="http://ns.adobe.com/exif/1.0/"
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"
+    xmlns:darktable="http://darktable.sf.net/"
+   exif:DateTimeOriginal="2019:08:01 18:28:42.000"
+   xmp:Rating="1"
+   xmpMM:DerivedFrom="sample.jpg"
+   darktable:import_timestamp="63695903322000000"
+   darktable:xmp_version="5"
+   darktable:history_end="1">
+   <darktable:history>
+    <rdf:Seq>
+     <rdf:li
+      darktable:num="0"
+      darktable:operation="exposure"
+      darktable:enabled="1"
+      darktable:params="0000000000000000"/>
+    </rdf:Seq>
+   </darktable:history>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+"#;
+
+/// A sidecar laid out as digiKam writes one (exiv2, with the packet
+/// wrapper and its padding), holding both dates, tags and a rating.
+pub(crate) const DIGIKAM: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>
+<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"XMP Core 4.4.0-Exiv2\">
+ <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">
+  <rdf:Description rdf:about=\"\"
+    xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"
+    xmlns:exif=\"http://ns.adobe.com/exif/1.0/\"
+    xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\"
+    xmlns:digiKam=\"http://www.digikam.org/ns/1.0/\"
+    xmlns:dc=\"http://purl.org/dc/elements/1.1/\"
+   xmp:CreateDate=\"2016-05-21T14:03:27\"
+   xmp:Rating=\"3\"
+   exif:DateTimeOriginal=\"2016-05-21T14:03:27\"
+   photoshop:DateCreated=\"2016-05-21T14:03:27\">
+   <digiKam:TagsList>
+    <rdf:Seq>
+     <rdf:li>Places/Beach</rdf:li>
+    </rdf:Seq>
+   </digiKam:TagsList>
+   <dc:subject>
+    <rdf:Bag>
+     <rdf:li>Beach</rdf:li>
+    </rdf:Bag>
+   </dc:subject>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+
+<?xpacket end=\"w\"?>";

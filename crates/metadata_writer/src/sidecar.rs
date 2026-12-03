@@ -1,0 +1,351 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! A picture's XMP sidecar: `photo.jpg.xmp` beside `photo.jpg`, the name
+//! darktable, digiKam and Immich write and read first. Keeping the whole
+//! file name tells `photo.jpg` and `photo.cr2` apart; `photo.xmp`
+//! (Lightroom's name) would describe both.
+//!
+//! Glister writes only standard properties there, and never the picture
+//! itself. An existing sidecar is edited as text ([`crate::xmp_text`]):
+//! every byte other programs wrote stays. A sidecar that cannot be edited
+//! safely is left as it is, and the write refused.
+//!
+//! A write never leaves a half-written sidecar:
+//!
+//! 1. The picture's folder, once its symbolic links are resolved, must lie
+//!    inside the library root. The sidecar is read without following a
+//!    symbolic link; it must be a regular file with one name, of the same
+//!    owner as files Glister creates.
+//! 2. The new content goes to `.photo.jpg.xmp.glister-tmp` in the same
+//!    folder, which is flushed to disk (`fsync`).
+//! 3. The sidecar is read again: if another program changed it meanwhile,
+//!    the temporary file is dropped and the write starts over from step 1,
+//!    once. A second change gives up.
+//! 4. The temporary file replaces the sidecar (`rename`; a new sidecar is
+//!    never put over a file that appeared meanwhile), and the folder is
+//!    flushed, so the rename survives a power cut.
+//!
+//! A crash leaves either the old sidecar or the new one, and at worst the
+//! temporary file, which the next write of that sidecar replaces.
+
+use std::{
+    ffi::{OsStr, OsString},
+    fs::{self, File, OpenOptions, Permissions},
+    io::{self, Read, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+};
+
+use glister_domain::{CaptureTime, RelativePath};
+use jiff::{SignedDuration, civil};
+use tempfile::TempPath;
+
+use crate::xmp_text::{self, DATE_CREATED, DATE_TIME_ORIGINAL, MAX_DOCUMENT_BYTES, Unsupported};
+
+/// The sidecar of the file at `file`: the same path with `.xmp` added.
+pub fn sidecar_path(file: &Path) -> PathBuf {
+    let mut path = file.as_os_str().to_owned();
+    path.push(".xmp");
+    PathBuf::from(path)
+}
+
+/// What a write did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Written {
+    Created,
+    Updated,
+    /// The sidecar held the values already: nothing was written.
+    Unchanged,
+}
+
+/// Why a sidecar was not written. Nothing was changed.
+#[derive(Debug)]
+pub enum SidecarError {
+    /// Writing it would not be safe; trying again will not change that
+    /// until the user does something about it.
+    Refused(Refusal),
+    /// Another program changed the sidecar while Glister edited it, twice.
+    ChangedMeanwhile,
+    /// Reading or writing failed: a read-only folder, a full disk, a
+    /// picture that is not there (an unmounted drive).
+    Io(io::Error),
+}
+
+/// Why writing a sidecar would not be safe.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Refusal {
+    /// The picture's path leads outside the library folder.
+    OutsideLibrary,
+    /// The sidecar is a symbolic link, a folder or a device.
+    NotRegularFile,
+    /// The sidecar has other names (hard links), which would keep the old
+    /// content.
+    HardLinked,
+    /// The sidecar belongs to another user: replacing it would change its
+    /// owner.
+    OtherOwner,
+    /// The existing sidecar cannot be edited safely.
+    Unsupported(Unsupported),
+    /// The date has no XMP form (a year before 1 or after 9999).
+    DateOutOfRange,
+}
+
+impl std::fmt::Display for SidecarError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(refusal) => write!(f, "refused: {refusal}"),
+            Self::ChangedMeanwhile => f.write_str("changed by another program meanwhile"),
+            Self::Io(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OutsideLibrary => f.write_str("outside the library folder"),
+            Self::NotRegularFile => f.write_str("the sidecar is not a regular file"),
+            Self::HardLinked => f.write_str("the sidecar has several names (hard links)"),
+            Self::OtherOwner => f.write_str("the sidecar belongs to another user"),
+            Self::Unsupported(unsupported) => write!(f, "the sidecar holds {unsupported}"),
+            Self::DateOutOfRange => f.write_str("the date has no XMP form"),
+        }
+    }
+}
+
+impl std::error::Error for SidecarError {}
+
+impl From<io::Error> for SidecarError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// Writes `captured` to the sidecar of the library file `file`, under the
+/// library folder `root`, as `exif:DateTimeOriginal` and
+/// `photoshop:DateCreated`: the original date in XMP, as darktable,
+/// digiKam, Immich and GNOME's file indexer read it, and its form in the
+/// Metadata Working Group's guidelines, which require both to agree. Each
+/// holds the wall-clock time, with its UTC offset when known.
+pub fn write_capture_time(
+    root: &Path,
+    file: &RelativePath,
+    captured: CaptureTime,
+) -> Result<Written, SidecarError> {
+    let value = xmp_date(captured).ok_or(SidecarError::Refused(Refusal::DateOutOfRange))?;
+    let (folder, name) = sidecar_location(root, file)?;
+    update(&folder, &name, |current| {
+        let mut text = current.unwrap_or(xmp_text::NEW_SIDECAR).to_owned();
+        let mut changed = current.is_none();
+        for property in [DATE_TIME_ORIGINAL, DATE_CREATED] {
+            if let Some(edited) = xmp_text::set_property(&text, property, &value)? {
+                text = edited;
+                changed = true;
+            }
+        }
+        Ok(changed.then_some(text))
+    })
+}
+
+/// The XMP date of a wall-clock time: `2024-07-14T18:30:05`, followed by
+/// its offset when known (`+02:00`). An offset that is not a whole number
+/// of minutes, which XMP cannot state, is left out.
+pub fn xmp_date(time: CaptureTime) -> Option<String> {
+    // The wall-clock seconds count from 1970-01-01 00:00:00 on that clock.
+    let local = civil::DateTime::constant(1970, 1, 1, 0, 0, 0, 0)
+        .checked_add(SignedDuration::from_secs(time.local.seconds()))
+        .ok()?;
+    if !(1..=9999).contains(&local.year()) {
+        return None;
+    }
+    let mut date = format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+        local.year(),
+        local.month(),
+        local.day(),
+        local.hour(),
+        local.minute(),
+        local.second()
+    );
+    if let Some(offset) = time.utc_offset
+        && offset.seconds() % 60 == 0
+    {
+        let minutes = offset.seconds() / 60;
+        let sign = if minutes < 0 { '-' } else { '+' };
+        date.push_str(&format!(
+            "{sign}{:02}:{:02}",
+            minutes.abs() / 60,
+            minutes.abs() % 60
+        ));
+    }
+    Some(date)
+}
+
+/// The canonical folder holding `file` and the name of its sidecar there.
+/// The folder must lie inside `root` once both have their symbolic links
+/// resolved, and the file must be there.
+fn sidecar_location(root: &Path, file: &RelativePath) -> Result<(PathBuf, OsString), SidecarError> {
+    let root = fs::canonicalize(root)?;
+    let path = file.resolve(&root);
+    // A relative path is made of plain names: it has both.
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(SidecarError::Refused(Refusal::OutsideLibrary));
+    };
+    let folder = fs::canonicalize(parent)?;
+    if !folder.starts_with(&root) {
+        return Err(SidecarError::Refused(Refusal::OutsideLibrary));
+    }
+    // Not for a picture that is gone: its sidecar would describe nothing.
+    fs::metadata(folder.join(name))?;
+    let mut sidecar = name.to_owned();
+    sidecar.push(".xmp");
+    Ok((folder, sidecar))
+}
+
+/// Replaces the sidecar `name` in `folder` with what `edit` makes of its
+/// text (`None` for a sidecar that does not exist yet). `edit` returns
+/// `None` when nothing needs writing.
+fn update(
+    folder: &Path,
+    name: &OsStr,
+    mut edit: impl FnMut(Option<&str>) -> Result<Option<String>, Unsupported>,
+) -> Result<Written, SidecarError> {
+    let path = folder.join(name);
+    for _ in 0..2 {
+        let before = Snapshot::read(&path)?;
+        let current = before
+            .as_ref()
+            .map(|snapshot| std::str::from_utf8(&snapshot.bytes))
+            .transpose()
+            .map_err(|_| refused(Unsupported::NotXml))?;
+        let Some(text) = edit(current).map_err(refused)? else {
+            return Ok(Written::Unchanged);
+        };
+        let (temporary, owner) = write_temporary(folder, name, text.as_bytes(), before.as_ref())?;
+        if before.as_ref().is_some_and(|before| before.owner != owner) {
+            return Err(SidecarError::Refused(Refusal::OtherOwner));
+        }
+        if Snapshot::read(&path)? != before {
+            continue;
+        }
+        let created = before.is_none();
+        let replaced = if created {
+            temporary.persist_noclobber(&path)
+        } else {
+            temporary.persist(&path)
+        };
+        match replaced {
+            Ok(()) => {}
+            // A sidecar appeared since it was read.
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(SidecarError::Io(error.error)),
+        }
+        File::open(folder)?.sync_all()?;
+        return Ok(if created {
+            Written::Created
+        } else {
+            Written::Updated
+        });
+    }
+    Err(SidecarError::ChangedMeanwhile)
+}
+
+fn refused(unsupported: Unsupported) -> SidecarError {
+    SidecarError::Refused(Refusal::Unsupported(unsupported))
+}
+
+/// An existing sidecar as read: what tells whether it changed since.
+#[derive(Debug, PartialEq, Eq)]
+struct Snapshot {
+    device: u64,
+    inode: u64,
+    size: u64,
+    modified: (i64, i64),
+    mode: u32,
+    owner: u32,
+    bytes: Vec<u8>,
+}
+
+impl Snapshot {
+    /// The sidecar at `path`, `None` if there is none. A symbolic link is
+    /// refused, not followed; a pipe is not waited on.
+    fn read(path: &Path) -> Result<Option<Self>, SidecarError> {
+        let file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+                return Err(SidecarError::Refused(Refusal::NotRegularFile));
+            }
+            Err(error) => return Err(SidecarError::Io(error)),
+        };
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(SidecarError::Refused(Refusal::NotRegularFile));
+        }
+        if metadata.nlink() > 1 {
+            return Err(SidecarError::Refused(Refusal::HardLinked));
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_DOCUMENT_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_DOCUMENT_BYTES {
+            return Err(refused(Unsupported::NotXml));
+        }
+        Ok(Some(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            size: metadata.len(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            mode: metadata.mode(),
+            owner: metadata.uid(),
+            bytes,
+        }))
+    }
+}
+
+/// Writes `bytes` to the temporary file of the sidecar `name` in `folder`
+/// and flushes it to disk. It gets the mode of the sidecar it replaces,
+/// or the default one (`umask`) for a new one. Returns it, deleted when
+/// dropped, and its owner. A temporary file left by a crash is replaced.
+fn write_temporary(
+    folder: &Path,
+    name: &OsStr,
+    bytes: &[u8],
+    replacing: Option<&Snapshot>,
+) -> Result<(TempPath, u32), SidecarError> {
+    let mut temporary_name = OsString::from(".");
+    temporary_name.push(name);
+    temporary_name.push(".glister-tmp");
+    let path = folder.join(temporary_name);
+    let create = || {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o666)
+            .open(&path)
+    };
+    let mut file = match create() {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            fs::remove_file(&path)?;
+            create()?
+        }
+        created => created?,
+    };
+    // The path is absolute: this cannot fail.
+    let temporary = TempPath::try_from_path(&path)?;
+    if let Some(replacing) = replacing {
+        file.set_permissions(Permissions::from_mode(replacing.mode & 0o7777))?;
+    }
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    let owner = file.metadata()?.uid();
+    Ok((temporary, owner))
+}
+
+#[cfg(test)]
+mod tests;

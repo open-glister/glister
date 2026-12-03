@@ -1,0 +1,27 @@
+[package]
+name = "glister-metadata-writer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Writes metadata beside the originals: XMP sidecars."
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "glister_metadata_writer"
+path = "src/lib.rs"
+
+[dependencies]
+glister-domain = { path = "../domain" }
+# Calendar fields of a wall-clock time, for the XMP date.
+jiff = "1.1.0"
+# `O_NOFOLLOW` and `O_NONBLOCK`, to open an existing sidecar without
+# following a symbolic link or waiting on a pipe.
+libc = "0.2"
+# Byte ranges of XMP properties, to edit them as text.
+roxmltree = "0.21"
+# Atomic, no-clobber replace of a temporary file (`TempPath`).
+tempfile = "3.27"
+
+[lints]
+workspace = true
