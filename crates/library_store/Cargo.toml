@@ -1,0 +1,17 @@
+[package]
+name = "glister-library-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "SQLite library database: schema, migrations, queries."
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "glister_library_store"
+path = "src/lib.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

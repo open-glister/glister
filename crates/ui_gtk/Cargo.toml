@@ -1,0 +1,17 @@
+[package]
+name = "glister-ui-gtk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "GTK4 user interface."
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "glister_ui_gtk"
+path = "src/lib.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

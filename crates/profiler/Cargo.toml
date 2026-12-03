@@ -1,0 +1,17 @@
+[package]
+name = "glister-profiler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Startup and performance landmarks, silent unless --profile."
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "glister_profiler"
+path = "src/lib.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

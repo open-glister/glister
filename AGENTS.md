@@ -1,0 +1,181 @@
+# Glister Project Basis
+
+Application name: `Glister`. Binary: `glister`. Crate prefix: `glister-*` / `glister_*`.
+Application id: `io.github.open_glister.glister`.
+
+A Linux-only, Debian-first photo and video library for a single primary user.
+It is its own product, not a clone of any existing photo application. It owns
+its library: it imports, files, edits, and deletes media itself.
+
+NEVER USE CLAUDE MEMORY FEATURE. Your memory is the project's `.md` files,
+GitHub issues and comments. AGENTS.md/CLAUDE.md are symlinks of each other.
+
+`docs/plan.html` holds the validated decisions and mockups. Follow it; when
+code and plan disagree, raise it instead of silently picking one.
+
+## Approved Stack
+
+- Language: Rust
+- UI toolkit: GTK4
+- Image decoding: glycin
+- Video playback: GStreamer, hardware decoding
+- Database: SQLite, explicit migrations
+- Target platform: Linux on Debian, Wayland-first
+- Packaging: Debian package as the primary distribution format
+- Repository: public, `open-glister/glister` (organisation mirroring Sustain's `open-sustain`)
+- License: GPL-3.0-or-later. Every new `.rs` file starts with
+  `// SPDX-License-Identifier: GPL-3.0-or-later` then
+  `// Copyright (C) 2026 AnnoyingTechnology`. Code ported from Shotwell
+  (LGPL-2.1-or-later) keeps its original notice.
+
+## Product Direction
+
+- Picture first: frosted ("glass") header and panels, with content sliding
+  underneath, in the viewer too. Maximise picture area and colour.
+- Keep the OS's native window buttons (GNOME decoration layout), as Sustain does.
+- First-class native light and dark appearance that respects the system accent
+  colour. No theme picker. Every CSS colour works in both themes.
+- The viewer shows one picture at full size. The filmstrip appears only on
+  hover near the bottom edge, and the inspector only on the ⓘ button.
+- Grid: size slider plus Square, Whole and Mosaic thumbnail styles. A hover info
+  card (with an arrow pointing at the thumbnail) shows the capture date and key
+  facts. Show capture-mode badges only when the file proves them.
+- Dense, keyboard-friendly, predictable behaviour.
+- Hover card arrow: use the GTK popover's native arrow; drop it if it renders badly.
+- Viewer bonus: hide the header after 1 s without pointer movement.
+- Sidebar: Library, Devices, Albums, Tags; People (faces) arrives with local AI.
+
+## Library and Files
+
+- SQLite is the source of truth for every value the library holds.
+- Metadata changes are mirrored into the file's EXIF/XMP: write to a temporary
+  file and atomically replace, never edit in place. Formats that cannot be
+  written safely stay database-only. Do not invent custom tags.
+- Edits replace the file unless "Preserve originals" is on.
+- Preserve every embedded structure the app does not own, especially Pixel
+  Ultra HDR gain maps and Motion Photo payloads. Round-trip tests on real files
+  gate any writer.
+- Trash: deleting moves an item to the app Trash. Emptying it (manually or
+  after 30 days) deletes the files for good.
+- Phone import copies new files only. Deleting from the phone is opt-in and
+  happens only after the library copy has been read back and verified.
+- Video re-encoding is manual only, started from the "Heavy videos" view. A
+  result replaces the original only after it passes every quality gate in
+  `docs/plan.html`.
+
+## Performance
+
+Performance is a feature. Reference scale: 50,000 photos and 2,000 videos.
+
+- The UI thread never does device, disk, network or decode work. (Shotwell
+  freezes for ~40 s listing a phone on its UI thread; that is the anti-goal.)
+- Cold start: reach the GTK first-idle landmark in 225 ms or less (release
+  build, warm cache, on AC power, `balanced` power profile). Measure with
+  `--profile`. In throttled modes, compare against the parent commit instead.
+- Scrolling, including frosted glass: 90 fps or more with GPU acceleration.
+  Optimise rather than degrade.
+- Queries are sized for the full library. Never run a query per row.
+
+## Development Phase
+
+Treat every existing library as precious state. SQLite schema changes append an
+ordered migration and advance `PRAGMA user_version`. Never mutate, reorder or
+flatten an applied migration. Test both fresh databases and upgrades.
+
+## Architecture Preference
+
+Keep the durable model separate from the UI shell: library database, import
+pipeline, device access, media decoding and thumbnails, metadata writer, editor
+pipeline, video jobs, Shotwell importer. GTK4 is the first frontend, not the
+owner of the domain model. Every user-facing status message goes through one
+notification path. Feature code never invents its own status surface.
+
+# Git
+
+Run the full local gate (fmt, clippy `-D warnings`, tests under `xvfb-run`
+with `GDK_BACKEND=x11`, doc) before committing. Push only on green.
+Commit directly to `main`; do not create branches. Use `Fixes #n` in the
+subject when a commit closes an issue.
+
+NEVER CO-AUTHOR YOUR COMMITS.
+
+### Developer instructions
+
+My requests are APPROXIMATE. I am not the one coding; you are. My directions
+are pointers toward what I actually want: the simplest, cleanest, most elegant
+design. That goal ALWAYS outranks my literal words.
+
+When you hit a wall (a case that doesn't fit, a spec that breaks, an
+assumption that fails), the wall is information: the design is wrong
+somewhere. STOP. Re-derive the design from first principles until the wall
+does not exist. If the result diverges from my spec, diverging is your DUTY:
+present it to me.
+
+NO HACKS. Never patch around a wall: no flag, special case, conversion shim,
+second channel, parallel path, or test rewritten to dodge a broken rule. Fix
+the underlying flaw robustly, or report honestly that the request cannot be
+completed without a hack. A blocker honestly reported is a good outcome; a
+"working" deliverable built on duct tape is the worst one.
+
+Core values: code quality over speed, correctness over convenience, clarity
+over cleverness, simplicity over complexity, honesty above everything.
+
+After every change, report honestly on anything you are not confident about
+or that could be considered fragile.
+
+## Simplicity and Proportionate fixes
+
+This is a single-user desktop app. Size a fix to the real harm of the problem,
+not to the number of edge cases a reviewer can imagine.
+
+- Apply the smallest clean fix that removes the harm. A one-line symptom gets
+  a few lines, not a new subsystem, state machine or store contract.
+- Before writing code, judge the danger: does it lose or corrupt user data
+  (photos are irreplaceable), crash, hang, or visibly mislead in ordinary use?
+  If not, and the fix is not trivial, defer it with a one-line reason.
+- Audit findings are suggestions, not requirements. Closing one as not worth
+  the complexity is a valid outcome.
+
+## Personal data
+
+The maintainer's real library is personal data. Agents never view, print,
+screenshot or transcribe its pictures, file names, tags or database rows.
+Use the schema and aggregate counts only, and verify visual work against the
+synthetic test library (`cargo xtask test-library`). Real-library runs report
+timings and counts, nothing else.
+
+## Showing the app
+
+When the maintainer is at the office, build and run on his workstation
+`julien@10.10.10.170` (Debian sid, Wayland on seat0). Sync the source with
+rsync (excluding `target/`), then launch with
+`XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0`.
+
+## Work log
+
+`docs/progress.md` records what is done, what is next and open blockers. Keep
+it current so any session can resume.
+
+## Cross-review by another AI lab's model
+
+Before a change lands, have one model review the diff, chosen by sensitivity.
+Use a single round.
+
+- Routine changes: `codex exec -m gpt-6.2-sol` (OpenAI).
+- Delicate changes (concurrency, schema migrations, import pipeline, device
+  access): `codex exec -m gpt-6.2-astra -c model_reasoning_effort=high`.
+- The most sensitive changes, anything that writes, moves or deletes user
+  files (metadata writer, edits, Trash, phone deletion, video replacement):
+  Claude Fable 5.2 at medium effort.
+
+Warning: OpenAI models in particular are nitpickers by design. They ALWAYS
+find something. Their output is advice, never a checklist.
+
+- Run ONE review round per change. Never loop review → fix → review.
+- Act only on findings that show a real bug introduced by the change itself:
+  a regression, a crash, data loss. Decline edge cases of edge cases,
+  pre-existing limits and "also handle X" scope growth, with at most one line
+  of explanation.
+- If following a finding would grow the change beyond the size of the
+  original problem, decline it. Growing complexity to satisfy a reviewer is a
+  failure, not diligence.

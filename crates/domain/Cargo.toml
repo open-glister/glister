@@ -1,0 +1,17 @@
+[package]
+name = "glister-domain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Domain model: media items, events, albums, tags. No GTK, no I/O."
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "glister_domain"
+path = "src/lib.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

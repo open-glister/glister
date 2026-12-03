@@ -1,0 +1,20 @@
+[package]
+name = "glister-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Photo and video library for Linux"
+license.workspace = true
+publish.workspace = true
+homepage = "https://github.com/open-glister/glister"
+repository = "https://github.com/open-glister/glister"
+authors = ["AnnoyingTechnology"]
+
+[[bin]]
+name = "glister"
+path = "src/main.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

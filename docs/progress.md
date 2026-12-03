@@ -1,0 +1,15 @@
+# Progress
+
+## Done
+- 2026-12-03: plan and mockups validated (`docs/plan.html`), name Glister,
+  organisation `open-glister`, workspace scaffold, logo concepts (`docs/logo/`).
+
+## Next (M0)
+1. Domain model + SQLite schema v1 (`library_store`).
+2. Read-only Shotwell import (`shotwell_import`).
+3. Media: metadata reading, thumbnail cache (`media`); synthetic test library (`xtask`).
+4. UI: window, frosted header spike, timeline in three thumbnail styles, hover card, year scrubber.
+5. Cold start <= 225 ms and >= 90 fps scrolling at 50k items.
+
+## Blockers / waiting on the maintainer
+- Logo choice (recommended: concept 1, dawn frame). Org avatar must be set in the GitHub web UI.

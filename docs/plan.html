@@ -1,0 +1,495 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glister: plan and mockups</title>
+<style>
+:root{
+  --bg:#fafafa; --fg:#1d1d20; --muted:#6b6b72; --card:#fff; --line:#dcdce0;
+  --win:#ffffff; --side:#f2f2f4; --head:#ebebed; --accent:#3584e4; --accent-fg:#fff;
+  --tile-l:72%; --rec:#2a7a3b; --glass:rgba(250,250,252,.62); --glass-line:rgba(0,0,0,.10);
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#1b1b1e; --fg:#ececef; --muted:#9a9aa3; --card:#242428; --line:#38383e;
+    --win:#1e1e21; --side:#262629; --head:#2c2c30; --tile-l:42%;
+    --rec:#62c27a; --glass:rgba(36,36,40,.58); --glass-line:rgba(255,255,255,.10);
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,"Cantarell","Inter",sans-serif}
+main{max-width:1180px;margin:0 auto;padding:32px 24px 80px}
+h1{font-size:28px;margin:0 0 4px}
+h2{font-size:21px;margin:44px 0 12px;padding-top:12px;border-top:1px solid var(--line)}
+h3{font-size:16px;margin:22px 0 8px}
+p,li{max-width:84ch}
+.muted{color:var(--muted)}
+.tag{display:inline-block;font-size:12px;padding:1px 8px;border-radius:99px;border:1px solid var(--line);color:var(--muted);margin-right:4px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.card b{display:block;font-size:22px}
+table{border-collapse:collapse;width:100%;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden;font-size:14px}
+td,th{padding:7px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{font-weight:600;background:var(--head)}
+code{font:13px ui-monospace,"Source Code Pro",monospace;background:var(--head);padding:1px 5px;border-radius:4px}
+.warn{border-left:3px solid #d08700;padding:6px 12px;background:rgba(208,135,0,.08);border-radius:0 8px 8px 0}
+
+/* ---------- mockup tabs ---------- */
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 14px}
+.tabs button{font:inherit;padding:6px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+.tabs button[aria-selected=true]{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+.mock{display:none}.mock.on{display:block}
+.caption{margin:10px 0 0;color:var(--muted);font-size:14px}
+
+/* ---------- window + glass ---------- */
+.win{position:relative;height:620px;background:var(--win);border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:0 8px 30px rgba(0,0,0,.18);font-size:13px;user-select:none}
+.glass{background:var(--glass);backdrop-filter:blur(24px) saturate(180%);-webkit-backdrop-filter:blur(24px) saturate(180%)}
+.hb{position:absolute;z-index:5;top:0;left:0;right:0;display:flex;align-items:center;gap:10px;height:50px;padding:0 10px 0 12px;border-bottom:1px solid var(--glass-line)}
+.hb .title{font-weight:700;font-size:14px}
+.hb .sp{flex:1}
+.btn{padding:5px 11px;border-radius:7px;background:rgba(127,127,127,.18);white-space:nowrap;cursor:pointer}
+.btn.primary{background:var(--accent);color:var(--accent-fg)}
+.btn.on{background:var(--accent);color:var(--accent-fg)}
+.seg{display:flex;border-radius:7px;overflow:hidden;background:rgba(127,127,127,.18)}
+.seg span{padding:5px 10px;cursor:pointer}
+.seg span.on{background:var(--accent);color:var(--accent-fg)}
+.search{width:210px;padding:5px 10px;border-radius:7px;background:rgba(127,127,127,.16);color:var(--muted)}
+.close{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:rgba(127,127,127,.22);font-size:11px;margin-left:4px}
+.side{position:absolute;top:0;bottom:0;left:0;width:205px;z-index:3;padding:58px 8px 10px;border-right:1px solid var(--glass-line)}
+.side .sec{font-size:11px;font-weight:700;color:var(--muted);letter-spacing:.06em;margin:12px 8px 4px}
+.side .it{display:flex;justify-content:space-between;padding:5px 8px;border-radius:6px}
+.side .it.sel{background:var(--accent);color:var(--accent-fg)}
+.side .it small{opacity:.7}
+.scroll{position:absolute;inset:0 0 0 205px;overflow:hidden;padding:22px 46px 0 12px}
+.sechead{display:flex;justify-content:space-between;align-items:baseline;padding:10px 2px 7px;font-weight:700;font-size:15px}
+.sechead small{font-weight:400;color:var(--muted);font-size:12px}
+
+/* grid modes */
+.tiles{--h:112px}
+.tiles.square,.tiles.fit{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--h),1fr));gap:3px}
+.tiles.square .t,.tiles.fit .t{aspect-ratio:1}
+.tiles.fit .t{background:none!important;display:grid;place-items:center}
+.tiles .t .img{display:none}
+.tiles.fit .t .img{display:block;max-width:100%;max-height:100%;border-radius:2px}
+.tiles.mosaic{display:flex;flex-wrap:wrap;gap:3px}
+.tiles.mosaic::after{content:"";flex-grow:999}
+.tiles.mosaic .t{height:var(--h)}
+.t{position:relative;border-radius:2px;cursor:default}
+.t.vid::after{content:"▶ 0:42";position:absolute;left:5px;bottom:3px;font-size:10px;color:#fff;text-shadow:0 0 3px #000}
+.t.dim{opacity:.35}
+.t.dim::before{content:"✓";position:absolute;right:5px;bottom:2px;color:#fff;font-weight:700;text-shadow:0 0 3px #000}
+.t.sel{outline:3px solid var(--accent);outline-offset:-3px}
+.t.pending{background:rgba(127,127,127,.14)!important}
+.scrub{position:absolute;z-index:4;right:6px;top:62px;bottom:14px;width:34px;display:flex;flex-direction:column;justify-content:space-between;font-size:10px;color:var(--muted);text-align:right}
+.bubble{position:absolute;z-index:6;right:44px;top:160px;padding:4px 10px;border-radius:8px;font-weight:700;font-size:12px;border:1px solid var(--glass-line)}
+
+/* hover info card */
+.info{position:absolute;z-index:7;width:262px;padding:12px 14px;border-radius:14px;border:1px solid var(--glass-line);box-shadow:0 10px 30px rgba(0,0,0,.28);pointer-events:none;font-size:12px}
+.info::before{content:"";position:absolute;left:var(--ax,50%);width:14px;height:14px;margin-left:-7px;background:inherit;backdrop-filter:inherit;-webkit-backdrop-filter:inherit;border:1px solid var(--glass-line);transform:rotate(45deg)}
+.info.below::before{top:-8px;border-right:0;border-bottom:0}
+.info.above::before{bottom:-8px;border-left:0;border-top:0}
+.info .d{font-size:16px;font-weight:700;line-height:1.2}
+.info .rel{color:var(--muted);margin-bottom:8px}
+.info .row{display:flex;align-items:center;gap:7px;margin:5px 0}
+.info svg{width:15px;height:15px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7;opacity:.8}
+.info .pills{display:flex;flex-wrap:wrap;gap:4px;margin:7px 0}
+.info .pill{padding:1px 8px;border-radius:99px;background:rgba(127,127,127,.2);font-weight:600;font-size:11px}
+.info .pill.hl{background:var(--accent);color:var(--accent-fg)}
+.info .ex{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin:8px 0;text-align:center}
+.info .ex div{background:rgba(127,127,127,.14);border-radius:7px;padding:4px 0;font-weight:700}
+.info .ex small{display:block;font-weight:400;color:var(--muted);font-size:10px}
+.info .ifoot{color:var(--muted);margin-top:6px}
+
+/* import */
+.banner{display:flex;align-items:center;gap:12px;margin:6px 0 4px;padding:9px 12px;border-radius:9px;background:rgba(53,132,228,.13)}
+.bar{flex:1;height:6px;border-radius:3px;background:rgba(127,127,127,.25);overflow:hidden}
+.bar i{display:block;height:100%;width:57%;background:var(--accent)}
+.foot{position:absolute;z-index:5;left:205px;right:0;bottom:0;display:flex;gap:16px;align-items:center;padding:10px 14px;border-top:1px solid var(--glass-line)}
+.switch{display:inline-block;width:30px;height:17px;border-radius:9px;background:rgba(127,127,127,.4);vertical-align:middle;position:relative;margin-right:6px}
+.switch::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:#fff}
+.switch.on{background:var(--accent)}.switch.on::after{left:15px}
+
+/* events */
+.events{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:14px;padding-bottom:20px}
+.ev .key{aspect-ratio:4/3;border-radius:8px;margin-bottom:6px}
+.ev b{display:block}.ev small{color:var(--muted)}
+
+/* viewer */
+.viewer{position:absolute;inset:0;background:#0b0b0c}
+.viewer .pic{position:absolute;inset:0}
+.viewer .hb{color:var(--fg)}
+.zone{position:absolute;left:0;right:0;bottom:0;height:120px;z-index:4}
+.strip{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);display:flex;gap:4px;padding:6px;border-radius:12px;border:1px solid var(--glass-line);opacity:0;transition:opacity .2s}
+.zone:hover .strip,.strip.show{opacity:1}
+.strip i{flex:none;width:58px;height:44px;border-radius:4px}
+.strip i.sel{outline:2px solid var(--accent);outline-offset:1px}
+.hint{position:absolute;bottom:18px;left:18px;color:rgba(255,255,255,.75);font-size:12px;z-index:3}
+.insp{position:absolute;z-index:6;top:58px;right:8px;bottom:8px;width:280px;padding:14px;border-radius:14px;border:1px solid var(--glass-line);display:none;overflow:hidden}
+.insp.show{display:block}
+.insp dl{display:grid;grid-template-columns:84px 1fr;gap:4px 8px;margin:0 0 14px}
+.insp dt{color:var(--muted)}.insp dd{margin:0}
+.chip{display:inline-block;padding:2px 9px;border-radius:99px;background:rgba(127,127,127,.2);margin:0 4px 4px 0}
+
+/* settings */
+.settings{position:absolute;inset:50px 0 0 0;overflow:hidden;padding:18px 0;background:var(--side)}
+.settings .col{max-width:640px;margin:0 auto}
+.group{background:var(--win);border:1px solid var(--line);border-radius:12px;margin:0 0 16px}
+.group h5{margin:0;padding:10px 14px 4px;font-size:13px}
+.row2{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:9px 14px;border-top:1px solid var(--line)}
+.row2 small{display:block;color:var(--muted)}
+.dd{padding:4px 10px;border-radius:7px;background:rgba(127,127,127,.16);white-space:nowrap}
+
+/* questions */
+.q{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:12px 0}
+.q h4{margin:0 0 2px;font-size:15px}
+.q .why{color:var(--muted);font-size:14px;margin:2px 0 8px}
+.q label{display:block;padding:4px 6px;border-radius:6px;cursor:pointer}
+.q label:hover{background:rgba(127,127,127,.08)}
+.q .rec{color:var(--rec);font-size:12px;font-weight:600;margin-left:6px}
+.q textarea,.q input[type=text]{width:100%;margin-top:6px;font:inherit;padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
+.q textarea{min-height:34px}
+.export{position:sticky;bottom:12px;display:flex;gap:10px;align-items:center;justify-content:flex-end;margin-top:20px}
+.export button{font:inherit;padding:9px 18px;border-radius:9px;border:0;background:var(--accent);color:var(--accent-fg);cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.25)}
+#out{width:100%;min-height:160px;margin-top:10px;font:13px ui-monospace,monospace;display:none;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:10px}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-cal" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></symbol>
+  <symbol id="i-cam" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s-6-6.2-6-11a6 6 0 0 1 12 0c0 4.8-6 11-6 11z"/><circle cx="12" cy="10" r="2.2"/></symbol>
+  <symbol id="i-img" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 16l5-5 4 4 3-3 6 6"/></symbol>
+</svg>
+<main>
+
+<h1>Glister: plan and mockups</h1>
+<p class="muted">Glister · revision 4, 2026-12-03. Status: <span class="tag">planned</span>
+Nothing is implemented yet. It is a working document until the name is chosen (question N1).</p>
+
+<h2>1. Your decisions (2026-12-03)</h2>
+<table>
+<tr><th>Topic</th><th>Decision</th></tr>
+<tr><td>Name</td><td><b>Glister</b> (archaic "to shine"). Web search: no software trademark found (only Amway toothpaste and jewellery cleaning). A formal EUIPO/INPI search is still to do.</td></tr>
+<tr><td>Repository</td><td>Public, <code>open-glister/glister</code>: an organisation mirroring Sustain's <code>open-sustain</code>. App ID <code>io.github.open_glister.glister</code>. GPL-3.0-or-later.</td></tr>
+<tr><td>Look</td><td>Modern and picture-first, close to Apple's new "glass" style. The header is frosted and pictures slide under it, in the viewer too. The OS's native window buttons are kept, as in Sustain: the close button on the right.</td></tr>
+<tr><td>Files</td><td>The app owns the library. The folder naming scheme can be adjusted a little in Settings.</td></tr>
+<tr><td>Originals</td><td>Metadata is mirrored into the files (EXIF/XMP, safe replace). Edits replace the file unless "Preserve originals" is on (off by default).</td></tr>
+<tr><td>Shotwell</td><td>"Import from Shotwell" is an official feature that imports everything. Its 67 edits (adjustments, crop, straighten) are rendered with a port of Shotwell's own code (LGPL, compatible), with no manual export step.</td></tr>
+<tr><td>Folders</td><td>Year / Month / Day by default.</td></tr>
+<tr><td>Organisation</td><td>Timeline, albums and automatic events, as in the mockups.</td></tr>
+<tr><td>Judging</td><td>Favourites (heart). App Trash: emptying deletes the files for good; automatic emptying after 30 days.</td></tr>
+<tr><td>Phone</td><td>Copies new files only. Optionally deletes them from the phone, but only after the copy is verified (the setting is off by default).</td></tr>
+<tr><td>Editing</td><td>Basic: rotate, crop, straighten, exposure, contrast, colour, auto-enhance. Anything more goes out through "Open with…" (e.g. PhotoCraft).</td></tr>
+<tr><td>Videos</td><td>Instant playback. Re-encoding runs only when started from the "Heavy videos" view, never automatically. No video editing.</td></tr>
+<tr><td>Frosted glass</td><td>Real GPU blur at 90 fps or more. Optimise as needed; no fallback planned.</td></tr>
+<tr><td>Grid</td><td>Size slider plus three thumbnail styles: square crop, whole picture, and a space-filling mosaic (like Lychee).</td></tr>
+<tr><td>Capture date</td><td>A major pain point: hovering a thumbnail shows a frosted info card with the date and the photo's key facts. The year scrubber shows a date bubble.</td></tr>
+<tr><td>Later</td><td>Local AI search and faces: later. Map: maybe later. Duplicate review: yes. Motion Photos and HDR display: later. Output: export resized copies, "Open with…", and a full-screen slideshow. Sources: phone, SD card or camera, and any folder, on Juniperus.</td></tr>
+</table>
+
+<h2>2. What we measured (2026-12-02)</h2>
+<div class="cards">
+  <div class="card"><span class="muted">Shotwell library</span><b>49,718 photos</b>151 GB, plus <b>1,877 videos</b> (250 GB)</div>
+  <div class="card"><span class="muted">How it is organised</span><b>5,266 events, 34 tags</b>Ratings on 2 photos, edits on 67, ~80 status flags</div>
+  <div class="card"><span class="muted">File types</span><b>~98.9 % JPEG</b>293 PNG, 249 TIFF, 20 BMP, no RAW; 2,566 photos without a capture date</div>
+  <div class="card"><span class="muted">Pixel 9 Pro camera folder</span><b>2,158 files, 21.6 GB</b>2,083 JPEG, 75 MP4. Listing over MTP takes ~40 s; previews take 10–20 ms each.</div>
+</div>
+<p class="muted">Shotwell froze because it lists the phone on its UI thread. Hard rule for the new app: the UI thread never does device, disk or decode work.</p>
+
+<h2>3. Mockups</h2>
+<p class="muted">Colour blocks stand in for photos. Hover the thumbnails in A. In A, the style buttons switch Square, Whole and Mosaic live.
+In D, move the pointer to the bottom to see the filmstrip, and click ⓘ for the inspector.</p>
+<div class="tabs" role="tablist">
+  <button role="tab" aria-selected="true" data-m="m1">A · Photos</button>
+  <button role="tab" aria-selected="false" data-m="m4">B · Viewer</button>
+  <button role="tab" aria-selected="false" data-m="m3">C · Import from the Pixel</button>
+  <button role="tab" aria-selected="false" data-m="m2">D · Events</button>
+  <button role="tab" aria-selected="false" data-m="m5">E · Settings</button>
+</div>
+
+<!-- A: photos -->
+<section class="mock on" id="m1">
+<div class="win">
+  <div class="hb glass"><span class="btn">☰</span><span class="title">Photos</span><span class="sp"></span>
+    <div class="seg" id="modes"><span data-mode="square" title="Square crop">▢ Square</span><span data-mode="fit" title="Whole picture">▭ Whole</span><span data-mode="mosaic" class="on" title="Mosaic">▦ Mosaic</span></div>
+    <span class="btn">− ━━●━━ +</span><span class="search">Search…</span><span class="close">✕</span></div>
+  <nav class="side glass">
+    <div class="sec">LIBRARY</div>
+    <div class="it sel">Photos <small>49,718</small></div><div class="it">Events <small>5,266</small></div>
+    <div class="it">Favourites</div><div class="it">Videos <small>1,877</small></div><div class="it">Heavy videos <small>559</small></div><div class="it">Recently imported</div><div class="it">Trash <small>12</small></div>
+    <div class="sec">DEVICES</div><div class="it">Pixel 9 Pro <small>1,412 new</small></div>
+    <div class="sec">ALBUMS</div><div class="it">Album one</div><div class="it">Album two</div><div class="it">＋ New album</div>
+    <div class="sec">TAGS</div><div class="it">tag <small>214</small></div><div class="it">another tag <small>37</small></div>
+    <div class="sec">PEOPLE <small style="font-weight:400">(later)</small></div><div class="it">Faces</div>
+  </nav>
+  <div class="scroll" id="gridA">
+    <div class="sechead">December 2026 <small>142 photos · 3 videos</small></div><div class="tiles" data-n="20" data-vid="5"></div>
+    <div class="sechead">November 2026 <small>318 photos · 9 videos</small></div><div class="tiles" data-n="34" data-vid="11,27"></div>
+  </div>
+  <div class="scrub"><span>2026</span><span>2024</span><span>2022</span><span>2020</span><span>2018</span><span>2016</span><span>2012</span><span>2008</span><span>2002</span></div>
+  <div class="bubble glass">Nov 2026</div>
+  <div class="info glass" id="info"></div>
+</div>
+<p class="caption">The header and sidebar are frosted, and photos scroll underneath them. Only the native close button is shown,
+following GNOME's own window-button setting. Hovering a thumbnail shows the info card after a short delay (configurable):
+date and time with how long ago, capture mode, camera, the exposure settings, place, and size.
+Capture-mode badges appear only when the file records that information.</p>
+</section>
+
+<!-- B: viewer -->
+<section class="mock" id="m4">
+<div class="win" style="border-color:#000">
+  <div class="viewer">
+    <div class="pic" id="bigpic"></div>
+    <div class="hb glass"><span class="btn">‹ Back</span><span class="title">Sat 28 Nov 2026 · 14:15</span><span class="sp"></span>
+      <span class="btn">♡</span><span class="btn">⟲</span><span class="btn">Edit</span><span class="btn">Open with…</span><span class="btn">🗑</span><span class="btn" id="ibtn">ⓘ</span><span class="close">✕</span></div>
+    <div class="hint">Pointer at the bottom → filmstrip</div>
+    <div class="zone"><div class="strip glass" id="strip"></div></div>
+    <aside class="insp glass" id="insp">
+      <b>Saturday 28 November 2026, 14:15</b><p class="muted" style="margin:2px 0 12px">5 days ago · Event: 28 Nov 2026 · 71 photos</p>
+      <dl>
+        <dt>Camera</dt><dd>Google Pixel 9 Pro</dd><dt>Lens</dt><dd>Main · 6.9 mm (24 mm eq.)</dd>
+        <dt>Exposure</dt><dd>ƒ/1.68 · 1/640 s · ISO 50</dd><dt>Size</dt><dd>4080 × 3072 · 12.5 MP · 3.4 MB</dd>
+        <dt>Format</dt><dd>JPEG · Ultra HDR · Motion</dd><dt>Place</dt><dd>Place name (offline lookup)</dd>
+        <dt>File</dt><dd>Library/2026/11/28/…</dd>
+      </dl>
+      <b>Albums</b><p><span class="chip">Album one</span><span class="chip">＋</span></p>
+      <b>Tags</b><p><span class="chip">tag</span><span class="chip">＋</span></p>
+      <b>Caption</b><p class="muted">Add a caption…</p>
+    </aside>
+  </div>
+</div>
+<p class="caption">One picture, full size, edge to edge. The frosted header floats over the picture itself.
+The filmstrip appears only while the pointer is near the bottom edge, and the inspector only after clicking ⓘ.
+Both float over the picture without shrinking it. Arrow keys move between photos, and Delete sends to Trash.</p>
+</section>
+
+<!-- C: import -->
+<section class="mock" id="m3">
+<div class="win">
+  <div class="hb glass"><span class="btn">☰</span><span class="title">Pixel 9 Pro</span><span class="sp"></span>
+    <span><span class="switch on"></span>Hide already imported</span><span class="btn">Import selected (6)</span><span class="btn primary">Import all new (1,412)</span><span class="close">✕</span></div>
+  <nav class="side glass">
+    <div class="sec">LIBRARY</div><div class="it">Photos</div><div class="it">Events</div><div class="it">Recently imported</div>
+    <div class="sec">DEVICES</div><div class="it sel">Pixel 9 Pro <small>1,412 new</small></div>
+  </nav>
+  <div class="scroll" style="padding-top:56px">
+    <div class="banner"><span>Reading the phone… <b>1,240 / 2,158</b> · you can already select and import</span><div class="bar"><i></i></div><span class="btn">Stop</span></div>
+    <div class="sechead">Today <small>18 new</small></div><div class="tiles square" data-n="18" data-sel="1,2,5,6,9,10"></div>
+    <div class="sechead">Saturday 28 November <small>64 new · 7 already in library</small></div><div class="tiles square" data-n="30" data-dim="3,4,8,15,16,22,23" data-pend="24,25,26,27,28,29"></div>
+  </div>
+  <div class="foot glass"><span>Into: <b>Library › 2026 › 12 › 02</b></span><span><span class="switch"></span>Delete from phone after verified import</span><span style="flex:1"></span><span class="muted">21.6 GB on phone · 14.1 GB new</span></div>
+</div>
+<p class="caption">Items stream in while the phone is still being read, and the window never freezes.
+Photos already in the library are dimmed with a check mark, or hidden.
+With the option on, a file is deleted from the phone only after its library copy has been read back and matched.</p>
+</section>
+
+<!-- D: events -->
+<section class="mock" id="m2">
+<div class="win">
+  <div class="hb glass"><span class="btn">☰</span><span class="title">Events</span><span class="sp"></span><span class="btn">Merge</span><span class="btn">Split</span><span class="search">Search events…</span><span class="close">✕</span></div>
+  <nav class="side glass">
+    <div class="sec">LIBRARY</div><div class="it">Photos</div><div class="it sel">Events <small>5,266</small></div><div class="it">Favourites</div><div class="it">Videos</div>
+    <div class="sec">EVENTS BY YEAR</div><div class="it">2026 <small>412</small></div><div class="it">2025 <small>488</small></div><div class="it">2024 <small>301</small></div>
+  </nav>
+  <div class="scroll"><div class="sechead">2026 <small>412 events</small></div><div class="events" id="evs"></div></div>
+  <div class="scrub"><span>2026</span><span>2022</span><span>2018</span><span>2014</span><span>2008</span><span>2002</span></div>
+</div>
+<p class="caption">Automatic events, imported from Shotwell and created at import from gaps in time. You can merge or split them.</p>
+</section>
+
+<!-- E: settings -->
+<section class="mock" id="m5">
+<div class="win">
+  <div class="hb glass"><span class="btn">‹</span><span class="title">Settings</span><span class="sp"></span><span class="close">✕</span></div>
+  <div class="settings"><div class="col">
+    <div class="group"><h5>Library</h5>
+      <div class="row2"><span>Folder structure<small>Applies to new imports; existing files can be re-filed with a journaled job</small></span><span class="dd">Year / Month / Day ▾</span></div>
+      <div class="row2"><span>Example<small>Library/2026/11/28/PXL_20261128_141522.jpg</small></span></div>
+      <div class="row2"><span>Preserve originals<small>Keep an untouched copy of every edited photo, with "Revert to original"</small></span><span class="switch"></span></div>
+      <div class="row2"><span>Write metadata into files<small>Captions, tags, favourites and date fixes are mirrored into each file's EXIF/XMP</small></span><span class="switch on"></span></div>
+    </div>
+    <div class="group"><h5>Browsing</h5>
+      <div class="row2"><span>Thumbnail style</span><span class="seg"><span>Square</span><span>Whole</span><span class="on">Mosaic</span></span></div>
+      <div class="row2"><span>Info card on hover<small>Delay before it appears</small></span><span class="dd">350 ms ▾</span></div>
+    </div>
+    <div class="group"><h5>Import</h5>
+      <div class="row2"><span>Delete from phone after verified import</span><span class="switch"></span></div>
+    </div>
+        <div class="group"><h5>Trash</h5>
+      <div class="row2"><span>Empty automatically<small>Emptying deletes the files from disk for good</small></span><span class="dd">After 30 days ▾</span></div>
+    </div>
+  </div></div>
+</div>
+<p class="caption">A single settings page, like Sustain's. The values shown are the proposed defaults.</p>
+</section>
+
+<h2>4. Originals and metadata: what others do</h2>
+<table>
+<tr><th>App</th><th>Original files</th><th>Metadata</th><th>Edits</th></tr>
+<tr><td>Immich</td><td>Never modified, a stated project rule</td><td>Database plus XMP sidecar files</td><td>Non-destructive</td></tr>
+<tr><td>darktable</td><td>Never modified</td><td>XMP sidecar</td><td>Recipe stored in the sidecar</td></tr>
+<tr><td>digiKam</td><td>Your choice</td><td>Into the image, a sidecar, both, or sidecars only for read-only files</td><td>Optional versioning: keeps the original and saves the edit as a new file</td></tr>
+<tr><td>Lightroom Classic</td><td>Modified if you enable auto-write</td><td>Embedded in JPEG, TIFF, PNG and DNG; sidecar only for proprietary RAW</td><td>Recipe in the catalog</td></tr>
+<tr><td>Shotwell</td><td>Optional "write metadata to files"</td><td>Database, optionally embedded</td><td>Recipe in the database; the original is kept</td></tr>
+</table>
+<p class="muted">Sources: <a href="https://github.com/immich-app/immich/discussions/25016">Immich discussion</a>,
+<a href="https://docs.immich.app/features/xmp-sidecars/">Immich XMP docs</a>,
+<a href="https://docs.digikam.org/en/setup_application/editor_settings.html">digiKam manual</a>,
+<a href="https://community.adobe.com/questions-675/how-to-prevent-writing-metadata-changes-to-jpg-files-992734">Adobe community</a>.</p>
+
+<h3>Decided (N2)</h3>
+<ul>
+  <li><b>Metadata:</b> SQLite stays the source of truth, as in Sustain. Every change is mirrored into the file's own EXIF/XMP, as Lightroom does for JPEG. Writes go to a temporary file that then replaces the original in one step, never edited in place. Formats that cannot be written safely stay database-only.</li>
+  <li><b>Edits with "Preserve originals" off (your setting):</b> rotation only changes the orientation flag (no loss). Crops are lossless when JPEG allows it. Anything else is rendered once and replaces the file.</li>
+  <li><b>With "Preserve originals" on:</b> the untouched file moves to a hidden originals folder inside the library, and "Revert to original" appears.</li>
+</ul>
+<p class="warn"><b>Pitfall:</b> Pixel JPEGs can carry an Ultra HDR gain map (a second image inside the file) and a Motion Photo video appended after the picture.
+A naive metadata write silently drops both. Before any file is written for real, round-trip tests on real Pixel files must pass.</p>
+<p class="muted">Backups (inference, to verify on one file): Borg and PBS split files into content-defined chunks,
+so a metadata write should re-store only a small part of a JPEG. Pixel edits and video re-encodes produce entirely new data.</p>
+
+<h2>5. Videos</h2>
+<ul>
+  <li><b>Viewing:</b> GStreamer with hardware decoding on the Radeon, a cached poster frame and scrub thumbnails, so playback starts at once.</li>
+  <li><b>Re-encoding:</b> manual, started from the "Heavy videos" view, then run as a background job using the encoder profile validated on Juniperus (Vulkan HEVC, constant quality 28, Aug 2026).
+    <code>hevc_vaapi</code> is excluded: it produced corrupted pictures despite reporting success.</li>
+  <li><b>Quality gates before replacing:</b> same video packet count, every audio stream copied untouched with matching packet hashes, no duration drift, and a full error-free decode.
+    The file is kept only if it saves at least 100 MB and ends up at no more than 75 % of the original size.
+    The original goes to the app's Trash, so it stays recoverable until the Trash is emptied.</li>
+  <li><b>Backlog:</b> the Aug 2026 audit found 559 older-codec videos (H.264 and MJPEG, 139.5 GB) in the current library. Because the app owns its database, a replaced video keeps its events, tags and albums. Shotwell could not do that.</li>
+</ul>
+
+<h2>6. Technical risks I will measure first (M0)</h2>
+<table>
+<tr><th>Risk</th><th>Plan</th></tr>
+<tr><td>Frosted glass in GTK4</td><td>GTK's CSS has no backdrop blur. It has to be built as a custom widget that redraws the content blurred under the header, using GTK's blur primitive. I will measure the cost while scrolling at 175 Hz on the 3440×1440 screen. Target: 90 fps or more, GPU-accelerated.</td></tr>
+<tr><td>Mosaic at 50k photos</td><td>The row layout is computed from aspect ratios stored in SQLite, and only visible rows are built, so scrolling never decodes or measures files.</td></tr>
+<tr><td>Phone access</td><td>Benchmark libgphoto2, libmtp and GIO's MTP backend for listing speed on the Pixel, then keep the fastest. The phone is released afterwards so Files keeps working.</td></tr>
+<tr><td>Metadata writer</td><td>Round-trip tests on Pixel Ultra HDR and Motion Photo files, plus PNG, TIFF and BMP from the Shotwell library.</td></tr>
+<tr><td>Capture mode on the info card</td><td>Check which capture-mode fields Pixel files actually record. A badge is shown only when the file proves it.</td></tr>
+</table>
+
+<h2>7. Notes for implementation</h2>
+<ul>
+  <li><b>Hover card arrow:</b> the CSS mockup draws it badly. In GTK, use the popover's native arrow; if it looks wrong, drop the arrow.</li>
+  <li><b>Viewer (bonus):</b> hide the header after 1 s without pointer movement, and show it again on movement.</li>
+  <li><b>Sidebar:</b> Tags section now; People (faces) arrives with the local AI features.</li>
+</ul>
+<h2>Questions</h2><p class="muted">None open.</p>
+
+<h2>8. Milestones</h2>
+<table>
+<tr><th>#</th><th>Milestone</th><th>Done when</th></tr>
+<tr><td>M0</td><td>Skeleton, schema, Shotwell migration, photo grid, glass prototype</td><td>The full library (49,718 photos, 1,877 videos), with events and tags, scrolls smoothly in all three thumbnail styles. The hover card works and cold start meets the budget. Shotwell's database is unchanged afterwards.</td></tr>
+<tr><td>M1</td><td>Import</td><td>Your Pixel imports new files without freezing the window. Copies are verified, and phone deletion is optional.</td></tr>
+<tr><td>M2</td><td>Viewer and organisation</td><td>Full-screen viewer with the hover filmstrip and inspector. Video playback, favourites, Trash, albums, tags, search.</td></tr>
+<tr><td>M3</td><td>Writing and editing</td><td>The metadata mirror, the basic editor, and "Preserve originals", all behind the round-trip tests.</td></tr>
+<tr><td>M4</td><td>Videos</td><td>Background HEVC re-encoding with every quality gate.</td></tr>
+<tr><td>M5</td><td>Extras</td><td>Duplicate review, export and slideshow, Motion Photos and HDR, then local AI search, faces and perhaps a map.</td></tr>
+</table>
+
+</main>
+<script>
+/* ---------- placeholder photos ---------- */
+let seed = 11;
+const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const pick = a => a[Math.floor(rnd() * a.length)];
+const grad = () => {
+  const h = Math.floor(rnd() * 360), h2 = (h + 30 + rnd() * 60) % 360;
+  return `linear-gradient(${Math.floor(rnd()*360)}deg,hsl(${h} 38% var(--tile-l)),hsl(${h2} 48% calc(var(--tile-l) - 20%)))`;
+};
+const ratios = [4/3, 4/3, 4/3, 3/4, 3/4, 16/9, 9/16, 1, 3/2];
+const list = (el, k) => (el.dataset[k] || "").split(",").filter(Boolean).map(Number);
+const allTiles = [];
+document.querySelectorAll(".tiles").forEach(g => {
+  const vid = list(g,"vid"), dim = list(g,"dim"), sel = list(g,"sel"), pend = list(g,"pend");
+  for (let i = 0; i < +g.dataset.n; i++) {
+    const t = document.createElement("div"), bg = grad(), r = pick(ratios);
+    t.className = "t"; t.dataset.r = r; t.style.background = bg;
+    const img = document.createElement("div"); img.className = "img"; img.style.background = bg;
+    img.style.aspectRatio = r; img.style[r >= 1 ? "width" : "height"] = "100%";
+    t.appendChild(img);
+    if (vid.includes(i)) t.classList.add("vid");
+    if (dim.includes(i)) t.classList.add("dim");
+    if (sel.includes(i)) t.classList.add("sel");
+    if (pend.includes(i)) t.classList.add("pending");
+    g.appendChild(t); allTiles.push(t);
+  }
+});
+/* ---------- grid modes ---------- */
+function setMode(mode) {
+  document.querySelectorAll("#gridA .tiles").forEach(g => {
+    g.className = "tiles " + mode;
+    g.querySelectorAll(".t").forEach(t => {
+      const r = +t.dataset.r;
+      if (mode === "mosaic") { t.style.flexGrow = r; t.style.width = (r * 112) + "px"; }
+      else { t.style.flexGrow = ""; t.style.width = ""; }
+    });
+  });
+  document.querySelectorAll("#modes span").forEach(s => s.classList.toggle("on", s.dataset.mode === mode));
+}
+document.querySelectorAll("#modes span").forEach(s => s.onclick = () => setMode(s.dataset.mode));
+setMode("mosaic");
+
+/* ---------- hover info card ---------- */
+const days = ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"];
+const modes = [["Main camera"],["Main camera","Night Sight"],["Ultra-wide"],["Telephoto 5×"],["Main camera","Portrait"],["Front camera"],["Main camera","Motion"],["Panorama"]];
+const svg = id => `<svg><use href="#i-${id}"/></svg>`;
+const info = document.getElementById("info");
+function card(i, tile) {
+  seed = 1000 + i * 37;
+  const dec = tile.parentElement === document.querySelectorAll("#gridA .tiles")[0];
+  const day = dec ? 1 + Math.floor(rnd() * 2) : 1 + Math.floor(rnd() * 30), hh = 7 + Math.floor(rnd() * 14), mm = Math.floor(rnd() * 60);
+  const date = new Date(2026, dec ? 11 : 10, day), ago = Math.round((new Date(2026, 11, 3) - date) / 864e5);
+  const m = pick(modes), vid = tile.classList.contains("vid");
+  const hdr = rnd() > .4 ? '<span class="pill">Ultra HDR</span>' : "";
+  info.innerHTML = `
+    <div class="d">${days[(date.getDay() + 6) % 7]} ${day} ${dec ? "December" : "November"} 2026</div>
+    <div class="rel">${String(hh).padStart(2,"0")}:${String(mm).padStart(2,"0")} · ${ago === 1 ? "yesterday" : ago + " days ago"}</div>
+    <div class="pills">${m.map((x, k) => `<span class="pill ${k ? "hl" : ""}">${x}</span>`).join("")}${hdr}${vid ? '<span class="pill hl">Video 0:42</span>' : ""}</div>
+    <div class="row">${svg("cam")} Google Pixel 9 Pro</div>
+    <div class="ex"><div>ƒ/${pick(["1.68","2.2","2.8"])}<small>aperture</small></div><div>1/${pick([60,125,640,2000])}<small>shutter</small></div><div>${pick([50,100,400,1600])}<small>ISO</small></div><div>${pick([24,13,113])}<small>mm eq.</small></div></div>
+    <div class="row">${svg("pin")} Place name <span class="muted">· offline lookup</span></div>
+    <div class="ifoot">${svg("img").replace("<svg>","<svg style='vertical-align:-3px;width:13px;height:13px;stroke:currentColor;fill:none'>")} 4080 × 3072 · 12.5 MP · ${(2 + rnd()*3).toFixed(1)} MB · JPEG</div>`;
+}
+const win = document.querySelector("#m1 .win");
+function place(tile) {
+  const wr = win.getBoundingClientRect(), tr = tile.getBoundingClientRect();
+  const cx = tr.left - wr.left + tr.width / 2;
+  let x = Math.max(215, Math.min(cx - 131, wr.width - 310)), y = tr.bottom - wr.top + 10, below = true;
+  if (y + 250 > wr.height) { y = tr.top - wr.top - 10 - info.offsetHeight; below = false; }
+  info.classList.toggle("below", below); info.classList.toggle("above", !below);
+  info.style.setProperty("--ax", Math.max(18, Math.min(cx - x, 244)) + "px");
+  info.style.left = x + "px"; info.style.top = y + "px";
+}
+let hoverTimer;
+document.querySelectorAll("#gridA .t").forEach((t, i) => {
+  t.onmouseenter = () => { clearTimeout(hoverTimer); hoverTimer = setTimeout(() => { card(i, t); place(t); info.style.display = "block"; }, 350); };
+  t.onmouseleave = () => { clearTimeout(hoverTimer); info.style.display = "none"; };
+});
+/* show one card by default for the static view */
+const demo = document.querySelectorAll("#gridA .t")[3];
+requestAnimationFrame(() => { card(3, demo); place(demo); });
+
+/* ---------- events, viewer ---------- */
+seed = 99;
+const evs = document.getElementById("evs");
+["Sun 29 Nov","Sat 28 Nov","Thu 26 Nov","Sun 22 Nov","Sat 21 Nov","Wed 18 Nov","Sun 15 Nov","Sat 14 Nov","Tue 10 Nov","Sun 8 Nov","Sat 7 Nov","Sun 1 Nov"].forEach((d, i) =>
+  evs.insertAdjacentHTML("beforeend", `<div class="ev"><div class="key" style="background:${grad()}"></div><b>${d} 2026</b><small>${[71,12,4,38,9,22,3,55,7,16,29,11][i]} photos</small></div>`));
+document.getElementById("bigpic").style.background = grad();
+const strip = document.getElementById("strip");
+for (let i = 0; i < 13; i++) strip.insertAdjacentHTML("beforeend", `<i class="${i===6?"sel":""}" style="background:${grad()}"></i>`);
+document.getElementById("ibtn").onclick = e => { document.getElementById("insp").classList.toggle("show"); e.target.classList.toggle("on"); };
+
+/* ---------- tabs ---------- */
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".tabs button").forEach(x => x.setAttribute("aria-selected", x === b));
+  document.querySelectorAll(".mock").forEach(m => m.classList.toggle("on", m.id === b.dataset.m));
+});
+
+</script>
+</body>
+</html>
