@@ -19,6 +19,7 @@
 //!   read: Shotwell's replaces the stored one only where they disagree, and
 //!   is then marked as the user's edit (see [`crate::edits`]). A value
 //!   Shotwell no longer has is kept;
+//! - a capture time set in Glister, which no re-import replaces;
 //! - the favourite mark and the Trash, which Glister's user may change:
 //!   replaced only where Shotwell's changed since the last import. An item
 //!   newly in Shotwell's trash enters the Trash at the import's time;

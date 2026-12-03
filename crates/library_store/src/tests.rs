@@ -12,6 +12,7 @@ use glister_domain::{
 };
 
 use jiff::tz::TimeZone;
+use rusqlite::params;
 
 use super::*;
 
@@ -1359,4 +1360,396 @@ fn a_reimport_changes_the_trash_only_where_shotwell_changed_it() {
     set_in_glister(&store, Some(450));
     import(&mut store, false, 500);
     assert_eq!(trashed(&store), None);
+}
+
+/// A wall-clock time as the library stores it.
+fn wall_clock(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> LocalDateTime {
+    let civil = jiff::civil::datetime(year, month, day, hour, minute, 0, 0);
+    LocalDateTime::from_seconds(
+        jiff::tz::Offset::UTC
+            .to_timestamp(civil)
+            .expect("in range")
+            .as_second(),
+    )
+}
+
+fn captured_at(local: LocalDateTime, offset_hours: Option<i32>) -> CaptureTime {
+    CaptureTime {
+        local,
+        utc_offset: offset_hours.and_then(|hours| UtcOffset::from_seconds(hours * 3600)),
+    }
+}
+
+/// Three photos: one with an offset, one without, and one without a
+/// capture time, which the timeline shows at its import time.
+fn dated_photos() -> (LibraryStore, Vec<MediaItemId>) {
+    let mut tokyo = photo("tokyo.jpg", None);
+    tokyo.captured = Some(captured_at(wall_clock(2012, 3, 12, 18, 30), Some(9)));
+    let mut scan = photo("scan.jpg", None);
+    scan.captured = Some(captured_at(wall_clock(2012, 3, 12, 9, 0), None));
+    let mut undated = photo("undated.jpg", None);
+    undated.imported_at_unix = wall_clock(2014, 6, 1, 12, 0).seconds();
+    store_with(&[tokyo, scan, undated])
+}
+
+fn item_of(store: &LibraryStore, id: MediaItemId) -> MediaItem {
+    store.item(id).expect("item").expect("the item")
+}
+
+/// The changes, in the order of `ids`.
+fn in_order(mut changed: Vec<CaptureTimeChanged>, ids: &[MediaItemId]) -> Vec<CaptureTimeChanged> {
+    changed.sort_by_key(|change| ids.iter().position(|id| *id == change.id));
+    changed
+}
+
+#[test]
+fn setting_a_date_gives_every_item_it_and_keeps_each_offset() {
+    let (mut store, ids) = dated_photos();
+    let time = wall_clock(1990, 7, 14, 10, 0);
+
+    let changed = store
+        .change_capture_times(&ids, CaptureTimeChange::Set(time))
+        .expect("change");
+
+    let set_in_glister = EditedFacts::CAPTURE_TIME.union(EditedFacts::CAPTURE_TIME_IN_GLISTER);
+    assert_eq!(
+        in_order(changed, &ids),
+        [
+            CaptureTimeChanged {
+                id: ids[0],
+                captured: captured_at(time, Some(9)),
+                previous: Some(captured_at(wall_clock(2012, 3, 12, 18, 30), Some(9))),
+                previous_edited: EditedFacts::empty(),
+            },
+            CaptureTimeChanged {
+                id: ids[1],
+                captured: captured_at(time, None),
+                previous: Some(captured_at(wall_clock(2012, 3, 12, 9, 0), None)),
+                previous_edited: EditedFacts::empty(),
+            },
+            CaptureTimeChanged {
+                id: ids[2],
+                captured: captured_at(time, None),
+                previous: None,
+                previous_edited: EditedFacts::empty(),
+            },
+        ]
+    );
+    assert_eq!(
+        item_of(&store, ids[0]).captured,
+        Some(captured_at(time, Some(9)))
+    );
+    assert_eq!(
+        item_of(&store, ids[2]).captured,
+        Some(captured_at(time, None))
+    );
+    for id in &ids {
+        assert_eq!(store.edited_facts(*id), Ok(set_in_glister));
+    }
+    // The items moved to July 1990 on the timeline.
+    let months = store.month_counts().expect("months");
+    assert_eq!(
+        (months[0].year, months[0].month, months[0].photos),
+        (1990, 7, 3)
+    );
+}
+
+#[test]
+fn shifting_keeps_the_order_and_spacing_from_the_timeline_time() {
+    let (mut store, ids) = dated_photos();
+    let back =
+        wall_clock(1990, 3, 12, 18, 30).seconds() - wall_clock(2012, 3, 12, 18, 30).seconds();
+
+    store
+        .change_capture_times(&ids, CaptureTimeChange::Shift { seconds: back })
+        .expect("shift");
+
+    assert_eq!(
+        item_of(&store, ids[0]).captured,
+        Some(captured_at(wall_clock(1990, 3, 12, 18, 30), Some(9)))
+    );
+    assert_eq!(
+        item_of(&store, ids[1]).captured,
+        Some(captured_at(wall_clock(1990, 3, 12, 9, 0), None))
+    );
+    // The undated photo moved from its import time, by the same amount.
+    assert_eq!(
+        item_of(&store, ids[2]).captured,
+        Some(captured_at(
+            LocalDateTime::from_seconds(wall_clock(2014, 6, 1, 12, 0).seconds() + back),
+            None
+        ))
+    );
+    let timeline: Vec<MediaItemId> = store
+        .timeline()
+        .expect("timeline")
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(timeline, [ids[2], ids[0], ids[1]]);
+}
+
+#[test]
+fn setting_the_year_keeps_each_day_and_time() {
+    let (mut store, ids) = dated_photos();
+
+    store
+        .change_capture_times(&ids, CaptureTimeChange::Year(1990))
+        .expect("year");
+
+    assert_eq!(
+        item_of(&store, ids[0]).captured,
+        Some(captured_at(wall_clock(1990, 3, 12, 18, 30), Some(9)))
+    );
+    assert_eq!(
+        item_of(&store, ids[1]).captured,
+        Some(captured_at(wall_clock(1990, 3, 12, 9, 0), None))
+    );
+    assert_eq!(
+        item_of(&store, ids[2]).captured,
+        Some(captured_at(wall_clock(1990, 6, 1, 12, 0), None))
+    );
+}
+
+#[test]
+fn a_leap_day_becomes_the_28th_in_a_common_year() {
+    let mut leap = photo("leap.jpg", None);
+    leap.captured = Some(captured_at(wall_clock(2012, 2, 29, 23, 59), Some(1)));
+    let (mut store, ids) = store_with(&[leap, photo("march.jpg", Some(NOV_28_2026))]);
+
+    store
+        .change_capture_times(&ids, CaptureTimeChange::Year(1990))
+        .expect("common year");
+    assert_eq!(
+        item_of(&store, ids[0]).captured,
+        Some(captured_at(wall_clock(1990, 2, 28, 23, 59), Some(1)))
+    );
+    assert_eq!(
+        item_of(&store, ids[1])
+            .captured
+            .map(|captured| captured.local),
+        Some(LocalDateTime::from_seconds(
+            NOV_28_2026 - wall_clock(2026, 1, 1, 0, 0).seconds()
+                + wall_clock(1990, 1, 1, 0, 0).seconds()
+        ))
+    );
+
+    // Back to the original: 29 February again, in a leap year.
+    store
+        .change_capture_times(
+            &ids[..1],
+            CaptureTimeChange::Set(wall_clock(2012, 2, 29, 8, 0)),
+        )
+        .expect("set");
+    store
+        .change_capture_times(&ids[..1], CaptureTimeChange::Year(1992))
+        .expect("leap year");
+    assert_eq!(
+        item_of(&store, ids[0]).captured,
+        Some(captured_at(wall_clock(1992, 2, 29, 8, 0), Some(1)))
+    );
+}
+
+#[test]
+fn a_year_out_of_range_changes_nothing() {
+    let (mut store, ids) = dated_photos();
+    let before: Vec<_> = ids.iter().map(|id| store.item(*id)).collect();
+
+    for year in [0, 10_000, -5] {
+        assert_eq!(
+            store.change_capture_times(&ids, CaptureTimeChange::Year(year)),
+            Err(StoreError::YearOutOfRange(year))
+        );
+    }
+
+    let after: Vec<_> = ids.iter().map(|id| store.item(*id)).collect();
+    assert_eq!(after, before);
+    assert_eq!(store.edited_facts(ids[0]), Ok(EditedFacts::empty()));
+}
+
+#[test]
+fn the_previous_values_restore_each_item_exactly() {
+    let (mut store, ids) = dated_photos();
+    // One time already corrected, with a newer build's bit.
+    let newer_bit = EditedFacts::from_bits(1 << 20);
+    store
+        .connection
+        .execute(
+            "UPDATE media_items SET edited = ?2 WHERE id = ?1",
+            params![ids[1].get(), EditedFacts::LOCATION.union(newer_bit).bits()],
+        )
+        .expect("mark");
+    let before: Vec<_> = ids.iter().map(|id| store.item(*id)).collect();
+
+    let changed = store
+        .change_capture_times(&ids, CaptureTimeChange::Year(1950))
+        .expect("change");
+
+    let previous_of = |id| {
+        changed
+            .iter()
+            .find(|change| change.id == id)
+            .expect("changed")
+    };
+    assert_eq!(
+        previous_of(ids[1]).previous_edited,
+        EditedFacts::LOCATION.union(newer_bit)
+    );
+    assert_eq!(
+        store.edited_facts(ids[1]),
+        Ok(EditedFacts::LOCATION
+            .union(newer_bit)
+            .union(EditedFacts::CAPTURE_TIME)
+            .union(EditedFacts::CAPTURE_TIME_IN_GLISTER))
+    );
+    // Writing the previous values back gives the items as they were.
+    for change in &changed {
+        store
+            .connection
+            .execute(
+                "UPDATE media_items SET captured_local = ?2, captured_utc_offset = ?3, \
+                    edited = ?4 WHERE id = ?1",
+                params![
+                    change.id.get(),
+                    change.previous.map(|captured| captured.local.seconds()),
+                    change
+                        .previous
+                        .and_then(|captured| captured.utc_offset)
+                        .map(UtcOffset::seconds),
+                    change.previous_edited.bits(),
+                ],
+            )
+            .expect("restore");
+    }
+    let after: Vec<_> = ids.iter().map(|id| store.item(*id)).collect();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn ids_that_are_gone_are_skipped() {
+    let (mut store, ids) = dated_photos();
+    let gone = MediaItemId::new(999).expect("id");
+
+    let changed = store
+        .change_capture_times(&[ids[0], gone], CaptureTimeChange::Year(2000))
+        .expect("change");
+
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0].id, ids[0]);
+    assert_eq!(
+        store.change_capture_times(&[], CaptureTimeChange::Year(2000)),
+        Ok(Vec::new())
+    );
+}
+
+#[test]
+fn a_year_set_on_thousands_of_items_is_one_quick_change() {
+    let items: Vec<MediaItem> = (0..5000)
+        .map(|index| photo(&format!("{index}.jpg"), Some(NOV_28_2026 + index * 60)))
+        .collect();
+    let (mut store, ids) = store_with(&items);
+
+    let started = std::time::Instant::now();
+    let changed = store
+        .change_capture_times(&ids, CaptureTimeChange::Year(1990))
+        .expect("change");
+    let elapsed = started.elapsed();
+
+    assert_eq!(changed.len(), 5000);
+    let months = store.month_counts().expect("months");
+    assert_eq!(months.len(), 2);
+    assert_eq!((months[0].year, months[0].month), (1990, 12));
+    // Generous for a debug build on a loaded machine; a release build
+    // takes a few milliseconds.
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+}
+
+/// `a.jpg` of [`shotwell_batch`] imported, its time set in Glister to
+/// `set`, then imported again with Shotwell holding `shotwell`, read
+/// first when `read`. The capture time that results.
+fn reimported_after_a_change_in_glister(
+    read: bool,
+    set: LocalDateTime,
+    shotwell: Option<LocalDateTime>,
+) -> (Option<CaptureTime>, EditedFacts) {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    store
+        .merge_shotwell(&shotwell_batch(), Path::new("/shotwell"))
+        .expect("merge");
+    let a = path_id(&store, "a.jpg");
+    if read {
+        store
+            .record_file_facts(&[(a, read_facts())], &TimeZone::UTC)
+            .expect("read");
+    }
+    store
+        .change_capture_times(&[a], CaptureTimeChange::Set(set))
+        .expect("set in Glister");
+    // Shotwell's time, as it stores it (the import reads it in UTC here).
+    let mut again = shotwell_batch();
+    again.items[0].item.captured = shotwell.map(|time| captured_at(time, None));
+    again.items[0].exposure_time = shotwell.map(LocalDateTime::seconds);
+    store
+        .merge_shotwell(&again, Path::new("/shotwell"))
+        .expect("merge again");
+    if !read {
+        // Its first read, after the import, keeps it too.
+        store
+            .record_file_facts(&[(a, read_facts())], &TimeZone::UTC)
+            .expect("read");
+    }
+    (
+        item_of(&store, a).captured,
+        store.edited_facts(a).expect("edited"),
+    )
+}
+
+#[test]
+fn a_time_set_in_glister_wins_over_a_shotwell_reimport() {
+    let set = wall_clock(1990, 7, 14, 10, 0);
+    let set_in_glister = EditedFacts::CAPTURE_TIME.union(EditedFacts::CAPTURE_TIME_IN_GLISTER);
+    let unchanged = Some(LocalDateTime::from_seconds(NOV_28_2026));
+    let corrected_since = Some(wall_clock(1985, 1, 1, 0, 0));
+    let cleared_since = None;
+    for read in [true, false] {
+        for shotwell in [unchanged, corrected_since, cleared_since] {
+            let (captured, edited) = reimported_after_a_change_in_glister(read, set, shotwell);
+            // The file read had an offset: it stays with the time set.
+            let offset = read.then_some(1);
+            assert_eq!(
+                captured,
+                Some(captured_at(set, offset)),
+                "read first: {read}, Shotwell: {shotwell:?}"
+            );
+            assert_eq!(edited, set_in_glister);
+        }
+    }
+}
+
+#[test]
+fn a_time_corrected_in_shotwell_still_follows_shotwell() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    store
+        .merge_shotwell(&corrected_in_shotwell(), Path::new("/shotwell"))
+        .expect("merge");
+    let a = path_id(&store, "a.jpg");
+    store
+        .record_file_facts(&[(a, read_facts())], &TimeZone::UTC)
+        .expect("read");
+    assert!(
+        !store
+            .edited_facts(a)
+            .expect("edited")
+            .contains(EditedFacts::CAPTURE_TIME_IN_GLISTER)
+    );
+
+    let mut again = corrected_in_shotwell();
+    let later = captured_at(wall_clock(1985, 1, 1, 0, 0), None);
+    again.items[0].item.captured = Some(later);
+    again.items[0].exposure_time = Some(later.local.seconds());
+    store
+        .merge_shotwell(&again, Path::new("/shotwell"))
+        .expect("merge again");
+
+    assert_eq!(item_of(&store, a).captured, Some(later));
 }

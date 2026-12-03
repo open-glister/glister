@@ -17,7 +17,8 @@ glister-domain = { path = "../domain" }
 glister-faces = { path = "../faces" }
 # Time zones, to compare a capture time without an offset with another.
 jiff = "1.1.0"
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+# `array`: a set of item ids bound once, as `rarray(?)`.
+rusqlite = { version = "0.43.0", features = ["array", "bundled"] }
 
 [dev-dependencies]
 glister-faces = { path = "../faces", features = ["synthetic"] }

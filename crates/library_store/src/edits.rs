@@ -20,7 +20,9 @@
 //! time as Unix seconds, not the wall-clock time this computer's zone
 //! makes of it). A changed value is taken unmarked, and the file's next
 //! read compares the two again, as after the first import. A value
-//! Shotwell no longer has was cleared there: it is cleared, marked.
+//! Shotwell no longer has was cleared there: it is cleared, marked. A
+//! capture time set in Glister is newer than anything Shotwell holds: no
+//! import replaces or clears it.
 //!
 //! A value Shotwell read from a tag Glister does not read (EXIF IFD0
 //! `DateTime`, IPTC captions) also counts as a correction: it is kept the
@@ -44,6 +46,11 @@ impl EditedFacts {
     pub const LOCATION: Self = Self(1 << 1);
     pub const TITLE: Self = Self(1 << 2);
     pub const COMMENT: Self = Self(1 << 3);
+    /// The capture time was set in Glister, not Shotwell (it is also
+    /// [`Self::CAPTURE_TIME`]). Shotwell's corrections keep following
+    /// Shotwell, where the user may correct them again; Glister's would
+    /// be undone by the next import, which still holds the old value.
+    pub const CAPTURE_TIME_IN_GLISTER: Self = Self(1 << 4);
 
     pub const fn empty() -> Self {
         Self(0)
@@ -193,13 +200,18 @@ pub(crate) fn apply_shotwell(
     now: &ShotwellFacts,
     last: Option<&ShotwellFacts>,
 ) -> (Described, EditedFacts, bool) {
-    let (captured, time_edited, time_again) = shotwell_field(
-        stored.captured,
-        edited.contains(EditedFacts::CAPTURE_TIME),
-        incoming.captured,
-        &now.exposure_time,
-        last.map(|last| &last.exposure_time),
-    );
+    let (captured, time_edited, time_again) =
+        if edited.contains(EditedFacts::CAPTURE_TIME_IN_GLISTER) {
+            (stored.captured, true, false)
+        } else {
+            shotwell_field(
+                stored.captured,
+                edited.contains(EditedFacts::CAPTURE_TIME),
+                incoming.captured,
+                &now.exposure_time,
+                last.map(|last| &last.exposure_time),
+            )
+        };
     let (location, location_edited, location_again) = shotwell_field(
         stored.location,
         edited.contains(EditedFacts::LOCATION),

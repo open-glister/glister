@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
+mod capture_times;
 mod codec;
 mod edits;
 mod faces;
@@ -25,6 +26,7 @@ mod people;
 mod schema;
 mod shotwell;
 
+pub use capture_times::{CaptureTimeChange, CaptureTimeChanged};
 pub use edits::{EditCounts, EditedFacts};
 pub use faces::{FaceStats, FaceToEmbed, UnscannedPhoto};
 pub use file_facts::{FileFacts, UnreadFile};
@@ -71,6 +73,8 @@ pub enum StoreError {
     /// A rescan or recompute changed what the user said about a face: a
     /// bug, refused before anything was written.
     MachinePassChangedUserFacts,
+    /// A capture time's year outside 1 to 9999.
+    YearOutOfRange(i32),
 }
 
 impl std::fmt::Display for StoreError {
@@ -105,6 +109,7 @@ impl std::fmt::Display for StoreError {
             Self::MachinePassChangedUserFacts => {
                 f.write_str("a face scan tried to change a user correction; nothing was stored")
             }
+            Self::YearOutOfRange(year) => write!(f, "the year {year} is not between 1 and 9999"),
         }
     }
 }
@@ -152,6 +157,8 @@ impl LibraryStore {
              PRAGMA foreign_keys = ON;
              PRAGMA secure_delete = ON;",
         )?;
+        // `rarray(?)`: a set of ids bound as one parameter.
+        rusqlite::vtab::array::load_module(&connection)?;
         // The face scanner writes through a connection of its own. A
         // transaction that reads before it writes would fail if the other
         // connection committed in between: take the write lock up front,
