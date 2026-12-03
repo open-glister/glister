@@ -727,7 +727,8 @@ fn file_facts_replace_what_the_file_records_and_keep_the_rest() {
     let item = store.item(a).expect("item").expect("a.jpg");
     assert_eq!(item.file_size, 3_500_000);
     assert_eq!(item.captured, read_facts().captured);
-    assert_eq!(item.orientation, Orientation::Rotate90);
+    // Shotwell's orientation holds the rotations made there: it stays.
+    assert_eq!(item.orientation, batch.items[0].item.orientation);
     assert_eq!(item.facts.camera_model.as_deref(), Some("Pixel 8"));
     assert_eq!(item.facts.modes, CaptureModes::MOTION_PHOTO);
     // The file has no location: Shotwell's stays.
@@ -735,6 +736,18 @@ fn file_facts_replace_what_the_file_records_and_keep_the_rest() {
     assert_eq!(store.unread_files().expect("unread").len(), 1);
     // The same facts again change nothing on the timeline.
     assert_eq!(store.record_file_facts(&[(a, read_facts())]), Ok(false));
+}
+
+#[test]
+fn an_item_not_from_shotwell_takes_the_files_orientation() {
+    let (mut store, ids) = store_with(&[photo("a.jpg", Some(NOV_28_2026))]);
+
+    store
+        .record_file_facts(&[(ids[0], read_facts())])
+        .expect("facts");
+
+    let item = store.item(ids[0]).expect("item").expect("a.jpg");
+    assert_eq!(item.orientation, Orientation::Rotate90);
 }
 
 #[test]
@@ -776,7 +789,8 @@ fn a_shotwell_import_never_overwrites_file_facts() {
     let item = store.item(a).expect("item").expect("a.jpg");
     assert!(item.favourite);
     assert_eq!(item.file_size, 3_500_000);
-    assert_eq!(item.orientation, Orientation::Rotate90);
+    // A rotation made in Shotwell is an edit, not a file fact.
+    assert_eq!(item.orientation, Orientation::Rotate180);
     assert_eq!(item.captured, read_facts().captured);
     assert_eq!(item.facts.camera_model.as_deref(), Some("Pixel 8"));
     // The unread item still follows Shotwell.

@@ -42,6 +42,8 @@ pub struct FileFacts {
     pub mime_type: Option<String>,
     pub captured: Option<CaptureTime>,
     pub pixel_size: Option<PixelSize>,
+    /// Kept only for items not from Shotwell, whose orientation holds the
+    /// rotations made there.
     pub orientation: Option<Orientation>,
     pub video_duration: Option<Duration>,
     /// The camera, exposure and capture modes, when the file's metadata
@@ -125,7 +127,9 @@ impl LibraryStore {
                     captured_utc_offset = CASE WHEN ?4 IS NULL THEN captured_utc_offset \
                                                ELSE ?5 END, \
                     width = COALESCE(?6, width), height = COALESCE(?7, height), \
-                    orientation = COALESCE(?8, orientation), \
+                    orientation = CASE \
+                        WHEN EXISTS (SELECT 1 FROM shotwell_items WHERE item_id = ?1) \
+                        THEN orientation ELSE COALESCE(?8, orientation) END, \
                     video_duration_ms = COALESCE(?9, video_duration_ms), \
                     camera_make = CASE WHEN ?10 THEN ?11 ELSE camera_make END, \
                     camera_model = CASE WHEN ?10 THEN ?12 ELSE camera_model END, \

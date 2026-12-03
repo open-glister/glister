@@ -13,7 +13,8 @@
 //!
 //! - the facts read from the file itself, once Glister has read it (see
 //!   [`LibraryStore::record_file_facts`]): size, type, capture time, pixel
-//!   size, orientation, duration, location;
+//!   size, duration, location. The orientation stays Shotwell's: it holds
+//!   the rotations made there;
 //! - the file path, which Glister owns once the item is in the library,
 //!   so an item Glister has moved is still matched by its mapping. A
 //!   Shotwell row whose Shotwell path differs from the one recorded at its
@@ -178,15 +179,15 @@ fn merge_items(
             imported_at_unix = ?2, favourite = ?3, \
             trashed_at_unix = CASE WHEN ?4 IS NULL THEN NULL \
                                    ELSE COALESCE(trashed_at_unix, ?4) END, \
-            title = ?5, comment = ?6, event_id = ?7 \
+            title = ?5, comment = ?6, event_id = ?7, orientation = ?8 \
          WHERE id = ?1",
     )?;
     // Shotwell's view of the file, until Glister has read the file itself.
     let mut update_file_facts = transaction.prepare(
         "UPDATE media_items SET \
             file_size = ?2, mime_type = ?3, captured_local = ?4, captured_utc_offset = ?5, \
-            width = ?6, height = ?7, orientation = ?8, video_duration_ms = ?9, \
-            latitude = COALESCE(?10, latitude), longitude = COALESCE(?11, longitude) \
+            width = ?6, height = ?7, video_duration_ms = ?8, \
+            latitude = COALESCE(?9, latitude), longitude = COALESCE(?10, longitude) \
          WHERE id = ?1 AND file_facts_read = 0",
     )?;
     let mut remember = transaction.prepare(
@@ -229,6 +230,7 @@ fn merge_items(
                     item.title,
                     item.comment,
                     event.map(EventId::get),
+                    item.orientation.exif(),
                 ])?;
                 update_file_facts.execute(params![
                     id,
@@ -240,7 +242,6 @@ fn merge_items(
                         .map(UtcOffset::seconds),
                     item.pixel_size.map(PixelSize::width),
                     item.pixel_size.map(PixelSize::height),
-                    item.orientation.exif(),
                     item.video_duration
                         .map(|duration| duration.as_millis() as i64),
                     location.map(|location| location.latitude),

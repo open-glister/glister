@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
+    ffi::OsString,
     path::{Path, PathBuf},
     process::ExitCode,
     rc::Rc,
@@ -37,7 +38,8 @@ struct Options {
     import_shotwell: Option<PathBuf>,
 }
 
-fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
+/// Paths may be any bytes, so the arguments are not required to be UTF-8.
+fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
     let mut options = Options::default();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -47,7 +49,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
                 .map(PathBuf::from)
                 .ok_or(format!("{option} needs a path"))
         };
-        match arg.as_str() {
+        match arg.to_string_lossy().as_ref() {
             "--demo" => options.demo = true,
             "--profile" => options.profile = true,
             "-h" | "--help" => options.help = true,
@@ -66,7 +68,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
 }
 
 fn main() -> ExitCode {
-    let options = match parse(std::env::args().skip(1)) {
+    let options = match parse(std::env::args_os().skip(1)) {
         Ok(options) => options,
         Err(error) => {
             eprintln!("glister: {error}\n\n{USAGE}");
@@ -160,8 +162,8 @@ fn lexically_normalized(path: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
-    fn args(values: &[&str]) -> Vec<String> {
-        values.iter().map(|value| (*value).to_owned()).collect()
+    fn args(values: &[&str]) -> Vec<OsString> {
+        values.iter().map(OsString::from).collect()
     }
 
     #[test]
@@ -191,6 +193,18 @@ mod tests {
         assert!(parse(args(&["--frobnicate"])).is_err());
         assert!(parse(args(&["--import-shotwell"])).is_err());
         assert!(parse(args(&["--library-root", "/photos"])).is_err());
+        let not_utf8: OsString =
+            std::os::unix::ffi::OsStringExt::from_vec(b"/photos/\xff".to_vec());
+        assert_eq!(
+            parse([
+                "--library-root".into(),
+                not_utf8.clone(),
+                "--import-shotwell".into(),
+                "photo.db".into()
+            ])
+            .map(|options| options.library_root),
+            Ok(Some(PathBuf::from(not_utf8)))
+        );
     }
 
     #[test]

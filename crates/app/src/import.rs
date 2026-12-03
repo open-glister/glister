@@ -12,6 +12,9 @@ use glister_shotwell_import::{ImportOptions, ImportSummary, import_shotwell};
 
 /// Import the Shotwell database `shotwell` into the library database at
 /// `database`, whose root is `library_root`, or the one it already has.
+///
+/// The first import records the root only once Shotwell had items under
+/// it, so a mistyped root can be corrected by importing again.
 pub fn import(
     database: &Path,
     library_root: Option<&Path>,
@@ -20,25 +23,80 @@ pub fn import(
     if !shotwell.is_file() {
         return Err(format!("no Shotwell database at {}", shotwell.display()));
     }
+    if let Some(root) = library_root.filter(|root| !root.is_dir()) {
+        return Err(format!(
+            "the library root {} is not a folder",
+            root.display()
+        ));
+    }
     let mut store = LibraryStore::open(database).map_err(|error| error.to_string())?;
-    let root = match library_root {
-        Some(root) => {
-            if !root.is_dir() {
-                return Err(format!(
-                    "the library root {} is not a folder",
-                    root.display()
-                ));
-            }
-            store
-                .set_library_root(root)
-                .map_err(|error| error.to_string())?;
-            root.to_owned()
+    let recorded = store.library_root().map_err(|error| error.to_string())?;
+    let root = match (library_root, &recorded) {
+        (Some(root), Some(recorded)) if root != recorded => {
+            return Err(format!(
+                "the library root is already {}, not {}",
+                recorded.display(),
+                root.display()
+            ));
         }
-        None => store
-            .library_root()
-            .map_err(|error| error.to_string())?
-            .ok_or("the library has no root yet: give one with --library-root")?,
+        (Some(root), _) => root.to_owned(),
+        (None, Some(recorded)) => recorded.clone(),
+        (None, None) => {
+            return Err("the library has no root yet: give one with --library-root".to_owned());
+        }
     };
-    import_shotwell(shotwell, &mut store, &ImportOptions::new(root))
-        .map_err(|error| error.to_string())
+    let summary = import_shotwell(shotwell, &mut store, &ImportOptions::new(root.clone()))
+        .map_err(|error| error.to_string())?;
+    if recorded.is_none() {
+        let read = summary.photos_read + summary.videos_read;
+        if read > 0 && summary.skipped_outside_root == read {
+            return Err(format!(
+                "none of Shotwell's {read} items lies under {}: no root recorded",
+                root.display()
+            ));
+        }
+        store
+            .set_library_root(&root)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use glister_shotwell_import::synthetic::{
+        SyntheticPhoto, SyntheticShotwellLibrary, write_synthetic_shotwell_db,
+    };
+
+    use super::*;
+
+    #[test]
+    fn a_root_holding_no_item_is_not_recorded() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (right, wrong) = (dir.path().join("photos"), dir.path().join("other"));
+        std::fs::create_dir_all(&right).expect("photos");
+        std::fs::create_dir_all(&wrong).expect("other");
+        let shotwell = dir.path().join("photo.db");
+        write_synthetic_shotwell_db(
+            &shotwell,
+            &SyntheticShotwellLibrary {
+                photos: vec![SyntheticPhoto::new(
+                    1,
+                    right.join("a.jpg").to_string_lossy().into_owned(),
+                )],
+                ..SyntheticShotwellLibrary::default()
+            },
+        )
+        .expect("Shotwell db");
+        let database = dir.path().join("library.db");
+
+        assert!(import(&database, Some(&wrong), &shotwell).is_err());
+        let summary = import(&database, Some(&right), &shotwell).expect("import");
+
+        assert_eq!(summary.merged.items_inserted, 1);
+        assert_eq!(
+            LibraryStore::open(&database).expect("store").library_root(),
+            Ok(Some(right))
+        );
+    }
 }

@@ -47,6 +47,11 @@ const BOTTOM_INSET: f32 = 24.0;
 /// tiles, one screen further in the direction of scrolling.
 const OVERSCAN: f32 = 320.0;
 
+/// At most this many thumbnails are asked for at once, visible ones first:
+/// well under what the thumbnail pool queues (4,096) before it drops the
+/// oldest request, whose tile would then wait forever.
+const MAX_REQUESTS: usize = 2048;
+
 /// A layout taking at least this long is reported under --profile.
 const SLOW_LAYOUT_MS: f64 = 1.0;
 
@@ -686,8 +691,11 @@ impl TimelineView {
         } else {
             layout.rows_between(offset + height + OVERSCAN, offset + 2.0 * height + OVERSCAN)
         };
-        for row in &layout.rows()[ahead] {
+        'prefetch: for row in &layout.rows()[ahead] {
             for (index, rect) in layout.tiles(row, &state.aspects) {
+                if wanted.len() >= MAX_REQUESTS {
+                    break 'prefetch;
+                }
                 let item = &state.items[index as usize];
                 let edge = thumbnail_edge(&rect, item.aspect_ratio, style, scale);
                 if !cache.contains(item.id, edge) && !state.no_thumbnail.contains(&item.id) {
