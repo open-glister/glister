@@ -189,6 +189,13 @@ Use the schema and aggregate counts only, and verify visual work against the
 synthetic test library (`cargo xtask test-library`). Real-library runs report
 timings and counts, nothing else.
 
+## Sharing the maintainer's machine
+
+Agents run on the maintainer's working computer. Run heavy local jobs (test
+library generation, thumbnail warm-ups, benchmarks, long test runs) under
+`nice -n 19 ionice -c3`, and cap their threads to half the cores. Measure
+performance only when the machine is otherwise idle, and report the load.
+
 ## Showing the app
 
 When the maintainer is at the office, build and run on his workstation
