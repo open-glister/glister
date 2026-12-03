@@ -50,6 +50,15 @@ fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
     button
 }
 
+/// A flat button showing the generic picture icon at `pixel_size`.
+fn picture_button(pixel_size: i32, tooltip: &str) -> gtk::Button {
+    let image = gtk::Image::from_icon_name("image-x-generic-symbolic");
+    image.set_pixel_size(pixel_size);
+    let button = icon_button("image-x-generic-symbolic", tooltip);
+    button.set_child(Some(&image));
+    button
+}
+
 impl Header {
     pub fn new(title: &str) -> Self {
         let sidebar_toggle = gtk::ToggleButton::new();
@@ -93,8 +102,9 @@ impl Header {
         tile_size.set_size_request(140, -1);
         tile_size.set_valign(gtk::Align::Center);
         tile_size.set_tooltip_text(Some("Thumbnail size"));
-        let smaller = icon_button("list-remove-symbolic", "Smaller thumbnails");
-        let larger = icon_button("list-add-symbolic", "Larger thumbnails");
+        // A small and a large picture, as in other photo apps, frame the slider.
+        let smaller = picture_button(12, "Smaller thumbnails");
+        let larger = picture_button(18, "Larger thumbnails");
         for (button, step) in [(&smaller, -TILE_SIZE_STEP), (&larger, TILE_SIZE_STEP)] {
             let scale = tile_size.clone();
             button.connect_clicked(move |_| scale.set_value(scale.value() + step));
