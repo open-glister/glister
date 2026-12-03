@@ -441,3 +441,89 @@ fn a_detection_matching_a_kept_box_is_described_by_that_box() {
     assert_eq!(face.bounds, drawn);
     assert_eq!(face.analysis_by(MODEL).map(|face| face.bounds), Some(drawn));
 }
+
+#[test]
+fn a_photo_that_crashed_the_worker_is_skipped_until_the_embedder_changes() {
+    let mut store = library(2);
+    store
+        .record_face_scans(MODEL, &SFACE, &[(id(1), vec![odd_face(0)])])
+        .expect("record");
+
+    assert_eq!(store.record_failed_face_scan(id(1), "other"), Ok(true));
+    assert_eq!(store.record_failed_face_scan(id(2), MODEL), Ok(true));
+
+    let unscanned = |store: &LibraryStore, embedder| {
+        store
+            .unscanned_photos(embedder)
+            .map(|photos| photos.iter().map(|photo| photo.id).collect::<Vec<_>>())
+    };
+    assert_eq!(unscanned(&store, "other"), Ok(vec![id(2)]));
+    assert_eq!(unscanned(&store, MODEL), Ok(vec![id(1)]));
+    let stats = store.face_stats("other").expect("stats");
+    assert_eq!((stats.scanned_photos, stats.failed_photos), (0, 1));
+    // The faces found before stay.
+    assert_eq!(stats.faces, 1);
+    // A later successful scan clears the failure.
+    store
+        .record_face_scans(MODEL, &SFACE, &[(id(2), vec![])])
+        .expect("record");
+    let stats = store.face_stats(MODEL).expect("stats");
+    assert_eq!((stats.scanned_photos, stats.failed_photos), (1, 0));
+    store.set_people_enabled(false).expect("off");
+    assert_eq!(store.record_failed_face_scan(id(1), MODEL), Ok(false));
+}
+
+#[test]
+fn drawn_boxes_are_embedded_once_their_photo_is_scanned() {
+    let mut store = library(2);
+    store
+        .record_face_scans(MODEL, &SFACE, &[(id(1), vec![odd_face(0)])])
+        .expect("record");
+    let drawn = store.draw_face(id(1), rect(2)).expect("draw");
+    let waiting = store.draw_face(id(2), rect(2)).expect("draw");
+    let person = store.create_person("A").expect("person");
+    store
+        .apply_face_corrections(&[Correction::Assign {
+            face: drawn,
+            person,
+        }])
+        .expect("name");
+    let facts = store.face_set().expect("load").user_facts();
+
+    let listed = store.unembedded_faces(MODEL).expect("list");
+
+    assert_eq!(
+        listed,
+        [FaceToEmbed {
+            face: drawn,
+            item: id(1),
+            path: RelativePath::new("1.jpg").expect("path"),
+            bounds: rect(2),
+        }]
+    );
+    // Photo 2's box waits for the photo's own scan.
+    assert!(!listed.iter().any(|face| face.face == waiting));
+    let mut seen = odd_face(2);
+    seen.bounds = rect(2);
+    assert_eq!(
+        store.record_face_embeddings(MODEL, &SFACE, &[(drawn, seen.clone()), (999, seen)]),
+        Ok(true)
+    );
+    assert_eq!(store.unembedded_faces(MODEL), Ok(Vec::new()));
+    let set = store.face_set().expect("load");
+    assert!(
+        set.face(drawn)
+            .and_then(|face| face.analysis_by(MODEL))
+            .is_some()
+    );
+    assert_eq!(set.user_facts(), facts);
+    store
+        .record_face_scans(MODEL, &SFACE, &[(id(2), vec![])])
+        .expect("record");
+    assert_eq!(
+        store
+            .unembedded_faces(MODEL)
+            .map(|faces| faces.iter().map(|face| face.face).collect::<Vec<_>>()),
+        Ok(vec![waiting])
+    );
+}

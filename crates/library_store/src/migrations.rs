@@ -9,7 +9,7 @@ use rusqlite::Connection;
 
 use crate::{
     StoreError, StoreResult,
-    schema::{SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL},
+    schema::{SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL},
 };
 
 struct Migration {
@@ -39,9 +39,14 @@ const MIGRATIONS: &[Migration] = &[
         description: "keep Shotwell import records when an id is reused",
         sql: SCHEMA_V4_SQL,
     },
+    Migration {
+        version: 5,
+        description: "people: hidden people and photos the face worker cannot analyse",
+        sql: SCHEMA_V5_SQL,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 4;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 5;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -224,6 +229,31 @@ mod tests {
             })
             .expect("foreign key check");
         assert_eq!(violations, 0);
+    }
+
+    #[test]
+    fn a_version_4_library_keeps_its_people_shown_and_its_scans_valid() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 4).expect("version 4");
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (kind, relative_path, file_size, mime_type, \
+                    imported_at_unix) VALUES (0, X'612E6A7067', 10, 'image/jpeg', 0);
+                 INSERT INTO persons (name) VALUES ('A');
+                 INSERT INTO face_scans (item_id, embedder) VALUES (1, 'model');",
+            )
+            .expect("insert");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let (hidden, failed): (i64, i64) = connection
+            .query_row(
+                "SELECT (SELECT hidden FROM persons), (SELECT failed FROM face_scans)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("read");
+        assert_eq!((hidden, failed), (0, 0));
     }
 
     #[test]

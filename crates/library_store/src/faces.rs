@@ -43,6 +43,17 @@ pub struct UnscannedPhoto {
     pub path: RelativePath,
 }
 
+/// A face the user vouched for that the active embedder has not embedded
+/// ([`FaceSet::unembedded`]), in a photo it has scanned: the scanner embeds
+/// it from its box.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FaceToEmbed {
+    pub face: FaceId,
+    pub item: MediaItemId,
+    pub path: RelativePath,
+    pub bounds: Rect,
+}
+
 /// Counts for `glister --people-stats`: never a name, box or embedding.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FaceStats {
@@ -51,6 +62,8 @@ pub struct FaceStats {
     pub photos: u64,
     /// Photos scanned by the embedder asked about.
     pub scanned_photos: u64,
+    /// Photos that made its worker crash twice, skipped by its scans.
+    pub failed_photos: u64,
     pub faces: u64,
     pub people: u64,
     pub faces_named_by_user: u64,
@@ -120,7 +133,7 @@ impl LibraryStore {
                 transaction.prepare_cached("SELECT 1 FROM media_items WHERE id = ?1")?;
             let mut scanned = transaction.prepare_cached(
                 "INSERT INTO face_scans (item_id, embedder) VALUES (?1, ?2) \
-                 ON CONFLICT (item_id) DO UPDATE SET embedder = excluded.embedder",
+                 ON CONFLICT (item_id) DO UPDATE SET embedder = excluded.embedder, failed = 0",
             )?;
             for (item, faces) in scans {
                 if !exists.exists([item.get()])? {
@@ -129,6 +142,88 @@ impl LibraryStore {
                 after.rescan(photo_id(*item), embedder, faces.clone());
                 scanned.execute(params![item.get(), embedder])?;
             }
+        }
+        let suggestions = after.recompute(embedder, thresholds);
+        write_machine_pass(&transaction, &before, &after, &suggestions)?;
+        transaction.commit()?;
+        Ok(true)
+    }
+
+    /// Records that `item` made `embedder`'s worker crash twice: later scans
+    /// by it skip the photo, which keeps the faces it had. Returns `false`,
+    /// storing nothing, when People is off.
+    pub fn record_failed_face_scan(
+        &mut self,
+        item: MediaItemId,
+        embedder: &str,
+    ) -> StoreResult<bool> {
+        let transaction = self.connection.transaction()?;
+        if !enabled(&transaction)? {
+            return Ok(false);
+        }
+        transaction.execute(
+            "INSERT INTO face_scans (item_id, embedder, failed) \
+             SELECT id, ?2, 1 FROM media_items WHERE id = ?1 \
+             ON CONFLICT (item_id) DO UPDATE SET embedder = excluded.embedder, failed = 1",
+            params![item.get(), embedder],
+        )?;
+        transaction.commit()?;
+        Ok(true)
+    }
+
+    /// The faces to embed from their box ([`FaceSet::unembedded`]): those
+    /// in photos outside the Trash that `embedder` has scanned without
+    /// failing. A face in a photo not scanned yet waits for that scan,
+    /// which may describe it.
+    pub fn unembedded_faces(&self, embedder: &str) -> StoreResult<Vec<FaceToEmbed>> {
+        let set = self.face_set()?;
+        let mut statement = self.connection.prepare_cached(
+            "SELECT id, relative_path FROM media_items JOIN face_scans ON item_id = id \
+             WHERE embedder = ?1 AND failed = 0 AND trashed_at_unix IS NULL \
+               AND id IN (SELECT item_id FROM faces \
+                          WHERE status = 0 AND (embedder IS NULL OR embedder <> ?1))",
+        )?;
+        let paths = statement
+            .query_map([embedder], |row| {
+                Ok((u64_from_db(row, 0)?, path_from_db(row, 1)?))
+            })?
+            .collect::<rusqlite::Result<BTreeMap<u64, RelativePath>>>()?;
+        Ok(set
+            .unembedded(embedder)
+            .filter_map(|face| {
+                Some(FaceToEmbed {
+                    face: face.id,
+                    item: MediaItemId::new(face.photo as i64)?,
+                    path: paths.get(&face.photo)?.clone(),
+                    bounds: face.bounds,
+                })
+            })
+            .collect())
+    }
+
+    /// Stores what `embedder` saw inside each face's own box, then
+    /// recomputes as [`LibraryStore::record_face_scans`] does: one machine
+    /// pass. Faces deleted since they were listed are skipped. Returns
+    /// `false`, storing nothing, when People is off.
+    pub fn record_face_embeddings(
+        &mut self,
+        embedder: &str,
+        thresholds: &Thresholds,
+        embedded: &[(FaceId, Face)],
+    ) -> StoreResult<bool> {
+        let transaction = self.connection.transaction()?;
+        if !enabled(&transaction)? {
+            return Ok(false);
+        }
+        let before = load(&transaction)?;
+        let mut after = before.clone();
+        for (face, analysis) in embedded {
+            let analysis = Analysis {
+                embedder: embedder.to_owned(),
+                face: analysis.clone(),
+            };
+            // A rescan may have deleted the face meanwhile.
+            let _ = after.embed(*face, analysis);
         }
         let suggestions = after.recompute(embedder, thresholds);
         write_machine_pass(&transaction, &before, &after, &suggestions)?;
@@ -190,38 +285,24 @@ impl LibraryStore {
     /// [`LibraryStore::recompute_faces`].
     pub fn apply_face_corrections(&mut self, corrections: &[Correction]) -> StoreResult<()> {
         let transaction = self.connection.transaction()?;
-        let before = load(&transaction)?;
-        let mut after = before.clone();
-        for &correction in corrections {
-            // The other corrections' people are checked by foreign keys.
-            if let Correction::Merge { into, .. } = correction
-                && !transaction
-                    .prepare_cached("SELECT 1 FROM persons WHERE id = ?1")?
-                    .exists([into as i64])?
-            {
-                return Err(StoreError::UnknownPerson(into));
-            }
-            after
-                .apply(correction)
-                .map_err(|unknown| StoreError::UnknownFace(unknown.0))?;
-        }
-        write_faces(&transaction, &before, &after)?;
-        {
-            let mut delete = transaction.prepare_cached("DELETE FROM persons WHERE id = ?1")?;
-            for correction in corrections {
-                match *correction {
-                    Correction::Merge { from, into } if from != into => {
-                        delete.execute([from as i64])?;
-                    }
-                    Correction::DeletePerson { person } => {
-                        delete.execute([person as i64])?;
-                    }
-                    _ => {}
-                }
-            }
-        }
+        apply_corrections(&transaction, corrections)?;
         transaction.commit()?;
         Ok(())
+    }
+
+    /// A new person named `name`, given `faces`: one transaction, so the
+    /// person exists only if every face could be given to them.
+    pub fn name_faces(&mut self, name: &str, faces: &[FaceId]) -> StoreResult<PersonId> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute("INSERT INTO persons (name) VALUES (?1)", [name])?;
+        let person = transaction.last_insert_rowid() as PersonId;
+        let corrections: Vec<Correction> = faces
+            .iter()
+            .map(|&face| Correction::Assign { face, person })
+            .collect();
+        apply_corrections(&transaction, &corrections)?;
+        transaction.commit()?;
+        Ok(person)
     }
 
     /// A box the user drew around a face the detector missed, in the photo
@@ -243,7 +324,11 @@ impl LibraryStore {
                     (SELECT COUNT(*) FROM media_items \
                      WHERE kind = 0 AND trashed_at_unix IS NULL), \
                     (SELECT COUNT(*) FROM face_scans JOIN media_items ON id = item_id \
-                     WHERE embedder = ?1 AND kind = 0 AND trashed_at_unix IS NULL), \
+                     WHERE embedder = ?1 AND failed = 0 AND kind = 0 \
+                       AND trashed_at_unix IS NULL), \
+                    (SELECT COUNT(*) FROM face_scans JOIN media_items ON id = item_id \
+                     WHERE embedder = ?1 AND failed = 1 AND kind = 0 \
+                       AND trashed_at_unix IS NULL), \
                     (SELECT COUNT(*) FROM faces), \
                     (SELECT COUNT(*) FROM persons), \
                     (SELECT COUNT(*) FROM faces WHERE assigned_by = 1 AND status = 0), \
@@ -259,15 +344,16 @@ impl LibraryStore {
                     enabled: row.get(0)?,
                     photos: u64_from_db(row, 1)?,
                     scanned_photos: u64_from_db(row, 2)?,
-                    faces: u64_from_db(row, 3)?,
-                    people: u64_from_db(row, 4)?,
-                    faces_named_by_user: u64_from_db(row, 5)?,
-                    faces_named_automatically: u64_from_db(row, 6)?,
-                    unnamed_clusters: u64_from_db(row, 7)?,
-                    faces_in_unnamed_clusters: u64_from_db(row, 8)?,
-                    not_faces: u64_from_db(row, 9)?,
-                    ignored_faces: u64_from_db(row, 10)?,
-                    rejections: u64_from_db(row, 11)?,
+                    failed_photos: u64_from_db(row, 3)?,
+                    faces: u64_from_db(row, 4)?,
+                    people: u64_from_db(row, 5)?,
+                    faces_named_by_user: u64_from_db(row, 6)?,
+                    faces_named_automatically: u64_from_db(row, 7)?,
+                    unnamed_clusters: u64_from_db(row, 8)?,
+                    faces_in_unnamed_clusters: u64_from_db(row, 9)?,
+                    not_faces: u64_from_db(row, 10)?,
+                    ignored_faces: u64_from_db(row, 11)?,
+                    rejections: u64_from_db(row, 12)?,
                 })
             },
         )?)
@@ -298,6 +384,40 @@ impl LibraryStore {
                 .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
         Ok(!busy)
     }
+}
+
+/// Applies the user's corrections in order, in `transaction`: all of them,
+/// or an error if one names an unknown face or person.
+fn apply_corrections(transaction: &Transaction<'_>, corrections: &[Correction]) -> StoreResult<()> {
+    let before = load(transaction)?;
+    let mut after = before.clone();
+    for &correction in corrections {
+        // The other corrections' people are checked by foreign keys.
+        if let Correction::Merge { into, .. } = correction
+            && !transaction
+                .prepare_cached("SELECT 1 FROM persons WHERE id = ?1")?
+                .exists([into as i64])?
+        {
+            return Err(StoreError::UnknownPerson(into));
+        }
+        after
+            .apply(correction)
+            .map_err(|unknown| StoreError::UnknownFace(unknown.0))?;
+    }
+    write_faces(transaction, &before, &after)?;
+    let mut delete = transaction.prepare_cached("DELETE FROM persons WHERE id = ?1")?;
+    for correction in corrections {
+        match *correction {
+            Correction::Merge { from, into } if from != into => {
+                delete.execute([from as i64])?;
+            }
+            Correction::DeletePerson { person } => {
+                delete.execute([person as i64])?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn enabled(transaction: &Transaction<'_>) -> StoreResult<bool> {

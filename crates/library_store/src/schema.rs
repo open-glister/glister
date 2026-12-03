@@ -255,3 +255,19 @@ INSERT INTO shotwell_items_v4
 DROP TABLE shotwell_items;
 ALTER TABLE shotwell_items_v4 RENAME TO shotwell_items;
 "#;
+
+/// Migration 5: People's user interface and the face scanner's skip list.
+pub(crate) const SCHEMA_V5_SQL: &str = r#"
+-- A hidden person stays out of the People view; their faces still join
+-- them automatically, so a stranger, once hidden, stays out of sight.
+ALTER TABLE persons
+    ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1));
+
+-- 1 when the photo made the face worker crash twice: it is skipped until
+-- the embedder changes, so that one photo cannot stop every later scan.
+ALTER TABLE face_scans
+    ADD COLUMN failed INTEGER NOT NULL DEFAULT 0 CHECK (failed IN (0, 1));
+
+-- The faces of one unnamed group, for its page.
+CREATE INDEX faces_cluster ON faces (cluster_id) WHERE cluster_id IS NOT NULL;
+"#;

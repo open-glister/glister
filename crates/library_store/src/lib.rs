@@ -20,13 +20,15 @@ mod file_facts;
 mod items;
 mod migrations;
 mod organisation;
+mod people;
 mod schema;
 mod shotwell;
 
-pub use faces::{FaceStats, UnscannedPhoto};
+pub use faces::{FaceStats, FaceToEmbed, UnscannedPhoto};
 pub use file_facts::{FileFacts, UnreadFile};
 pub use items::{MonthCount, TimelineEntry};
 pub use organisation::{EventSummary, TagSummary};
+pub use people::{FaceDetails, FaceInPhoto, GroupSummary, PersonSummary};
 pub use shotwell::{
     ShotwellBatch, ShotwellEvent, ShotwellItem, ShotwellMergeCounts, ShotwellSourceId, ShotwellTag,
 };
@@ -145,6 +147,14 @@ impl LibraryStore {
         connection.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         migrations::apply_pending(&mut connection)?;
         Ok(Self { connection })
+    }
+
+    /// How long a write waits for another connection's write lock before
+    /// it fails: 5 s unless set. People's corrections wait out a whole
+    /// face-scanner batch this way, on a thread of their own.
+    pub fn set_busy_timeout(&self, timeout: std::time::Duration) -> StoreResult<()> {
+        self.connection.busy_timeout(timeout)?;
+        Ok(())
     }
 
     /// The schema version of the open database.
