@@ -102,9 +102,11 @@ mod imp {
                 snapshot.push_clip(&graphene::Rect::new(0.0, 0.0, width, height));
             }
             match self.texture.borrow().as_ref() {
-                Some(texture) => {
-                    snapshot.append_scaled_texture(texture, gsk::ScalingFilter::Linear, &picture);
-                }
+                // A plain texture node, which GTK's GPU renderer filters
+                // linearly. It would draw a scaled-texture node through an
+                // offscreen of its own, every frame, at any scale but 1
+                // (HiDPI) and in the header's mirrored backdrop.
+                Some(texture) => snapshot.append_texture(texture, &picture),
                 None => {
                     let mut color = tile.color();
                     color.set_alpha(PLACEHOLDER_ALPHA);

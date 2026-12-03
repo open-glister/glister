@@ -128,6 +128,23 @@
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
 2. Face scan decode (#50): detect on a fast 1/2 or 1/4 scaled decode (YuNet needs 1,024 px), and
    decode full size through glycin only for photos with faces, to align from.
+- 2026-12-03 (branch scroll-perf): scrolling re-measured on AC (balanced, idle, load average
+  1.3–2.1 before each run, same harness, 2 runs each), median fps: default window 96–99 in every
+  style; maximised Mosaic 92–95, Square 80–83, Whole 91–93; scale 2 (120 Hz) Mosaic 105–108,
+  Square 92–93, Whole 100–104. Missed frames follow the main thread's render time (4–8 ms instead
+  of 1.5 ms) in the frames that first draw a row of thumbnails: GTK widened each 3-byte texture
+  on the CPU there, and drew every scaled-texture node through an offscreen at scale 2 and in
+  the header's mirrored backdrop. Thumbnails are now 4-byte textures drawn as plain texture nodes
+  (#53). Interleaved A/B, same conditions: maximised Square 81 → 94–96, scale 2 Square 91 →
+  104–111. Without the blur or its mirrors nothing measurable changed after that. The 30–55 ms
+  single frames come from the headless GNOME Shell: a trivial GTK client shows them at the same
+  moments. Not re-measured after the change: the full matrix and the cold cache.
+
+## Next (M0)
+1. Scrolling: the maintainer checks it on his session (#53); the full matrix and the cold cache
+   were not re-measured after the texture change.
+2. Thumbnail rendering throughput (about 30/s cold with 8 renderers) dominates the cold first
+   screen: #2.
 
 ## Known limits (declined at review, M0 scope)
 - A thumbnail that failed once (file missing, drive unmounted) stays blank until restart.
