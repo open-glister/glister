@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Reading a Shotwell database, read-only, as Shotwell's source defines it
-//! (src/db/*.vala).
+//! Reading a Shotwell database, from a private copy, as Shotwell's source
+//! defines it (src/db/*.vala).
 
 use std::{
     ffi::{OsStr, OsString},
+    fs, io,
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use glister_domain::MediaKind;
@@ -61,17 +62,69 @@ pub(crate) struct ShotwellLibrary {
     pub tags: Vec<SourceTag>,
 }
 
-/// Read everything the import needs from the Shotwell database at `path`,
-/// opened read-only, in one read transaction so the rows are consistent.
-pub(crate) fn read(path: &Path) -> rusqlite::Result<ShotwellLibrary> {
+/// Read everything the import needs from the Shotwell database at `path`.
+///
+/// It is read from a private copy: SQLite opens a database in WAL mode,
+/// even read-only, by creating its `-wal` and `-shm` files beside it, and
+/// nothing may appear next to Shotwell's library.
+pub(crate) fn read(path: &Path) -> Result<ShotwellLibrary, String> {
+    let copy = copy_database(path).map_err(|error| format!("cannot copy it: {error}"))?;
+    read_copy(&copy.path().join(COPY_NAME)).map_err(|error| error.to_string())
+}
+
+/// The copy's file name; its write-ahead log is beside it, as SQLite
+/// expects.
+const COPY_NAME: &str = "photo.db";
+
+/// A database file's and its write-ahead log's size and modification
+/// time, each absent or present.
+type DiskState = [Option<(u64, SystemTime)>; 2];
+
+fn disk_state(database: &Path, log: &Path) -> io::Result<DiskState> {
+    let state = |path: &Path| match fs::metadata(path) {
+        Ok(metadata) => Ok(Some((metadata.len(), metadata.modified()?))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    };
+    Ok([state(database)?, state(log)?])
+}
+
+/// Copies the database at `path`, with its write-ahead log if any, into a
+/// new private folder, removed when the returned value drops. Shotwell
+/// may write meanwhile: a copy taken while either file changed is taken
+/// again, once.
+fn copy_database(path: &Path) -> io::Result<tempfile::TempDir> {
+    let mut log = path.as_os_str().to_owned();
+    log.push("-wal");
+    let log = PathBuf::from(log);
+    for _ in 0..2 {
+        let before = disk_state(path, &log)?;
+        let folder = tempfile::Builder::new()
+            .prefix("glister-shotwell-")
+            .tempdir()?;
+        let copy = folder.path().join(COPY_NAME);
+        fs::copy(path, &copy)?;
+        if before[1].is_some() {
+            fs::copy(&log, folder.path().join(format!("{COPY_NAME}-wal")))?;
+        }
+        if disk_state(path, &log)? == before {
+            return Ok(folder);
+        }
+    }
+    Err(io::Error::other(
+        "it kept changing while it was copied; close Shotwell and try again",
+    ))
+}
+
+/// Read the copy at `path`, read-only, in one read transaction so the
+/// rows are consistent.
+fn read_copy(path: &Path) -> rusqlite::Result<ShotwellLibrary> {
     let mut connection = Connection::open_with_flags(
         read_only_uri(path),
         OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_URI
             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    // Shotwell may be running and writing; wait for it rather than fail.
-    connection.busy_timeout(Duration::from_secs(5))?;
     let transaction = connection.transaction()?;
     let mut items = read_items(
         &transaction,

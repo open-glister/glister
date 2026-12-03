@@ -3,7 +3,7 @@
 
 //! `glister --library-root DIR --import-shotwell PATH`: adopt a Shotwell
 //! library's files in place. Nothing is copied, moved or written but the
-//! Glister database; the Shotwell database is opened read-only.
+//! Glister database; the Shotwell database is read from a private copy.
 
 use std::{
     ffi::OsString,

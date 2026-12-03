@@ -3,8 +3,8 @@
 
 //! Read-only import of a Shotwell library database.
 //!
-//! [`import_shotwell`] reads a Shotwell `photo.db`, opened read-only so it is
-//! never written, and merges its photos, videos, events and tags into a
+//! [`import_shotwell`] reads a Shotwell `photo.db` from a private copy, so
+//! that nothing is ever written to it or beside it, and merges its photos, videos, events and tags into a
 //! Glister library. It can run again at any time: a new run updates what an
 //! earlier one imported instead of adding it twice (see
 //! [`LibraryStore::merge_shotwell`] for which values a new run refreshes).
@@ -168,10 +168,10 @@ pub struct ShotwellSurvey {
     pub common_folder: Option<PathBuf>,
 }
 
-/// Read what the Shotwell database at `shotwell_db` holds, read-only.
+/// Read what the Shotwell database at `shotwell_db` holds, from a private
+/// copy.
 pub fn survey_shotwell(shotwell_db: &Path) -> Result<ShotwellSurvey, ImportError> {
-    let library =
-        source::read(shotwell_db).map_err(|error| ImportError::Shotwell(error.to_string()))?;
+    let library = source::read(shotwell_db).map_err(ImportError::Shotwell)?;
     let mut survey = ShotwellSurvey {
         events: library.events.len() as u32,
         tags: library.tags.len() as u32,
@@ -210,8 +210,7 @@ pub fn import_shotwell(
             options.library_root.clone(),
         ));
     }
-    let library =
-        source::read(shotwell_db).map_err(|error| ImportError::Shotwell(error.to_string()))?;
+    let library = source::read(shotwell_db).map_err(ImportError::Shotwell)?;
     let now_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs() as i64);

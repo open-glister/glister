@@ -527,3 +527,53 @@ fn a_survey_counts_what_an_import_reads_and_finds_the_common_folder() {
         None
     );
 }
+
+#[test]
+fn nothing_appears_beside_a_shotwell_database_in_wal_mode() {
+    let scratch = Scratch::new("wal");
+    let shotwell = scratch.shotwell(&sample_library());
+    let events = survey_shotwell(&shotwell).expect("survey").events;
+    let folder = |path: &Path| -> Vec<(std::ffi::OsString, u64)> {
+        let mut entries: Vec<_> = std::fs::read_dir(path.parent().expect("folder"))
+            .expect("list")
+            .map(|entry| {
+                let entry = entry.expect("entry");
+                (entry.file_name(), entry.metadata().expect("metadata").len())
+            })
+            .collect();
+        entries.sort();
+        entries
+    };
+    let mut store = LibraryStore::open_in_memory().expect("store");
+
+    // As Shotwell left it: in WAL mode, its log checkpointed and removed.
+    let writer = rusqlite::Connection::open(&shotwell).expect("open");
+    writer
+        .execute_batch("PRAGMA journal_mode = WAL;")
+        .expect("WAL");
+    drop(writer);
+    let alone = folder(&shotwell);
+    assert_eq!(alone.len(), 1);
+    assert_eq!(survey_shotwell(&shotwell).expect("survey").events, events);
+    import(&shotwell, &mut store);
+    assert_eq!(folder(&shotwell), alone);
+
+    // As a running Shotwell holds it: a commit still in the log.
+    let writer = rusqlite::Connection::open(&shotwell).expect("open");
+    writer
+        .execute_batch(
+            "PRAGMA wal_autocheckpoint = 0;
+             INSERT INTO EventTable (id, name, primary_photo_id, time_created) \
+                 VALUES (99, 'In the log', -1, 0);",
+        )
+        .expect("commit to the log");
+    let running = folder(&shotwell);
+    assert_eq!(running.len(), 3);
+    assert_eq!(
+        survey_shotwell(&shotwell).expect("survey").events,
+        events + 1
+    );
+    import(&shotwell, &mut store);
+    assert_eq!(folder(&shotwell), running);
+    drop(writer);
+}

@@ -20,6 +20,8 @@ glister-domain = { path = "../domain" }
 glister-library-store = { path = "../library_store" }
 jiff = "1.1.0"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+# The private copy of Shotwell's database that the import reads.
+tempfile = "3.27"
 
 [lints]
 workspace = true

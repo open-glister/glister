@@ -989,6 +989,7 @@ dependencies = [
  "glister-library-store",
  "jiff",
  "rusqlite",
+ "tempfile",
 ]
 
 [[package]]
