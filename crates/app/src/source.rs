@@ -316,9 +316,17 @@ impl LibrarySource for StoreSource {
             let reading = match first_timeline {
                 Some(reading) => reading,
                 None => {
-                    // The source holds a sender: this waits for a change.
-                    if changes.recv().await != Ok(Reload::Now) {
-                        glib::timeout_future(RELOAD_DELAY).await;
+                    // The source holds a sender: this waits for a change,
+                    // then for more until RELOAD_DELAY passes, unless one
+                    // asks for the reload now.
+                    let mut reload = changes.recv().await;
+                    let deadline = Instant::now() + RELOAD_DELAY;
+                    while reload == Ok(Reload::Soon) {
+                        let left = deadline.saturating_duration_since(Instant::now());
+                        match glib::future_with_timeout(left, changes.recv()).await {
+                            Ok(next) => reload = next,
+                            Err(_) => break,
+                        }
                     }
                     while changes.try_recv().is_ok() {}
                     library.run(read_timeline)
@@ -588,6 +596,9 @@ mod tests {
                 let newest = first[0].id;
 
                 let started = Instant::now();
+                // A change from the indexer, waiting its delay, does not
+                // hold the user's change back.
+                source.changed.try_send(Reload::Soon).expect("sent");
                 let changed = context
                     .block_on(source.change_dates(vec![newest], DateChange::Year(1990)))
                     .expect("changed");
