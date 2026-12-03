@@ -16,14 +16,15 @@
 //!   is not redrawn for it: the second use is the same node. A pane follows the
 //!   content within the frame it is drawn in, so a scroll shows under the
 //!   header at once.
-//! - [`BackdropBlur`] is for a popover, which lives on a surface of its
-//!   own and cannot be drawn by the frame. It takes the content from a
+//! - [`GlassPopover`] is a popover, which lives on a surface of its own
+//!   and cannot be drawn by the frame. It takes the content from a
 //!   [`gtk::WidgetPaintable`], which follows the content one frame late;
-//!   a popover is shown over still content, so that does not show.
+//!   a popover is shown over still content, so that does not show. It
+//!   draws its whole glass itself, card and arrow as one shape.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
-use gtk::{glib, graphene, gsk, prelude::*, subclass::prelude::*};
+use gtk::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
 
 /// Blur radius, in logical pixels. GSK's radius is twice the Gaussian's
 /// standard deviation, so this is CSS's `blur(16px)`.
@@ -110,19 +111,18 @@ pub(crate) fn mirrors(extent: &graphene::Rect, area: &graphene::Rect) -> Vec<Mir
     copies
 }
 
-/// Draw `backdrop`, which covers `extent`, frosted and clipped to `clip`.
-/// Only the backdrop within the blur's reach of `clip` is drawn into the
-/// blur: the renderer blurs an offscreen copy of whatever the blur holds,
-/// and the whole content of a large window would cost a full-window copy
-/// and blur per pane.
+/// Draw `backdrop`, which covers `extent`, frosted over `area`, for the
+/// caller to clip to the shape of its glass. Only the backdrop within the
+/// blur's reach of `area` is drawn into the blur: the renderer blurs an
+/// offscreen copy of whatever the blur holds, and the whole content of a
+/// large window would cost a full-window copy and blur per pane.
 fn append_frosted(
     snapshot: &gtk::Snapshot,
-    clip: &gsk::RoundedRect,
+    area: &graphene::Rect,
     backdrop: &gsk::RenderNode,
     extent: &graphene::Rect,
 ) {
-    let reach = clip.bounds().inset_r(-BLUR_REACH, -BLUR_REACH);
-    snapshot.push_rounded_clip(clip);
+    let reach = area.inset_r(-BLUR_REACH, -BLUR_REACH);
     snapshot.push_color_matrix(
         &graphene::Matrix::from_float(saturation_matrix(SATURATION)),
         &graphene::Vec4::zero(),
@@ -137,7 +137,6 @@ fn append_frosted(
         snapshot.restore();
         snapshot.pop();
     }
-    snapshot.pop();
     snapshot.pop();
     snapshot.pop();
 }
@@ -203,7 +202,9 @@ mod frame_imp {
                     let clip = gsk::RoundedRect::from_rect(bounds, *corner_radius);
                     let extent =
                         graphene::Rect::new(0.0, 0.0, frame.width() as f32, frame.height() as f32);
-                    append_frosted(snapshot, &clip, node, &extent);
+                    snapshot.push_rounded_clip(&clip);
+                    append_frosted(snapshot, &bounds, node, &extent);
+                    snapshot.pop();
                 }
                 frame.snapshot_child(pane, snapshot);
             }
@@ -238,36 +239,140 @@ impl GlassFrame {
     }
 }
 
-mod backdrop_imp {
+/// How far a popover's arrow stands out of its contents, and how wide its
+/// base is: GTK's `TAIL_HEIGHT` and `TAIL_GAP_WIDTH` (gtkpopover.c), the
+/// room GTK leaves for its arrow between the contents and the target.
+const ARROW_HEIGHT: f32 = 12.0;
+const ARROW_WIDTH: f32 = 24.0;
+
+/// The edge of a popover's contents its arrow stands on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Edge {
+    Top,
+    Bottom,
+}
+
+/// A popover's arrow: the edge it stands on, the ends of its base along
+/// that edge, left then right, and its tip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Arrow {
+    pub edge: Edge,
+    pub left: graphene::Point,
+    pub tip: graphene::Point,
+    pub right: graphene::Point,
+}
+
+/// The arrow of a popover whose contents cover `contents` with corners
+/// rounded by `radius`, pointing at `target`, where GTK leaves room for
+/// it: on the edge facing the target, the top one when the popover sits
+/// below its target, the bottom one when it was flipped above. The tip
+/// follows the target along the edge, and the base stays clear of the
+/// rounded corners. None when the target is level with the contents, or
+/// the contents are too narrow for an arrow.
+fn arrow(contents: &graphene::Rect, radius: f32, target: &graphene::Point) -> Option<Arrow> {
+    let (left, right) = (contents.x(), contents.x() + contents.width());
+    let (top, bottom) = (contents.y(), contents.y() + contents.height());
+    if right - left < 2.0 * radius + ARROW_WIDTH {
+        return None;
+    }
+    let (edge, base_y, tip_y) = if target.y() < top {
+        (Edge::Top, top, top - ARROW_HEIGHT)
+    } else if target.y() > bottom {
+        (Edge::Bottom, bottom, bottom + ARROW_HEIGHT)
+    } else {
+        return None;
+    };
+    let tip_x = target.x().clamp(left, right);
+    let start = (tip_x - ARROW_WIDTH / 2.0).clamp(left + radius, right - radius - ARROW_WIDTH);
+    Some(Arrow {
+        edge,
+        left: graphene::Point::new(start, base_y),
+        tip: graphene::Point::new(tip_x, tip_y),
+        right: graphene::Point::new(start + ARROW_WIDTH, base_y),
+    })
+}
+
+/// The outline of a popover's glass: the rounded rectangle of its
+/// contents with the arrow, if any, rising from its edge, as one closed
+/// contour, clockwise, so one stroke draws the border of both, without
+/// a line across the arrow's base.
+fn outline(contents: &graphene::Rect, radius: f32, arrow: Option<&Arrow>) -> gsk::Path {
+    let (left, top) = (contents.x(), contents.y());
+    let (right, bottom) = (left + contents.width(), top + contents.height());
+    let builder = gsk::PathBuilder::new();
+    // A quarter circle around the corner at `(corner_x, corner_y)`.
+    let corner = |corner_x, corner_y, x, y| {
+        builder.conic_to(corner_x, corner_y, x, y, std::f32::consts::FRAC_1_SQRT_2);
+    };
+    let notch = |edge| {
+        if let Some(arrow) = arrow.filter(|arrow| arrow.edge == edge) {
+            let (first, last) = match edge {
+                Edge::Top => (arrow.left, arrow.right),
+                Edge::Bottom => (arrow.right, arrow.left),
+            };
+            for point in [first, arrow.tip, last] {
+                builder.line_to(point.x(), point.y());
+            }
+        }
+    };
+    builder.move_to(left + radius, top);
+    notch(Edge::Top);
+    builder.line_to(right - radius, top);
+    corner(right, top, right, top + radius);
+    builder.line_to(right, bottom - radius);
+    corner(right, bottom, right - radius, bottom);
+    notch(Edge::Bottom);
+    builder.line_to(left + radius, bottom);
+    corner(left, bottom, left, bottom - radius);
+    builder.line_to(left, top + radius);
+    corner(left, top, left + radius, top);
+    builder.close();
+    builder.to_path()
+}
+
+/// The veil over a [`GlassPopover`]'s frost and the hairline around it:
+/// the stylesheet's `@glister_popover_veil` and `@glister_popover_border`.
+/// CSS cannot draw a card and its arrow as one shape, so the popover
+/// draws them in these colours itself. GTK deprecated looking up a named
+/// colour in 4.10, but its replacement, [`gtk::Widget::color`], reads
+/// only the text colour, and the veil is the theme's background.
+#[allow(deprecated)]
+fn popover_glass_colors(widget: &impl IsA<gtk::Widget>) -> Option<(gdk::RGBA, gdk::RGBA)> {
+    let style = widget.style_context();
+    Some((
+        style.lookup_color("glister_popover_veil")?,
+        style.lookup_color("glister_popover_border")?,
+    ))
+}
+
+mod popover_imp {
     use super::*;
 
     #[derive(Default)]
-    pub struct BackdropBlur {
-        /// A copy of the content behind, following it while this widget
-        /// is mapped.
+    pub struct GlassPopover {
+        /// The radius of the contents' corners, which their CSS rounds.
+        pub(super) corner_radius: Cell<f32>,
+        /// A copy of the widget shown through the glass, following it
+        /// while the popover is mapped.
         pub(super) backdrop: OnceCell<gtk::WidgetPaintable>,
-        pub(super) content: glib::WeakRef<gtk::Widget>,
+        pub(super) backdrop_source: glib::WeakRef<gtk::Widget>,
     }
 
     #[glib::object_subclass]
-    impl ObjectSubclass for BackdropBlur {
-        const NAME: &'static str = "GlisterBackdropBlur";
-        type Type = super::BackdropBlur;
-        type ParentType = gtk::Widget;
-
-        fn class_init(klass: &mut Self::Class) {
-            klass.set_layout_manager_type::<gtk::BinLayout>();
-        }
+    impl ObjectSubclass for GlassPopover {
+        const NAME: &'static str = "GlisterGlassPopover";
+        type Type = super::GlassPopover;
+        type ParentType = gtk::Popover;
     }
 
-    impl ObjectImpl for BackdropBlur {
+    impl ObjectImpl for GlassPopover {
         fn constructed(&self) {
             self.parent_constructed();
             let backdrop = gtk::WidgetPaintable::new(None::<&gtk::Widget>);
-            let widget = self.obj().downgrade();
+            let popover = self.obj().downgrade();
             backdrop.connect_invalidate_contents(move |_| {
-                if let Some(widget) = widget.upgrade() {
-                    widget.queue_draw();
+                if let Some(popover) = popover.upgrade() {
+                    popover.queue_draw();
                 }
             });
             let _ = self.backdrop.set(backdrop);
@@ -277,19 +382,16 @@ mod backdrop_imp {
             if let Some(backdrop) = self.backdrop.get() {
                 backdrop.set_widget(None::<&gtk::Widget>);
             }
-            while let Some(child) = self.obj().first_child() {
-                child.unparent();
-            }
         }
     }
 
-    impl WidgetImpl for BackdropBlur {
+    impl WidgetImpl for GlassPopover {
         // The copy costs a render-node reference per frame of the
-        // content, so it follows the content only while shown.
+        // widget, so it follows the widget only while shown.
         fn map(&self) {
             self.parent_map();
             if let Some(backdrop) = self.backdrop.get() {
-                backdrop.set_widget(self.content.upgrade().as_ref());
+                backdrop.set_widget(self.backdrop_source.upgrade().as_ref());
             }
         }
 
@@ -301,69 +403,145 @@ mod backdrop_imp {
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
-            let widget = self.obj();
-            if let Some(backdrop) = self.backdrop.get()
-                && let Some(content) = backdrop.widget()
-                && let Some(origin) = widget.compute_point(&content, &graphene::Point::zero())
-            {
-                // The content, placed in this widget's coordinates.
-                let (width, height) = (content.width() as f32, content.height() as f32);
-                let content_snapshot = gtk::Snapshot::new();
-                content_snapshot.translate(&graphene::Point::new(-origin.x(), -origin.y()));
-                backdrop.snapshot(&content_snapshot, f64::from(width), f64::from(height));
-                if let Some(node) = content_snapshot.to_node() {
-                    let extent = graphene::Rect::new(-origin.x(), -origin.y(), width, height);
-                    let bounds = graphene::Rect::new(
-                        0.0,
-                        0.0,
-                        widget.width() as f32,
-                        widget.height() as f32,
-                    );
-                    append_frosted(
-                        snapshot,
-                        &gsk::RoundedRect::from_rect(bounds, 0.0),
-                        &node,
-                        &extent,
-                    );
-                }
+            let popover = self.obj();
+            // The box GTK holds the child in, under the arrow.
+            let Some(contents) = popover
+                .child()
+                .and_then(|child| child.parent())
+                .and_then(|contents| contents.compute_bounds(&*popover))
+            else {
+                self.parent_snapshot(snapshot);
+                return;
+            };
+            let radius = self.corner_radius.get();
+            let arrow = popover
+                .has_arrow()
+                .then(|| self.target())
+                .flatten()
+                .and_then(|target| arrow(&contents, radius, &target));
+            let outline = outline(&contents, radius, arrow.as_ref());
+            let bounds = outline.bounds().unwrap_or(contents);
+
+            // The glass, card and arrow alike: the frost, the veil, and
+            // the hairline, stroked twice as wide on the outline for the
+            // fill to keep its inner half, as a CSS border.
+            snapshot.push_fill(&outline, gsk::FillRule::Winding);
+            if let Some((backdrop, extent)) = self.backdrop_node() {
+                append_frosted(snapshot, &bounds, &backdrop, &extent);
             }
+            if let Some((veil, border)) = popover_glass_colors(&*popover) {
+                snapshot.append_color(&veil, &bounds);
+                snapshot.append_stroke(&outline, &gsk::Stroke::new(2.0), &border);
+            }
+            snapshot.pop();
+
+            // GTK's drawing: the contents with their child, their shadow,
+            // and its own arrow, which the stylesheet leaves bare. GTK
+            // draws the shadow all around the contents, under the arrow
+            // too, where it would darken the glass: it is kept out of the
+            // arrow. The shadow stays GTK's, as only the contents' CSS
+            // shadow makes GTK size the popover's surface to hold it.
+            let Some(arrow) = arrow else {
+                self.parent_snapshot(snapshot);
+                return;
+            };
+            let outside = gsk::PathBuilder::new();
+            outside.add_rect(&graphene::Rect::new(
+                0.0,
+                0.0,
+                popover.width() as f32,
+                popover.height() as f32,
+            ));
+            outside.move_to(arrow.left.x(), arrow.left.y());
+            outside.line_to(arrow.tip.x(), arrow.tip.y());
+            outside.line_to(arrow.right.x(), arrow.right.y());
+            outside.close();
+            snapshot.push_fill(&outside.to_path(), gsk::FillRule::EvenOdd);
             self.parent_snapshot(snapshot);
+            snapshot.pop();
+        }
+    }
+
+    impl PopoverImpl for GlassPopover {}
+
+    impl GlassPopover {
+        /// The centre of what the popover points at, in its coordinates.
+        fn target(&self) -> Option<graphene::Point> {
+            let popover = self.obj();
+            let parent = popover.parent()?;
+            let (has_target, target) = popover.pointing_to();
+            let target = if has_target {
+                graphene::Rect::new(
+                    target.x() as f32,
+                    target.y() as f32,
+                    target.width() as f32,
+                    target.height() as f32,
+                )
+            } else {
+                graphene::Rect::new(0.0, 0.0, parent.width() as f32, parent.height() as f32)
+            };
+            parent.compute_point(&*popover, &target.center())
+        }
+
+        /// The backdrop's rendering placed in the popover's coordinates,
+        /// and the area it covers there.
+        fn backdrop_node(&self) -> Option<(gsk::RenderNode, graphene::Rect)> {
+            let backdrop = self.backdrop.get()?;
+            let source = backdrop.widget()?;
+            let origin = self
+                .obj()
+                .compute_point(&source, &graphene::Point::zero())?;
+            let (width, height) = (source.width() as f32, source.height() as f32);
+            let source_snapshot = gtk::Snapshot::new();
+            source_snapshot.translate(&graphene::Point::new(-origin.x(), -origin.y()));
+            backdrop.snapshot(&source_snapshot, f64::from(width), f64::from(height));
+            let extent = graphene::Rect::new(-origin.x(), -origin.y(), width, height);
+            Some((source_snapshot.to_node()?, extent))
         }
     }
 }
 
 glib::wrapper! {
-    /// A child drawn over the content behind it, frosted. Meant for a
-    /// popover, whose own surface a [`GlassFrame`] cannot draw on; the
-    /// popover's rounded contents clip it.
-    pub struct BackdropBlur(ObjectSubclass<backdrop_imp::BackdropBlur>)
-        @extends gtk::Widget,
-        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+    /// A popover of frosted glass: the widget behind shows through its
+    /// contents and its arrow blurred, under a veil and within a hairline
+    /// the popover draws around both as one shape. Its arrow, if any,
+    /// stands on the contents' top or bottom edge, as GTK places it for
+    /// the top and bottom positions. The stylesheet leaves the contents
+    /// and the arrow bare and rounds the contents by the radius given
+    /// here.
+    pub struct GlassPopover(ObjectSubclass<popover_imp::GlassPopover>)
+        @extends gtk::Popover, gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Native,
+            gtk::ShortcutManager;
 }
 
-impl BackdropBlur {
-    pub fn new(child: &impl IsA<gtk::Widget>) -> Self {
-        let blur: Self = glib::Object::new();
-        child.set_parent(&blur);
-        blur
+impl GlassPopover {
+    /// A popover whose contents' CSS rounds their corners by
+    /// `corner_radius`.
+    pub fn new(corner_radius: f32) -> Self {
+        let popover: Self = glib::Object::new();
+        popover.imp().corner_radius.set(corner_radius);
+        popover
     }
 
-    /// Show `content` through this widget, from its next map on.
-    pub fn set_content(&self, content: &impl IsA<gtk::Widget>) {
-        self.imp().content.set(Some(content.upcast_ref()));
+    /// Show `source` through the glass, from the popover's next map on.
+    pub fn set_backdrop(&self, source: &impl IsA<gtk::Widget>) {
+        self.imp().backdrop_source.set(Some(source.upcast_ref()));
         if self.is_mapped()
             && let Some(backdrop) = self.imp().backdrop.get()
         {
-            backdrop.set_widget(Some(content));
+            backdrop.set_widget(Some(source));
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gtk::graphene;
+    use gtk::{graphene, gsk};
 
-    use super::{BLUR_REACH, mirrors, saturation_matrix};
+    use super::{
+        ARROW_HEIGHT, ARROW_WIDTH, BLUR_REACH, Edge, arrow, mirrors, outline, saturation_matrix,
+    };
 
     #[test]
     fn mirrors_extend_the_backdrop_past_the_edges_the_area_crosses() {
@@ -403,6 +581,83 @@ mod tests {
         // Well inside, the backdrop alone.
         let inside = graphene::Rect::new(200.0, 200.0, 100.0, 100.0);
         assert_eq!(mirrors(&extent, &inside).len(), 1);
+    }
+
+    #[test]
+    fn the_arrow_stands_on_the_edge_facing_the_target() {
+        let contents = graphene::Rect::new(20.0, 30.0, 270.0, 200.0);
+        // Below its target: the arrow rises from the top edge to it.
+        let below = arrow(&contents, 14.0, &graphene::Point::new(155.0, -40.0)).expect("an arrow");
+        assert_eq!(below.edge, Edge::Top);
+        assert_eq!(below.tip, graphene::Point::new(155.0, 30.0 - ARROW_HEIGHT));
+        assert_eq!(
+            (below.left, below.right),
+            (
+                graphene::Point::new(155.0 - ARROW_WIDTH / 2.0, 30.0),
+                graphene::Point::new(155.0 + ARROW_WIDTH / 2.0, 30.0)
+            )
+        );
+        // Flipped above it: from the bottom edge.
+        let above = arrow(&contents, 14.0, &graphene::Point::new(155.0, 400.0)).expect("an arrow");
+        assert_eq!(above.edge, Edge::Bottom);
+        assert_eq!(above.tip, graphene::Point::new(155.0, 230.0 + ARROW_HEIGHT));
+        assert_eq!(above.left.y(), 230.0);
+        // Level with it: none.
+        assert_eq!(
+            arrow(&contents, 14.0, &graphene::Point::new(400.0, 100.0)),
+            None
+        );
+        // Too narrow for an arrow between the corners: none.
+        let narrow = graphene::Rect::new(0.0, 30.0, 2.0 * 14.0 + ARROW_WIDTH - 1.0, 100.0);
+        assert_eq!(arrow(&narrow, 14.0, &graphene::Point::new(20.0, 0.0)), None);
+    }
+
+    #[test]
+    fn the_arrow_base_stays_clear_of_the_corners() {
+        let contents = graphene::Rect::new(20.0, 30.0, 270.0, 200.0);
+        // A target past the left end: the tip stops at the edge's end,
+        // the base just after the corner.
+        let left = arrow(&contents, 14.0, &graphene::Point::new(0.0, 0.0)).expect("an arrow");
+        assert_eq!(left.tip.x(), 20.0);
+        assert_eq!(left.left.x(), 20.0 + 14.0);
+        assert_eq!(left.right.x(), 20.0 + 14.0 + ARROW_WIDTH);
+        let right = arrow(&contents, 14.0, &graphene::Point::new(285.0, 0.0)).expect("an arrow");
+        assert_eq!(right.tip.x(), 285.0);
+        assert_eq!(right.right.x(), 290.0 - 14.0);
+    }
+
+    #[test]
+    fn the_outline_holds_the_card_and_its_arrow_as_one_shape() {
+        let contents = graphene::Rect::new(20.0, 30.0, 270.0, 200.0);
+        let inside = |path: &gsk::Path, x, y| {
+            path.in_fill(&graphene::Point::new(x, y), gsk::FillRule::Winding)
+        };
+        for target in [
+            graphene::Point::new(100.0, 0.0),
+            graphene::Point::new(100.0, 300.0),
+        ] {
+            let arrow = arrow(&contents, 14.0, &target).expect("an arrow");
+            let path = outline(&contents, 14.0, Some(&arrow));
+            let toward_tip = if arrow.edge == Edge::Top { 1.0 } else { -1.0 };
+            let (tip_x, tip_y) = (arrow.tip.x(), arrow.tip.y());
+            // Inside the arrow, near its tip and across its base.
+            assert!(inside(&path, tip_x, tip_y + 2.0 * toward_tip));
+            assert!(inside(&path, tip_x, arrow.left.y()));
+            // Beside the arrow, and out of the rounded corners.
+            assert!(!inside(
+                &path,
+                tip_x + ARROW_WIDTH,
+                tip_y + 2.0 * toward_tip
+            ));
+            assert!(!inside(&path, 21.0, 31.0));
+            assert!(!inside(&path, 289.0, 229.0));
+            // The card itself.
+            assert!(inside(&path, 155.0, 130.0));
+            assert!(inside(&path, 21.0, 130.0));
+        }
+        let plain = outline(&contents, 14.0, None);
+        assert!(!inside(&plain, 100.0, 25.0));
+        assert!(inside(&plain, 100.0, 31.0));
     }
 
     /// `color` through a GSK colour matrix.

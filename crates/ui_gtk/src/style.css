@@ -187,23 +187,30 @@ scrubber {
     text-shadow: 0 0 3px alpha(black, 0.9);
 }
 
-/* The hover card: a frosted popover. Its contents carry no padding, so
-   the frost reaches its rounded edges. */
+/* A frosted popover (glass.rs) draws its glass itself, card and arrow as
+   one shape, in these colours: CSS cannot draw that shape. */
+@define-color glister_popover_veil alpha(@theme_bg_color, 0.62);
+@define-color glister_popover_border alpha(@theme_fg_color, 0.12);
+
+/* The hover card, a frosted popover: the contents and the arrow are left
+   bare for the glass under them. The radius matches the card's in
+   hover_card.rs. The shadow stays here, as GTK sizes the popover to hold
+   the contents' shadow. */
 popover.hover-card-popover > contents {
     padding: 0;
+    background: none;
+    border: none;
     border-radius: 14px;
-    border: 1px solid alpha(@theme_fg_color, 0.12);
     box-shadow: 0 10px 30px alpha(black, 0.28);
 }
 
 popover.hover-card-popover > arrow {
-    background-color: @theme_bg_color;
-    border: 1px solid alpha(@theme_fg_color, 0.12);
+    background: none;
+    border: none;
 }
 
 .hover-card {
     padding: 12px 14px;
-    background-color: alpha(@theme_bg_color, 0.62);
     font-size: 0.92em;
 }
 

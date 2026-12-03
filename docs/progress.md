@@ -16,6 +16,10 @@
   header controls. Same fix filed for Sustain (open-sustain/sustain#415).
 - 2026-12-03: m0-store merged (d39abce): domain model, SQLite schema v1,
   read-only Shotwell import.
+- 2026-12-03: hover card arrow (ui-arrow): `GlassPopover` frosts, veils and
+  outlines card and arrow as one shape; GTK still places the arrow and sizes
+  the surface for the contents' shadow, which is kept off the arrow. Checked
+  in a headless GNOME Shell, light and dark, below, flipped and at both edges.
 
 ## Next (M0)
 1. Media: metadata reading, thumbnail cache (`media`); synthetic test library (`xtask`).

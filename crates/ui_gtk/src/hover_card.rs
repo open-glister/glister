@@ -17,7 +17,7 @@ use gtk::{gdk, glib, prelude::*};
 
 use crate::{
     format,
-    glass::BackdropBlur,
+    glass::GlassPopover,
     source::{
         BadgeKind, CivilDateTime, ItemDetails, ItemId, LibrarySource, LocalDateTime, MediaKind,
         TimelineItem,
@@ -29,6 +29,10 @@ const HOVER_DELAY: Duration = Duration::from_millis(350);
 
 /// The card's width, as in the mockup.
 const CARD_WIDTH: i32 = 270;
+
+/// The radius of the card's corners: its contents' `border-radius` in
+/// style.css.
+const CARD_RADIUS: f32 = 14.0;
 
 /// One value of the exposure row, over its caption.
 struct ExposureCell {
@@ -68,8 +72,7 @@ fn icon_row(icon: &str, label: &gtk::Label) -> gtk::Box {
 }
 
 pub struct HoverCard {
-    popover: gtk::Popover,
-    blur: BackdropBlur,
+    popover: GlassPopover,
     date: gtk::Label,
     time: gtk::Label,
     badges: gtk::FlowBox,
@@ -140,10 +143,9 @@ impl HoverCard {
             content.append(child);
         }
 
-        let blur = BackdropBlur::new(&content);
-        let popover = gtk::Popover::new();
+        let popover = GlassPopover::new(CARD_RADIUS);
         popover.add_css_class("hover-card-popover");
-        popover.set_child(Some(&blur));
+        popover.set_child(Some(&content));
         popover.set_autohide(false);
         popover.set_has_arrow(true);
         popover.set_position(gtk::PositionType::Bottom);
@@ -153,7 +155,6 @@ impl HoverCard {
 
         Rc::new(Self {
             popover,
-            blur,
             date,
             time,
             badges,
@@ -287,7 +288,7 @@ impl HoverCard {
         ));
 
         if let Some(root) = self.popover.parent().and_then(|parent| parent.root()) {
-            self.blur.set_content(&root);
+            self.popover.set_backdrop(&root);
         }
         self.popover.set_pointing_to(Some(&target));
         self.popover.popup();
