@@ -268,7 +268,6 @@ pub fn import_shotwell(
             items,
             events,
             tags,
-            time_zone: options.time_zone.clone(),
         },
         &options.library_root,
     )?;
@@ -350,6 +349,7 @@ fn convert(
     ShotwellItem {
         source: source.source,
         item,
+        exposure_time: source.exposure_time,
         shotwell_event: source.event_id.filter(|id| *id > 0),
         shotwell_path: source.filename,
         flags,

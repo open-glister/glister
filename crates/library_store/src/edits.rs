@@ -13,8 +13,14 @@
 //!
 //! An edited value is never replaced by reading the file. The metadata
 //! mirror (#27) is to write it to the file's XMP sidecar; the original is
-//! never written. A later Shotwell import replaces a value only where
-//! Shotwell's no longer agrees with it: the user corrected it again there.
+//! never written.
+//!
+//! A later Shotwell import changes a value only where Shotwell's changed
+//! since the import before, comparing what Shotwell stores (its capture
+//! time as Unix seconds, not the wall-clock time this computer's zone
+//! makes of it). A changed value is taken unmarked, and the file's next
+//! read compares the two again, as after the first import. A value
+//! Shotwell no longer has was cleared there: it is cleared, marked.
 //!
 //! A value Shotwell read from a tag Glister does not read (EXIF IFD0
 //! `DateTime`, IPTC captions) also counts as a correction: it is kept the
@@ -154,20 +160,121 @@ pub(crate) struct Described {
     pub(crate) comment: Option<String>,
 }
 
-/// Where new values of the describing facts come from.
+/// Which read of the file the new values of the describing facts come
+/// from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Incoming {
-    /// The file, read for the first time: the stored values are an
-    /// import's, to compare with.
+    /// The first, or the first since a Shotwell import changed a value:
+    /// the stored values are an import's, to compare with.
     FirstRead,
-    /// The file, read again.
+    /// A later one.
     Reread,
-    /// A Shotwell import, after the file was read.
-    Shotwell,
+}
+
+/// The describing facts as Shotwell stores them, which a re-import
+/// compares with the import before.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ShotwellFacts {
+    /// Shotwell's `exposure_time`, Unix seconds.
+    pub(crate) exposure_time: Option<i64>,
+    pub(crate) location: Option<GeoPoint>,
+    pub(crate) title: Option<String>,
+    pub(crate) comment: Option<String>,
+}
+
+/// The stored facts and their edited marks after a Shotwell import whose
+/// values are `incoming` (as stored) and `now` (as Shotwell stores them),
+/// where `last` is what the import before stored, when known; and whether
+/// the file must be compared with them again.
+pub(crate) fn apply_shotwell(
+    stored: Described,
+    edited: EditedFacts,
+    incoming: Described,
+    now: &ShotwellFacts,
+    last: Option<&ShotwellFacts>,
+) -> (Described, EditedFacts, bool) {
+    let (captured, time_edited, time_again) = shotwell_field(
+        stored.captured,
+        edited.contains(EditedFacts::CAPTURE_TIME),
+        incoming.captured,
+        &now.exposure_time,
+        last.map(|last| &last.exposure_time),
+    );
+    let (location, location_edited, location_again) = shotwell_field(
+        stored.location,
+        edited.contains(EditedFacts::LOCATION),
+        incoming.location,
+        &now.location,
+        last.map(|last| &last.location),
+    );
+    let (title, title_edited, title_again) = shotwell_field(
+        stored.title,
+        edited.contains(EditedFacts::TITLE),
+        incoming.title,
+        &now.title,
+        last.map(|last| &last.title),
+    );
+    let (comment, comment_edited, comment_again) = shotwell_field(
+        stored.comment,
+        edited.contains(EditedFacts::COMMENT),
+        incoming.comment,
+        &now.comment,
+        last.map(|last| &last.comment),
+    );
+    (
+        Described {
+            captured,
+            location,
+            title,
+            comment,
+        },
+        with_facts(
+            edited,
+            [time_edited, location_edited, title_edited, comment_edited],
+        ),
+        time_again || location_again || title_again || comment_again,
+    )
+}
+
+/// One fact after a Shotwell import: its value, whether it is edited, and
+/// whether the file must be compared with it again.
+fn shotwell_field<T, R: PartialEq>(
+    stored: Option<T>,
+    edited: bool,
+    incoming: Option<T>,
+    now: &Option<R>,
+    last: Option<&Option<R>>,
+) -> (Option<T>, bool, bool) {
+    if last == Some(now) {
+        return (stored, edited, false);
+    }
+    match incoming {
+        Some(value) => (Some(value), false, true),
+        // Cleared in Shotwell.
+        None if last.is_some_and(Option::is_some) => (None, true, false),
+        // Not known before, and nothing now: nothing to change.
+        None => (stored, edited, false),
+    }
+}
+
+/// `edited` with the four describing facts' marks replaced by `marks`
+/// (capture time, location, title, comment); bits a newer build defined
+/// stay as they are.
+fn with_facts(edited: EditedFacts, marks: [bool; 4]) -> EditedFacts {
+    let all = EditedFacts::CAPTURE_TIME
+        .union(EditedFacts::LOCATION)
+        .union(EditedFacts::TITLE)
+        .union(EditedFacts::COMMENT);
+    let [time, location, title, comment] = marks;
+    EditedFacts::from_bits(edited.bits() & !all.bits())
+        .with(EditedFacts::CAPTURE_TIME, time)
+        .with(EditedFacts::LOCATION, location)
+        .with(EditedFacts::TITLE, title)
+        .with(EditedFacts::COMMENT, comment)
 }
 
 /// The stored facts and their edited marks once `incoming` values from
-/// `source` are taken into account.
+/// the file's `source` read are taken into account.
 pub(crate) fn reconcile(
     stored: Described,
     edited: EditedFacts,
@@ -203,16 +310,10 @@ pub(crate) fn reconcile(
         source,
         |a, b| same_comment(a, b),
     );
-    let all = EditedFacts::CAPTURE_TIME
-        .union(EditedFacts::LOCATION)
-        .union(EditedFacts::TITLE)
-        .union(EditedFacts::COMMENT);
-    // Bits a newer build defined stay as they are.
-    let edited = EditedFacts::from_bits(edited.bits() & !all.bits())
-        .with(EditedFacts::CAPTURE_TIME, time_edited)
-        .with(EditedFacts::LOCATION, location_edited)
-        .with(EditedFacts::TITLE, title_edited)
-        .with(EditedFacts::COMMENT, comment_edited);
+    let edited = with_facts(
+        edited,
+        [time_edited, location_edited, title_edited, comment_edited],
+    );
     (
         Described {
             captured,
@@ -239,12 +340,6 @@ fn field<T>(
             (stored, true)
         }
         Incoming::FirstRead | Incoming::Reread => (incoming.or(stored), false),
-        Incoming::Shotwell => match incoming {
-            Some(value) if !stored.as_ref().is_some_and(|stored| same(stored, &value)) => {
-                (Some(value), true)
-            }
-            _ => (stored, edited),
-        },
     }
 }
 
@@ -469,32 +564,58 @@ mod tests {
     }
 
     #[test]
-    fn shotwell_replaces_only_what_it_no_longer_agrees_with() {
-        let zone = TimeZone::UTC;
-        let file = time(wall_clock(2024, 7, 14, 18, 30), Some(2));
-        let same = time(wall_clock(2024, 7, 14, 16, 30), None);
-        let corrected = time(wall_clock(1998, 7, 14, 18, 30), None);
-
-        let unchanged = reconcile(
-            described(Some(file), Some("Beach")),
-            EditedFacts::empty(),
-            described(Some(same), None),
-            Incoming::Shotwell,
-            &zone,
-        );
+    fn shotwell_changes_only_what_it_changed_since_the_import_before() {
+        let edit = time(wall_clock(1998, 7, 14, 18, 30), None);
+        let stored = Described {
+            captured: Some(edit),
+            title: Some("Set in Glister".to_owned()),
+            comment: Some("Kept".to_owned()),
+            ..Described::default()
+        };
+        let edited = EditedFacts::CAPTURE_TIME.union(EditedFacts::TITLE);
+        let last = ShotwellFacts {
+            exposure_time: Some(100),
+            title: Some("Old".to_owned()),
+            comment: Some("Note".to_owned()),
+            ..ShotwellFacts::default()
+        };
+        // The same values, whatever wall-clock time this zone makes of
+        // them: nothing changes.
+        let incoming = Described {
+            captured: Some(time(wall_clock(2024, 7, 14, 18, 30), None)),
+            title: Some("Old".to_owned()),
+            comment: Some("Note".to_owned()),
+            ..Described::default()
+        };
         assert_eq!(
-            unchanged,
-            (described(Some(file), Some("Beach")), EditedFacts::empty())
+            apply_shotwell(stored.clone(), edited, incoming.clone(), &last, Some(&last)),
+            (stored.clone(), edited, false)
         );
 
-        let (kept, edited) = reconcile(
-            described(Some(file), Some("Beach")),
-            EditedFacts::empty(),
-            described(Some(corrected), Some("Shore")),
-            Incoming::Shotwell,
-            &zone,
-        );
-        assert_eq!(kept, described(Some(corrected), Some("Shore")));
-        assert_eq!(edited, EditedFacts::CAPTURE_TIME.union(EditedFacts::TITLE));
+        // A new time is taken unmarked, to compare with the file again; a
+        // cleared comment is cleared, marked.
+        let now = ShotwellFacts {
+            exposure_time: Some(200),
+            comment: None,
+            ..last.clone()
+        };
+        let incoming = Described {
+            comment: None,
+            ..incoming
+        };
+        let (described, marks, again) =
+            apply_shotwell(stored.clone(), edited, incoming.clone(), &now, Some(&last));
+        assert_eq!(described.captured, incoming.captured);
+        assert_eq!(described.title, stored.title);
+        assert_eq!(described.comment, None);
+        assert_eq!(marks, EditedFacts::TITLE.union(EditedFacts::COMMENT));
+        assert!(again);
+
+        // Unknown before: what Shotwell has is taken; what it lacks is
+        // left.
+        let (described, marks, _) = apply_shotwell(stored.clone(), edited, incoming, &now, None);
+        assert_eq!(described.title.as_deref(), Some("Old"));
+        assert_eq!(described.comment.as_deref(), Some("Kept"));
+        assert_eq!(marks, EditedFacts::empty());
     }
 }

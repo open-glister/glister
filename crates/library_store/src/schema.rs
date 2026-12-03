@@ -298,9 +298,9 @@ CREATE INDEX persons_main_face ON persons (main_face_id) WHERE main_face_id IS N
 "#;
 
 /// Migration 8: the values the user corrected, which reading the file
-/// never replaces (`crate::EditedFacts`), and Shotwell's favourite and
-/// trash marks as last imported, which a re-import compares rather than
-/// overwriting the user's.
+/// never replaces (`crate::EditedFacts`), and Shotwell's marks and values
+/// as last imported, which a re-import compares rather than overwriting
+/// the user's.
 pub(crate) const SCHEMA_V8_SQL: &str = r#"
 -- Which of the item's capture time (1), location (2), title (4) and
 -- comment (8) the user set, in Glister or in Shotwell, without the file
@@ -319,4 +319,30 @@ UPDATE shotwell_items SET
     favourite = COALESCE((SELECT favourite FROM media_items WHERE id = item_id), 0),
     trashed = COALESCE(
         (SELECT trashed_at_unix IS NOT NULL FROM media_items WHERE id = item_id), 0);
+
+-- The item's capture time (`exposure_time`, as Shotwell stores it),
+-- location, title and comment at the last import, once `described`: a
+-- re-import changes only what changed since, and clears what Shotwell no
+-- longer has. An item whose file is unread still holds Shotwell's
+-- location, title and comment; its time, as this computer's wall clock,
+-- cannot give back Shotwell's, and is left unknown (NULL), which the next
+-- import replaces.
+ALTER TABLE shotwell_items ADD COLUMN described INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE shotwell_items ADD COLUMN exposure_time INTEGER;
+ALTER TABLE shotwell_items ADD COLUMN latitude REAL;
+ALTER TABLE shotwell_items ADD COLUMN longitude REAL;
+ALTER TABLE shotwell_items ADD COLUMN title TEXT;
+ALTER TABLE shotwell_items ADD COLUMN comment TEXT;
+UPDATE shotwell_items SET
+    described = 1,
+    latitude = (SELECT latitude FROM media_items WHERE id = item_id),
+    longitude = (SELECT longitude FROM media_items WHERE id = item_id),
+    title = (SELECT title FROM media_items WHERE id = item_id),
+    comment = (SELECT comment FROM media_items WHERE id = item_id)
+WHERE item_id IN (SELECT id FROM media_items WHERE file_facts_read = 0);
+
+-- A file read before this version replaced Shotwell's values: the next
+-- read compares the two, as after an import.
+UPDATE media_items SET file_facts_read = 0
+WHERE file_facts_read = 1 AND id IN (SELECT item_id FROM shotwell_items);
 "#;

@@ -444,6 +444,7 @@ fn shotwell_photo(id: i64, path: &str) -> ShotwellItem {
             id,
         },
         item: photo(path, Some(NOV_28_2026)),
+        exposure_time: Some(NOV_28_2026),
         shotwell_event: Some(1),
         shotwell_path: format!("/shotwell/{path}").into(),
         flags: 0,
@@ -473,7 +474,6 @@ fn shotwell_batch() -> ShotwellBatch {
                 id: 1,
             }],
         }],
-        time_zone: TimeZone::UTC,
     }
 }
 
@@ -641,7 +641,6 @@ fn reusing_a_shotwell_id_preserves_each_photos_import_metadata() {
         items: vec![new],
         events: Vec::new(),
         tags: Vec::new(),
-        time_zone: TimeZone::UTC,
     };
     let root = Path::new("/shotwell");
     assert_eq!(
@@ -966,6 +965,7 @@ fn path_id(store: &LibraryStore, path: &str) -> MediaItemId {
 /// commented.
 fn corrected_in_shotwell() -> ShotwellBatch {
     let mut batch = shotwell_batch();
+    batch.items[0].exposure_time = Some(NOV_28_2026 - 365 * DAY);
     let item = &mut batch.items[0].item;
     item.captured = Some(CaptureTime {
         local: LocalDateTime::from_seconds(NOV_28_2026 - 365 * DAY),
@@ -1060,14 +1060,146 @@ fn a_correction_made_in_shotwell_after_the_first_read_replaces_the_files_value()
         .merge_shotwell(&again, Path::new("/shotwell"))
         .expect("merge again");
 
+    // Shotwell's new values are taken, and the file is compared with them
+    // again: it lacks the place and has another time.
     let item = store.item(a).expect("item").expect("a.jpg");
     assert_eq!(item.captured, again.items[0].item.captured);
     assert_eq!(item.facts.location, GeoPoint::new(48.85, 2.35));
     assert_eq!(item.title.as_deref(), Some("Shore"));
     assert_eq!(item.comment, None);
+    assert!(
+        store
+            .unread_files()
+            .expect("unread")
+            .iter()
+            .any(|file| file.id == a)
+    );
+    let mut file = read_facts();
+    file.title = Some("Shore".to_owned());
+    store
+        .record_file_facts(&[(a, file)], &TimeZone::UTC)
+        .expect("read again");
+    let item = store.item(a).expect("item").expect("a.jpg");
+    assert_eq!(item.captured, again.items[0].item.captured);
     assert_eq!(
         store.edited_facts(a),
         Ok(EditedFacts::CAPTURE_TIME.union(EditedFacts::LOCATION))
+    );
+}
+
+#[test]
+fn a_correction_undone_in_shotwell_gives_back_the_files_time_and_offset() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    let batch = corrected_in_shotwell();
+    store
+        .merge_shotwell(&batch, Path::new("/shotwell"))
+        .expect("merge");
+    let a = path_id(&store, "a.jpg");
+    store
+        .record_file_facts(&[(a, read_facts())], &TimeZone::UTC)
+        .expect("read");
+    assert!(
+        store
+            .edited_facts(a)
+            .expect("edited")
+            .contains(EditedFacts::CAPTURE_TIME)
+    );
+
+    // Back in Shotwell to the file's time: 2026-11-28 01:00 at +01:00.
+    let mut undone = batch;
+    undone.items[0].exposure_time = Some(NOV_28_2026);
+    undone.items[0].item.captured = Some(CaptureTime {
+        local: LocalDateTime::from_seconds(NOV_28_2026),
+        utc_offset: None,
+    });
+    store
+        .merge_shotwell(&undone, Path::new("/shotwell"))
+        .expect("merge again");
+    store
+        .record_file_facts(&[(a, read_facts())], &TimeZone::UTC)
+        .expect("compared again");
+
+    let item = store.item(a).expect("item").expect("a.jpg");
+    assert_eq!(item.captured, read_facts().captured);
+    assert!(
+        !store
+            .edited_facts(a)
+            .expect("edited")
+            .contains(EditedFacts::CAPTURE_TIME)
+    );
+}
+
+#[test]
+fn a_title_or_comment_cleared_in_shotwell_is_cleared() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    store
+        .merge_shotwell(&corrected_in_shotwell(), Path::new("/shotwell"))
+        .expect("merge");
+    let (a, b) = (path_id(&store, "a.jpg"), path_id(&store, "b.jpg"));
+    // b.jpg's file is still unread; a.jpg's file has a title.
+    let mut file = read_facts();
+    file.title = Some("From the file".to_owned());
+    store
+        .record_file_facts(&[(a, file.clone())], &TimeZone::UTC)
+        .expect("read");
+
+    let mut cleared = corrected_in_shotwell();
+    cleared.items[0].item.title = None;
+    cleared.items[0].item.comment = None;
+    cleared.items[1].item.title = None;
+    store
+        .merge_shotwell(&cleared, Path::new("/shotwell"))
+        .expect("merge again");
+    // Reading the file again does not bring its title back.
+    store
+        .record_file_facts(&[(a, file)], &TimeZone::UTC)
+        .expect("read again");
+
+    let item = store.item(a).expect("item").expect("a.jpg");
+    assert_eq!((item.title, item.comment), (None, None));
+    let marks = store.edited_facts(a).expect("edited");
+    assert!(marks.contains(EditedFacts::TITLE.union(EditedFacts::COMMENT)));
+    assert_eq!(store.item(b).expect("item").expect("b.jpg").title, None);
+}
+
+#[test]
+fn importing_again_in_another_time_zone_moves_no_time() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    let batch = corrected_in_shotwell();
+    store
+        .merge_shotwell(&batch, Path::new("/shotwell"))
+        .expect("merge");
+    let a = path_id(&store, "a.jpg");
+    store
+        .record_file_facts(&[(a, read_facts())], &TimeZone::UTC)
+        .expect("read");
+    let before = (
+        store.item(a).expect("item"),
+        store.item(path_id(&store, "b.jpg")).expect("item"),
+    );
+
+    // The same Shotwell library, this computer now nine hours east: the
+    // same `exposure_time`, shown as other wall-clock times.
+    let mut east = batch;
+    for shotwell in &mut east.items {
+        let captured = shotwell.item.captured.as_mut().expect("captured");
+        captured.local = LocalDateTime::from_seconds(captured.local.seconds() + 9 * 3600);
+    }
+    store
+        .merge_shotwell(&east, Path::new("/shotwell"))
+        .expect("merge again");
+
+    let after = (
+        store.item(a).expect("item"),
+        store.item(path_id(&store, "b.jpg")).expect("item"),
+    );
+    assert_eq!(after, before);
+    assert!(
+        !store
+            .unread_files()
+            .expect("unread")
+            .iter()
+            .any(|file| file.id == a)
     );
 }
 
@@ -1086,7 +1218,6 @@ fn a_photo_taken_abroad_keeps_its_offset_whatever_zone_shotwell_read_it_in() {
     // Shotwell read the EXIF wall clock as Paris time, or the XMP instant.
     for shotwell_wall_clock in [tokyo_wall_clock, tokyo_wall_clock - 7 * 3600] {
         let mut batch = shotwell_batch();
-        batch.time_zone = paris.clone();
         batch.items[0].item.captured = Some(CaptureTime {
             local: LocalDateTime::from_seconds(shotwell_wall_clock),
             utc_offset: None,

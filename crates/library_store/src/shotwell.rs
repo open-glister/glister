@@ -39,8 +39,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use glister_domain::{EventId, MediaItem, MediaItemId, MediaKind, PixelSize, UtcOffset};
-use jiff::tz::TimeZone;
+use glister_domain::{EventId, GeoPoint, MediaItem, MediaItemId, MediaKind, PixelSize};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::{
@@ -48,7 +47,7 @@ use crate::{
     codec::{
         described_columns, described_from_row, insert_item, kind_to_db, path_to_db, write_described,
     },
-    edits::{Described, Incoming, reconcile},
+    edits::{Described, ShotwellFacts, apply_shotwell},
     file_facts::ensure_library_root,
 };
 
@@ -66,6 +65,10 @@ pub struct ShotwellItem {
     /// The item as Shotwell describes it. Its `event` is ignored:
     /// `shotwell_event` decides it.
     pub item: MediaItem,
+    /// Shotwell's `exposure_time`, verbatim: a later import compares it,
+    /// not `item`'s wall-clock time, which depends on the zone it was
+    /// read in.
+    pub exposure_time: Option<i64>,
     /// The Shotwell `EventTable` id of its event.
     pub shotwell_event: Option<i64>,
     /// The absolute path Shotwell records for the file (`filename`).
@@ -100,10 +103,6 @@ pub struct ShotwellBatch {
     pub items: Vec<ShotwellItem>,
     pub events: Vec<ShotwellEvent>,
     pub tags: Vec<ShotwellTag>,
-    /// The zone the items' capture times are wall-clock times in: that of
-    /// the computer that imported them into Shotwell. A time without an
-    /// offset compares with another as a time on a clock there.
-    pub time_zone: TimeZone,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -185,6 +184,41 @@ fn merge_events(
     Ok(merged)
 }
 
+/// What an earlier import recorded of a Shotwell item.
+struct LastImport {
+    /// The mapped item, or `None` once Glister deleted it.
+    item_id: Option<i64>,
+    /// Whether Shotwell marked it a favourite, and had it in its trash.
+    favourite: bool,
+    trashed: bool,
+    /// Its describing facts, unless imported before they were recorded.
+    facts: Option<ShotwellFacts>,
+}
+
+fn last_import(row: &rusqlite::Row<'_>) -> rusqlite::Result<LastImport> {
+    let described: bool = row.get(3)?;
+    let facts = if described {
+        let latitude: Option<f64> = row.get(5)?;
+        let longitude: Option<f64> = row.get(6)?;
+        Some(ShotwellFacts {
+            exposure_time: row.get(4)?,
+            location: latitude
+                .zip(longitude)
+                .and_then(|(latitude, longitude)| GeoPoint::new(latitude, longitude)),
+            title: row.get(7)?,
+            comment: row.get(8)?,
+        })
+    } else {
+        None
+    };
+    Ok(LastImport {
+        item_id: row.get(0)?,
+        favourite: row.get(1)?,
+        trashed: row.get(2)?,
+        facts,
+    })
+}
+
 fn merge_items(
     transaction: &Transaction<'_>,
     batch: &ShotwellBatch,
@@ -192,11 +226,10 @@ fn merge_items(
     counts: &mut ShotwellMergeCounts,
 ) -> rusqlite::Result<HashMap<ShotwellSourceId, MediaItemId>> {
     let items = &batch.items;
-    // The mapped item, or NULL once Glister deleted it, and whether
-    // Shotwell marked it a favourite and had it in its trash at the last
-    // import.
     let mut lookup = transaction.prepare(
-        "SELECT item_id, favourite, trashed FROM shotwell_items \
+        "SELECT item_id, favourite, trashed, described, exposure_time, latitude, longitude, \
+                title, comment \
+         FROM shotwell_items \
          WHERE shotwell_kind = ?1 AND shotwell_id = ?2 AND shotwell_path = ?3",
     )?;
     let mut path_taken = transaction
@@ -219,22 +252,25 @@ fn merge_items(
     // Shotwell's view of the file, until Glister has read the file itself.
     let mut update_file_facts = transaction.prepare(
         "UPDATE media_items SET \
-            file_size = ?2, mime_type = ?3, captured_local = ?4, captured_utc_offset = ?5, \
-            width = ?6, height = ?7, video_duration_ms = ?8, \
-            latitude = COALESCE(?9, latitude), longitude = COALESCE(?10, longitude), \
-            title = ?11, comment = ?12 \
+            file_size = ?2, mime_type = ?3, width = ?4, height = ?5, video_duration_ms = ?6 \
          WHERE id = ?1",
     )?;
+    let mut compare_again =
+        transaction.prepare("UPDATE media_items SET file_facts_read = 0 WHERE id = ?1")?;
     let mut remember = transaction.prepare(
         "INSERT INTO shotwell_items \
             (shotwell_kind, shotwell_id, item_id, shotwell_path, flags, rating, \
-             transformations, editable_path, favourite, trashed) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+             transformations, editable_path, favourite, trashed, described, exposure_time, \
+             latitude, longitude, title, comment) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?13, ?14, ?15) \
          ON CONFLICT (shotwell_kind, shotwell_id, shotwell_path) DO UPDATE SET \
             flags = excluded.flags, rating = excluded.rating, \
             transformations = excluded.transformations, \
             editable_path = excluded.editable_path, favourite = excluded.favourite, \
-            trashed = excluded.trashed",
+            trashed = excluded.trashed, described = 1, \
+            exposure_time = excluded.exposure_time, latitude = excluded.latitude, \
+            longitude = excluded.longitude, title = excluded.title, \
+            comment = excluded.comment",
     )?;
     let mut merged = HashMap::with_capacity(items.len());
     for shotwell in items {
@@ -243,18 +279,26 @@ fn merge_items(
             .shotwell_event
             .and_then(|shotwell_event| events.get(&shotwell_event).copied());
         let shotwell_path = shotwell.shotwell_path.as_os_str().as_bytes();
-        // As [`Mapped`], with Shotwell's favourite and trash marks at the
-        // last import.
-        let mapped: Option<(Option<i64>, bool, bool)> = lookup
+        let item = &shotwell.item;
+        let now = ShotwellFacts {
+            exposure_time: shotwell.exposure_time,
+            location: item.facts.location,
+            title: item.title.clone(),
+            comment: item.comment.clone(),
+        };
+        let mapped = lookup
             .query_row(
                 params![kind_to_db(source.kind), source.id, shotwell_path],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                last_import,
             )
             .optional()?;
         let id = match mapped {
-            Some((Some(id), was_favourite, was_trashed)) => {
-                let item = &shotwell.item;
-                let location = item.facts.location;
+            Some(LastImport {
+                item_id: Some(id),
+                favourite: was_favourite,
+                trashed: was_trashed,
+                facts: last,
+            }) => {
                 update_item.execute(params![
                     id,
                     item.imported_at_unix,
@@ -270,44 +314,34 @@ fn merge_items(
                     Ok((row.get::<_, bool>(0)?, described, edited))
                 })?;
                 let id = MediaItemId::new(id).expect("SQLite rowids are positive");
-                if read {
-                    let from_shotwell = Described {
-                        captured: item.captured,
-                        location,
-                        title: item.title.clone(),
-                        comment: item.comment.clone(),
-                    };
-                    let (described, edited) = reconcile(
-                        described,
-                        edited,
-                        from_shotwell,
-                        Incoming::Shotwell,
-                        &batch.time_zone,
-                    );
-                    write_described(transaction, id, &described, edited)?;
-                } else {
+                let incoming = Described {
+                    captured: item.captured,
+                    location: item.facts.location,
+                    title: item.title.clone(),
+                    comment: item.comment.clone(),
+                };
+                let (described, edited, again) =
+                    apply_shotwell(described, edited, incoming, &now, last.as_ref());
+                write_described(transaction, id, &described, edited)?;
+                if !read {
                     update_file_facts.execute(params![
                         id.get(),
                         item.file_size as i64,
                         item.mime_type,
-                        item.captured.map(|captured| captured.local.seconds()),
-                        item.captured
-                            .and_then(|captured| captured.utc_offset)
-                            .map(UtcOffset::seconds),
                         item.pixel_size.map(PixelSize::width),
                         item.pixel_size.map(PixelSize::height),
                         item.video_duration
                             .map(|duration| duration.as_millis() as i64),
-                        location.map(|location| location.latitude),
-                        location.map(|location| location.longitude),
-                        item.title,
-                        item.comment,
                     ])?;
+                } else if again {
+                    // The file's next read compares it with Shotwell's new
+                    // values, as after the first import.
+                    compare_again.execute([id.get()])?;
                 }
                 counts.items_updated += 1;
                 id
             }
-            Some((None, _, _)) => {
+            Some(LastImport { item_id: None, .. }) => {
                 counts.items_deleted_in_glister += 1;
                 continue;
             }
@@ -338,6 +372,11 @@ fn merge_items(
                 .map(|path| path.as_os_str().as_bytes()),
             shotwell.item.favourite,
             shotwell.item.trashed_at_unix.is_some(),
+            now.exposure_time,
+            now.location.map(|location| location.latitude),
+            now.location.map(|location| location.longitude),
+            now.title,
+            now.comment,
         ])?;
         merged.insert(source, id);
     }

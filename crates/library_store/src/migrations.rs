@@ -307,15 +307,22 @@ mod tests {
     }
 
     #[test]
-    fn a_version_7_library_remembers_its_favourites_and_trash_as_shotwells() {
+    fn a_version_7_library_remembers_what_shotwell_said() {
         let mut connection = Connection::open_in_memory().expect("open");
         apply_through(&mut connection, 7).expect("version 7");
+        // 1 is unread: its values are Shotwell's. 2 was read, and 4 is not
+        // from Shotwell.
         connection
             .execute_batch(
                 "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
-                    imported_at_unix, favourite, trashed_at_unix) \
-                    VALUES (1, 0, X'61', 10, 'image/jpeg', 0, 1, NULL), \
-                           (2, 0, X'62', 10, 'image/jpeg', 0, 0, 1000);
+                    imported_at_unix, favourite, trashed_at_unix, captured_local, latitude, \
+                    longitude, title, file_facts_read) \
+                    VALUES (1, 0, X'61', 10, 'image/jpeg', 0, 1, NULL, 100, 48.85, 2.35, \
+                               'Beach', 0), \
+                           (2, 0, X'62', 10, 'image/jpeg', 0, 0, 1000, 100, NULL, NULL, \
+                               'From the file', 1), \
+                           (4, 0, X'64', 10, 'image/jpeg', 0, 0, NULL, 100, NULL, NULL, \
+                               NULL, 1);
                  INSERT INTO shotwell_items (shotwell_kind, shotwell_id, item_id, \
                     shotwell_path, flags, rating) \
                     VALUES (0, 1, 1, X'2F61', 0, 5), (0, 2, 2, X'2F62', 0, 0), \
@@ -339,6 +346,60 @@ mod tests {
             marks,
             [(1, true, false), (2, false, true), (3, false, false)]
         );
+        type Values = (
+            i64,
+            bool,
+            Option<i64>,
+            Option<f64>,
+            Option<f64>,
+            Option<String>,
+            Option<String>,
+        );
+        let values: Vec<Values> = connection
+            .prepare(
+                "SELECT shotwell_id, described, exposure_time, latitude, longitude, title, \
+                    comment FROM shotwell_items ORDER BY shotwell_id",
+            )
+            .expect("prepare")
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            })
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("read");
+        assert_eq!(
+            values,
+            [
+                (
+                    1,
+                    true,
+                    None,
+                    Some(48.85),
+                    Some(2.35),
+                    Some("Beach".to_owned()),
+                    None
+                ),
+                (2, false, None, None, None, None, None),
+                (3, false, None, None, None, None, None),
+            ]
+        );
+        // The file read before is compared with Shotwell's values again.
+        let unread: Vec<i64> = connection
+            .prepare("SELECT id FROM media_items WHERE file_facts_read = 0 ORDER BY id")
+            .expect("prepare")
+            .query_map([], |row| row.get(0))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("read");
+        assert_eq!(unread, [1, 2]);
     }
 
     #[test]
