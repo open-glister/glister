@@ -11,13 +11,16 @@
   Measured (release, balanced profile, on AC, other builds running): first idle
   108-230 ms, median 120 ms; scrolling 91-101 fps at 3440x1440@100 and
   85-116 fps at 2880x1800@120 scale 2, in a headless GNOME Shell.
+- 2026-12-03: m0-ui merged (bf19f19) after a gpt-6.2-sol review (4 fixes):
+  frost mirrored across window edges so it stays even up to the edge, glass
+  header controls. Same fix filed for Sustain (open-sustain/sustain#415).
+- 2026-12-03: m0-store merged (d39abce): domain model, SQLite schema v1,
+  read-only Shotwell import.
 
 ## Next (M0)
-1. Domain model + SQLite schema v1 (`library_store`).
-2. Read-only Shotwell import (`shotwell_import`).
-3. Media: metadata reading, thumbnail cache (`media`); synthetic test library (`xtask`).
-4. UI: wire `glister` to the library store and the thumbnail cache (it runs only on `--demo` now).
-5. Cold start <= 225 ms and >= 90 fps scrolling at 50k items.
+1. Media: metadata reading, thumbnail cache (`media`); synthetic test library (`xtask`).
+2. UI: wire `glister` to the library store and the thumbnail cache (it runs only on `--demo` now).
+3. Re-measure, on an idle machine, cold start <= 225 ms and >= 90 fps scrolling at 50k items.
 
 ## Blockers / waiting on the maintainer
 - Org avatar: upload docs/logo/logo-512.png in the GitHub web UI (API cannot set it).
