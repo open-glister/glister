@@ -15,7 +15,7 @@
 - Org avatar: upload docs/logo/logo-512.png in the GitHub web UI (API cannot set it).
 
 ## Integration notes
-- m0-store (9bed8c2): real Shotwell copy imported in 222 ms, timeline query 12 ms at 51.6k items.
+- m0-store merged (d39abce), reviewed by gpt-6.2-astra high (4 fixes applied, 4 declined): real Shotwell copy imported in 222 ms, timeline query 12 ms at 51.6k items.
   At integration: file-derived facts (capture time with offset, camera, size) must come from the
   media reader, not Shotwell; Shotwell supplies only events, tags, flags, edits. Re-runs must not
   overwrite file-derived values.
