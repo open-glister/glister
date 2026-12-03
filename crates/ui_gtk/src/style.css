@@ -219,8 +219,8 @@ scrubber {
 }
 
 /* A selected tile (tile.rs): an accent outline over the picture's edge,
-   a tint behind a whole picture's letterbox, and a check in the corner.
-   The check's white ring reads over any picture. */
+   a tint behind a whole picture's letterbox, and a filled accent check in
+   the corner, without a ring. */
 tile.selected {
     background-color: alpha(@glister_accent_bg_color, 0.18);
     outline: 3px solid @glister_accent_bg_color;
@@ -228,9 +228,8 @@ tile.selected {
 }
 
 .check-badge {
-    padding: 3px;
+    padding: 5px; /* the ring's 2px kept, so the badge keeps its size */
     border-radius: 99px;
-    border: 2px solid white;
     background-color: @glister_accent_bg_color;
     color: @glister_accent_fg_color;
     -gtk-icon-size: 12px;
