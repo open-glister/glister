@@ -56,6 +56,8 @@ pub enum StoreError {
     },
     /// A correction names a face that no longer exists.
     UnknownFace(u64),
+    /// A merge names a person who no longer exists.
+    UnknownPerson(u64),
     /// A rescan or recompute changed what the user said about a face: a
     /// bug, refused before anything was written.
     MachinePassChangedUserFacts,
@@ -87,6 +89,7 @@ impl std::fmt::Display for StoreError {
                 recorded.display()
             ),
             Self::UnknownFace(id) => write!(f, "face {id} no longer exists"),
+            Self::UnknownPerson(id) => write!(f, "person {id} no longer exists"),
             Self::MachinePassChangedUserFacts => {
                 f.write_str("a face scan tried to change a user correction; nothing was stored")
             }
@@ -127,11 +130,13 @@ impl LibraryStore {
     fn from_connection(mut connection: Connection) -> StoreResult<Self> {
         // SQLite keeps `:memory:` databases out of WAL silently, so tests
         // need no special case. `foreign_keys` is per connection and must
-        // be set outside a transaction.
+        // be set outside a transaction. `secure_delete` zeroes deleted rows,
+        // so no face embedding a rescan replaced lingers in the file.
         connection.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
-             PRAGMA foreign_keys = ON;",
+             PRAGMA foreign_keys = ON;
+             PRAGMA secure_delete = ON;",
         )?;
         // The face scanner writes through a connection of its own. A
         // transaction that reads before it writes would fail if the other

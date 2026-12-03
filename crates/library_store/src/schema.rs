@@ -194,7 +194,8 @@ CREATE TABLE faces (
     frontality REAL,
     embedding BLOB,
     CHECK ((person_id IS NULL) = (assigned_by IS NULL)),
-    CHECK (status = 0 OR person_id IS NULL),
+    -- An inactive face (not a face, ignored) keeps only the user's name.
+    CHECK (status = 0 OR assigned_by IS NULL OR assigned_by = 1),
     CHECK ((embedder IS NULL) = (landmarks IS NULL)
        AND (embedder IS NULL) = (score IS NULL)
        AND (embedder IS NULL) = (size IS NULL)

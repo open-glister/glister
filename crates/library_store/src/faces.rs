@@ -151,7 +151,12 @@ impl LibraryStore {
 
     /// Every face, rejection and the face id high-water mark.
     pub fn face_set(&self) -> StoreResult<FaceSet> {
-        load(&self.connection)
+        // One read transaction: faces and rejections of the same commit.
+        let snapshot = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Deferred,
+        )?;
+        load(&snapshot)
     }
 
     /// The suggestions of the last recompute, by cluster.
@@ -179,7 +184,8 @@ impl LibraryStore {
     }
 
     /// Applies the user's corrections in order, in one transaction: all of
-    /// them, or none if one names an unknown face or person. Merged and
+    /// them, or none if one names an unknown face or person, or merges
+    /// into a person that no longer exists. Merged and
     /// deleted people are removed. Machine state is left for
     /// [`LibraryStore::recompute_faces`].
     pub fn apply_face_corrections(&mut self, corrections: &[Correction]) -> StoreResult<()> {
@@ -187,6 +193,14 @@ impl LibraryStore {
         let before = load(&transaction)?;
         let mut after = before.clone();
         for &correction in corrections {
+            // The other corrections' people are checked by foreign keys.
+            if let Correction::Merge { into, .. } = correction
+                && !transaction
+                    .prepare_cached("SELECT 1 FROM persons WHERE id = ?1")?
+                    .exists([into as i64])?
+            {
+                return Err(StoreError::UnknownPerson(into));
+            }
             after
                 .apply(correction)
                 .map_err(|unknown| StoreError::UnknownFace(unknown.0))?;
@@ -228,11 +242,12 @@ impl LibraryStore {
             "SELECT (SELECT enabled FROM face_index), \
                     (SELECT COUNT(*) FROM media_items \
                      WHERE kind = 0 AND trashed_at_unix IS NULL), \
-                    (SELECT COUNT(*) FROM face_scans WHERE embedder = ?1), \
+                    (SELECT COUNT(*) FROM face_scans JOIN media_items ON id = item_id \
+                     WHERE embedder = ?1 AND kind = 0 AND trashed_at_unix IS NULL), \
                     (SELECT COUNT(*) FROM faces), \
                     (SELECT COUNT(*) FROM persons), \
-                    (SELECT COUNT(*) FROM faces WHERE assigned_by = 1), \
-                    (SELECT COUNT(*) FROM faces WHERE assigned_by = 0), \
+                    (SELECT COUNT(*) FROM faces WHERE assigned_by = 1 AND status = 0), \
+                    (SELECT COUNT(*) FROM faces WHERE assigned_by = 0 AND status = 0), \
                     (SELECT COUNT(DISTINCT cluster_id) FROM faces), \
                     (SELECT COUNT(cluster_id) FROM faces), \
                     (SELECT COUNT(*) FROM faces WHERE status = 1), \
@@ -259,31 +274,29 @@ impl LibraryStore {
     }
 
     /// Deletes every face, person, correction, suggestion and scan record,
-    /// in one transaction, and turns People off. The deleted rows are
-    /// overwritten with zeros (`secure_delete`), and the write-ahead log is
-    /// emptied when no other connection is reading. Only the face id
-    /// high-water mark stays: ids are never reused.
-    pub fn delete_all_face_data(&mut self) -> StoreResult<()> {
-        self.connection.pragma_update(None, "secure_delete", true)?;
-        let deleted = self.connection.transaction().and_then(|transaction| {
-            transaction.execute_batch(
-                "DELETE FROM face_suggestions;
-                 DELETE FROM face_rejections;
-                 DELETE FROM faces;
-                 DELETE FROM persons;
-                 DELETE FROM face_scans;
-                 UPDATE face_index SET enabled = 0;",
-            )?;
-            transaction.commit()
-        });
-        self.connection
-            .pragma_update(None, "secure_delete", false)?;
-        deleted?;
-        // Returns (busy, log frames, checkpointed frames); busy when another
-        // connection reads, and the log then empties on a later checkpoint.
-        self.connection
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-        Ok(())
+    /// in one transaction, and turns People off. Deleted rows are
+    /// overwritten with zeros (`secure_delete`, on for every connection),
+    /// then the write-ahead log is emptied. Only the face id high-water mark
+    /// stays: ids are never reused.
+    ///
+    /// Returns `false` when another connection was reading, e.g. an open
+    /// window: the log then keeps older pages until a later checkpoint.
+    pub fn delete_all_face_data(&mut self) -> StoreResult<bool> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute_batch(
+            "DELETE FROM face_suggestions;
+             DELETE FROM face_rejections;
+             DELETE FROM faces;
+             DELETE FROM persons;
+             DELETE FROM face_scans;
+             UPDATE face_index SET enabled = 0;",
+        )?;
+        transaction.commit()?;
+        // (busy, log frames, checkpointed frames).
+        let busy: bool =
+            self.connection
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+        Ok(!busy)
     }
 }
 

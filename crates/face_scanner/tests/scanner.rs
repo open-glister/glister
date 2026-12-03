@@ -78,6 +78,7 @@ fn config(database: PathBuf, worker: PathBuf) -> ScanConfig {
         worker,
         models: PathBuf::from("/nonexistent"),
         threads: None,
+        on_battery: || false,
     }
 }
 
@@ -106,6 +107,27 @@ fn every_photo_is_scanned_and_recorded() {
     assert!(calls >= 2, "progress at the start and the end");
     let store = LibraryStore::open(&database).expect("store");
     assert_eq!(store.unscanned_photos(Models::EMBEDDER_ID), Ok(Vec::new()));
+}
+
+#[test]
+fn nothing_is_analysed_on_battery() {
+    let folder = tempfile::tempdir().expect("folder");
+    let database = library(folder.path(), folder.path(), &FILES, true);
+    let worker = fake_worker(folder.path(), "");
+    let config = ScanConfig {
+        on_battery: || true,
+        ..config(database.clone(), worker)
+    };
+
+    let scanner = Scanner::start(config, |_| {});
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    drop(scanner);
+
+    let store = LibraryStore::open(&database).expect("store");
+    assert_eq!(
+        store.unscanned_photos(Models::EMBEDDER_ID).map(|p| p.len()),
+        Ok(5)
+    );
 }
 
 #[test]
@@ -243,6 +265,7 @@ fn the_public_test_photos_end_to_end() {
         worker: built_worker(),
         models: workspace().join("models"),
         threads: Some(2),
+        on_battery: || false,
     };
 
     let report = scan(&config, |_| {}).expect("scan");
@@ -300,7 +323,7 @@ fn the_public_test_photos_end_to_end() {
         Ok(1)
     );
 
-    store.delete_all_face_data().expect("delete");
+    assert_eq!(store.delete_all_face_data(), Ok(true));
     let stats = store.face_stats(Models::EMBEDDER_ID).expect("stats");
     assert_eq!(
         (

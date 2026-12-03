@@ -48,7 +48,8 @@ pub const WORKER_NAME: &str = "glister-faces-worker";
 /// Photos stored per transaction, each followed by a recompute: about ten
 /// seconds of work for four worker threads.
 const BATCH: usize = 64;
-/// How often the power source is checked.
+/// How often the power source, and whether People is still on, are
+/// checked.
 const POWER_POLL: Duration = Duration::from_secs(5);
 
 /// Where the scanner finds the library, the worker and the models.
@@ -63,6 +64,9 @@ pub struct ScanConfig {
     /// Worker threads; `None` lets the worker choose (one per eight
     /// logical CPUs).
     pub threads: Option<usize>,
+    /// Whether to pause now: [`power::on_battery`], or a fixed answer in
+    /// tests.
+    pub on_battery: fn() -> bool,
 }
 
 /// Counts only: the scanner never reports a file name.
@@ -265,7 +269,7 @@ impl Session<'_> {
         let window = 2 * ready.threads.max(1);
         let mut queue: VecDeque<UnscannedPhoto> = store.unscanned_photos(&embedder)?.into();
         self.progress.total = queue.len();
-        self.set_paused(power::on_battery());
+        self.set_paused((self.config.on_battery)());
         let mut power_checked = Instant::now();
         progress(&self.progress);
 
@@ -302,7 +306,12 @@ impl Session<'_> {
             }
             if power_checked.elapsed() >= POWER_POLL {
                 power_checked = Instant::now();
-                let on_battery = power::on_battery();
+                // Turned off (and its data deleted) meanwhile: stop now
+                // rather than at the next batch, or when power returns.
+                if !store.people_enabled()? {
+                    return Ok(Outcome::TurnedOff);
+                }
+                let on_battery = (self.config.on_battery)();
                 if on_battery != self.progress.paused {
                     // Nothing waits to be stored while paused.
                     if on_battery && !self.store(store, &embedder, &thresholds)? {

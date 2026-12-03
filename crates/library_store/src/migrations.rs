@@ -225,7 +225,11 @@ mod tests {
     fn two_connections_opening_an_old_library_at_once_both_succeed() {
         let folder = tempfile::tempdir().expect("temporary folder");
         let path = folder.path().join("library.db");
+        // As Glister leaves it: in WAL mode, which is persistent.
         let mut connection = Connection::open(&path).expect("open");
+        connection
+            .execute_batch("PRAGMA journal_mode = WAL;")
+            .expect("WAL");
         apply_through(&mut connection, 1).expect("version 1");
         drop(connection);
         let open = |path: std::path::PathBuf| {

@@ -68,6 +68,15 @@
   balanced, on AC, not idle: load average 5–11 from other agents): 306 synthetic photos plus the 6
   NASA photos scanned at 13.3 photos/s with 4 worker threads; one 64-photo batch at 10,000 stored
   faces 673 ms, of which recompute 655 ms and load 7 ms (the write lock is held that long).
+  Faces: "ignore" and "not a face" keep a user's name (hidden, unused) so "restore" brings it
+  back; rescans index faces by photo. Reviewed by gpt-6.2-astra high: fixed secure_delete on every
+  connection (rescanned embeddings lingered), delete-all reports a busy WAL checkpoint, the scanner
+  stops within 5 s once People is off, merge into a deleted person refused, consistent face-set
+  reads, scan counts exclude the Trash, injectable power probe (tests hung on battery). Declined:
+  two scanners at once (window plus CLI: duplicate work only), non-UTF-8 `--models` (worker's
+  pre-existing argument parsing), concurrent first creation of a non-WAL database.
+  Open: faces a new embedder misses keep the old analysis until box re-embedding (`Embed`) is
+  supervised, with box drawing; recompute under the write lock grows as n² (655 ms at 10k faces).
 
 - 2026-12-03: M0 re-measured on an idle machine (release cb692b4, synthetic 52,000 items, headless
   GNOME Shell, **on battery, balanced**: the earlier figures were on AC, so the two sets do not

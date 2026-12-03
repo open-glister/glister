@@ -251,6 +251,53 @@ fn not_a_face_suppresses_redetection_and_survives_a_missed_one() {
     assert_eq!(left, vec![1]);
 }
 
+#[test]
+fn an_inactive_named_face_keeps_its_name_but_neither_shows_nor_counts_it() {
+    let alice = unit(&[1.0]);
+    let mut set = library(&[(1, 0, &alice), (2, 0, &alice), (3, 0, &alice)]);
+    assign(&mut set, 1, 7);
+    assign(&mut set, 2, 7);
+    set.recompute(MODEL, &Thresholds::SFACE);
+    assert_eq!(stored(&set, 3).assignment, auto(7));
+
+    for inactive in [
+        Correction::Ignore { face: 1 },
+        Correction::NotAFace { face: 1 },
+    ] {
+        set.apply(inactive).expect("face");
+        set.recompute(MODEL, &Thresholds::SFACE);
+        assert_eq!(stored(&set, 1).assignment, user(7), "the name is kept");
+        assert_eq!(stored(&set, 1).person(), None, "but not shown");
+        assert_eq!(stored(&set, 1).cluster, None);
+    }
+    // Face 2 alone still names photo 3's face; with it inactive too, the
+    // inactive faces are no exemplars.
+    assert_eq!(stored(&set, 3).assignment, auto(7));
+    set.apply(Correction::Ignore { face: 2 }).expect("face");
+    set.recompute(MODEL, &Thresholds::SFACE);
+    assert_eq!(stored(&set, 3).assignment, None);
+
+    set.apply(Correction::Restore { face: 1 }).expect("face");
+    set.recompute(MODEL, &Thresholds::SFACE);
+    assert_eq!(stored(&set, 1).person(), Some(7), "restored with its name");
+    assert_eq!(stored(&set, 3).assignment, auto(7));
+}
+
+#[test]
+fn a_rescan_reads_only_its_photos_faces() {
+    // Faces of other photos, overlapping the same boxes, stay untouched.
+    let alice = unit(&[1.0]);
+    let mut set = library(&[(1, 0, &alice), (2, 0, &alice)]);
+    let before = stored(&set, 2).clone();
+    set.rescan(1, MODEL, Vec::new());
+    assert!(set.face(1).is_none());
+    assert_eq!(set.face(2), Some(&before));
+    set.rescan(1, MODEL, vec![detection(rect(0), alice.clone())]);
+    assert_eq!(set.faces().filter(|face| face.photo == 1).count(), 1);
+    assert_eq!(set.by_photo.get(&2).map(BTreeSet::len), Some(1));
+    assert_eq!(set.by_photo.get(&1).map(BTreeSet::len), Some(1));
+}
+
 /// A square box of `side` centred on (0.5, 0.5).
 fn square(side: f32) -> Rect {
     Rect {
@@ -400,16 +447,21 @@ fn check_invariants(set: &FaceSet, embedder: &str, seed: u64) {
     let mut cluster_photos: BTreeMap<ClusterId, Vec<PhotoId>> = BTreeMap::new();
     for face in set.faces() {
         if let Some(assignment) = face.assignment {
-            assert_eq!(face.status, Status::Face, "seed {seed}: assigned non-face");
+            assert!(
+                face.status == Status::Face || assignment.by == AssignedBy::User,
+                "seed {seed}: machine assigned a non-face"
+            );
             assert!(
                 !set.rejections().contains(&(face.id, assignment.person)),
                 "seed {seed}: face {} assigned to a person it was rejected for",
                 face.id
             );
-            people_in_photo
-                .entry((face.photo, assignment.person))
-                .or_default()
-                .push(assignment.by);
+            if face.status == Status::Face {
+                people_in_photo
+                    .entry((face.photo, assignment.person))
+                    .or_default()
+                    .push(assignment.by);
+            }
         }
         if let Some(cluster) = face.cluster {
             assert!(

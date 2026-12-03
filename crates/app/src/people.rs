@@ -23,6 +23,7 @@ fn config(database: &Path, models: Option<PathBuf>) -> Result<ScanConfig, String
         worker: executable.with_file_name(WORKER_NAME),
         models: models.unwrap_or_else(|| PathBuf::from(DEFAULT_MODELS)),
         threads: None,
+        on_battery: glister_face_scanner::power::on_battery,
     })
 }
 
@@ -126,9 +127,15 @@ pub fn stats(database: &Path) -> Result<(), String> {
 
 /// `glister --people-delete`: deletes all face data and turns People off.
 pub fn delete(database: &Path) -> Result<(), String> {
-    LibraryStore::open(database)
+    let emptied = LibraryStore::open(database)
         .and_then(|mut store| store.delete_all_face_data())
         .map_err(|error| error.to_string())?;
     println!("All face data deleted; People is off.");
+    if !emptied {
+        println!(
+            "Glister is open elsewhere: the database's write-ahead log keeps older pages \
+             until it closes."
+        );
+    }
     Ok(())
 }

@@ -132,6 +132,8 @@ pub struct StoredFace {
     pub bounds: Rect,
     pub origin: Origin,
     pub status: Status,
+    /// A user assignment stays while the face is inactive (not a face,
+    /// ignored); show [`StoredFace::person`] instead.
     pub assignment: Option<Assignment>,
     /// Unnamed cluster, machine-owned.
     pub cluster: Option<ClusterId>,
@@ -153,6 +155,14 @@ impl StoredFace {
     /// model, of good enough quality.
     pub fn is_clusterable(&self, embedder: &str) -> bool {
         self.status == Status::Face && self.analysis_by(embedder).is_some_and(Face::is_clusterable)
+    }
+
+    /// The person to show for this face: none while it is "not a face"
+    /// or ignored, even if the user named it before.
+    pub fn person(&self) -> Option<PersonId> {
+        self.assignment
+            .filter(|_| self.status == Status::Face)
+            .map(|assignment| assignment.person)
     }
 
     fn user_person(&self) -> Option<PersonId> {
@@ -416,11 +426,19 @@ impl FaceSet {
         Ok(())
     }
 
+    /// "Not a face", "ignore" and "restore". A name the user gave stays
+    /// while the face is inactive, unused and not shown ([`StoredFace::person`]),
+    /// so that restoring the face brings it back; machine state goes.
     fn set_status(&mut self, face: FaceId, status: Status) -> Result<(), UnknownFace> {
         let stored = self.faces.get_mut(&face).ok_or(UnknownFace(face))?;
         stored.status = status;
         if status != Status::Face {
-            stored.assignment = None;
+            if stored
+                .assignment
+                .is_some_and(|a| a.by == AssignedBy::Machine)
+            {
+                stored.assignment = None;
+            }
             stored.cluster = None;
         }
         Ok(())
@@ -648,11 +666,14 @@ impl FaceSet {
         exemplars
     }
 
-    /// The people the user named in each photo, whatever the analyses.
+    /// The people the user named in each photo, whatever the analyses;
+    /// inactive faces do not count.
     fn confirmed_people(&self) -> BTreeMap<PhotoId, BTreeSet<PersonId>> {
         let mut confirmed: BTreeMap<PhotoId, BTreeSet<PersonId>> = BTreeMap::new();
         for face in self.faces.values() {
-            if let Some(person) = face.user_person() {
+            if let Some(person) = face.user_person()
+                && face.status == Status::Face
+            {
                 confirmed.entry(face.photo).or_default().insert(person);
             }
         }

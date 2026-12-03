@@ -218,6 +218,13 @@ fn people_ids_are_never_reused_and_merges_delete_the_merged() {
         .expect("count");
     assert_eq!(people, 0);
     assert!(store.create_person("C").expect("person") > b);
+    // Merging into someone deleted fails, and keeps the merged person.
+    let c = store.create_person("D").expect("person");
+    assert_eq!(
+        store.apply_face_corrections(&[Correction::Merge { from: c, into: a }]),
+        Err(StoreError::UnknownPerson(a))
+    );
+    assert_eq!(store.face_stats(MODEL).map(|stats| stats.people), Ok(2));
     // A failing correction leaves everything as it was.
     let before = store.face_set().expect("load");
     assert_eq!(
@@ -358,6 +365,9 @@ fn deleting_all_face_data_leaves_nothing_behind() {
     let path = folder.path().join("library.db");
     let marker = odd_face(1);
     let pattern = floats_to_db(&marker.embedding.as_slice()[..8]);
+    // A face that a rescan replaces before the deletion.
+    let replaced = odd_face(3);
+    let replaced_pattern = floats_to_db(&replaced.embedding.as_slice()[..8]);
     {
         let mut store = LibraryStore::open(&path).expect("store");
         store
@@ -365,20 +375,23 @@ fn deleting_all_face_data_leaves_nothing_behind() {
             .expect("insert");
         store.set_people_enabled(true).expect("enable");
         store
+            .record_face_scans(MODEL, &SFACE, &[(id(1), vec![replaced])])
+            .expect("record");
+        store
             .record_face_scans(MODEL, &SFACE, &[(id(1), vec![odd_face(0), marker])])
             .expect("record");
         let person = store.create_person("A").expect("person");
         store
             .apply_face_corrections(&[
-                Correction::Assign { face: 1, person },
-                Correction::Reject { face: 2, person },
+                Correction::Assign { face: 2, person },
+                Correction::Reject { face: 3, person },
             ])
             .expect("corrections");
         // A reader on another connection, as the window's library thread.
         let reader = LibraryStore::open(&path).expect("second connection");
         assert_eq!(reader.face_stats(MODEL).map(|stats| stats.faces), Ok(2));
 
-        store.delete_all_face_data().expect("delete");
+        assert_eq!(store.delete_all_face_data(), Ok(true));
 
         for table in [
             "faces",
@@ -396,15 +409,17 @@ fn deleting_all_face_data_leaves_nothing_behind() {
             assert_eq!(rows, 0, "{table}");
         }
         assert_eq!(store.people_enabled(), Ok(false));
-        assert_eq!(store.face_set().map(|set| set.next_face_id()), Ok(3));
+        assert_eq!(store.face_set().map(|set| set.next_face_id()), Ok(4));
         assert!(store.item(id(1)).expect("read").is_some());
         drop(reader);
     }
     let bytes = std::fs::read(&path).expect("database file");
-    assert!(
-        !bytes.windows(pattern.len()).any(|window| window == pattern),
-        "an embedding is still in the file"
-    );
+    for pattern in [pattern, replaced_pattern] {
+        assert!(
+            !bytes.windows(pattern.len()).any(|window| window == pattern),
+            "an embedding is still in the file"
+        );
+    }
     assert!(!folder.path().join("library.db-wal").exists());
 }
 
