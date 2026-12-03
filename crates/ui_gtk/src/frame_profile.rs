@@ -37,6 +37,11 @@ const SLOW_LONE_FRAME: Duration = Duration::from_millis(8);
 struct FrameSpan {
     started_at: Instant,
     frames: u32,
+    /// Intervals from a frame to the next that end in the span: one fewer
+    /// than frames for the run's first span, which starts at its first
+    /// frame; as many as frames for the next ones, which start at the
+    /// frame before.
+    intervals: u32,
     max_interval: Duration,
     layout_total: Duration,
     layout_max: Duration,
@@ -49,6 +54,7 @@ impl FrameSpan {
         Self {
             started_at,
             frames: 0,
+            intervals: 0,
             max_interval: Duration::ZERO,
             layout_total: Duration::ZERO,
             layout_max: Duration::ZERO,
@@ -60,6 +66,7 @@ impl FrameSpan {
     fn add(&mut self, interval: Option<Duration>, layout: Duration, paint: Duration) {
         self.frames += 1;
         if let Some(interval) = interval {
+            self.intervals += 1;
             self.max_interval = self.max_interval.max(interval);
         }
         self.layout_total += layout;
@@ -72,16 +79,20 @@ impl FrameSpan {
         self.frames > 1 || self.layout_max + self.paint_max >= SLOW_LONE_FRAME
     }
 
-    fn report(&self, ended_at: Instant) {
-        let frames = self.frames.max(1);
+    fn fps(&self, ended_at: Instant) -> f64 {
         let elapsed = ended_at - self.started_at;
-        // The span starts at its first frame, so it holds one interval
-        // fewer than frames.
-        let fps = if elapsed.is_zero() {
+        if elapsed.is_zero() {
             0.0
         } else {
-            f64::from(frames - 1) / elapsed.as_secs_f64()
-        };
+            f64::from(self.intervals) / elapsed.as_secs_f64()
+        }
+    }
+
+    /// Print the span's line; its frame rate.
+    fn report(&self, ended_at: Instant) -> f64 {
+        let frames = self.frames.max(1);
+        let elapsed = ended_at - self.started_at;
+        let fps = self.fps(ended_at);
         glister_profiler::profile!(
             "frames: {} in {:.0}ms, {fps:.1} fps, interval max {:.1}ms, layout avg {:.2} max {:.2}ms, paint avg {:.2} max {:.2}ms",
             self.frames,
@@ -92,6 +103,7 @@ impl FrameSpan {
             ms(self.paint_total / frames),
             ms(self.paint_max),
         );
+        fps
     }
 }
 
@@ -126,14 +138,12 @@ impl FrameRecorder {
         }
     }
 
-    /// Record the cycle that just ended, if it drew a frame.
-    fn cycle_ended(&mut self) {
-        let Some(cycle) = self.cycle.take() else {
-            return;
-        };
-        let Some(paint_done) = cycle.paint_done else {
-            return;
-        };
+    /// Record the cycle that just ended, if it drew a frame. The frame
+    /// rate of the line this printed, if any.
+    fn cycle_ended(&mut self) -> Option<f64> {
+        let cycle = self.cycle.take()?;
+        let paint_done = cycle.paint_done?;
+        let mut reported = None;
         let update_done = cycle.update_done.unwrap_or(cycle.started);
         let layout_done = cycle.layout_done.unwrap_or(update_done);
         let previous_paint_done = self.last_paint_done.replace(paint_done);
@@ -145,7 +155,7 @@ impl FrameRecorder {
                 previous_paint_done,
             )
         {
-            span.report(ended_at);
+            reported = Some(span.report(ended_at));
         }
         let span = self.span.get_or_insert_with(|| FrameSpan::new(paint_done));
         span.add(
@@ -154,9 +164,10 @@ impl FrameRecorder {
             paint_done - layout_done,
         );
         if paint_done - span.started_at >= SUMMARY_SPAN {
-            span.report(paint_done);
+            reported = Some(span.report(paint_done));
             self.span = Some(FrameSpan::new(paint_done));
         }
+        reported
     }
 }
 
@@ -201,4 +212,27 @@ pub fn install(window: &gtk::ApplicationWindow) {
             recorder.borrow_mut().cycle_ended();
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_steady_rate_reads_the_same_in_every_line() {
+        let interval = Duration::from_secs(1) / 90;
+        let start = Instant::now();
+        let mut recorder = FrameRecorder::default();
+        let mut rates = Vec::new();
+        for frame in 0..400 {
+            let paint_done = start + interval * frame;
+            recorder.cycle_started(paint_done);
+            recorder.phase_done(|cycle| &mut cycle.paint_done, paint_done);
+            rates.extend(recorder.cycle_ended());
+        }
+        assert!(rates.len() >= 3, "{rates:?}");
+        for rate in rates {
+            assert!((rate - 90.0).abs() < 0.01, "{rate}");
+        }
+    }
 }

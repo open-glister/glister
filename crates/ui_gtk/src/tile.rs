@@ -97,23 +97,23 @@ mod imp {
             let (width, height) = (tile.width() as f32, tile.height() as f32);
             let picture = tile.picture_rect(width, height);
             let picture = graphene::Rect::new(picture.x, picture.y, picture.width, picture.height);
+            // A square cell crops its picture, placeholder included.
+            let cover = self.style.get() == TileStyle::Square;
+            if cover {
+                snapshot.push_clip(&graphene::Rect::new(0.0, 0.0, width, height));
+            }
             match self.texture.borrow().as_ref() {
                 Some(texture) => {
-                    let bounds = graphene::Rect::new(0.0, 0.0, width, height);
-                    let cover = self.style.get() == TileStyle::Square;
-                    if cover {
-                        snapshot.push_clip(&bounds);
-                    }
                     snapshot.append_scaled_texture(texture, gsk::ScalingFilter::Linear, &picture);
-                    if cover {
-                        snapshot.pop();
-                    }
                 }
                 None => {
                     let mut color = tile.color();
                     color.set_alpha(PLACEHOLDER_ALPHA);
                     snapshot.append_color(&color, &picture);
                 }
+            }
+            if cover {
+                snapshot.pop();
             }
             if let Some(badge) = self.badge.get() {
                 tile.snapshot_child(badge, snapshot);

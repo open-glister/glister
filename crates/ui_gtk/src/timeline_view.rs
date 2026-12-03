@@ -443,13 +443,23 @@ impl TimelineView {
             );
         }
         if let (Some(anchor), Some(adjustment)) = (anchor, &vadjustment) {
-            // Set before the adjustment is configured for the new height,
-            // which clamps it; the handler only queues an allocation.
+            // The new range and position together, so that whoever follows
+            // the scroll position sees it in the new range. The view's own
+            // handler only queues an allocation: it is being allocated.
             let offset = layout.offset_of(anchor) - top_inset;
+            let upper = f64::from(layout.height()).max(adjustment.page_size());
             state.layout = Some(layout);
             drop(state);
-            adjustment.set_upper(f64::from(offset) + adjustment.page_size());
-            self.with_blocked_handler(|| adjustment.set_value(f64::from(offset)));
+            self.with_blocked_handler(|| {
+                adjustment.configure(
+                    f64::from(offset),
+                    adjustment.lower(),
+                    upper,
+                    adjustment.step_increment(),
+                    adjustment.page_increment(),
+                    adjustment.page_size(),
+                );
+            });
         } else {
             state.layout = Some(layout);
         }
@@ -517,10 +527,15 @@ impl TimelineView {
             state.release_all();
             return;
         };
-        // Rows hold consecutive items and months, so what is in view is
-        // one range of each.
+        // Rows hold consecutive items, so the tiles in view are one range.
+        // A month's heading is in view only if its own row is: the month's
+        // later rows may be in view without it.
         let items = first_row.first..last_row.first + last_row.count;
-        let sections = first_row.section..=last_row.section;
+        let headings: Vec<u32> = rows
+            .iter()
+            .filter(|row| row.kind == RowKind::Header)
+            .map(|row| row.section)
+            .collect();
 
         let spare_tiles = &mut state.spare_tiles;
         state.tiles.retain(|index, tile| {
@@ -534,7 +549,7 @@ impl TimelineView {
         });
         let spare_headers = &mut state.spare_headers;
         state.headers.retain(|index, header| {
-            let keep = sections.contains(index);
+            let keep = headings.contains(index);
             if !keep {
                 header.row.set_child_visible(false);
                 spare_headers.push(header.clone());

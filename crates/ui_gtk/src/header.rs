@@ -93,8 +93,8 @@ impl Header {
         tile_size.set_size_request(140, -1);
         tile_size.set_valign(gtk::Align::Center);
         tile_size.set_tooltip_text(Some("Thumbnail size"));
-        let smaller = icon_button("zoom-out-symbolic", "Smaller thumbnails");
-        let larger = icon_button("zoom-in-symbolic", "Larger thumbnails");
+        let smaller = icon_button("list-remove-symbolic", "Smaller thumbnails");
+        let larger = icon_button("list-add-symbolic", "Larger thumbnails");
         for (button, step) in [(&smaller, -TILE_SIZE_STEP), (&larger, TILE_SIZE_STEP)] {
             let scale = tile_size.clone();
             button.connect_clicked(move |_| scale.set_value(scale.value() + step));
