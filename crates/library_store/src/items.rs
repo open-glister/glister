@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Media items: batched inserts, details, the timeline and its months.
+//! Media items: batched inserts, details, favourites, the timeline and
+//! its months.
 
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use glister_domain::{
     LocalDateTime, MediaItem, MediaItemId, MediaKind, RelativePath, displayed_aspect_ratio,
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, params, types::Value, vtab::array::Array};
 
 use crate::{
     LibraryStore, StoreResult,
@@ -52,6 +53,12 @@ pub(crate) const TIMELINE_SQL: &str = "SELECT id, COALESCE(captured_local, impor
      WHERE trashed_at_unix IS NULL \
      ORDER BY COALESCE(captured_local, imported_at_unix) DESC, id DESC";
 
+/// `items` as one parameter, for `rarray(?)`: a statement over a set of
+/// items runs once, however many there are.
+pub(crate) fn id_array(items: &[MediaItemId]) -> Array {
+    Rc::new(items.iter().map(|item| Value::from(item.get())).collect())
+}
+
 impl LibraryStore {
     /// Insert `items` in one transaction: all of them, or none if one
     /// fails. Returns their ids in the same order.
@@ -84,6 +91,27 @@ impl LibraryStore {
             .connection
             .prepare_cached("SELECT NOT EXISTS (SELECT 1 FROM media_items)")?
             .query_row([], |row| row.get(0))?)
+    }
+
+    /// Marks `items` as favourites, or not. Favourites stay in the
+    /// database: they are never written to files. Returns the items that
+    /// changed.
+    pub fn set_favourite(
+        &mut self,
+        items: &[MediaItemId],
+        favourite: bool,
+    ) -> StoreResult<Vec<MediaItemId>> {
+        let mut statement = self.connection.prepare_cached(
+            "UPDATE media_items SET favourite = ?1 \
+             WHERE favourite <> ?1 AND id IN rarray(?2) \
+             RETURNING id",
+        )?;
+        let changed = statement
+            .query_map(params![favourite, id_array(items)], |row| {
+                id_from_db(row, 0, MediaItemId::new)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(changed)
     }
 
     /// Every item not in the Trash, newest first: by timeline time, then

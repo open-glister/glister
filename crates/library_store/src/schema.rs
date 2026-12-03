@@ -346,3 +346,34 @@ WHERE item_id IN (SELECT id FROM media_items WHERE file_facts_read = 0);
 UPDATE media_items SET file_facts_read = 0
 WHERE file_facts_read = 1 AND id IN (SELECT item_id FROM shotwell_items);
 "#;
+
+/// Migration 9: albums as the user makes them in Glister. The tables are
+/// rebuilt, keeping their rows, because SQLite cannot add these to a table.
+pub(crate) const SCHEMA_V9_SQL: &str = r#"
+-- Ids are never reused, so a stale reference to a deleted album (a window
+-- that has not seen the deletion yet, an undo) cannot land in a new one.
+-- A name is never empty.
+CREATE TABLE albums_v9 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL CHECK (name <> '')
+);
+
+INSERT INTO albums_v9 (id, name) SELECT id, name FROM albums;
+
+CREATE TABLE album_items_v9 (
+    album_id INTEGER NOT NULL REFERENCES albums_v9 (id) ON DELETE CASCADE,
+    item_id INTEGER NOT NULL REFERENCES media_items (id) ON DELETE CASCADE,
+    PRIMARY KEY (album_id, item_id)
+) WITHOUT ROWID;
+
+INSERT INTO album_items_v9 (album_id, item_id) SELECT album_id, item_id FROM album_items;
+
+-- The memberships first: dropping the albums would cascade to them.
+DROP TABLE album_items;
+DROP TABLE albums;
+-- Renaming follows the foreign key: album_items_v9 then refers to albums.
+ALTER TABLE albums_v9 RENAME TO albums;
+ALTER TABLE album_items_v9 RENAME TO album_items;
+
+CREATE INDEX album_items_item ON album_items (item_id);
+"#;

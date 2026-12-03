@@ -11,7 +11,7 @@ use crate::{
     StoreError, StoreResult,
     schema::{
         SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
-        SCHEMA_V7_SQL, SCHEMA_V8_SQL,
+        SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL,
     },
 };
 
@@ -62,9 +62,14 @@ const MIGRATIONS: &[Migration] = &[
         description: "the values the user corrected",
         sql: SCHEMA_V8_SQL,
     },
+    Migration {
+        version: 9,
+        description: "albums: ids never reused, names never empty",
+        sql: SCHEMA_V9_SQL,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 8;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 9;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -424,6 +429,72 @@ mod tests {
             )
             .expect("read");
         assert_eq!((edited, captured, title.as_str()), (0, 100, "A"));
+    }
+
+    /// Albums made before version 9 keep their rows and items, and their
+    /// ids are not handed out again, from version `from` on.
+    fn albums_upgrade_from(from: u32) {
+        let mut connection = Connection::open_in_memory().expect("open");
+        connection
+            .execute_batch("PRAGMA foreign_keys = ON;")
+            .expect("foreign keys");
+        apply_through(&mut connection, from).expect("old version");
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (kind, relative_path, file_size, mime_type, \
+                    imported_at_unix) VALUES (0, X'612E6A7067', 10, 'image/jpeg', 0);
+                 INSERT INTO albums (id, name) VALUES (1, 'One'), (3, 'Three');
+                 INSERT INTO album_items (album_id, item_id) VALUES (3, 1);",
+            )
+            .expect("insert");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let read = |sql: &str| -> i64 {
+            connection
+                .query_row(sql, [], |row| row.get(0))
+                .expect("read")
+        };
+        assert_eq!(read("SELECT COUNT(*) FROM albums"), 2);
+        assert_eq!(
+            read("SELECT album_id FROM album_items WHERE item_id = 1"),
+            3
+        );
+        // The deleted album's id is not handed out again.
+        connection
+            .execute_batch(
+                "DELETE FROM albums WHERE id = 3; INSERT INTO albums (name) VALUES ('New');",
+            )
+            .expect("replace");
+        assert_eq!(read("SELECT id FROM albums WHERE name = 'New'"), 4);
+        assert_eq!(read("SELECT COUNT(*) FROM album_items"), 0, "cascaded");
+        assert!(
+            connection
+                .execute("INSERT INTO albums (name) VALUES ('')", [])
+                .is_err(),
+            "an empty name"
+        );
+        let (parent, index): (String, i64) = connection
+            .query_row(
+                "SELECT (SELECT \"table\" FROM pragma_foreign_key_list('album_items') \
+                         WHERE \"from\" = 'album_id'), \
+                        (SELECT COUNT(*) FROM sqlite_schema WHERE name = 'album_items_item')",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("schema");
+        assert_eq!((parent.as_str(), index), ("albums", 1));
+        assert_eq!(read("SELECT COUNT(*) FROM pragma_foreign_key_check"), 0);
+    }
+
+    #[test]
+    fn a_version_8_library_keeps_its_albums_and_never_reuses_their_ids() {
+        albums_upgrade_from(8);
+    }
+
+    #[test]
+    fn a_version_7_library_keeps_its_albums_through_every_upgrade() {
+        albums_upgrade_from(7);
     }
 
     #[test]

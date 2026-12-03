@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
+mod albums;
 mod capture_times;
 mod codec;
 mod edits;
@@ -26,6 +27,7 @@ mod people;
 mod schema;
 mod shotwell;
 
+pub use albums::AlbumSummary;
 pub use capture_times::{CaptureTimeChange, CaptureTimeChanged};
 pub use edits::{EditCounts, EditedFacts};
 pub use faces::{FaceStats, FaceToEmbed, UnscannedPhoto};
@@ -64,6 +66,8 @@ pub enum StoreError {
     UnknownFace(u64),
     /// A merge names a person who no longer exists.
     UnknownPerson(u64),
+    /// A change names an album that no longer exists.
+    UnknownAlbum(glister_domain::AlbumId),
     /// A correction arrived after People was turned off, and its data
     /// deleted: nothing was stored.
     PeopleOff,
@@ -106,6 +110,7 @@ impl std::fmt::Display for StoreError {
             ),
             Self::UnknownFace(id) => write!(f, "face {id} no longer exists"),
             Self::UnknownPerson(id) => write!(f, "person {id} no longer exists"),
+            Self::UnknownAlbum(id) => write!(f, "album {} no longer exists", id.get()),
             Self::PeopleOff => f.write_str("People is off"),
             Self::FaceChanged(id) => write!(f, "face {id} changed meanwhile"),
             Self::MachinePassChangedUserFacts => {

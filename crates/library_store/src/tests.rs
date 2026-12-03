@@ -7,8 +7,8 @@ use std::{
 };
 
 use glister_domain::{
-    CaptureFacts, CaptureModes, CaptureTime, Event, EventId, GeoPoint, LocalDateTime, MediaItem,
-    MediaItemId, MediaKind, Orientation, PixelSize, RelativePath, Tag, UtcOffset,
+    Album, CaptureFacts, CaptureModes, CaptureTime, Event, EventId, GeoPoint, LocalDateTime,
+    MediaItem, MediaItemId, MediaKind, Orientation, PixelSize, RelativePath, Tag, UtcOffset,
 };
 
 use jiff::tz::TimeZone;
@@ -1864,4 +1864,154 @@ fn a_time_corrected_in_shotwell_still_follows_shotwell() {
         .expect("merge again");
 
     assert_eq!(item_of(&store, a).captured, Some(later));
+}
+
+#[test]
+fn favourites_change_in_one_call_and_report_what_changed() {
+    let mut already = photo("already.jpg", Some(NOV_28_2026));
+    already.favourite = true;
+    let (mut store, ids) = store_with(&[
+        photo("a.jpg", Some(NOV_28_2026 + DAY)),
+        already,
+        photo("b.jpg", Some(NOV_28_2026 + 2 * DAY)),
+    ]);
+    let favourites = |store: &LibraryStore| -> Vec<bool> {
+        let timeline = store.timeline().expect("timeline");
+        ids.iter()
+            .map(|id| {
+                timeline
+                    .iter()
+                    .find(|entry| entry.id == *id)
+                    .expect("entry")
+                    .favourite
+            })
+            .collect()
+    };
+
+    let mut changed = store.set_favourite(&ids[..2], true).expect("favourite");
+
+    // The one already a favourite did not change.
+    assert_eq!(changed, [ids[0]]);
+    assert_eq!(favourites(&store), [true, true, false]);
+    changed = store.set_favourite(&ids, false).expect("not favourite");
+    changed.sort_unstable();
+    assert_eq!(changed, [ids[0], ids[1]]);
+    assert_eq!(favourites(&store), [false, false, false]);
+    // A gone item is skipped.
+    assert_eq!(
+        store.set_favourite(&[MediaItemId::new(999).expect("id")], true),
+        Ok(Vec::new())
+    );
+}
+
+fn album(name: &str) -> Album {
+    Album {
+        name: name.to_owned(),
+    }
+}
+
+#[test]
+fn an_album_holds_items_in_timeline_order_without_the_trash() {
+    let mut trashed = photo("trashed.jpg", Some(NOV_28_2026 + 5 * DAY));
+    trashed.trashed_at_unix = Some(NOV_28_2026 + 6 * DAY);
+    let (mut store, ids) = store_with(&[
+        photo("old.jpg", Some(NOV_28_2026)),
+        photo("new.jpg", Some(NOV_28_2026 + 2 * DAY)),
+        trashed,
+        photo("outside.jpg", Some(NOV_28_2026 + DAY)),
+    ]);
+
+    let holiday = store
+        .create_album(&album("holiday"), &ids[..3])
+        .expect("create");
+    let empty = store.create_album(&album("Empty"), &[]).expect("create");
+
+    assert_eq!(store.album_items(holiday), Ok(vec![ids[1], ids[0]]));
+    assert_eq!(store.album_items(empty), Ok(Vec::new()));
+    assert_eq!(
+        store.albums(),
+        Ok(vec![
+            AlbumSummary {
+                id: empty,
+                name: "Empty".to_owned(),
+                item_count: 0,
+            },
+            AlbumSummary {
+                id: holiday,
+                name: "holiday".to_owned(),
+                item_count: 2,
+            },
+        ])
+    );
+}
+
+#[test]
+fn adding_and_removing_report_the_items_that_changed() {
+    let (mut store, ids) = store_with(&[
+        photo("a.jpg", Some(NOV_28_2026)),
+        photo("b.jpg", Some(NOV_28_2026 + DAY)),
+        photo("c.jpg", Some(NOV_28_2026 + 2 * DAY)),
+    ]);
+    let id = store.create_album(&album("A"), &ids[..1]).expect("create");
+    let gone = MediaItemId::new(999).expect("id");
+
+    let mut added = store
+        .add_to_album(id, &[ids[0], ids[1], ids[2], gone])
+        .expect("add");
+    added.sort_unstable();
+
+    // Already in it, or gone from the library: not added.
+    assert_eq!(added, [ids[1], ids[2]]);
+    assert_eq!(store.album_items(id), Ok(vec![ids[2], ids[1], ids[0]]));
+    let mut removed = store
+        .remove_from_album(id, &[ids[0], ids[2], gone])
+        .expect("remove");
+    removed.sort_unstable();
+    assert_eq!(removed, [ids[0], ids[2]]);
+    assert_eq!(store.album_items(id), Ok(vec![ids[1]]));
+    // The items stay in the library.
+    assert_eq!(store.timeline().expect("timeline").len(), 3);
+}
+
+#[test]
+fn deleting_an_album_keeps_its_items_and_its_id_is_never_reused() {
+    let (mut store, ids) = store_with(&[photo("a.jpg", Some(NOV_28_2026))]);
+    let first = store.create_album(&album("First"), &ids).expect("create");
+
+    store.rename_album(first, "Renamed").expect("rename");
+    assert_eq!(store.albums().expect("albums")[0].name, "Renamed");
+    store.delete_album(first).expect("delete");
+
+    assert_eq!(store.albums(), Ok(Vec::new()));
+    assert!(store.item(ids[0]).expect("read").is_some());
+    assert_eq!(store.timeline().expect("timeline").len(), 1);
+    let second = store.create_album(&album("Second"), &[]).expect("create");
+    assert_ne!(second, first);
+    // A change to the deleted album fails and changes nothing.
+    for result in [
+        store.rename_album(first, "Again"),
+        store.delete_album(first),
+        store.add_to_album(first, &ids).map(|_| ()),
+        store.remove_from_album(first, &ids).map(|_| ()),
+    ] {
+        assert_eq!(result, Err(StoreError::UnknownAlbum(first)));
+    }
+    assert_eq!(store.album_items(second), Ok(Vec::new()));
+}
+
+#[test]
+fn an_album_needs_a_name_and_a_failed_creation_stores_nothing() {
+    let (mut store, ids) = store_with(&[photo("a.jpg", Some(NOV_28_2026))]);
+
+    assert!(matches!(
+        store.create_album(&album(""), &ids),
+        Err(StoreError::Database(_))
+    ));
+    assert_eq!(store.albums(), Ok(Vec::new()));
+    let id = store.create_album(&album("A"), &ids).expect("create");
+    assert!(matches!(
+        store.rename_album(id, ""),
+        Err(StoreError::Database(_))
+    ));
+    assert_eq!(store.albums().expect("albums")[0].name, "A");
 }
