@@ -244,7 +244,7 @@
   0.57 → 0.63 ms, photos 0.46 → 0.47 ms; first paint person 16.7 → 17.0 ms, photos 26.9 →
   27.1 ms.
 - 2026-12-03: favourites and albums (#10, decision in #22, branch `favourites`), in the database
-  only, never written to files. Schema v8 rebuilds `albums` with AUTOINCREMENT (a deleted
+  only, never written to files. Schema v9 rebuilds `albums` with AUTOINCREMENT (a deleted
   album's id is never reused, for undo, #16) and a non-empty name; the store changes a set of
   items in one call and one transaction (`set_favourite`, `create_album`, `add_to_album`,
   `remove_from_album`, `rename_album`, `delete_album`), returning what changed. A heart toggles
