@@ -269,7 +269,10 @@
   0 places, 33 titles (all from IPTC Caption or Headline, which Glister does not read), 6 comments.
   Before the two fixes above, 1,508 places and 103 comments were wrongly counted. Cross-review
   not run: Codex's usage limit was reached mid-review (resets 00:00); a self-review changed nothing.
-
+- 2026-12-03: a re-import keeps a favourite set or cleared in Glister (branch `shotwell-import`,
+  for the favourites branch). Schema v8 also records Shotwell's favourite mark at the last import
+  (`shotwell_items.favourite`, filled from the item's own value, which only Shotwell set until
+  now); a re-import changes an item's favourite only where Shotwell's mark changed since.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

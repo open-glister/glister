@@ -298,7 +298,9 @@ CREATE INDEX persons_main_face ON persons (main_face_id) WHERE main_face_id IS N
 "#;
 
 /// Migration 8: the values the user corrected, which reading the file
-/// never replaces (`crate::EditedFacts`).
+/// never replaces (`crate::EditedFacts`), and Shotwell's favourite mark as
+/// last imported, which a re-import compares rather than overwriting the
+/// user's.
 pub(crate) const SCHEMA_V8_SQL: &str = r#"
 -- Which of the item's capture time (1), location (2), title (4) and
 -- comment (8) the user set, in Glister or in Shotwell, without the file
@@ -306,4 +308,11 @@ pub(crate) const SCHEMA_V8_SQL: &str = r#"
 -- mirror is to write them to its XMP sidecar. A Shotwell import makes the
 -- first read of each file compare the two.
 ALTER TABLE media_items ADD COLUMN edited INTEGER NOT NULL DEFAULT 0;
+
+-- Whether Shotwell marked the item a favourite at the last import. A
+-- re-import changes the item's favourite only where this changed. Until
+-- now only Shotwell set favourites, so the item's own value is Shotwell's.
+ALTER TABLE shotwell_items ADD COLUMN favourite INTEGER NOT NULL DEFAULT 0;
+UPDATE shotwell_items SET favourite =
+    COALESCE((SELECT favourite FROM media_items WHERE id = item_id), 0);
 "#;

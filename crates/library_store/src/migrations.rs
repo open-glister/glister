@@ -307,6 +307,35 @@ mod tests {
     }
 
     #[test]
+    fn a_version_7_library_remembers_its_favourites_as_shotwells() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 7).expect("version 7");
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
+                    imported_at_unix, favourite) \
+                    VALUES (1, 0, X'61', 10, 'image/jpeg', 0, 1), \
+                           (2, 0, X'62', 10, 'image/jpeg', 0, 0);
+                 INSERT INTO shotwell_items (shotwell_kind, shotwell_id, item_id, \
+                    shotwell_path, flags, rating) \
+                    VALUES (0, 1, 1, X'2F61', 0, 5), (0, 2, 2, X'2F62', 0, 0), \
+                           (0, 3, NULL, X'2F63', 0, 5);",
+            )
+            .expect("insert");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let favourites: Vec<(i64, bool)> = connection
+            .prepare("SELECT shotwell_id, favourite FROM shotwell_items ORDER BY shotwell_id")
+            .expect("prepare")
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("read");
+        assert_eq!(favourites, [(1, true), (2, false), (3, false)]);
+    }
+
+    #[test]
     fn a_version_7_library_keeps_its_items_with_nothing_edited() {
         let mut connection = Connection::open_in_memory().expect("open");
         apply_through(&mut connection, 7).expect("version 7");

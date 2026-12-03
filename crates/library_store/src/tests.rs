@@ -1115,3 +1115,51 @@ fn timeline_entries_name_their_file() {
 
     assert_eq!(timeline[0].path.as_path(), Path::new("2026/a.jpg"));
 }
+
+#[test]
+fn a_reimport_changes_a_favourite_only_where_shotwell_changed_it() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    let favourite = |store: &LibraryStore| -> bool {
+        store
+            .connection
+            .query_row(
+                "SELECT favourite FROM media_items WHERE relative_path = CAST('a.jpg' AS BLOB)",
+                [],
+                |row| row.get(0),
+            )
+            .expect("favourite")
+    };
+    let set_in_glister = |store: &LibraryStore, on: bool| {
+        store
+            .connection
+            .execute(
+                "UPDATE media_items SET favourite = ?1 WHERE relative_path = CAST('a.jpg' AS BLOB)",
+                [on],
+            )
+            .expect("set the favourite");
+    };
+    let import = |store: &mut LibraryStore, shotwell_favourite: bool| {
+        let mut batch = shotwell_batch();
+        batch.items[0].item.favourite = shotwell_favourite;
+        store
+            .merge_shotwell(&batch, Path::new("/shotwell"))
+            .expect("merge");
+    };
+    import(&mut store, false);
+    assert!(!favourite(&store));
+
+    // Marked in Glister, kept while Shotwell's mark stays as it was.
+    set_in_glister(&store, true);
+    import(&mut store, false);
+    assert!(favourite(&store));
+    // Marked in Shotwell too, then cleared in Glister: still cleared.
+    import(&mut store, true);
+    assert!(favourite(&store));
+    set_in_glister(&store, false);
+    import(&mut store, true);
+    assert!(!favourite(&store));
+    // Shotwell's own change wins.
+    set_in_glister(&store, true);
+    import(&mut store, false);
+    assert!(!favourite(&store));
+}
