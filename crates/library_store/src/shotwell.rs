@@ -19,8 +19,9 @@
 //!   read: Shotwell's replaces the stored one only where they disagree, and
 //!   is then marked as the user's edit (see [`crate::edits`]). A value
 //!   Shotwell no longer has is kept;
-//! - the favourite mark, which Glister's user may change: replaced only
-//!   where Shotwell's changed since the last import;
+//! - the favourite mark and the Trash, which Glister's user may change:
+//!   replaced only where Shotwell's changed since the last import. An item
+//!   newly in Shotwell's trash enters the Trash at the import's time;
 //! - the file path, which Glister owns once the item is in the library,
 //!   so an item Glister has moved is still matched by its mapping. A
 //!   Shotwell row whose Shotwell path differs from the one recorded at its
@@ -28,8 +29,7 @@
 //!   old one is left untouched;
 //! - capture facts Shotwell does not record (camera, lens, exposure), and
 //!   the location when Shotwell has none;
-//! - the time an item entered the Trash, kept while Shotwell still has it
-//!   in its trash;
+//! - the time an item entered the Trash, kept while it stays there;
 //! - tag memberships, only ever added, never removed;
 //! - items and events deleted in Glister, which stay deleted.
 
@@ -193,9 +193,10 @@ fn merge_items(
 ) -> rusqlite::Result<HashMap<ShotwellSourceId, MediaItemId>> {
     let items = &batch.items;
     // The mapped item, or NULL once Glister deleted it, and whether
-    // Shotwell marked it a favourite at the last import.
+    // Shotwell marked it a favourite and had it in its trash at the last
+    // import.
     let mut lookup = transaction.prepare(
-        "SELECT item_id, favourite FROM shotwell_items \
+        "SELECT item_id, favourite, trashed FROM shotwell_items \
          WHERE shotwell_kind = ?1 AND shotwell_id = ?2 AND shotwell_path = ?3",
     )?;
     let mut path_taken = transaction
@@ -204,7 +205,8 @@ fn merge_items(
         "UPDATE media_items SET \
             imported_at_unix = ?2, \
             favourite = CASE WHEN ?3 = ?7 THEN favourite ELSE ?3 END, \
-            trashed_at_unix = CASE WHEN ?4 IS NULL THEN NULL \
+            trashed_at_unix = CASE WHEN (?4 IS NOT NULL) = ?8 THEN trashed_at_unix \
+                                   WHEN ?4 IS NULL THEN NULL \
                                    ELSE COALESCE(trashed_at_unix, ?4) END, \
             event_id = ?5, orientation = ?6 \
          WHERE id = ?1",
@@ -226,12 +228,13 @@ fn merge_items(
     let mut remember = transaction.prepare(
         "INSERT INTO shotwell_items \
             (shotwell_kind, shotwell_id, item_id, shotwell_path, flags, rating, \
-             transformations, editable_path, favourite) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+             transformations, editable_path, favourite, trashed) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
          ON CONFLICT (shotwell_kind, shotwell_id, shotwell_path) DO UPDATE SET \
             flags = excluded.flags, rating = excluded.rating, \
             transformations = excluded.transformations, \
-            editable_path = excluded.editable_path, favourite = excluded.favourite",
+            editable_path = excluded.editable_path, favourite = excluded.favourite, \
+            trashed = excluded.trashed",
     )?;
     let mut merged = HashMap::with_capacity(items.len());
     for shotwell in items {
@@ -240,15 +243,16 @@ fn merge_items(
             .shotwell_event
             .and_then(|shotwell_event| events.get(&shotwell_event).copied());
         let shotwell_path = shotwell.shotwell_path.as_os_str().as_bytes();
-        // As [`Mapped`], with Shotwell's favourite mark at the last import.
-        let mapped: Option<(Option<i64>, bool)> = lookup
+        // As [`Mapped`], with Shotwell's favourite and trash marks at the
+        // last import.
+        let mapped: Option<(Option<i64>, bool, bool)> = lookup
             .query_row(
                 params![kind_to_db(source.kind), source.id, shotwell_path],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
         let id = match mapped {
-            Some((Some(id), was_favourite)) => {
+            Some((Some(id), was_favourite, was_trashed)) => {
                 let item = &shotwell.item;
                 let location = item.facts.location;
                 update_item.execute(params![
@@ -259,6 +263,7 @@ fn merge_items(
                     event.map(EventId::get),
                     item.orientation.exif(),
                     was_favourite,
+                    was_trashed,
                 ])?;
                 let (read, described, edited) = stored.query_row([id], |row| {
                     let (described, edited) = described_from_row(row, 1)?;
@@ -302,7 +307,7 @@ fn merge_items(
                 counts.items_updated += 1;
                 id
             }
-            Some((None, _)) => {
+            Some((None, _, _)) => {
                 counts.items_deleted_in_glister += 1;
                 continue;
             }
@@ -332,6 +337,7 @@ fn merge_items(
                 .as_ref()
                 .map(|path| path.as_os_str().as_bytes()),
             shotwell.item.favourite,
+            shotwell.item.trashed_at_unix.is_some(),
         ])?;
         merged.insert(source, id);
     }

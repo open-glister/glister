@@ -1163,3 +1163,57 @@ fn a_reimport_changes_a_favourite_only_where_shotwell_changed_it() {
     import(&mut store, false);
     assert!(!favourite(&store));
 }
+
+#[test]
+fn a_reimport_changes_the_trash_only_where_shotwell_changed_it() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    let trashed = |store: &LibraryStore| -> Option<i64> {
+        store
+            .connection
+            .query_row(
+                "SELECT trashed_at_unix FROM media_items \
+                 WHERE relative_path = CAST('a.jpg' AS BLOB)",
+                [],
+                |row| row.get(0),
+            )
+            .expect("trashed")
+    };
+    let set_in_glister = |store: &LibraryStore, at: Option<i64>| {
+        store
+            .connection
+            .execute(
+                "UPDATE media_items SET trashed_at_unix = ?1 \
+                 WHERE relative_path = CAST('a.jpg' AS BLOB)",
+                [at],
+            )
+            .expect("set the Trash");
+    };
+    // Shotwell's trash as an import at `now` reads it.
+    let import = |store: &mut LibraryStore, in_shotwells_trash: bool, now: i64| {
+        let mut batch = shotwell_batch();
+        batch.items[0].item.trashed_at_unix = in_shotwells_trash.then_some(now);
+        store
+            .merge_shotwell(&batch, Path::new("/shotwell"))
+            .expect("merge");
+    };
+    import(&mut store, false, 100);
+    assert_eq!(trashed(&store), None);
+
+    // Trashed in Glister: survives re-imports while Shotwell's mark stays.
+    set_in_glister(&store, Some(150));
+    import(&mut store, false, 200);
+    assert_eq!(trashed(&store), Some(150));
+    // Restored in Glister, then newly trashed in Shotwell: trashed at the
+    // import's time.
+    set_in_glister(&store, None);
+    import(&mut store, true, 300);
+    assert_eq!(trashed(&store), Some(300));
+    // Restored in Glister while still in Shotwell's trash: stays restored.
+    set_in_glister(&store, None);
+    import(&mut store, true, 400);
+    assert_eq!(trashed(&store), None);
+    // Trashed in Glister, then restored in Shotwell: Shotwell's change wins.
+    set_in_glister(&store, Some(450));
+    import(&mut store, false, 500);
+    assert_eq!(trashed(&store), None);
+}

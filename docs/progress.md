@@ -273,6 +273,11 @@
   for the favourites branch). Schema v8 also records Shotwell's favourite mark at the last import
   (`shotwell_items.favourite`, filled from the item's own value, which only Shotwell set until
   now); a re-import changes an item's favourite only where Shotwell's mark changed since.
+- 2026-12-03: a re-import keeps the Trash as Glister's user left it (branch `shotwell-import`,
+  found by the app Trash branch): it restored every item Shotwell had not trashed. Schema v8 also
+  records whether Shotwell had the item in its trash at the last import (`shotwell_items.trashed`,
+  filled from the item's own Trash); a re-import changes the Trash only where that changed, and
+  an item newly in Shotwell's trash enters the Trash at the import's time.
 - 2026-12-03: import from Shotwell in the window (#3, branch `shotwell-import`). A library with no
   items opens "Import from Shotwell" (also in the main menu): Shotwell's library looked for at
   `~/.local/share/shotwell/data/photo.db`, then the Flatpak's; its photos, videos, events and tags

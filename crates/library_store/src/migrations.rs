@@ -307,15 +307,15 @@ mod tests {
     }
 
     #[test]
-    fn a_version_7_library_remembers_its_favourites_as_shotwells() {
+    fn a_version_7_library_remembers_its_favourites_and_trash_as_shotwells() {
         let mut connection = Connection::open_in_memory().expect("open");
         apply_through(&mut connection, 7).expect("version 7");
         connection
             .execute_batch(
                 "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
-                    imported_at_unix, favourite) \
-                    VALUES (1, 0, X'61', 10, 'image/jpeg', 0, 1), \
-                           (2, 0, X'62', 10, 'image/jpeg', 0, 0);
+                    imported_at_unix, favourite, trashed_at_unix) \
+                    VALUES (1, 0, X'61', 10, 'image/jpeg', 0, 1, NULL), \
+                           (2, 0, X'62', 10, 'image/jpeg', 0, 0, 1000);
                  INSERT INTO shotwell_items (shotwell_kind, shotwell_id, item_id, \
                     shotwell_path, flags, rating) \
                     VALUES (0, 1, 1, X'2F61', 0, 5), (0, 2, 2, X'2F62', 0, 0), \
@@ -325,14 +325,20 @@ mod tests {
 
         apply_pending(&mut connection).expect("upgrade");
 
-        let favourites: Vec<(i64, bool)> = connection
-            .prepare("SELECT shotwell_id, favourite FROM shotwell_items ORDER BY shotwell_id")
+        let marks: Vec<(i64, bool, bool)> = connection
+            .prepare(
+                "SELECT shotwell_id, favourite, trashed FROM shotwell_items \
+                 ORDER BY shotwell_id",
+            )
             .expect("prepare")
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .expect("query")
             .collect::<Result<_, _>>()
             .expect("read");
-        assert_eq!(favourites, [(1, true), (2, false), (3, false)]);
+        assert_eq!(
+            marks,
+            [(1, true, false), (2, false, true), (3, false, false)]
+        );
     }
 
     #[test]
