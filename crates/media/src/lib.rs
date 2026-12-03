@@ -26,6 +26,7 @@ pub mod synthetic;
 pub use cache::{SourceFingerprint, ThumbnailCache};
 pub use pool::{MediaKind, PoolConfig, ThumbnailPool, ThumbnailResult, ThumbnailTicket};
 pub use thumbnail::{
-    PaddedThumbnail, THUMBNAIL_SHORT_EDGE, Thumbnail, ThumbnailError, decode_photo, fit,
+    PaddedThumbnail, Picture, PictureFormat, THUMBNAIL_SHORT_EDGE, Thumbnail, ThumbnailError,
+    decode_photo, decode_picture, fit,
 };
 pub use video::{VideoMetadata, read_video_metadata};

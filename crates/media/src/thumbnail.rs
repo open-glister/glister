@@ -180,7 +180,7 @@ pub(crate) fn decode_in_sandbox(
     cancellable: &gio::Cancellable,
     short_edge: Option<u32>,
 ) -> Result<Thumbnail, ThumbnailError> {
-    let frame = decode_frame(path, cancellable, short_edge)?;
+    let frame = decode_frame(path, cancellable, short_edge, PACKED_FORMATS)?;
     let (width, height) = (frame.width(), frame.height());
     let rgb = packed_rgb(&frame)?;
     Ok(match short_edge {
@@ -213,20 +213,77 @@ fn read_if_jpeg(path: &Path) -> Result<Option<Vec<u8>>, ThumbnailError> {
     Ok(Some(bytes))
 }
 
+/// How a [`Picture`]'s pixels are laid out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureFormat {
+    /// Red, green and blue, one byte each.
+    Rgb8,
+    /// Red, green, blue and alpha, one byte each, colours premultiplied by
+    /// alpha.
+    Rgba8Premultiplied,
+}
+
+/// An original decoded at full size for display: rows of `stride` bytes
+/// in `format`, in the memory the decoder filled, never copied.
+#[derive(Clone, Debug)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub format: PictureFormat,
+    pub bytes: gio::glib::Bytes,
+}
+
+/// The formats the thumbnails' packing reads.
+const PACKED_FORMATS: MemoryFormatSelection =
+    MemoryFormatSelection::R8g8b8.union(MemoryFormatSelection::R8g8b8a8);
+
+/// Decodes an untrusted original in a glycin sandbox at full size, for
+/// display, and applies its orientation. Pictures with transparency keep
+/// it; the buffer is the decoder's own.
+pub fn decode_picture(
+    path: &Path,
+    cancellable: &gio::Cancellable,
+) -> Result<Picture, ThumbnailError> {
+    let frame = decode_frame(
+        path,
+        cancellable,
+        None,
+        MemoryFormatSelection::R8g8b8.union(MemoryFormatSelection::R8g8b8a8Premultiplied),
+    )?;
+    let format = match frame.memory_format() {
+        MemoryFormat::R8g8b8 => PictureFormat::Rgb8,
+        MemoryFormat::R8g8b8a8Premultiplied => PictureFormat::Rgba8Premultiplied,
+        other => {
+            return Err(ThumbnailError::Decode(format!(
+                "unexpected memory format {other:?}"
+            )));
+        }
+    };
+    Ok(Picture {
+        width: frame.width(),
+        height: frame.height(),
+        stride: frame.stride(),
+        format,
+        bytes: frame.buf_bytes(),
+    })
+}
+
 /// Oriented sRGB frame of an untrusted original, decoded in a glycin
-/// sandbox. `short_edge` is a size hint some loaders honour (SVG, some
-/// HEIF); most decode full size anyway.
+/// sandbox, in one of `formats`. `short_edge` is a size hint some loaders
+/// honour (SVG, some HEIF); most decode full size anyway.
 fn decode_frame(
     path: &Path,
     cancellable: &gio::Cancellable,
     short_edge: Option<u32>,
+    formats: MemoryFormatSelection,
 ) -> Result<glycin::Frame, ThumbnailError> {
     let mut loader = Loader::new(gio::File::for_path(path));
     loader
         // Glycin's own loop thread; the default would pick the GTK main
         // context once the application runs one.
         .main_context_selector(MainContextSelector::Managed)
-        .accepted_memory_formats(MemoryFormatSelection::R8g8b8 | MemoryFormatSelection::R8g8b8a8)
+        .accepted_memory_formats(formats)
         .cancellable(cancellable.clone());
     let decode = async {
         let mut image = loader.load().await?;
