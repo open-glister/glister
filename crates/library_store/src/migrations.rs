@@ -265,6 +265,21 @@ mod tests {
     }
 
     #[test]
+    fn a_version_5_library_upgrades_with_the_viewer_fill_on() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 5).expect("version 5");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let on: bool = connection
+            .query_row("SELECT viewer_blurred_fill FROM preferences", [], |row| {
+                row.get(0)
+            })
+            .expect("the preference");
+        assert!(on);
+    }
+
+    #[test]
     fn two_connections_opening_an_old_library_at_once_both_succeed() {
         let folder = tempfile::tempdir().expect("temporary folder");
         let path = folder.path().join("library.db");
