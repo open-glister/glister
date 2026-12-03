@@ -23,14 +23,39 @@
   the tile gap, round glass window buttons.
 - 2026-12-03: m0-store merged (d39abce): domain model, SQLite schema v1,
   read-only Shotwell import.
-- 2026-12-03: hover card arrow (ui-arrow): `GlassPopover` frosts, veils and
-  outlines card and arrow as one shape; GTK still places the arrow and sizes
-  the surface for the contents' shadow, which is kept off the arrow. Checked
-  in a headless GNOME Shell, light and dark, below, flipped and at both edges.
+- 2026-12-03: M0 integration (branch m0-integration): `glister --library-root DIR
+  --import-shotwell PATH` imports read-only (root recorded once, in the database under
+  `$XDG_DATA_HOME/glister/`), then `glister` browses the library: timeline and hover card from the
+  store on a library thread, thumbnails from the pool per visible tile plus one screen of prefetch
+  in the scroll direction. A background indexer reads every file once (schema v2,
+  `file_facts_read`): capture time with offset, size, pixel size, camera, exposure, GPS, video
+  size and duration; Shotwell re-imports never overwrite them, but Shotwell's orientation
+  (rotations made there) stays authoritative. The timeline reloads 1 s after a batch changed it,
+  keeping the item at the top of the view in place. One glib (gtk4 0.11). `cargo xtask
+  synthetic-shotwell` and an end-to-end test (originals and Shotwell db byte-identical after).
+  Cached thumbnails decoded black with jpeg-encoder's optimised Huffman tables (non-interleaved
+  scans, misread by zune-jpeg 0.5): now standard tables, cache layout v2.
+  Reviewed by gpt-6.2-astra high: 4 fixes (Shotwell rotations, root recorded only after a useful
+  import, non-UTF-8 paths, prefetch capped under the pool queue), 4 declined (see below).
+  Measured (release, balanced, on AC, load average 10-12 from other builds, headless GNOME Shell
+  3440x1440@100, default 1400x900 window, synthetic 52,000 items): warm start first idle
+  112-135 ms, first screen of thumbnails 138-161 ms (47 tiles), timeline read 35-54 ms;
+  cold thumbnail cache first screen 1.6-1.8 s; scrolling at 1,250 px/s 90-111 fps in Mosaic,
+  Square and Whole; style switch to every tile showing its thumbnail 4-5 ms from disk cache,
+  under 1.2 ms from memory. Indexing 52,000 files: 22 s. Full cache: 1.3 GB, 26.5 min to render.
+  Real Shotwell library (counts only): 51,595 items, 5,265 events, 34 tags, all under one root;
+  import 579 ms, re-import 339 ms.
 
 ## Next (M0)
-1. UI (#1): wire `glister` to the library store and the thumbnail cache (it runs only on `--demo` now).
-2. Re-measure, on an idle machine, cold start <= 225 ms and >= 90 fps scrolling at 50k items.
+1. Re-measure on an idle machine; maximised window and HiDPI (only the default window was driven).
+2. Thumbnail rendering throughput (about 30/s cold with 8 renderers) dominates the cold first
+   screen: #2.
+
+## Known limits (declined at review, M0 scope)
+- A thumbnail that failed once (file missing, drive unmounted) stays blank until restart.
+- A running window does not see a Shotwell import made by another `glister` process.
+- Values corrected in Shotwell (time, GPS) are not kept yet, and video capture time is not read: #49.
+- Importing a database onto itself (`--import-shotwell` pointing at Glister's own database).
 
 ## Backlog
 GitHub issues on open-glister/glister (milestones M0–M5, labels `alpha`, `alpha-nice`, `later`,
@@ -38,12 +63,6 @@ GitHub issues on open-glister/glister (milestones M0–M5, labels `alpha`, `alph
 
 ## Blockers / waiting on the maintainer
 - Org avatar: upload docs/logo/logo-512.png in the GitHub web UI (API cannot set it).
-
-## Integration notes
-- m0-store merged (d39abce), reviewed by gpt-6.2-astra high (4 fixes applied, 4 declined): real Shotwell copy imported in 222 ms, timeline query 12 ms at 51.6k items.
-  At integration: file-derived facts (capture time with offset, camera, size) must come from the
-  media reader, not Shotwell; Shotwell supplies only events, tags, flags, edits. Re-runs must not
-  overwrite file-derived values.
 
 ## Later: README and website screenshots
 - Agents take the screenshots themselves, never from the maintainer's library.

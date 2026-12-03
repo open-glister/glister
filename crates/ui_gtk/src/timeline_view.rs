@@ -189,8 +189,8 @@ mod imp {
         pub(super) hover_card: OnceCell<Rc<HoverCard>>,
         /// The height of the frosted header the timeline scrolls under.
         pub(super) top_inset: std::cell::Cell<f32>,
-        /// The profiling clock, until the first screen of thumbnails is
-        /// complete.
+        /// The profiling clock, until every tile on screen shows its
+        /// thumbnail: from startup, then from each change of style.
         pub(super) origin: std::cell::Cell<Option<glister_profiler::ProfileScope>>,
     }
 
@@ -414,6 +414,9 @@ impl TimelineView {
             tile.set_style(style);
         }
         drop(state);
+        self.imp()
+            .origin
+            .set(glister_profiler::ProfileScope::start());
         self.end_hover();
         self.queue_allocate();
     }
@@ -704,6 +707,7 @@ impl TimelineView {
             }
         }
         drop(cache);
+        self.mark_screen_complete(state);
         // Cancel what is no longer wanted, then ask for what is new.
         state.requests.retain(|key, request| match wanted.get(key) {
             Some(&index) => {
@@ -758,11 +762,20 @@ impl TimelineView {
         {
             tile.show_thumbnail(texture);
         }
-        if imp.origin.get().is_some() && state.tiles.values().all(Tile::is_ready) {
-            let origin = imp.origin.take();
+        self.mark_screen_complete(&state);
+    }
+
+    /// Under --profile, report once every tile on screen shows its
+    /// thumbnail.
+    fn mark_screen_complete(&self, state: &State) {
+        let origin = &self.imp().origin;
+        if origin.get().is_some()
+            && !state.tiles.is_empty()
+            && state.tiles.values().all(Tile::is_ready)
+        {
             glister_profiler::profile_mark!(
-                origin,
-                "thumbnails: first screen complete, {} tiles",
+                origin.take(),
+                "thumbnails: screen complete, {} tiles",
                 state.tiles.len()
             );
         }
