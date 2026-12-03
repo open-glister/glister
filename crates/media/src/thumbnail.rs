@@ -74,6 +74,31 @@ pub struct Thumbnail {
     pub pixels: Vec<u8>,
 }
 
+/// A thumbnail as the pool hands it out: RGBX8, each RGB8 pixel followed
+/// by an unused byte, rows packed (`stride == width * 4`). GPUs sample
+/// four-byte pixels but not three-byte ones, so the pool's workers pad them
+/// rather than the UI thread or the GPU renderer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaddedThumbnail {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+impl From<Thumbnail> for PaddedThumbnail {
+    fn from(image: Thumbnail) -> Self {
+        let mut pixels = Vec::with_capacity(image.pixels.len() / 3 * 4);
+        for pixel in image.pixels.chunks_exact(3) {
+            pixels.extend_from_slice(&[pixel[0], pixel[1], pixel[2], u8::MAX]);
+        }
+        Self {
+            width: image.width,
+            height: image.height,
+            pixels,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum ThumbnailError {
     Io(std::io::Error),

@@ -38,7 +38,7 @@ use std::thread::JoinHandle;
 use gio::prelude::CancellableExt;
 
 use crate::cache::{SourceFingerprint, ThumbnailCache};
-use crate::thumbnail::{self, Thumbnail, ThumbnailError};
+use crate::thumbnail::{self, PaddedThumbnail, Thumbnail, ThumbnailError};
 use crate::video;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,7 +87,7 @@ pub struct ThumbnailResult {
     /// The [`ThumbnailTicket::id`] of the request this answers.
     pub id: u64,
     pub key: String,
-    pub outcome: Result<Thumbnail, ThumbnailError>,
+    pub outcome: Result<PaddedThumbnail, ThumbnailError>,
 }
 
 /// Keeps a request alive; dropping it cancels the request.
@@ -210,11 +210,12 @@ impl Shared {
         }
         let outcome = outcome.map(|image| {
             let (width, height) = thumbnail::fit(image.width, image.height, request.size);
-            if (width, height) == (image.width, image.height) {
+            let image = if (width, height) == (image.width, image.height) {
                 image
             } else {
                 thumbnail::downscale(&image, width, height)
-            }
+            };
+            PaddedThumbnail::from(image)
         });
         self.results
             .send_blocking(ThumbnailResult {

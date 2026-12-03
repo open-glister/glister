@@ -134,15 +134,17 @@
   Square 92–93, Whole 100–104. Missed frames follow the main thread's render time (4–8 ms instead
   of 1.5 ms) in the frames that first draw a row of thumbnails: GTK widened each 3-byte texture
   on the CPU there, and drew every scaled-texture node through an offscreen at scale 2 and in
-  the header's mirrored backdrop. Thumbnails are now 4-byte textures drawn as plain texture nodes
-  (#53). Interleaved A/B, same conditions: maximised Square 81 → 94–96, scale 2 Square 91 →
+  the header's mirrored backdrop. The pool's workers now pad thumbnails to 4-byte pixels, drawn
+  as plain texture nodes (#53). Interleaved A/B, same conditions: maximised Square 81 → 94–96, scale 2 Square 91 →
   104–111. Without the blur or its mirrors nothing measurable changed after that. The 30–55 ms
   single frames come from the headless GNOME Shell: a trivial GTK client shows them at the same
-  moments. Not re-measured after the change: the full matrix and the cold cache.
+  moments. Cold cache, default window, 3 interleaved runs each (load 1.84-1.98 before, 4.8-7.6
+  after from rendering): median 63-76 (median 65) before, 66-77 (median 75) after; worst window
+  50-53 before, 49-52 after. Not re-measured after the change: the full matrix.
 
 ## Next (M0)
-1. Scrolling: the maintainer checks it on his session (#53); the full matrix and the cold cache
-   were not re-measured after the texture change.
+1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not
+   re-measured after the texture change.
 2. Thumbnail rendering throughput (about 30/s cold with 8 renderers) dominates the cold first
    screen: #2.
 

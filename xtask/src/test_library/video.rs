@@ -118,11 +118,12 @@ mod tests {
         // misaligned frame differs by far more.
         let difference: u64 = poster
             .pixels
-            .iter()
-            .zip(&canvas.pixels)
+            .chunks_exact(4)
+            .zip(canvas.pixels.chunks_exact(3))
+            .flat_map(|(a, b)| a[..3].iter().zip(b))
             .map(|(&a, &b)| u64::from(a.abs_diff(b)))
             .sum();
-        let mean = difference as f64 / poster.pixels.len() as f64;
+        let mean = difference as f64 / canvas.pixels.len() as f64;
         assert!(mean < 12.0, "mean difference {mean:.1}");
     }
 }

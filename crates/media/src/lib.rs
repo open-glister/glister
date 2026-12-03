@@ -10,8 +10,8 @@
 //!   photos (JPEG in process, the rest in glycin's sandbox) and video
 //!   poster frames (GStreamer), backed by the on-disk [`ThumbnailCache`].
 //!
-//! Nothing here touches GTK: thumbnails are RGB8 buffers the UI turns into
-//! textures.
+//! Nothing here touches GTK: thumbnails are RGB8 buffers, handed out padded
+//! to RGBX8 for the UI to turn into textures.
 
 mod cache;
 mod jpeg;
@@ -25,5 +25,7 @@ pub mod synthetic;
 
 pub use cache::{SourceFingerprint, ThumbnailCache};
 pub use pool::{MediaKind, PoolConfig, ThumbnailPool, ThumbnailResult, ThumbnailTicket};
-pub use thumbnail::{THUMBNAIL_SHORT_EDGE, Thumbnail, ThumbnailError, decode_photo, fit};
+pub use thumbnail::{
+    PaddedThumbnail, THUMBNAIL_SHORT_EDGE, Thumbnail, ThumbnailError, decode_photo, fit,
+};
 pub use video::{VideoMetadata, read_video_metadata};

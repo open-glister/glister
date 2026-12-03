@@ -76,7 +76,7 @@ fn renders_oriented_then_reads_back_from_the_cache() {
     assert_eq!((image.width, image.height), (448, 597));
     // Rotated a quarter turn clockwise: the red left half is now on top.
     let top = &image.pixels[..3];
-    let bottom = &image.pixels[image.pixels.len() - 3..];
+    let bottom = &image.pixels[image.pixels.len() - 4..image.pixels.len() - 1];
     assert!(top[0] > 150 && top[2] < 100, "top {top:?}");
     assert!(bottom[2] > 150 && bottom[0] < 100, "bottom {bottom:?}");
     let first_id = ticket.id();

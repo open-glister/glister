@@ -10,7 +10,7 @@ use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc, time::Dura
 
 use glister_domain::{MediaItemId, MediaKind};
 use glister_media::{
-    PoolConfig, Thumbnail, ThumbnailCache, ThumbnailError, ThumbnailPool, ThumbnailTicket,
+    PaddedThumbnail, PoolConfig, ThumbnailCache, ThumbnailError, ThumbnailPool, ThumbnailTicket,
 };
 use glister_ui_gtk::source::{ItemDetails, ItemId, LibrarySource, LocalFuture, TimelineItem};
 use gtk::{gdk, glib, prelude::*};
@@ -31,7 +31,7 @@ struct ThumbnailFile {
     aspect_ratio: f32,
 }
 
-type Outcome = Result<Thumbnail, ThumbnailError>;
+type Outcome = Result<PaddedThumbnail, ThumbnailError>;
 
 /// Who waits for which thumbnail request, by ticket id.
 type Waiting = Rc<RefCell<HashMap<u64, async_channel::Sender<Outcome>>>>;
@@ -137,25 +137,20 @@ fn short_edge(edge: u32, aspect_ratio: f32) -> u32 {
     ((edge as f32 / ratio).ceil() as u32).max(1)
 }
 
-/// The thumbnail as a texture with four bytes per pixel. GPUs cannot
-/// sample three-byte pixels (RADV has no 24-bit image formats), so GTK
-/// would widen them itself while drawing the frame that first shows the
-/// thumbnail, for every thumbnail of a row scrolling in at once.
-fn texture(thumbnail: Thumbnail) -> gdk::Texture {
-    let Thumbnail {
+/// The thumbnail as a texture. Its pixels stay four bytes wide, as the pool
+/// padded them: GTK would widen three-byte pixels itself, while drawing the
+/// frame that first shows them.
+fn texture(thumbnail: PaddedThumbnail) -> gdk::Texture {
+    let PaddedThumbnail {
         width,
         height,
         pixels,
     } = thumbnail;
-    let mut padded = Vec::with_capacity(pixels.len() / 3 * 4);
-    for pixel in pixels.chunks_exact(3) {
-        padded.extend_from_slice(&[pixel[0], pixel[1], pixel[2], u8::MAX]);
-    }
     gdk::MemoryTexture::new(
         width as i32,
         height as i32,
         gdk::MemoryFormat::R8g8b8x8,
-        &glib::Bytes::from_owned(padded),
+        &glib::Bytes::from_owned(pixels),
         width as usize * 4,
     )
     .upcast()
@@ -259,20 +254,5 @@ mod tests {
         assert_eq!(short_edge(256, 3.0 / 4.0), 192);
         assert_eq!(short_edge(256, 1.0), 256);
         assert_eq!(short_edge(128, 0.0), 1);
-    }
-
-    #[test]
-    fn thumbnails_become_four_byte_textures_with_the_same_colours() {
-        let texture = texture(Thumbnail {
-            width: 2,
-            height: 1,
-            pixels: vec![10, 20, 30, 40, 50, 60],
-        });
-        assert_eq!(texture.format(), gdk::MemoryFormat::R8g8b8x8);
-        let mut downloader = gdk::TextureDownloader::new(&texture);
-        downloader.set_format(gdk::MemoryFormat::R8g8b8);
-        let (bytes, stride) = downloader.download_bytes();
-        assert_eq!(&bytes[..6], &[10, 20, 30, 40, 50, 60]);
-        assert!(stride >= 6);
     }
 }
