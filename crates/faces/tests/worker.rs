@@ -4,7 +4,9 @@
 //! The worker process end to end: protocol, pause and resume, shutdown.
 //! Needs `cargo xtask fetch-models`, hence ignored by default.
 
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -63,11 +65,45 @@ fn analyses_pauses_resumes_and_stops() {
         matches!(&response, Ok(Response::Faces { id: 1, faces }) if faces.len() == 3),
         "{response:?}"
     );
+    let Ok(Response::Faces { faces, .. }) = response else {
+        unreachable!("checked above");
+    };
+    send(Request::Embed {
+        id: 4,
+        path: workspace().join("test-images/faces/apollo11-crew.jpg"),
+        bounds: faces[0].bounds,
+    });
+    let response = receive(30);
+    assert!(
+        matches!(&response, Ok(Response::Embedded { id: 4, face })
+            if face.embedding.similarity(&faces[0].embedding) > 0.9),
+        "{response:?}"
+    );
     send(Request::Analyze {
         id: 2,
         path: workspace().join("test-images/faces/missing.jpg"),
     });
     assert!(matches!(receive(30), Ok(Response::Failed { id: 2, .. })));
+
+    // A file name that is not UTF-8 (Latin-1 "café").
+    let directory = std::env::temp_dir().join(format!("glister-faces-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("temporary directory");
+    let latin1 = directory.join(OsStr::from_bytes(b"caf\xe9.jpg"));
+    let photo = workspace()
+        .join("test-images/faces/apollo11-crew.jpg")
+        .canonicalize()
+        .expect("fetched test photo");
+    std::os::unix::fs::symlink(photo, &latin1).expect("symlink");
+    send(Request::Analyze {
+        id: 3,
+        path: latin1,
+    });
+    let response = receive(30);
+    std::fs::remove_dir_all(&directory).expect("temporary directory removed");
+    assert!(
+        matches!(&response, Ok(Response::Faces { id: 3, faces }) if faces.len() == 3),
+        "{response:?}"
+    );
 
     drop(stdin);
     assert!(child.wait().expect("worker exits").success());

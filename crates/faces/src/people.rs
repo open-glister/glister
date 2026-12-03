@@ -21,6 +21,14 @@
 //! (must-links), and new faces are compared with several of them.
 //! Unnamed clusters are disposable: nothing the user says is stored on one.
 //!
+//! Embeddings of different models are not comparable. Each analysis records
+//! its embedder, and automatic decisions use only those of the active one:
+//! during a model swap, faces still on the old model wait for their photo's
+//! rescan, or for re-embedding from their box ([`FaceSet::unembedded`]).
+//!
+//! Face ids are never reused, so a correction made against a face that a
+//! rescan has since deleted fails instead of landing on another face.
+//!
 //! [`FaceSet`] is the in-memory working set of a library's faces; the
 //! database mirrors its user facts and machine state.
 
@@ -37,6 +45,10 @@ pub type ClusterId = u64;
 
 /// A rescan matches a new detection to an existing face at this overlap.
 pub const MATCH_IOU: f32 = 0.5;
+/// A detection is the object the user called "not a face" when this share
+/// of the smaller of the two boxes overlaps the other ([`Rect::overlap_of_smaller`]),
+/// so a re-detection that shrinks or grows stays suppressed.
+pub const SUPPRESS_OVERLAP: f32 = 0.5;
 /// Exemplars averaged when scoring a face against a person.
 const TOP_EXEMPLARS: usize = 3;
 /// DBSCAN density: a face with this many faces (itself included) within
@@ -98,6 +110,15 @@ pub struct Assignment {
     pub by: AssignedBy,
 }
 
+/// What one embedding model saw in a face.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Analysis {
+    /// Embedder identity, e.g. [`crate::Models::EMBEDDER_ID`]: only
+    /// embeddings of one embedder are comparable.
+    pub embedder: String,
+    pub face: Face,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoredFace {
     pub id: FaceId,
@@ -109,15 +130,24 @@ pub struct StoredFace {
     pub assignment: Option<Assignment>,
     /// Unnamed cluster, machine-owned.
     pub cluster: Option<ClusterId>,
-    /// What the active model saw here; `None` until (re-)embedded.
-    pub analysis: Option<Face>,
+    /// The latest analysis, possibly by an older model; `None` until
+    /// embedded.
+    pub analysis: Option<Analysis>,
 }
 
 impl StoredFace {
+    /// The analysis, if by `embedder`.
+    pub fn analysis_by(&self, embedder: &str) -> Option<&Face> {
+        self.analysis
+            .as_ref()
+            .filter(|analysis| analysis.embedder == embedder)
+            .map(|analysis| &analysis.face)
+    }
+
     /// May drive automatic decisions: a face, embedded by the active
     /// model, of good enough quality.
-    pub fn is_clusterable(&self) -> bool {
-        self.status == Status::Face && self.analysis.as_ref().is_some_and(Face::is_clusterable)
+    pub fn is_clusterable(&self, embedder: &str) -> bool {
+        self.status == Status::Face && self.analysis_by(embedder).is_some_and(Face::is_clusterable)
     }
 
     fn user_person(&self) -> Option<PersonId> {
@@ -180,6 +210,8 @@ pub struct FaceSet {
     faces: BTreeMap<FaceId, StoredFace>,
     /// "Not this person" facts: (face, person).
     rejections: BTreeSet<(FaceId, PersonId)>,
+    /// Ids below this were handed out once, maybe to faces since deleted.
+    next_face: FaceId,
 }
 
 impl FaceSet {
@@ -187,8 +219,23 @@ impl FaceSet {
         FaceSet::default()
     }
 
+    /// An empty set that hands out ids from `next_face_id` on, as persisted
+    /// by the library with [`FaceSet::next_face_id`].
+    pub fn with_next_face_id(next_face_id: FaceId) -> FaceSet {
+        FaceSet {
+            next_face: next_face_id,
+            ..FaceSet::default()
+        }
+    }
+
+    /// The high-water mark to persist: no face ever had this id or above.
+    pub fn next_face_id(&self) -> FaceId {
+        self.next_face.max(1)
+    }
+
     /// Adds a stored face as loaded from the library.
     pub fn insert(&mut self, face: StoredFace) {
+        self.next_face = self.next_face.max(face.id + 1);
         self.faces.insert(face.id, face);
     }
 
@@ -209,8 +256,10 @@ impl FaceSet {
         &self.rejections
     }
 
-    fn next_id(&self) -> FaceId {
-        self.faces.last_key_value().map_or(1, |(id, _)| id + 1)
+    fn allocate_id(&mut self) -> FaceId {
+        let id = self.next_face_id();
+        self.next_face = id + 1;
+        id
     }
 
     /// Whether a face carries anything the user said. Such a face survives
@@ -230,7 +279,7 @@ impl FaceSet {
     /// no analysis until it is embedded, so it never drives automatic
     /// decisions until then.
     pub fn draw(&mut self, photo: PhotoId, bounds: Rect) -> FaceId {
-        let id = self.next_id();
+        let id = self.allocate_id();
         self.insert(StoredFace {
             id,
             photo,
@@ -242,6 +291,25 @@ impl FaceSet {
             analysis: None,
         });
         id
+    }
+
+    /// Faces the user vouched for that the active embedder has not
+    /// embedded: user-drawn boxes, and faces with user facts that a rescan
+    /// missed after a model swap. Once their photo has been rescanned, embed
+    /// them from their box and store the result with [`FaceSet::embed`];
+    /// until then they take no part in automatic decisions.
+    pub fn unembedded<'a>(&'a self, embedder: &'a str) -> impl Iterator<Item = &'a StoredFace> {
+        self.faces.values().filter(move |face| {
+            face.status == Status::Face
+                && face.analysis_by(embedder).is_none()
+                && self.has_user_facts(face)
+        })
+    }
+
+    /// Stores an analysis computed from the face's own box; the box stays.
+    pub fn embed(&mut self, face: FaceId, analysis: Analysis) -> Result<(), UnknownFace> {
+        self.faces.get_mut(&face).ok_or(UnknownFace(face))?.analysis = Some(analysis);
+        Ok(())
     }
 
     pub fn apply(&mut self, correction: Correction) -> Result<(), UnknownFace> {
@@ -333,22 +401,25 @@ impl FaceSet {
             .retain(|&(face, person)| !(person == into && now_into.contains(&face)));
     }
 
-    /// Reconciles a photo's faces with a new analysis of it, by the same
-    /// or another model. New detections are matched to existing faces by
-    /// box overlap, greedily from the best overlap at or above
+    /// Reconciles a photo's faces with a new analysis of it by `embedder`,
+    /// the same model or a new one. New detections are matched to existing
+    /// faces by box overlap, greedily from the best overlap at or above
     /// [`MATCH_IOU`] (design study §4.2):
     ///
     /// - matched: the face takes the new analysis; a detector box follows
-    ///   the new detection, a user-drawn box stays. A face marked "not a
-    ///   face" absorbs its re-detection, which is thereby suppressed;
+    ///   the new detection, a user-drawn box stays;
+    /// - "not a face": the box stays, and it claims every detection of the
+    ///   same object ([`SUPPRESS_OVERLAP`]) that no face with user facts
+    ///   matched, which is thereby suppressed. A plain face that matched
+    ///   such a detection loses it;
     /// - unmatched, no user facts: deleted;
-    /// - unmatched, with user facts: kept, without analysis (it no longer
-    ///   matches anything the active model saw);
-    /// - unmatched detection: a new face.
+    /// - unmatched, with user facts: kept with its analysis. If that is by
+    ///   an older model, the face is listed by [`FaceSet::unembedded`];
+    /// - unmatched detection: a new face, with a never-used id.
     ///
     /// User facts are never touched. Machine assignments and clusters are
     /// left for [`FaceSet::recompute`].
-    pub fn rescan(&mut self, photo: PhotoId, detections: Vec<Face>) {
+    pub fn rescan(&mut self, photo: PhotoId, embedder: &str, detections: Vec<Face>) {
         let existing: Vec<FaceId> = self
             .faces
             .values()
@@ -366,35 +437,74 @@ impl FaceSet {
         }
         // Best overlap first; ties in id then detection order.
         pairs.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-
-        let mut detections: Vec<Option<Face>> = detections.into_iter().map(Some).collect();
+        let mut owner: Vec<Option<FaceId>> = vec![None; detections.len()];
         let mut matched = BTreeSet::new();
         for (_, id, index) in pairs {
-            if matched.contains(&id) || detections[index].is_none() {
+            if owner[index].is_none() && matched.insert(id) {
+                owner[index] = Some(id);
+            }
+        }
+
+        // Suppression overrides machine state, never user facts.
+        let suppressed: Vec<&StoredFace> = existing
+            .iter()
+            .map(|id| &self.faces[id])
+            .filter(|face| face.status == Status::NotAFace)
+            .collect();
+        for (index, detection) in detections.iter().enumerate() {
+            if owner[index].is_some_and(|id| self.has_user_facts(&self.faces[&id])) {
                 continue;
             }
-            let detection = detections[index].take().expect("checked above");
+            let claimant = suppressed
+                .iter()
+                .filter(|face| {
+                    face.bounds.overlap_of_smaller(&detection.bounds) >= SUPPRESS_OVERLAP
+                })
+                .max_by(|a, b| {
+                    let a_overlap = a.bounds.iou(&detection.bounds);
+                    let b_overlap = b.bounds.iou(&detection.bounds);
+                    a_overlap.total_cmp(&b_overlap).then(b.id.cmp(&a.id))
+                });
+            if let Some(face) = claimant {
+                owner[index] = Some(face.id);
+            }
+        }
+
+        // A face claiming several detections keeps the closest one.
+        let mut closest: BTreeMap<FaceId, (f32, usize)> = BTreeMap::new();
+        for (index, id) in owner.iter().enumerate() {
+            if let Some(id) = *id {
+                let overlap = self.faces[&id].bounds.iou(&detections[index].bounds);
+                let best = closest.entry(id).or_insert((overlap, index));
+                if overlap > best.0 {
+                    *best = (overlap, index);
+                }
+            }
+        }
+        let mut detections: Vec<Option<Face>> = detections.into_iter().map(Some).collect();
+        for (&id, &(_, index)) in &closest {
+            let detection = detections[index].take().expect("one owner per detection");
             let face = self.faces.get_mut(&id).expect("listed above");
-            if face.origin == Origin::Detector {
+            if face.origin == Origin::Detector && face.status != Status::NotAFace {
                 face.bounds = detection.bounds;
             }
-            face.analysis = Some(detection);
-            matched.insert(id);
+            face.analysis = Some(Analysis {
+                embedder: embedder.to_owned(),
+                face: detection,
+            });
         }
         for id in existing {
-            if matched.contains(&id) {
-                continue;
-            }
-            if self.has_user_facts(&self.faces[&id]) {
-                let face = self.faces.get_mut(&id).expect("listed above");
-                face.analysis = None;
-            } else {
-                // No user facts, hence no rejections to drop either.
+            // No user facts, hence no rejections to drop either.
+            if !closest.contains_key(&id) && !self.has_user_facts(&self.faces[&id]) {
                 self.faces.remove(&id);
             }
         }
-        for detection in detections.into_iter().flatten() {
-            let id = self.next_id();
+        for (index, detection) in detections.into_iter().enumerate() {
+            let Some(detection) = detection else { continue };
+            if owner[index].is_some() {
+                continue; // Suppressed.
+            }
+            let id = self.allocate_id();
             self.insert(StoredFace {
                 id,
                 photo,
@@ -403,24 +513,29 @@ impl FaceSet {
                 status: Status::Face,
                 assignment: None,
                 cluster: None,
-                analysis: Some(detection),
+                analysis: Some(Analysis {
+                    embedder: embedder.to_owned(),
+                    face: detection,
+                }),
             });
         }
     }
 
     /// Recomputes every machine assignment and unnamed cluster from the
-    /// user facts and the current analyses (design study §4.3), and
-    /// returns the "Is this X?" suggestions for the clusters. Deterministic
-    /// brute force: 0.7 s for 10,000 faces on a loaded Juniperus
-    /// (`examples/face_throughput.rs`), so never on the UI thread.
-    pub fn recompute(&mut self, thresholds: &Thresholds) -> Vec<Suggestion> {
+    /// user facts and the analyses by `embedder`, the active model (design
+    /// study §4.3), and returns the "Is this X?" suggestions for the
+    /// clusters. Deterministic brute force: 0.7 s for 10,000 faces on a
+    /// loaded Juniperus (`examples/face_throughput.rs`), so never on the UI
+    /// thread.
+    pub fn recompute(&mut self, embedder: &str, thresholds: &Thresholds) -> Vec<Suggestion> {
         for face in self.faces.values_mut() {
             if face.assignment.is_some_and(|a| a.by == AssignedBy::Machine) {
                 face.assignment = None;
             }
         }
-        let exemplars = self.exemplars();
-        for (face, person) in self.auto_assign(&exemplars, thresholds) {
+        let exemplars = self.exemplars(embedder);
+        let confirmed = self.confirmed_people();
+        for (face, person) in self.auto_assign(embedder, &exemplars, &confirmed, thresholds) {
             self.faces
                 .get_mut(&face)
                 .expect("candidate exists")
@@ -429,8 +544,8 @@ impl FaceSet {
                 by: AssignedBy::Machine,
             });
         }
-        let clusters = self.number(self.clusters(thresholds));
-        let suggestions = self.suggestions(&clusters, &exemplars, thresholds);
+        let clusters = self.number(self.clusters(embedder, thresholds));
+        let suggestions = self.suggestions(&clusters, &exemplars, &confirmed, thresholds);
         for face in self.faces.values_mut() {
             face.cluster = None;
         }
@@ -442,21 +557,22 @@ impl FaceSet {
         suggestions
     }
 
-    /// Embedding of a clusterable face.
+    /// Embedding of a face clusterable by the active embedder.
     fn embedding(&self, face: FaceId) -> &Embedding {
         &self.faces[&face]
             .analysis
             .as_ref()
             .expect("clusterable faces have an analysis")
+            .face
             .embedding
     }
 
     /// Each person's user-assigned clusterable faces.
-    fn exemplars(&self) -> BTreeMap<PersonId, Vec<FaceId>> {
+    fn exemplars(&self, embedder: &str) -> BTreeMap<PersonId, Vec<FaceId>> {
         let mut exemplars: BTreeMap<PersonId, Vec<FaceId>> = BTreeMap::new();
         for face in self.faces.values() {
             if let Some(person) = face.user_person()
-                && face.is_clusterable()
+                && face.is_clusterable(embedder)
             {
                 exemplars.entry(person).or_default().push(face.id);
             }
@@ -464,11 +580,22 @@ impl FaceSet {
         exemplars
     }
 
+    /// The people the user named in each photo, whatever the analyses.
+    fn confirmed_people(&self) -> BTreeMap<PhotoId, BTreeSet<PersonId>> {
+        let mut confirmed: BTreeMap<PhotoId, BTreeSet<PersonId>> = BTreeMap::new();
+        for face in self.faces.values() {
+            if let Some(person) = face.user_person() {
+                confirmed.entry(face.photo).or_default().insert(person);
+            }
+        }
+        confirmed
+    }
+
     /// Unassigned clusterable faces, by id.
-    fn candidates(&self) -> impl Iterator<Item = &StoredFace> {
+    fn candidates<'a>(&'a self, embedder: &'a str) -> impl Iterator<Item = &'a StoredFace> {
         self.faces
             .values()
-            .filter(|face| face.assignment.is_none() && face.is_clusterable())
+            .filter(move |face| face.assignment.is_none() && face.is_clusterable(embedder))
     }
 
     /// Mean of the [`TOP_EXEMPLARS`] best similarities to a person's
@@ -487,24 +614,20 @@ impl FaceSet {
     /// photo and person, only the best-scoring face.
     fn auto_assign(
         &self,
+        embedder: &str,
         exemplars: &BTreeMap<PersonId, Vec<FaceId>>,
+        confirmed: &BTreeMap<PhotoId, BTreeSet<PersonId>>,
         thresholds: &Thresholds,
     ) -> Vec<(FaceId, PersonId)> {
-        let mut present: BTreeMap<PhotoId, BTreeSet<PersonId>> = BTreeMap::new();
-        for face in self.faces.values() {
-            if let Some(person) = face.user_person() {
-                present.entry(face.photo).or_default().insert(person);
-            }
-        }
         // (photo, person) → (score, face): the best claimant wins.
         let mut best: BTreeMap<(PhotoId, PersonId), (f32, FaceId)> = BTreeMap::new();
-        for face in self.candidates() {
+        for face in self.candidates(embedder) {
             let embedding = self.embedding(face.id);
             let mut scores: Vec<(f32, PersonId)> = exemplars
                 .iter()
                 .filter(|&(person, _)| {
                     !self.rejections.contains(&(face.id, *person))
-                        && !present
+                        && !confirmed
                             .get(&face.photo)
                             .is_some_and(|set| set.contains(person))
                 })
@@ -529,8 +652,8 @@ impl FaceSet {
 
     /// DBSCAN over the remaining candidates in id order. A cluster never
     /// takes a second face from a photo it already holds.
-    fn clusters(&self, thresholds: &Thresholds) -> Vec<Vec<FaceId>> {
-        let points: Vec<&StoredFace> = self.candidates().collect();
+    fn clusters(&self, embedder: &str, thresholds: &Thresholds) -> Vec<Vec<FaceId>> {
+        let points: Vec<&StoredFace> = self.candidates(embedder).collect();
         // Compact copies for the n² / 2 loop below.
         let photos: Vec<PhotoId> = points.iter().map(|face| face.photo).collect();
         let embeddings: Vec<&Embedding> =
@@ -621,11 +744,14 @@ impl FaceSet {
     }
 
     /// For each cluster, the person whose exemplars it resembles most on
-    /// average, if close enough and rejected by none of its faces.
+    /// average, if close enough, rejected by none of its faces, and named
+    /// by the user in none of their photos (a Yes would put that person
+    /// twice in a photo).
     fn suggestions(
         &self,
         clusters: &[(ClusterId, Vec<FaceId>)],
         exemplars: &BTreeMap<PersonId, Vec<FaceId>>,
+        confirmed: &BTreeMap<PhotoId, BTreeSet<PersonId>>,
         thresholds: &Thresholds,
     ) -> Vec<Suggestion> {
         let mut suggestions = Vec::new();
@@ -633,9 +759,12 @@ impl FaceSet {
             let best = exemplars
                 .iter()
                 .filter(|&(person, _)| {
-                    !members
-                        .iter()
-                        .any(|&member| self.rejections.contains(&(member, *person)))
+                    members.iter().all(|&member| {
+                        !self.rejections.contains(&(member, *person))
+                            && !confirmed
+                                .get(&self.faces[&member].photo)
+                                .is_some_and(|set| set.contains(person))
+                    })
                 })
                 .map(|(&person, examples)| {
                     let mut total = 0.0;

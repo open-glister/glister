@@ -178,14 +178,14 @@ fn clustering() {
                 face(slot, Embedding::normalized(noisy).expect("non-zero"))
             })
             .collect();
-        set.rescan(photo, detections);
+        set.rescan(photo, Models::EMBEDDER_ID, detections);
     }
     for (&person, &face) in first_faces.iter().take(200) {
         set.apply(Correction::Assign { face, person })
             .expect("exists");
     }
     let start = Instant::now();
-    let suggestions = set.recompute(&Thresholds::SFACE);
+    let suggestions = set.recompute(Models::EMBEDDER_ID, &Thresholds::SFACE);
     println!(
         "recompute: {} faces in {:.0} ms ({} suggestions)",
         set.faces().count(),

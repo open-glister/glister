@@ -3,7 +3,7 @@
 
 //! `glister-faces-worker --models DIR [--threads N]`
 //!
-//! Analyses photos for faces at idle CPU and I/O priority, away from the
+//! Analyses photos, and boxes in them, for faces at idle CPU and I/O priority, away from the
 //! window: ONNX Runtime is loaded only here, and a crash in it cannot take
 //! the application down. Requests and responses are JSON lines on stdin and
 //! stdout ([`glister_faces::protocol`]). Each of the N threads owns one
@@ -17,15 +17,21 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 
+use glister_faces::geometry::Rect;
 use glister_faces::protocol::{Request, Response};
 use glister_faces::{FaceEngine, Models, priority};
 
 const USAGE: &str = "Usage: glister-faces-worker --models DIR [--threads N]";
 
+enum Job {
+    Analyze(PathBuf),
+    Embed(PathBuf, Rect),
+}
+
 /// Jobs waiting for a thread, shared by the reader and the workers.
 #[derive(Default)]
 struct Queue {
-    jobs: VecDeque<(u64, PathBuf)>,
+    jobs: VecDeque<(u64, Job)>,
     paused: bool,
     /// Stdin closed: no more jobs will come.
     closed: bool,
@@ -39,7 +45,7 @@ struct Shared {
 impl Shared {
     /// The next job once one is available and the worker is not paused;
     /// `None` once stdin is closed.
-    fn next(&self) -> Option<(u64, PathBuf)> {
+    fn next(&self) -> Option<(u64, Job)> {
         let mut queue = self.queue.lock().expect("queue lock");
         loop {
             if queue.closed {
@@ -98,14 +104,19 @@ fn run() -> Result<(), String> {
     for mut engine in engines {
         let (shared, results) = (Arc::clone(&shared), results.clone());
         std::thread::spawn(move || {
-            while let Some((id, path)) = shared.next() {
-                let response = match engine.analyze_file(&path) {
-                    Ok(faces) => Response::Faces { id, faces },
-                    Err(error) => Response::Failed {
-                        id,
-                        error: error.to_string(),
-                    },
-                };
+            while let Some((id, job)) = shared.next() {
+                let response = match job {
+                    Job::Analyze(path) => engine
+                        .analyze_file(&path)
+                        .map(|faces| Response::Faces { id, faces }),
+                    Job::Embed(path, bounds) => engine
+                        .embed_box_in_file(&path, bounds)
+                        .map(|face| Response::Embedded { id, face }),
+                }
+                .unwrap_or_else(|error| Response::Failed {
+                    id,
+                    error: error.to_string(),
+                });
                 if results.send(response).is_err() {
                     return;
                 }
@@ -143,7 +154,10 @@ fn read_requests(shared: &Shared) -> Result<(), String> {
         let request: Request =
             serde_json::from_str(&line).map_err(|error| format!("invalid request: {error}"))?;
         shared.update(|queue| match request {
-            Request::Analyze { id, path } => queue.jobs.push_back((id, path)),
+            Request::Analyze { id, path } => queue.jobs.push_back((id, Job::Analyze(path))),
+            Request::Embed { id, path, bounds } => {
+                queue.jobs.push_back((id, Job::Embed(path, bounds)));
+            }
             Request::Pause => queue.paused = true,
             Request::Resume => queue.paused = false,
         });

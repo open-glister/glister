@@ -12,7 +12,7 @@ use glister_media::Thumbnail;
 use serde::{Deserialize, Serialize};
 
 use crate::FaceError;
-use crate::align::align;
+use crate::align::{ALIGNED_SIZE, TEMPLATE, align};
 use crate::detect::Detector;
 use crate::embed::{Embedder, Embedding};
 use crate::geometry::{Point, Rect};
@@ -89,22 +89,111 @@ impl FaceEngine {
         let small = detection_copy(image);
         let scale_x = image.width as f32 / small.width as f32;
         let scale_y = image.height as f32 / small.height as f32;
-        let (fraction_x, fraction_y) = (1.0 / image.width as f32, 1.0 / image.height as f32);
         let mut faces = Vec::new();
         for detection in self.detector.detect(&small)? {
             let bounds = detection.bounds.scaled(scale_x, scale_y);
             let landmarks = detection.landmarks.map(|p| p.scaled(scale_x, scale_y));
-            let aligned = align(image, &landmarks);
-            let quality = Quality::measure(&bounds, &landmarks, &aligned);
-            faces.push(Face {
-                bounds: clamp_unit(bounds.scaled(fraction_x, fraction_y)),
-                landmarks: landmarks.map(|p| p.scaled(fraction_x, fraction_y)),
-                score: detection.score,
-                quality,
-                embedding: self.embedder.embed(&aligned)?,
-            });
+            faces.push(self.describe(image, bounds, &landmarks, detection.score)?);
         }
         Ok(faces)
+    }
+
+    /// Decodes the photo at `path` and embeds the face inside `bounds`.
+    pub fn embed_box_in_file(&mut self, path: &Path, bounds: Rect) -> Result<Face, FaceError> {
+        let image = glister_media::decode_photo(path, &gio::Cancellable::new())?;
+        self.embed_box(&image, bounds)
+    }
+
+    /// Embeds the face inside `bounds`, fractions of the displayed picture:
+    /// a box the user drew, or a face the user vouched for that a rescan
+    /// missed. The detector runs again on the box widened by half its size
+    /// on each side, and the detection lying mostly inside the box supplies
+    /// the landmarks and score. If there is none, the alignment template is
+    /// stretched over the box instead, and the score is 0: the face is
+    /// embedded but never drives automatic decisions. The returned box is
+    /// `bounds`.
+    pub fn embed_box(&mut self, image: &Thumbnail, bounds: Rect) -> Result<Face, FaceError> {
+        let (width, height) = (image.width as f32, image.height as f32);
+        let target = bounds.scaled(width, height);
+        let left = (target.x - target.width / 2.0).clamp(0.0, width - 1.0) as u32;
+        let top = (target.y - target.height / 2.0).clamp(0.0, height - 1.0) as u32;
+        let right = (target.x + target.width * 1.5).clamp(left as f32 + 1.0, width) as u32;
+        let bottom = (target.y + target.height * 1.5).clamp(top as f32 + 1.0, height) as u32;
+        let crop = crop(image, left, top, right - left, bottom - top);
+        let small = detection_copy(&crop);
+        let scale_x = crop.width as f32 / small.width as f32;
+        let scale_y = crop.height as f32 / small.height as f32;
+        let to_image = |p: Point| Point {
+            x: p.x * scale_x + left as f32,
+            y: p.y * scale_y + top as f32,
+        };
+        let found = self
+            .detector
+            .detect(&small)?
+            .into_iter()
+            .map(|detection| {
+                let corner = to_image(Point {
+                    x: detection.bounds.x,
+                    y: detection.bounds.y,
+                });
+                let rect = Rect {
+                    x: corner.x,
+                    y: corner.y,
+                    width: detection.bounds.width * scale_x,
+                    height: detection.bounds.height * scale_y,
+                };
+                (rect, detection.landmarks.map(to_image), detection.score)
+            })
+            .filter(|(rect, _, _)| rect.overlap_of_smaller(&target) >= 0.5)
+            .max_by(|a, b| a.0.iou(&target).total_cmp(&b.0.iou(&target)));
+        let (landmarks, score) = match found {
+            Some((_, landmarks, score)) => (landmarks, score),
+            None => {
+                let side = ALIGNED_SIZE as f32;
+                let stretched = TEMPLATE.map(|p| Point {
+                    x: target.x + p.x / side * target.width,
+                    y: target.y + p.y / side * target.height,
+                });
+                (stretched, 0.0)
+            }
+        };
+        let mut face = self.describe(image, target, &landmarks, score)?;
+        face.bounds = bounds;
+        Ok(face)
+    }
+
+    /// Aligns, measures and embeds one face given in image pixels.
+    fn describe(
+        &mut self,
+        image: &Thumbnail,
+        bounds: Rect,
+        landmarks: &[Point; 5],
+        score: f32,
+    ) -> Result<Face, FaceError> {
+        let (fraction_x, fraction_y) = (1.0 / image.width as f32, 1.0 / image.height as f32);
+        let aligned = align(image, landmarks);
+        Ok(Face {
+            bounds: clamp_unit(bounds.scaled(fraction_x, fraction_y)),
+            landmarks: landmarks.map(|p| p.scaled(fraction_x, fraction_y)),
+            score,
+            quality: Quality::measure(&bounds, landmarks, &aligned),
+            embedding: self.embedder.embed(&aligned)?,
+        })
+    }
+}
+
+/// A copy of a region of `image`, in pixels.
+fn crop(image: &Thumbnail, left: u32, top: u32, width: u32, height: u32) -> Thumbnail {
+    let stride = image.width as usize * 3;
+    let mut pixels = Vec::with_capacity(width as usize * height as usize * 3);
+    for row in top..top + height {
+        let start = row as usize * stride + left as usize * 3;
+        pixels.extend_from_slice(&image.pixels[start..start + width as usize * 3]);
+    }
+    Thumbnail {
+        width,
+        height,
+        pixels,
     }
 }
 

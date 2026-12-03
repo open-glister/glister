@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use glister_faces::geometry::Rect;
 use glister_faces::people::{AssignedBy, Assignment, Correction, FaceSet, Thresholds};
 use glister_faces::{Face, FaceEngine, Models};
 
@@ -54,11 +55,11 @@ fn finds_the_crew_and_recognises_armstrong() {
 
     // Naming him once is enough for the crew photo to follow.
     let mut set = FaceSet::new();
-    set.rescan(1, portrait.clone());
-    set.rescan(2, crew);
+    set.rescan(1, Models::EMBEDDER_ID, portrait.clone());
+    set.rescan(2, Models::EMBEDDER_ID, crew);
     let named = set
         .faces()
-        .find(|face| face.photo == 1 && face.analysis.as_ref() == Some(armstrong))
+        .find(|face| face.photo == 1 && face.analysis_by(Models::EMBEDDER_ID) == Some(armstrong))
         .expect("stored")
         .id;
     set.apply(Correction::Assign {
@@ -66,7 +67,7 @@ fn finds_the_crew_and_recognises_armstrong() {
         person: 1,
     })
     .expect("stored");
-    set.recompute(&Thresholds::SFACE);
+    set.recompute(Models::EMBEDDER_ID, &Thresholds::SFACE);
     let followed: Vec<Option<Assignment>> = set
         .faces()
         .filter(|face| face.photo == 2)
@@ -103,4 +104,31 @@ fn matches_one_crew_across_two_photos() {
     matched.sort_unstable();
     matched.dedup();
     assert_eq!(matched.len(), 4);
+}
+
+#[test]
+#[ignore = "needs `cargo xtask fetch-models`"]
+fn embeds_a_box_like_the_full_analysis() {
+    let mut engine = engine();
+    let path = workspace().join("test-images/faces/apollo11-crew.jpg");
+    let crew = engine.analyze_file(&path).expect("a fetched test photo");
+    for face in &crew {
+        let boxed = engine
+            .embed_box_in_file(&path, face.bounds)
+            .expect("embeds");
+        assert_eq!(boxed.bounds, face.bounds, "the box stays");
+        assert!(boxed.is_clusterable(), "{boxed:?}");
+        let similarity = boxed.embedding.similarity(&face.embedding);
+        assert!(similarity > 0.9, "{similarity}");
+    }
+    // No face there: embedded from the template, never clusterable.
+    let corner = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 0.05,
+        height: 0.05,
+    };
+    let nothing = engine.embed_box_in_file(&path, corner).expect("embeds");
+    assert_eq!(nothing.score, 0.0);
+    assert!(!nothing.is_clusterable());
 }

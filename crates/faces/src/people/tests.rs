@@ -2,12 +2,15 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 
 use super::*;
 use crate::geometry::Point;
 use crate::quality::Quality;
 
 const DIMS: usize = 32;
+/// The embedder of most tests.
+const MODEL: &str = "model";
 
 /// SplitMix64: a tiny deterministic generator, so a failure names its seed.
 struct Random(u64);
@@ -83,7 +86,7 @@ fn library(faces: &[(PhotoId, u64, &Embedding)]) -> FaceSet {
     }
     let mut set = FaceSet::new();
     for (photo, detections) in by_photo {
-        set.rescan(photo, detections);
+        set.rescan(photo, MODEL, detections);
     }
     set
 }
@@ -126,14 +129,14 @@ fn similar_faces_follow_confirmed_ones_and_rejections_stick() {
     assign(&mut set, 2, 7);
     set.apply(Correction::Reject { face: 4, person: 7 })
         .expect("face exists");
-    set.recompute(&Thresholds::SFACE);
+    set.recompute(MODEL, &Thresholds::SFACE);
     assert_eq!(stored(&set, 3).assignment, auto(7));
     assert_eq!(
         stored(&set, 4).assignment,
         None,
         "rejected: never auto-assigned"
     );
-    set.recompute(&Thresholds::SFACE);
+    set.recompute(MODEL, &Thresholds::SFACE);
     assert_eq!(stored(&set, 3).assignment, auto(7));
     assert_eq!(stored(&set, 1).assignment, user(7));
 }
@@ -153,7 +156,7 @@ fn one_wrong_exemplar_does_not_capture_faces() {
     for face in 1..=4 {
         assign(&mut set, face, 7);
     }
-    set.recompute(&Thresholds::SFACE);
+    set.recompute(MODEL, &Thresholds::SFACE);
     // Bob's other face matches one exemplar exactly: top-3 mean 1/3.
     assert_eq!(stored(&set, 5).assignment, None);
 }
@@ -173,7 +176,7 @@ fn a_person_appears_once_per_photo() {
     ]);
     assign(&mut set, 1, 7);
     assign(&mut set, 2, 7);
-    set.recompute(&Thresholds::SFACE);
+    set.recompute(MODEL, &Thresholds::SFACE);
     assert_eq!(
         stored(&set, 3).assignment,
         None,
@@ -195,7 +198,7 @@ fn ambiguous_faces_stay_unassigned() {
     let mut set = library(&[(1, 0, &alice), (2, 0, &bob), (3, 0, &between)]);
     assign(&mut set, 1, 7);
     assign(&mut set, 2, 8);
-    set.recompute(&Thresholds::SFACE);
+    set.recompute(MODEL, &Thresholds::SFACE);
     assert_eq!(
         stored(&set, 3).assignment,
         None,
@@ -213,7 +216,7 @@ fn clusters_never_join_two_faces_of_one_photo_and_keep_their_ids() {
         (2, 0, &carol),
         (3, 0, &carol),
     ]);
-    let suggestions = set.recompute(&Thresholds::SFACE);
+    let suggestions = set.recompute(MODEL, &Thresholds::SFACE);
     assert!(suggestions.is_empty(), "no people, nothing to suggest");
     let clustered: Vec<&StoredFace> = set.faces().filter(|face| face.cluster.is_some()).collect();
     assert_eq!(clustered.len(), 3);
@@ -222,8 +225,8 @@ fn clusters_never_join_two_faces_of_one_photo_and_keep_their_ids() {
     let id = clustered[0].cluster;
 
     // A fourth photo joins the group, which keeps its id.
-    set.rescan(4, vec![detection(rect(0), carol.clone())]);
-    set.recompute(&Thresholds::SFACE);
+    set.rescan(4, MODEL, vec![detection(rect(0), carol.clone())]);
+    set.recompute(MODEL, &Thresholds::SFACE);
     let ids: BTreeSet<Option<ClusterId>> = set
         .faces()
         .filter(|face| face.cluster.is_some())
@@ -239,13 +242,17 @@ fn clusters_are_offered_to_the_person_they_resemble() {
     let mut set = library(&[(1, 0, &dave), (2, 0, &dave), (3, 0, &dave)]);
     // A user-drawn box has no analysis yet: it takes no part.
     set.draw(9, rect(0));
-    assert!(set.recompute(&Thresholds::SFACE).is_empty());
+    assert!(set.recompute(MODEL, &Thresholds::SFACE).is_empty());
 
     // Someone named from a looser picture (similarity 0.45): below the
     // automatic threshold, above the suggestion one.
-    set.rescan(5, vec![detection(rect(0), unit(&[0.0, 0.0, 2.0, 1.0]))]);
+    set.rescan(
+        5,
+        MODEL,
+        vec![detection(rect(0), unit(&[0.0, 0.0, 2.0, 1.0]))],
+    );
     assign(&mut set, 5, 3);
-    let suggestions = set.recompute(&Thresholds::SFACE);
+    let suggestions = set.recompute(MODEL, &Thresholds::SFACE);
     assert_eq!(suggestions.len(), 1);
     assert_eq!(suggestions[0].person, 3);
     assert_eq!(stored(&set, 1).assignment, None);
@@ -253,7 +260,7 @@ fn clusters_are_offered_to_the_person_they_resemble() {
     // No suggestion once one of the faces was said not to be that person.
     set.apply(Correction::Reject { face: 2, person: 3 })
         .expect("face exists");
-    assert!(set.recompute(&Thresholds::SFACE).is_empty());
+    assert!(set.recompute(MODEL, &Thresholds::SFACE).is_empty());
 }
 
 #[test]
@@ -294,6 +301,7 @@ fn not_a_face_suppresses_redetection_and_survives_a_missed_one() {
         .expect("face exists");
     set.rescan(
         1,
+        MODEL,
         vec![
             detection(rect(0), alice.clone()),
             detection(rect(1), alice.clone()),
@@ -302,10 +310,152 @@ fn not_a_face_suppresses_redetection_and_survives_a_missed_one() {
     assert_eq!(set.faces().count(), 2, "no new face at the suppressed spot");
     assert_eq!(set.face(1).expect("kept").status, Status::NotAFace);
     // Nothing detected: the user's fact stays, the plain face goes.
-    set.rescan(1, Vec::new());
+    set.rescan(1, MODEL, Vec::new());
     let left: Vec<FaceId> = set.faces().map(|face| face.id).collect();
     assert_eq!(left, vec![1]);
-    assert_eq!(set.face(1).expect("kept").analysis, None);
+}
+
+/// A square box of `side` centred on (0.5, 0.5).
+fn square(side: f32) -> Rect {
+    Rect {
+        x: 0.5 - side / 2.0,
+        y: 0.5 - side / 2.0,
+        width: side,
+        height: side,
+    }
+}
+
+#[test]
+fn not_a_face_suppresses_smaller_and_larger_redetections() {
+    let noise = unit(&[0.0, 1.0]);
+    let mut set = FaceSet::new();
+    set.rescan(1, MODEL, vec![detection(square(0.100), noise.clone())]);
+    set.apply(Correction::NotAFace { face: 1 })
+        .expect("face exists");
+    // IoU 0.46 with the dismissed box: no match, still the same object.
+    set.rescan(1, MODEL, vec![detection(square(0.068), noise.clone())]);
+    let ids: Vec<FaceId> = set.faces().map(|face| face.id).collect();
+    assert_eq!(ids, vec![1], "the shrunken re-detection is suppressed");
+    assert_eq!(
+        stored(&set, 1).bounds,
+        square(0.100),
+        "the dismissed box stays"
+    );
+
+    // A plain face left over from before (an older version, say) matches
+    // the next re-detection better than the dismissed box: the dismissed
+    // box still wins, and the plain face goes.
+    set.insert(StoredFace {
+        id: 2,
+        photo: 1,
+        bounds: square(0.068),
+        origin: Origin::Detector,
+        status: Status::Face,
+        assignment: None,
+        cluster: None,
+        analysis: None,
+    });
+    set.rescan(1, MODEL, vec![detection(square(0.078), noise.clone())]);
+    let ids: Vec<FaceId> = set.faces().map(|face| face.id).collect();
+    assert_eq!(ids, vec![1]);
+    // Larger re-detections too.
+    set.rescan(1, MODEL, vec![detection(square(0.150), noise.clone())]);
+    assert_eq!(set.faces().count(), 1);
+
+    // A face the user named wins over the dismissed box: two user facts.
+    let named = set.draw(1, square(0.078));
+    assign(&mut set, named, 7);
+    set.rescan(1, MODEL, vec![detection(square(0.078), noise)]);
+    assert!(stored(&set, named).analysis_by(MODEL).is_some());
+    assert_eq!(set.faces().count(), 2);
+}
+
+#[test]
+fn face_ids_are_never_reused() {
+    let alice = unit(&[1.0]);
+    let mut set = library(&[(1, 0, &alice), (1, 1, &alice)]);
+    // A rescan drops face 2, the highest id.
+    set.rescan(1, MODEL, vec![detection(rect(0), alice.clone())]);
+    assert!(set.face(2).is_none());
+    set.rescan(2, MODEL, vec![detection(rect(0), alice.clone())]);
+    assert!(set.face(2).is_none(), "a deleted id stays deleted");
+    assert!(set.face(3).is_some());
+    // A correction aimed at the deleted face fails instead of moving.
+    assert_eq!(
+        set.apply(Correction::Assign { face: 2, person: 7 }),
+        Err(UnknownFace(2))
+    );
+    // The high-water mark survives a reload after the highest face went.
+    set.rescan(2, MODEL, Vec::new());
+    let mut reloaded = FaceSet::with_next_face_id(set.next_face_id());
+    for face in set.faces() {
+        reloaded.insert(face.clone());
+    }
+    assert_eq!(reloaded.draw(3, rect(0)), 4);
+    assert_eq!(FaceSet::with_next_face_id(9).draw(1, rect(0)), 9);
+}
+
+#[test]
+fn a_missed_confirmed_face_stays_an_exemplar() {
+    let alice = unit(&[1.0]);
+    let mut set = library(&[(1, 0, &alice), (2, 0, &alice)]);
+    assign(&mut set, 1, 7);
+    // The same model misses Alice's only named face.
+    set.rescan(1, MODEL, Vec::new());
+    assert!(stored(&set, 1).analysis_by(MODEL).is_some());
+    assert_eq!(set.unembedded(MODEL).count(), 0);
+    set.recompute(MODEL, &Thresholds::SFACE);
+    assert_eq!(stored(&set, 2).assignment, auto(7));
+}
+
+#[test]
+fn embeddings_of_different_models_are_never_compared() {
+    let alice = unit(&[1.0]);
+    let mut set = library(&[(1, 0, &alice), (2, 0, &alice), (3, 0, &alice)]);
+    assign(&mut set, 1, 7);
+    // A partial swap: photos 2 and 3 are on the new model, whose vectors
+    // happen to equal the old one's. Alice's only exemplar is still old.
+    set.rescan(2, "new", vec![detection(rect(0), alice.clone())]);
+    set.rescan(3, "new", vec![detection(rect(0), alice.clone())]);
+    assert!(set.recompute("new", &Thresholds::SFACE).is_empty());
+    assert_eq!(stored(&set, 2).assignment, None);
+    assert_eq!(stored(&set, 2).cluster, None);
+    // The new model misses the named face: it is listed for re-embedding
+    // from its box, then takes part again.
+    set.rescan(1, "new", Vec::new());
+    let unembedded: Vec<FaceId> = set.unembedded("new").map(|face| face.id).collect();
+    assert_eq!(unembedded, vec![1]);
+    set.embed(
+        1,
+        Analysis {
+            embedder: "new".into(),
+            face: detection(rect(0), alice.clone()),
+        },
+    )
+    .expect("face exists");
+    assert_eq!(set.unembedded("new").count(), 0);
+    set.recompute("new", &Thresholds::SFACE);
+    assert_eq!(stored(&set, 2).assignment, auto(7));
+}
+
+#[test]
+fn a_cluster_is_not_offered_to_someone_already_in_one_of_its_photos() {
+    let dave = unit(&[0.0, 0.0, 0.0, 1.0]);
+    // Similarity 0.45 to Dave: a suggestion, not an automatic match.
+    let looser = unit(&[0.0, 0.0, 2.0, 1.0]);
+    // Ids 1 to 4: an unnamed Dave cluster, and 3 named from a fourth photo.
+    let mut set = library(&[(1, 0, &dave), (2, 0, &dave), (3, 0, &dave), (5, 0, &looser)]);
+    assign(&mut set, 4, 3);
+    let suggestions = set.recompute(MODEL, &Thresholds::SFACE);
+    assert_eq!(suggestions.len(), 1);
+    assert_eq!(suggestions[0].person, 3);
+
+    // Ids 1 to 4: the same, but 3 is named beside Dave in photo 2.
+    let mut set = library(&[(1, 0, &dave), (2, 0, &dave), (2, 1, &looser), (3, 0, &dave)]);
+    assign(&mut set, 3, 3);
+    let suggestions = set.recompute(MODEL, &Thresholds::SFACE);
+    assert_eq!(stored(&set, 2).cluster, stored(&set, 1).cluster);
+    assert!(suggestions.is_empty(), "{suggestions:?}");
 }
 
 /// Every user fact, keyed by face.
@@ -333,7 +483,7 @@ fn user_facts(set: &FaceSet) -> UserFacts {
 }
 
 /// What the machine must never do, whatever the user said.
-fn check_invariants(set: &FaceSet, seed: u64) {
+fn check_invariants(set: &FaceSet, embedder: &str, seed: u64) {
     let mut people_in_photo: BTreeMap<(PhotoId, PersonId), Vec<AssignedBy>> = BTreeMap::new();
     let mut cluster_photos: BTreeMap<ClusterId, Vec<PhotoId>> = BTreeMap::new();
     for face in set.faces() {
@@ -351,7 +501,7 @@ fn check_invariants(set: &FaceSet, seed: u64) {
         }
         if let Some(cluster) = face.cluster {
             assert!(
-                face.assignment.is_none() && face.is_clusterable(),
+                face.assignment.is_none() && face.is_clusterable(embedder),
                 "seed {seed}: face {} clustered",
                 face.id
             );
@@ -378,6 +528,25 @@ fn check_invariants(set: &FaceSet, seed: u64) {
     }
 }
 
+/// A synthetic embedding model: one centre per identity.
+struct Model {
+    name: &'static str,
+    centres: Vec<Vec<f32>>,
+}
+
+/// How faithfully a scan sees the scene.
+#[derive(Clone, Copy, PartialEq)]
+enum Detector {
+    /// Every face, boxes moved a little.
+    Steady,
+    /// About one face in ten missed, and a spurious detection on some
+    /// photos.
+    Missing,
+    /// As `Missing`, with boxes also shrunk to 65–100 %: below
+    /// [`MATCH_IOU`] at the low end.
+    Shrinking,
+}
+
 /// Which identity sits in which slot of which photo.
 struct Scene {
     photos: Vec<(PhotoId, Vec<(u64, usize)>)>,
@@ -401,27 +570,43 @@ impl Scene {
         Scene { photos }
     }
 
-    /// Runs a model, given by its identity vectors, over every photo.
-    /// Boxes move a little; with `misses`, about one face in ten is missed
-    /// and some photos get a spurious detection.
-    fn scan(&self, set: &mut FaceSet, model: &[Vec<f32>], random: &mut Random, misses: bool) {
-        for (photo, slots) in &self.photos {
+    /// Runs `model` over the photos in `photos`.
+    fn scan(
+        &self,
+        set: &mut FaceSet,
+        model: &Model,
+        detector: Detector,
+        photos: RangeInclusive<PhotoId>,
+        random: &mut Random,
+    ) {
+        for (photo, slots) in self
+            .photos
+            .iter()
+            .filter(|(photo, _)| photos.contains(photo))
+        {
             let mut detections = Vec::new();
             for &(slot, identity) in slots {
-                if misses && random.below(10) == 0 {
+                if detector != Detector::Steady && random.below(10) == 0 {
                     continue;
                 }
                 let mut bounds = rect(slot);
                 bounds.x += 0.01 * random.signed();
                 bounds.y += 0.01 * random.signed();
-                detections.push(detection(bounds, sample(&model[identity], random)));
+                if detector == Detector::Shrinking {
+                    let scale = 0.825 + 0.175 * random.signed();
+                    bounds.x += bounds.width * (1.0 - scale) / 2.0;
+                    bounds.y += bounds.height * (1.0 - scale) / 2.0;
+                    bounds.width *= scale;
+                    bounds.height *= scale;
+                }
+                detections.push(detection(bounds, sample(&model.centres[identity], random)));
             }
             // In a free slot: a detector never returns overlapping boxes.
-            if misses && slots.len() < 4 && random.below(5) == 0 {
+            if detector != Detector::Steady && slots.len() < 4 && random.below(5) == 0 {
                 let noise = Embedding::normalized(random.vector()).expect("non-zero");
                 detections.push(detection(rect(3), noise));
             }
-            set.rescan(*photo, detections);
+            set.rescan(*photo, model.name, detections);
         }
     }
 }
@@ -449,28 +634,113 @@ fn random_correction(set: &mut FaceSet, random: &mut Random) {
     set.apply(correction).expect("listed face");
 }
 
+/// Ids seen so far: one that disappeared must never come back.
+#[derive(Default)]
+struct IdLedger {
+    seen: BTreeSet<FaceId>,
+    alive: BTreeSet<FaceId>,
+}
+
+impl IdLedger {
+    fn check(&mut self, set: &FaceSet, seed: u64) {
+        let alive: BTreeSet<FaceId> = set.faces().map(|face| face.id).collect();
+        for id in &alive {
+            assert!(
+                self.alive.contains(id) || !self.seen.contains(id),
+                "seed {seed}: face id {id} reused"
+            );
+        }
+        self.seen.extend(&alive);
+        self.alive = alive;
+    }
+}
+
+/// A recompute whose results are checked, and shown not to depend on any
+/// embedding of another model.
+fn recompute(set: &mut FaceSet, embedder: &str, seed: u64) {
+    let mut scrambled = set.clone();
+    for face in scrambled.faces.values_mut() {
+        if let Some(analysis) = &mut face.analysis
+            && analysis.embedder != embedder
+        {
+            analysis.face.embedding = unit(&[0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+        }
+    }
+    let suggestions = set.recompute(embedder, &Thresholds::SFACE);
+    assert_eq!(
+        scrambled.recompute(embedder, &Thresholds::SFACE),
+        suggestions,
+        "seed {seed}: another model's embeddings took part"
+    );
+    let decisions = |set: &FaceSet| -> Vec<(Option<Assignment>, Option<ClusterId>)> {
+        set.faces()
+            .map(|face| (face.assignment, face.cluster))
+            .collect()
+    };
+    assert_eq!(
+        decisions(&scrambled),
+        decisions(set),
+        "seed {seed}: another model's embeddings took part"
+    );
+    check_invariants(set, embedder, seed);
+
+    let confirmed = set.confirmed_people();
+    for suggestion in suggestions {
+        for face in set
+            .faces()
+            .filter(|face| face.cluster == Some(suggestion.cluster))
+        {
+            assert!(
+                !set.rejections().contains(&(face.id, suggestion.person)),
+                "seed {seed}: cluster offered to a person one of its faces rejected"
+            );
+            assert!(
+                !confirmed
+                    .get(&face.photo)
+                    .is_some_and(|people| people.contains(&suggestion.person)),
+                "seed {seed}: cluster offered to a person already named in one of its photos"
+            );
+        }
+    }
+}
+
+/// Named faces with an analysis by `embedder`.
+fn named_and_embedded(set: &FaceSet, embedder: &str) -> BTreeSet<FaceId> {
+    set.faces()
+        .filter(|face| face.user_person().is_some() && face.analysis_by(embedder).is_some())
+        .map(|face| face.id)
+        .collect()
+}
+
 /// Issue #37: corrections survive a full re-run and a model swap.
 #[test]
 fn corrections_survive_reruns_and_model_swaps() {
     for seed in 0..64 {
         let mut random = Random(seed);
         let identities = 6;
-        let old_model: Vec<Vec<f32>> = (0..identities).map(|_| random.vector()).collect();
-        let new_model: Vec<Vec<f32>> = (0..identities).map(|_| random.vector()).collect();
+        let old = Model {
+            name: "old",
+            centres: (0..identities).map(|_| random.vector()).collect(),
+        };
+        let new = Model {
+            name: "new",
+            centres: (0..identities).map(|_| random.vector()).collect(),
+        };
         let scene = Scene::new(&mut random, identities);
         let mut set = FaceSet::new();
-        scene.scan(&mut set, &old_model, &mut random, false);
-        set.recompute(&Thresholds::SFACE);
+        let mut ids = IdLedger::default();
+        scene.scan(&mut set, &old, Detector::Steady, 1..=30, &mut random);
+        recompute(&mut set, old.name, seed);
+        ids.check(&set, seed);
 
         for _ in 0..40 {
             random_correction(&mut set, &mut random);
+            ids.check(&set, seed);
             if random.below(4) == 0 {
-                set.recompute(&Thresholds::SFACE);
-                check_invariants(&set, seed);
+                recompute(&mut set, old.name, seed);
             }
         }
-        set.recompute(&Thresholds::SFACE);
-        check_invariants(&set, seed);
+        recompute(&mut set, old.name, seed);
         let facts = user_facts(&set);
         let suppressed: Vec<(PhotoId, Rect)> = set
             .faces()
@@ -478,25 +748,41 @@ fn corrections_survive_reruns_and_model_swaps() {
             .map(|face| (face.photo, face.bounds))
             .collect();
 
-        set.recompute(&Thresholds::SFACE);
+        recompute(&mut set, old.name, seed);
         assert_eq!(user_facts(&set), facts, "seed {seed}: re-run");
 
-        scene.scan(&mut set, &old_model, &mut random, false);
-        set.recompute(&Thresholds::SFACE);
+        // The same model, missing faces: named faces keep their embedding.
+        let named = named_and_embedded(&set, old.name);
+        scene.scan(&mut set, &old, Detector::Missing, 1..=30, &mut random);
+        ids.check(&set, seed);
+        recompute(&mut set, old.name, seed);
         assert_eq!(user_facts(&set), facts, "seed {seed}: rescan");
-        check_invariants(&set, seed);
+        // A drawn box may gain one from a spurious detection.
+        assert!(
+            named_and_embedded(&set, old.name).is_superset(&named),
+            "seed {seed}: a named face lost its embedding"
+        );
 
-        scene.scan(&mut set, &new_model, &mut random, true);
-        set.recompute(&Thresholds::SFACE);
+        // A swap halfway through, then complete, then with shrunken boxes.
+        scene.scan(&mut set, &new, Detector::Missing, 1..=15, &mut random);
+        ids.check(&set, seed);
+        recompute(&mut set, new.name, seed);
+        assert_eq!(user_facts(&set), facts, "seed {seed}: partial model swap");
+        scene.scan(&mut set, &new, Detector::Missing, 16..=30, &mut random);
+        ids.check(&set, seed);
+        recompute(&mut set, new.name, seed);
         assert_eq!(user_facts(&set), facts, "seed {seed}: model swap");
-        check_invariants(&set, seed);
+        scene.scan(&mut set, &new, Detector::Shrinking, 1..=30, &mut random);
+        ids.check(&set, seed);
+        recompute(&mut set, new.name, seed);
+        assert_eq!(user_facts(&set), facts, "seed {seed}: shrunken boxes");
 
         for (photo, bounds) in suppressed {
             let redetected = set.faces().filter(|face| {
                 face.photo == photo
-                    && face.origin == Origin::Detector
                     && face.status == Status::Face
-                    && face.bounds.iou(&bounds) >= MATCH_IOU
+                    && !set.has_user_facts(face)
+                    && face.bounds.overlap_of_smaller(&bounds) >= SUPPRESS_OVERLAP
             });
             assert_eq!(
                 redetected.count(),
@@ -504,20 +790,14 @@ fn corrections_survive_reruns_and_model_swaps() {
                 "seed {seed}: a suppressed face came back"
             );
         }
-        // No embedding of the old model is left to mix with the new ones.
-        let old_centres: Vec<Embedding> = old_model
-            .iter()
-            .map(|centre| Embedding::normalized(centre.clone()).expect("non-zero"))
-            .collect();
+        // Old embeddings are left only where the user vouched for a face
+        // the new model missed, and those faces are listed for re-embedding.
+        let unembedded: BTreeSet<FaceId> = set.unembedded(new.name).map(|face| face.id).collect();
         for face in set.faces() {
-            if let Some(analysis) = &face.analysis {
-                let closest = old_centres
-                    .iter()
-                    .map(|centre| analysis.embedding.similarity(centre))
-                    .fold(f32::MIN, f32::max);
+            if face.status == Status::Face && face.analysis_by(new.name).is_none() {
                 assert!(
-                    closest < 0.8,
-                    "seed {seed}: face {} kept an old embedding",
+                    unembedded.contains(&face.id),
+                    "seed {seed}: face {} silently left behind",
                     face.id
                 );
             }
