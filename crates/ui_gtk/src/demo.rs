@@ -519,6 +519,10 @@ impl LibrarySource for DemoSource {
         }
     }
 
+    fn is_empty(&self) -> LocalFuture<Result<bool, String>> {
+        Box::pin(std::future::ready(Ok(false)))
+    }
+
     fn viewer_blurred_fill(&self) -> LocalFuture<Result<bool, String>> {
         Box::pin(std::future::ready(Ok(self.blurred_fill.get())))
     }

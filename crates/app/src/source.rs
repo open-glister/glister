@@ -389,6 +389,16 @@ impl LibrarySource for StoreSource {
         })
     }
 
+    fn is_empty(&self) -> LocalFuture<Result<bool, String>> {
+        let read = self.library.run(|opened| opened.store.is_empty());
+        Box::pin(async move {
+            read.recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot read the library: {error}"))
+        })
+    }
+
     fn shotwell(&self) -> LocalFuture<Result<ShotwellSearch, String>> {
         let candidates = Rc::clone(&self.shotwell).to_vec();
         let search = self

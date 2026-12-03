@@ -241,6 +241,10 @@ pub trait LibrarySource {
     /// thumbnail. Dropping the future cancels the decode.
     fn picture(&self, id: ItemId) -> LocalFuture<Option<gdk::Texture>>;
 
+    /// Whether the library holds no item, not even in the Trash: a new
+    /// one, which opens on the Shotwell import.
+    fn is_empty(&self) -> LocalFuture<Result<bool, String>>;
+
     /// Whether the viewer fills the space around a picture with the
     /// picture blurred, rather than a plain backdrop.
     fn viewer_blurred_fill(&self) -> LocalFuture<Result<bool, String>>;

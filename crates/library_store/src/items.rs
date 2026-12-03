@@ -78,6 +78,14 @@ impl LibraryStore {
             .optional()?)
     }
 
+    /// Whether the library holds no item, not even in the Trash.
+    pub fn is_empty(&self) -> StoreResult<bool> {
+        Ok(self
+            .connection
+            .prepare_cached("SELECT NOT EXISTS (SELECT 1 FROM media_items)")?
+            .query_row([], |row| row.get(0))?)
+    }
+
     /// Every item not in the Trash, newest first: by timeline time, then
     /// by id, so items taken the same second keep a stable order.
     pub fn timeline(&self) -> StoreResult<Vec<TimelineEntry>> {

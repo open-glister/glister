@@ -209,6 +209,18 @@ fn the_timeline_is_newest_first_and_skips_the_trash() {
 }
 
 #[test]
+fn a_library_with_only_trashed_items_is_not_empty() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    assert_eq!(store.is_empty(), Ok(true));
+    let mut trashed = photo("trashed.jpg", Some(NOV_28_2026));
+    trashed.trashed_at_unix = Some(NOV_28_2026 + DAY);
+    store.insert_items(&[trashed]).expect("insert");
+
+    assert_eq!(store.timeline(), Ok(Vec::new()));
+    assert_eq!(store.is_empty(), Ok(false));
+}
+
+#[test]
 fn the_timeline_walks_its_index_without_sorting() {
     let store = LibraryStore::open_in_memory().expect("store");
     let sql = format!("EXPLAIN QUERY PLAN {}", items::TIMELINE_SQL);

@@ -699,9 +699,9 @@ pub fn build(
     });
 
     // The timeline arrives from the source's own threads; the window is
-    // up meanwhile. It arrives again whenever it changes. An empty library
-    // opens the Shotwell import, which says what it found or where it
-    // looked.
+    // up meanwhile. It arrives again whenever it changes. A library with
+    // no item, not even in the Trash, opens the Shotwell import, which
+    // says what it found or where it looked.
     glib::spawn_future_local(async move {
         let mut first = true;
         loop {
@@ -726,8 +726,13 @@ pub fn build(
             view.set_items(timeline);
             glister_profiler::profile_mark!(origin, "timeline: {count} items received");
             if std::mem::take(&mut first) && count == 0 {
-                let (first_run, import) = (first_run.clone(), Rc::clone(&import));
+                let (first_run, import, source) =
+                    (first_run.clone(), Rc::clone(&import), Rc::clone(&source));
                 glib::spawn_future_local(async move {
+                    // An unreadable library said so on the timeline.
+                    if source.is_empty().await != Ok(true) {
+                        return;
+                    }
                     import.search().await;
                     if let Some(navigation) = first_run.upgrade()
                         && navigation.current.get() == Page::Photos

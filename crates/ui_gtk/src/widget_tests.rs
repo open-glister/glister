@@ -34,6 +34,8 @@ use crate::{
 /// Shotwell import, which brings in `shotwell_items`.
 struct SmallLibrary {
     items: Vec<TimelineItem>,
+    /// Whether it also holds items in the Trash.
+    trash: bool,
     delivered: Cell<bool>,
     details_delay: Cell<Option<async_channel::Receiver<()>>>,
     blurred_fill: Cell<bool>,
@@ -48,6 +50,7 @@ impl SmallLibrary {
     fn new(items: Vec<TimelineItem>) -> Self {
         Self {
             items,
+            trash: false,
             delivered: Cell::new(false),
             details_delay: Cell::new(None),
             blurred_fill: Cell::new(true),
@@ -95,6 +98,10 @@ impl LibrarySource for SmallLibrary {
 
     fn picture(&self, _id: ItemId) -> LocalFuture<Option<gdk::Texture>> {
         Box::pin(std::future::ready(None))
+    }
+
+    fn is_empty(&self) -> LocalFuture<Result<bool, String>> {
+        Box::pin(std::future::ready(Ok(self.items.is_empty() && !self.trash)))
     }
 
     fn viewer_blurred_fill(&self) -> LocalFuture<Result<bool, String>> {
@@ -1820,6 +1827,16 @@ fn the_menu_opens_the_import_which_esc_leaves() {
     assert!(header_button(&root, "Import").is_none());
 
     press_escape(&window);
+    assert_eq!(header_title(&root), "Photos");
+    window.close();
+}
+
+#[gtk::test]
+fn a_library_with_only_trashed_items_stays_on_photos() {
+    let mut library = SmallLibrary::new(Vec::new());
+    library.trash = true;
+    let (window, root) = small_window(Rc::new(library));
+    run_for(Duration::from_millis(100));
     assert_eq!(header_title(&root), "Photos");
     window.close();
 }
