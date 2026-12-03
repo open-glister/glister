@@ -102,6 +102,22 @@ scrubber {
     background-color: transparent;
 }
 
+/* A view's actions, centred in the header (header_actions.rs): every
+   button exactly as tall as the toggle groups, whose track adds 2px above
+   and below their buttons. Only the elements at the left and the menu and
+   window buttons at the right keep the theme's size. */
+.header-actions button {
+    min-height: 28px;
+    padding-top: 0;
+    padding-bottom: 0;
+}
+
+.header-actions .style-switch > button {
+    min-height: 24px;
+    padding-top: 0;
+    padding-bottom: 0;
+}
+
 .glass-header .style-switch > button:hover {
     background-color: alpha(@theme_fg_color, 0.10);
 }
@@ -365,24 +381,13 @@ faceavatar {
     background-color: alpha(@glister_accent_bg_color, 0.35);
 }
 
-.face-actions {
-    min-height: 34px;
+.face-hint {
+    color: alpha(@theme_fg_color, 0.62);
 }
 
-.selection-count {
-    font-weight: bold;
-    margin-right: 6px;
-}
-
-.suggestion {
-    padding: 8px 12px;
-    border-radius: 12px;
-    background-color: alpha(@glister_accent_bg_color, 0.16);
-}
-
+.selection-count,
 .suggestion-question {
     font-weight: bold;
-    margin-right: 6px;
 }
 
 .settings-title {

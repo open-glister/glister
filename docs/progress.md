@@ -198,6 +198,18 @@
   The overview query (release, 300 people over 10,000 faces, AC, balanced, load average 3.4–4.9):
   11.9–12.8 ms, against 11.9–12.4 ms before. Verified headless (Xvfb, isolated HOME, NASA photos,
   light and dark, across a restart).
+- 2026-12-03: header actions in one place (branch `cover-face`, AGENTS.md "Header layout"): a
+  view's actions are centred in the header (`HeaderActions`), between the sidebar toggle, back and
+  title at the left and the menu and window buttons at the right. The person and group pages lose
+  their in-window bars: the selection count, the face corrections, "Use as main face", Rename,
+  Merge, Hide and the group's suggestion now sit there. Every action button is as tall as the
+  toggle groups (28 px, one stylesheet rule). When the window is too narrow, the last buttons fold
+  into a "More actions" menu in the place of the first folded one; only then does the title
+  shorten. View switches (release, AC, balanced, load average 3.1–5.6, 6 rounds): person
+  1.33 ms median against 0.79 ms before (the header's items are re-parented), people and photos
+  unchanged within 0.1 ms; first paint unchanged (person 13.1 ms against 12.4 ms).
+  Reviewed by gpt-6.2-sol: 3 fixes (the menu's entries held its button strongly, an open menu
+  outlived a change of view, a long name in a group's question widened the header).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

@@ -2,7 +2,10 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! The People pages: everyone, then the unnamed groups to name; a
-//! person's photos and faces; an unnamed group's faces.
+//! person's photos and faces; an unnamed group's faces. A page's actions,
+//! those on the selected faces included, live in the header
+//! ([`PersonPage::header_items`], [`GroupPage::header_items`]), not in the
+//! page.
 //!
 //! Every correction goes through [`PeopleContext::change`]: it is stored
 //! as the user's own fact, which no scan undoes, and its future completes
@@ -22,6 +25,7 @@ use gtk::{gio, glib, prelude::*};
 
 use crate::{
     face_avatar::FaceAvatar,
+    header_actions::{self, HeaderItem},
     main_window::Page,
     name_chooser::{self, Choice},
     notifications::Notifications,
@@ -242,10 +246,9 @@ fn flow_box() -> gtk::FlowBox {
     flow
 }
 
-fn flat_button(label: &str) -> gtk::Button {
-    let button = gtk::Button::with_label(label);
-    button.add_css_class("flat");
-    button
+/// An action in the header.
+fn action_button(label: &str) -> gtk::Button {
+    gtk::Button::with_label(label)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -459,12 +462,16 @@ impl OverviewPage {
 }
 
 /// A grid of faces to select and correct. Only the faces in view have
-/// widgets and crops.
+/// widgets and crops. The selection count and the actions on the
+/// selection go in the header ([`FaceGrid::header_items`]).
 pub struct FaceGrid {
     pub widget: gtk::Box,
-    /// The actions on the selection, above the grid.
-    pub bar: gtk::Box,
+    /// "3 selected", while faces are.
     selected: gtk::Label,
+    /// The actions on the selection.
+    actions: RefCell<Vec<gtk::Button>>,
+    /// Whether the grid is shown, and with it its count and actions.
+    active: Rc<Cell<bool>>,
     store: gio::ListStore,
     selection: gtk::MultiSelection,
 }
@@ -554,46 +561,59 @@ impl FaceGrid {
 
         let selected = gtk::Label::new(None);
         selected.add_css_class("selection-count");
-        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        bar.add_css_class("face-actions");
-        bar.append(&selected);
+        selected.set_visible(false);
         let hint = gtk::Label::new(Some(
-            "Select faces to correct them; double-click one to see its photo.",
+            "Select faces to correct them in the header; double-click one to see its photo.",
         ));
-        hint.add_css_class("card-subtitle");
-        hint.set_hexpand(true);
-        hint.set_xalign(1.0);
+        hint.add_css_class("face-hint");
+        hint.set_xalign(0.0);
         hint.set_ellipsize(gtk::pango::EllipsizeMode::End);
 
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        widget.append(&bar);
+        widget.append(&hint);
         widget.append(&scroller);
         let grid = Self {
             widget,
-            bar,
             selected,
+            actions: RefCell::default(),
+            active: Rc::default(),
             store,
             selection,
         };
-        grid.bar.append(&hint);
-        let selected = grid.selected.clone();
+        let (selected, active) = (grid.selected.clone(), Rc::clone(&grid.active));
         grid.selection
             .connect_selection_changed(move |selection, _, _| {
-                let count = selection.selection().size();
-                selected.set_label(&if count == 0 {
-                    String::new()
-                } else {
-                    format!("{count} selected")
-                });
+                show_count(&selected, active.get(), selection.selection().size());
             });
         grid
     }
 
-    /// Adds an action on the selection, before the hint.
+    /// Adds an action on the selection.
     fn action(&self, button: &gtk::Button) {
-        let hint = self.bar.last_child();
-        self.bar
-            .insert_child_after(button, hint.and_then(|hint| hint.prev_sibling()).as_ref());
+        button.set_visible(self.active.get());
+        self.actions.borrow_mut().push(button.clone());
+    }
+
+    /// The count and the actions, for the header.
+    fn header_items(&self) -> Vec<HeaderItem> {
+        std::iter::once(HeaderItem::Pinned(self.selected.clone().upcast()))
+            .chain(
+                self.actions
+                    .borrow()
+                    .iter()
+                    .cloned()
+                    .map(HeaderItem::Button),
+            )
+            .collect()
+    }
+
+    /// Shows or hides the count and the actions with the grid.
+    fn set_active(&self, active: bool) {
+        self.active.set(active);
+        for button in self.actions.borrow().iter() {
+            button.set_visible(active);
+        }
+        show_count(&self.selected, active, self.selection.selection().size());
     }
 
     /// Shows `faces`, keeping those selected that still are there.
@@ -638,6 +658,12 @@ impl FaceGrid {
     }
 }
 
+/// "3 selected" while the grid is `active` and faces are selected.
+fn show_count(label: &gtk::Label, active: bool, count: u64) {
+    label.set_label(&format!("{count} selected"));
+    label.set_visible(active && count > 0);
+}
+
 /// Runs `act` on the grid's selection, or tells the user to select.
 fn on_selection(
     context: &Rc<PeopleContext>,
@@ -665,7 +691,7 @@ fn ids(faces: &[FaceInfo]) -> Vec<crate::people_source::FaceId> {
 
 /// "Not a face" and "Ignore", on the grid's selection.
 fn common_actions(context: &Rc<PeopleContext>, grid: &Rc<FaceGrid>) {
-    let not_face = flat_button("Not a face");
+    let not_face = action_button("Not a face");
     not_face.connect_clicked(on_selection(context, grid, |context, faces| {
         let done = format!(
             "{} marked as not faces.",
@@ -673,7 +699,7 @@ fn common_actions(context: &Rc<PeopleContext>, grid: &Rc<FaceGrid>) {
         );
         context.change(PeopleChange::NotAFace(ids(&faces)), done, |_| {});
     }));
-    let ignore = flat_button("Ignore");
+    let ignore = action_button("Ignore");
     ignore.set_tooltip_text(Some("A stranger: leave unnamed and out of the groups"));
     ignore.connect_clicked(on_selection(context, grid, |context, faces| {
         let done = format!(
@@ -690,14 +716,18 @@ fn common_actions(context: &Rc<PeopleContext>, grid: &Rc<FaceGrid>) {
 /// correct.
 pub struct PersonPage {
     pub widget: gtk::Stack,
-    /// The page's header controls.
-    pub actions: gtk::Box,
     pub timeline: TimelineView,
     grid: Rc<FaceGrid>,
+    /// Photos or faces.
+    switch: gtk::Box,
     faces_toggle: gtk::ToggleButton,
+    rename: gtk::Button,
+    merge: gtk::Button,
     hide: gtk::Button,
-    /// "Use automatic main face", shown while the user's choice stands.
+    /// "Use automatic main face", shown with the faces while the user's
+    /// choice stands.
     automatic: gtk::Button,
+    cover_chosen: Cell<bool>,
     /// The header's timeline controls, shown with the photos.
     timeline_controls: gtk::Widget,
     person: Cell<Option<PersonId>>,
@@ -731,27 +761,24 @@ impl PersonPage {
         switch.set_valign(gtk::Align::Center);
         switch.append(&photos_toggle);
         switch.append(&faces_toggle);
-        let rename = gtk::Button::with_label("Rename…");
-        let merge = gtk::Button::with_label("Merge…");
+        let rename = action_button("Rename…");
+        let merge = action_button("Merge…");
         merge.set_tooltip_text(Some("Merge into someone else"));
-        let hide = gtk::Button::with_label("Hide");
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        for button in [&rename, &merge, &hide] {
-            button.set_valign(gtk::Align::Center);
-        }
-        actions.append(&switch);
-        actions.append(&rename);
-        actions.append(&merge);
-        actions.append(&hide);
+        let hide = action_button("Hide");
+        let automatic = action_button("Use automatic main face");
+        automatic.set_visible(false);
 
         let page = Rc::new(Self {
             widget,
-            actions,
             timeline,
             grid,
+            switch,
             faces_toggle,
+            rename,
+            merge,
             hide,
-            automatic: flat_button("Use automatic main face"),
+            automatic,
+            cover_chosen: Cell::new(false),
             timeline_controls,
             person: Cell::new(None),
         });
@@ -764,20 +791,20 @@ impl PersonPage {
         });
         let weak = Rc::downgrade(&page);
         let weak_context = Rc::downgrade(context);
-        rename.connect_clicked(move |button| {
+        page.rename.connect_clicked(move |button| {
             if let (Some(page), Some(context)) = (weak.upgrade(), weak_context.upgrade())
                 && let Some(person) = page.person.get()
             {
-                rename_person(&context, button, person);
+                rename_person(&context, &header_actions::anchor(button), person);
             }
         });
         let weak = Rc::downgrade(&page);
         let weak_context = Rc::downgrade(context);
-        merge.connect_clicked(move |button| {
+        page.merge.connect_clicked(move |button| {
             if let (Some(page), Some(context)) = (weak.upgrade(), weak_context.upgrade())
                 && let Some(person) = page.person.get()
             {
-                merge_person(&context, button, person);
+                merge_person(&context, &header_actions::anchor(button), person);
             }
         });
         let weak = Rc::downgrade(&page);
@@ -815,11 +842,11 @@ impl PersonPage {
 
     fn add_face_actions(self: &Rc<Self>, context: &Rc<PeopleContext>) {
         let grid = &self.grid;
-        let confirm = flat_button("Confirm");
+        let confirm = action_button("Confirm");
         confirm.set_tooltip_text(Some("Yes, these faces are this person"));
-        let not_them = flat_button("Not them");
+        let not_them = action_button("Not them");
         not_them.set_tooltip_text(Some("These faces are someone else, or a stranger"));
-        let move_to = flat_button("Move to…");
+        let move_to = action_button("Move to…");
         move_to.set_tooltip_text(Some("These faces are someone else: name them"));
         let page = Rc::downgrade(self);
         confirm.connect_clicked(on_selection(context, grid, move |context, faces| {
@@ -850,6 +877,7 @@ impl PersonPage {
         move_to.connect_clicked(on_selection(context, grid, move |context, faces| {
             let except = page.upgrade().and_then(|page| page.person.get());
             let assign = Rc::downgrade(context);
+            let anchor = header_actions::anchor(&anchor);
             name_chooser::choose(&anchor, context.people_but(except), true, move |choice| {
                 if let Some(context) = assign.upgrade() {
                     context.assign(faces.clone(), choice);
@@ -865,7 +893,7 @@ impl PersonPage {
 
     /// "Use as main face" on one selected face, and back to automatic.
     fn add_main_face_actions(self: &Rc<Self>, context: &Rc<PeopleContext>) {
-        let choose = flat_button("Use as main face");
+        let choose = action_button("Use as main face");
         choose.set_tooltip_text(Some("Show this face for them in People"));
         let page = Rc::downgrade(self);
         let weak_context = Rc::downgrade(context);
@@ -900,13 +928,28 @@ impl PersonPage {
             }
         });
         self.grid.action(&choose);
-        self.grid.action(&self.automatic);
+    }
+
+    /// The page's actions, for the header: photos or faces, the actions on
+    /// the selected faces while they are shown, then those on the person.
+    /// The timeline controls follow them.
+    pub fn header_items(&self) -> Vec<HeaderItem> {
+        let mut items = vec![HeaderItem::Pinned(self.switch.clone().upcast())];
+        items.extend(self.grid.header_items());
+        items.extend(
+            [&self.automatic, &self.rename, &self.merge, &self.hide]
+                .into_iter()
+                .map(|button| HeaderItem::Button(button.clone())),
+        );
+        items
     }
 
     fn show_faces(&self, faces: bool) {
         self.widget
             .set_visible_child_name(if faces { "faces" } else { "photos" });
         self.timeline_controls.set_visible(!faces);
+        self.grid.set_active(faces);
+        self.automatic.set_visible(faces && self.cover_chosen.get());
     }
 
     /// Opens on `person`, showing their photos. `summary` is what the
@@ -925,8 +968,10 @@ impl PersonPage {
     /// face.
     fn show_state(&self, summary: Option<&Person>) {
         let hidden = summary.is_some_and(|person| person.hidden);
+        self.cover_chosen
+            .set(summary.is_some_and(|person| person.cover_chosen));
         self.automatic
-            .set_visible(summary.is_some_and(|person| person.cover_chosen));
+            .set_visible(self.showing_faces() && self.cover_chosen.get());
         self.hide.set_label(if hidden { "Show" } else { "Hide" });
         self.hide.set_tooltip_text(Some(if hidden {
             "Show in People again"
@@ -941,7 +986,7 @@ impl PersonPage {
     }
 }
 
-fn rename_person(context: &Rc<PeopleContext>, anchor: &gtk::Button, person: PersonId) {
+fn rename_person(context: &Rc<PeopleContext>, anchor: &gtk::Widget, person: PersonId) {
     let entry = gtk::Entry::new();
     entry.set_text(&context.name_of(person));
     entry.set_activates_default(false);
@@ -970,7 +1015,7 @@ fn rename_person(context: &Rc<PeopleContext>, anchor: &gtk::Button, person: Pers
     entry.grab_focus();
 }
 
-fn merge_person(context: &Rc<PeopleContext>, anchor: &gtk::Button, from: PersonId) {
+fn merge_person(context: &Rc<PeopleContext>, anchor: &gtk::Widget, from: PersonId) {
     let weak = Rc::downgrade(context);
     let parent = anchor.root().and_downcast::<gtk::Window>();
     name_chooser::choose(
@@ -1013,11 +1058,12 @@ fn merge_person(context: &Rc<PeopleContext>, anchor: &gtk::Button, from: PersonI
 /// An unnamed group: name it, answer "Is this X?", or correct its faces.
 pub struct GroupPage {
     pub widget: gtk::Box,
-    /// The page's header controls.
-    pub actions: gtk::Box,
     grid: Rc<FaceGrid>,
-    suggestion: gtk::Box,
+    /// "Is this X?", and its answers.
     question: gtk::Label,
+    yes: gtk::Button,
+    no: gtk::Button,
+    name: gtk::Button,
     group: Cell<Option<GroupId>>,
     suggested: Cell<Option<PersonId>>,
 }
@@ -1027,39 +1073,35 @@ impl GroupPage {
         let grid = Rc::new(FaceGrid::new(context, false));
         let question = gtk::Label::new(None);
         question.add_css_class("suggestion-question");
-        let yes = gtk::Button::with_label("Yes");
+        // A long name shortens rather than widening the header.
+        question.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        question.set_max_width_chars(32);
+        let yes = action_button("Yes");
         yes.add_css_class("suggested-action");
-        let no = gtk::Button::with_label("No");
-        let suggestion = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        suggestion.add_css_class("suggestion");
-        suggestion.append(&question);
-        suggestion.append(&yes);
-        suggestion.append(&no);
+        let no = action_button("No");
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
         widget.add_css_class("people-page");
         widget.set_margin_top(top_inset);
-        widget.append(&suggestion);
         widget.append(&grid.widget);
 
-        let name = gtk::Button::with_label("Name…");
+        let name = action_button("Name…");
         name.set_tooltip_text(Some("Name these faces, or those selected"));
         name.add_css_class("suggested-action");
-        name.set_valign(gtk::Align::Center);
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        actions.append(&name);
 
         let page = Rc::new(Self {
             widget,
-            actions,
             grid,
-            suggestion,
             question,
+            yes,
+            no,
+            name,
             group: Cell::new(None),
             suggested: Cell::new(None),
         });
+        page.show_suggestion(None);
         let weak = Rc::downgrade(&page);
         let weak_context = Rc::downgrade(context);
-        name.connect_clicked(move |button| {
+        page.name.connect_clicked(move |button| {
             let (Some(page), Some(context)) = (weak.upgrade(), weak_context.upgrade()) else {
                 return;
             };
@@ -1075,7 +1117,7 @@ impl GroupPage {
                 }
             });
         });
-        for (button, yes) in [(&yes, true), (&no, false)] {
+        for (button, yes) in [(&page.yes, true), (&page.no, false)] {
             let weak = Rc::downgrade(&page);
             let weak_context = Rc::downgrade(context);
             button.connect_clicked(move |_| {
@@ -1102,13 +1144,44 @@ impl GroupPage {
             });
         }
         common_actions(context, &page.grid);
+        page.grid.set_active(true);
         page
+    }
+
+    /// The page's actions, for the header: the suggestion's answers,
+    /// "Name…", then the actions on the selected faces.
+    pub fn header_items(&self) -> Vec<HeaderItem> {
+        let mut items: Vec<HeaderItem> = [
+            self.question.upcast_ref::<gtk::Widget>(),
+            self.yes.upcast_ref(),
+            self.no.upcast_ref(),
+            self.name.upcast_ref(),
+        ]
+        .into_iter()
+        .map(|widget| HeaderItem::Pinned(widget.clone()))
+        .collect();
+        items.extend(self.grid.header_items());
+        items
+    }
+
+    /// "Is this X?" for `person`, or nothing.
+    fn show_suggestion(&self, person: Option<String>) {
+        for widget in [
+            self.question.upcast_ref::<gtk::Widget>(),
+            self.yes.upcast_ref(),
+            self.no.upcast_ref(),
+        ] {
+            widget.set_visible(person.is_some());
+        }
+        if let Some(name) = person {
+            self.question.set_label(&format!("Is this {name}?"));
+        }
     }
 
     fn open(&self, group: GroupId) {
         if self.group.replace(Some(group)) != Some(group) {
             self.grid.clear();
-            self.suggestion.set_visible(false);
+            self.show_suggestion(None);
         }
     }
 
@@ -1123,11 +1196,7 @@ impl GroupPage {
                 .suggestion
         });
         self.suggested.set(suggested);
-        self.suggestion.set_visible(suggested.is_some());
-        if let Some(person) = suggested {
-            self.question
-                .set_label(&format!("Is this {}?", context.name_of(person)));
-        }
+        self.show_suggestion(suggested.map(|person| context.name_of(person)));
         self.grid.set_faces(faces);
     }
 }

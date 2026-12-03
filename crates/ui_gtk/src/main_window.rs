@@ -24,6 +24,7 @@ use crate::{
     frame_profile,
     glass::{GlassFrame, Pane},
     header::{DEFAULT_STYLE, HEADER_HEIGHT, Header},
+    header_actions::{HeaderActions, HeaderItem},
     notifications::{NOTE_RADIUS, Notifications},
     people_pages::{PeopleContext, PeoplePages},
     people_source::{GroupId, PeopleSource, PersonId},
@@ -79,7 +80,7 @@ struct Navigation {
     stack: gtk::Stack,
     back: gtk::Button,
     title: gtk::Label,
-    actions: gtk::Box,
+    actions: HeaderActions,
     timeline_controls: gtk::Box,
     sidebar: Rc<Sidebar>,
     people: Option<Rc<PeoplePages>>,
@@ -164,10 +165,8 @@ impl Navigation {
         self.current.set(page);
         self.history.borrow_mut().retain(|earlier| *earlier != page);
         self.back.set_visible(!self.history.borrow().is_empty());
-        while let Some(child) = self.actions.first_child() {
-            self.actions.remove(&child);
-        }
         let mut timeline = page == Page::Photos;
+        let mut actions = Vec::new();
         let title = match (page, &self.people) {
             (Page::Photos, _) => "Photos".to_owned(),
             (Page::Settings, _) => "Settings".to_owned(),
@@ -175,16 +174,20 @@ impl Navigation {
                 people.open(page);
                 match page {
                     Page::Person(_) => {
-                        self.actions.append(&people.person.actions);
+                        actions = people.person.header_items();
                         timeline = !people.person.showing_faces();
                     }
-                    Page::Group(_) => self.actions.append(&people.group.actions),
+                    Page::Group(_) => actions = people.group.header_items(),
                     _ => {}
                 }
                 people.title(page)
             }
             (_, None) => "People".to_owned(),
         };
+        if matches!(page, Page::Photos | Page::Person(_)) {
+            actions.push(HeaderItem::Pinned(self.timeline_controls.clone().upcast()));
+        }
+        self.actions.set_items(actions);
         self.title.set_label(&title);
         self.timeline_controls.set_visible(timeline);
         self.stack.set_visible_child_name(page.name());

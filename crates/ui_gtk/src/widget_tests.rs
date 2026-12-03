@@ -16,6 +16,7 @@ use gtk::{gdk, glib, prelude::*};
 use crate::{
     demo::{details_for, generate_items},
     face_avatar::FaceAvatar,
+    header_actions::HeaderActions,
     layout::TileStyle,
     people_source::{
         FaceBox, FaceId, FaceInfo, FaceRef, Group, GroupId, PeopleChange, PeopleOverview,
@@ -383,14 +384,25 @@ impl PeopleSource for FakePeople {
     }
 }
 
-/// The main window over a small library with People, shown.
+/// The main window over a small library with People, shown at its
+/// default size.
 fn people_window(people: Rc<FakePeople>) -> (gtk::ApplicationWindow, gtk::Widget) {
+    people_window_of(people, None)
+}
+
+/// The same, `width` wide if given.
+fn people_window_of(
+    people: Rc<FakePeople>,
+    width: Option<i32>,
+) -> (gtk::ApplicationWindow, gtk::Widget) {
     crate::style::install();
     let app = test_application();
     let items = generate_items(20, 7);
     let window =
         crate::main_window::build(&app, Rc::new(SmallLibrary::new(items)), Some(people), None);
-    window.set_default_size(1000, 700);
+    if let Some(width) = width {
+        window.set_default_size(width, 700);
+    }
     window.present();
     run_for(Duration::from_millis(200));
     let root = window.clone().upcast::<gtk::Widget>();
@@ -412,6 +424,40 @@ fn button_labelled(root: &gtk::Widget, text: &str) -> Option<gtk::Button> {
                     .iter()
                     .any(|label| label.label() == text))
     })
+}
+
+/// The window's header actions.
+fn header_actions(root: &gtk::Widget) -> HeaderActions {
+    descendants::<HeaderActions>(root)
+        .into_iter()
+        .find(|actions| actions.is_drawable())
+        .expect("the header's actions")
+}
+
+/// The header's action labelled `text`, shown or in the "More actions"
+/// menu: either way, clicking it acts.
+fn header_button(root: &gtk::Widget, text: &str) -> Option<gtk::Button> {
+    descendants::<gtk::Button>(header_actions(root).upcast_ref())
+        .into_iter()
+        .find(|button| button.is_visible() && button.label().as_deref() == Some(text))
+}
+
+/// Opens Ada's faces and selects the second.
+fn select_adas_second_face(root: &gtk::Widget) {
+    button_labelled(root, "Ada").expect("Ada").emit_clicked();
+    run_for(Duration::from_millis(150));
+    descendants::<gtk::ToggleButton>(root)
+        .into_iter()
+        .find(|button| button.is_drawable() && button.label().as_deref() == Some("Faces"))
+        .expect("the faces toggle")
+        .set_active(true);
+    run_for(Duration::from_millis(100));
+    let grid = descendants::<gtk::GridView>(root)
+        .into_iter()
+        .find(|grid| grid.is_drawable() && grid.has_css_class("face-grid"))
+        .expect("Ada's faces");
+    grid.model().expect("a selection").select_item(1, true);
+    run_for(Duration::from_millis(50));
 }
 
 /// Chooses People in the sidebar.
@@ -533,22 +579,10 @@ fn a_main_face_chosen_on_a_persons_page_shows_on_their_card() {
             .map(|face| face.id)
     };
     assert_eq!(card_face(&root), Some(FaceId(1)), "chosen automatically");
-    button_labelled(&root, "Ada").expect("Ada").emit_clicked();
-    run_for(Duration::from_millis(150));
-    descendants::<gtk::ToggleButton>(&root)
-        .into_iter()
-        .find(|button| button.is_drawable() && button.label().as_deref() == Some("Faces"))
-        .expect("the faces toggle")
-        .set_active(true);
-    run_for(Duration::from_millis(100));
-    assert!(button_labelled(&root, "Use automatic main face").is_none());
+    select_adas_second_face(&root);
+    assert!(header_button(&root, "Use automatic main face").is_none());
 
-    let grid = descendants::<gtk::GridView>(&root)
-        .into_iter()
-        .find(|grid| grid.is_drawable() && grid.has_css_class("face-grid"))
-        .expect("Ada's faces");
-    grid.model().expect("a selection").select_item(1, true);
-    button_labelled(&root, "Use as main face")
+    header_button(&root, "Use as main face")
         .expect("the action")
         .emit_clicked();
     run_for(Duration::from_millis(150));
@@ -562,12 +596,160 @@ fn a_main_face_chosen_on_a_persons_page_shows_on_their_card() {
     );
     assert!(label_shown(&root, "This face now stands for Ada."));
     assert!(
-        button_labelled(&root, "Use automatic main face").is_some(),
+        header_button(&root, "Use automatic main face").is_some(),
         "the way back to the automatic choice"
     );
     button_labelled(&root, "Back").expect("Back").emit_clicked();
     run_for(Duration::from_millis(150));
     assert_eq!(card_face(&root), Some(FaceId(2)));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// The bounds of `widget` in `root`'s coordinates.
+fn bounds_in(widget: &impl IsA<gtk::Widget>, root: &gtk::Widget) -> gtk::graphene::Rect {
+    widget.compute_bounds(root).expect("bounds")
+}
+
+#[gtk::test]
+fn actions_sit_in_the_header_as_tall_as_the_toggle_groups() {
+    let items = generate_items(20, 7);
+    let people = Rc::new(FakePeople::new(&items));
+    let (window, root) = people_window(Rc::clone(&people));
+    let actions = header_actions(&root);
+    assert!(
+        actions
+            .ancestor(gtk::CenterBox::static_type())
+            .is_some_and(|bar| bar.has_css_class("glass-header")),
+        "centred in the header"
+    );
+    // The drawn heights (borders and padding included) of the toggle groups
+    // and of every other button in the header's actions.
+    let heights = |actions: &HeaderActions| {
+        let groups: Vec<f32> = descendants::<gtk::Box>(actions.upcast_ref())
+            .into_iter()
+            .filter(|group| group.is_drawable() && group.has_css_class("style-switch"))
+            .map(|group| bounds_in(&group, actions.upcast_ref()).height())
+            .collect();
+        let buttons: Vec<f32> = descendants::<gtk::Button>(actions.upcast_ref())
+            .into_iter()
+            .filter(|button| {
+                button.is_drawable()
+                    && !button
+                        .parent()
+                        .is_some_and(|parent| parent.has_css_class("style-switch"))
+            })
+            .map(|button| bounds_in(&button, actions.upcast_ref()).height())
+            .collect();
+        (groups, buttons)
+    };
+    // The timeline's size buttons beside its style group.
+    let (groups, buttons) = heights(&actions);
+    assert_eq!(groups.len(), 1);
+    assert!(buttons.len() >= 2);
+    assert!(
+        buttons.iter().all(|height| *height == groups[0]),
+        "{buttons:?} {groups:?}"
+    );
+
+    open_people(&root);
+    select_adas_second_face(&root);
+    let actions = header_actions(&root);
+    for text in ["Confirm", "Not them", "Use as main face"] {
+        let button = header_button(&root, text).expect(text);
+        assert!(button.is_drawable(), "{text} shown in the header");
+    }
+    assert!(label_shown(actions.upcast_ref(), "1 selected"));
+    let page = descendants::<gtk::Stack>(&root)
+        .into_iter()
+        .find(|stack| stack.has_css_class("pages"))
+        .expect("the pages");
+    assert!(
+        descendants::<gtk::Button>(page.upcast_ref())
+            .iter()
+            .all(|button| button.label().as_deref() != Some("Confirm")),
+        "no actions in the page itself"
+    );
+    let (groups, buttons) = heights(&actions);
+    assert_eq!(groups.len(), 1, "photos or faces");
+    assert!(buttons.len() >= 5);
+    assert!(
+        buttons.iter().all(|height| *height == groups[0]),
+        "{buttons:?} {groups:?}"
+    );
+
+    // "Select one face first", from the header too.
+    let grid = descendants::<gtk::GridView>(&root)
+        .into_iter()
+        .find(|grid| grid.is_drawable() && grid.has_css_class("face-grid"))
+        .expect("Ada's faces");
+    grid.model().expect("a selection").select_all();
+    header_button(&root, "Use as main face")
+        .expect("the action")
+        .emit_clicked();
+    run_for(Duration::from_millis(50));
+    assert!(label_shown(&root, "Select one face first."));
+    assert!(people.changes.borrow().is_empty());
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_narrow_window_folds_the_last_actions_into_a_menu() {
+    let items = generate_items(20, 7);
+    let people = Rc::new(FakePeople::new(&items));
+    let (window, root) = people_window_of(Rc::clone(&people), Some(640));
+    open_people(&root);
+    select_adas_second_face(&root);
+    let actions = header_actions(&root);
+    let more = actions.more();
+    assert!(more.is_drawable(), "the menu");
+    let hide = header_button(&root, "Hide").expect("Hide");
+    assert!(!hide.is_drawable(), "folded into the menu");
+    assert!(header_button(&root, "Confirm").is_some_and(|button| button.is_drawable()));
+
+    // Nothing overlaps the title or the window's buttons.
+    let bar = actions
+        .ancestor(gtk::CenterBox::static_type())
+        .and_downcast::<gtk::CenterBox>()
+        .expect("the header");
+    let (start, end) = (
+        bar.start_widget().expect("start"),
+        bar.end_widget().expect("end"),
+    );
+    let (start, center, end) = (
+        bounds_in(&start, &root),
+        bounds_in(&actions, &root),
+        bounds_in(&end, &root),
+    );
+    assert!(start.x() + start.width() <= center.x() + 0.5);
+    assert!(center.x() + center.width() <= end.x() + 0.5);
+    for button in descendants::<gtk::Button>(actions.upcast_ref())
+        .into_iter()
+        .filter(|button| button.is_drawable())
+    {
+        let shown = bounds_in(&button, &root);
+        assert!(shown.x() >= center.x() - 0.5);
+        assert!(shown.x() + shown.width() <= center.x() + center.width() + 0.5);
+    }
+
+    // The menu's entry does what the button does.
+    more.popup();
+    run_for(Duration::from_millis(100));
+    let popover = more.popover().expect("the menu");
+    descendants::<gtk::Button>(popover.upcast_ref())
+        .into_iter()
+        .find(|entry| entry.label().as_deref() == Some("Hide"))
+        .expect("Hide in the menu")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert_eq!(
+        *people.changes.borrow(),
+        [PeopleChange::Hide {
+            person: PersonId(1),
+            hidden: true,
+        }]
+    );
     window.close();
     run_for(Duration::from_millis(50));
 }

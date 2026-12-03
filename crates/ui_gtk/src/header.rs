@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! The frosted header floating over the top of the window: the sidebar
-//! toggle, a back button, the view's title, the view's own controls (the
-//! thumbnail style and size for timelines), changes waiting to be stored,
-//! the main menu, and the desktop's own window buttons. It is also the
-//! handle that moves the window.
+//! The frosted header floating over the top of the window. At the left,
+//! the sidebar toggle, a back button and the view's title; centred, the
+//! view's own actions ([`HeaderActions`]: the thumbnail style and size for
+//! timelines, a person's or a group's corrections); at the right, changes
+//! waiting to be stored, the main menu and the desktop's window buttons.
+//! It is also the handle that moves the window.
 
 use gtk::prelude::*;
 
-use crate::{layout::TileStyle, timeline_view::DEFAULT_TILE_SIZE};
+use crate::{
+    header_actions::{HeaderActions, HeaderItem},
+    layout::TileStyle,
+    timeline_view::DEFAULT_TILE_SIZE,
+};
 
 /// The header's height.
 pub const HEADER_HEIGHT: i32 = 50;
@@ -27,8 +32,8 @@ pub struct Header {
     pub sidebar_toggle: gtk::ToggleButton,
     pub back: gtk::Button,
     pub title: gtk::Label,
-    /// The page's own controls.
-    pub actions: gtk::Box,
+    /// The page's own actions, centred.
+    pub actions: HeaderActions,
     /// The style and size of timeline thumbnails.
     pub timeline_controls: gtk::Box,
     /// Spins while changes wait to be stored.
@@ -50,6 +55,36 @@ pub fn window_controls(side: gtk::PackType) -> gtk::WindowControls {
         .sync_create()
         .build();
     controls
+}
+
+/// A header: `start` at the left, `center` centred while there is room,
+/// `end` at the right. The centre gives way first, so the title stays
+/// legible as long as it can.
+pub fn bar(
+    start: &[&gtk::Widget],
+    center: &HeaderActions,
+    end: &[&gtk::Widget],
+) -> gtk::WindowHandle {
+    let side = |widgets: &[&gtk::Widget]| {
+        let side = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        for widget in widgets {
+            side.append(*widget);
+        }
+        side
+    };
+    let bar = gtk::CenterBox::new();
+    bar.add_css_class("glass-header");
+    bar.set_height_request(HEADER_HEIGHT);
+    bar.set_shrink_center_last(false);
+    bar.set_start_widget(Some(&side(start)));
+    center.set_margin_start(10);
+    center.set_margin_end(10);
+    bar.set_center_widget(Some(center));
+    bar.set_end_widget(Some(&side(end)));
+    let handle = gtk::WindowHandle::new();
+    handle.set_child(Some(&bar));
+    handle.set_valign(gtk::Align::Start);
+    handle
 }
 
 pub fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
@@ -128,13 +163,11 @@ impl Header {
         size.append(&tile_size);
         size.append(&larger);
 
-        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        spacer.set_hexpand(true);
-
         let timeline_controls = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         timeline_controls.append(&switch);
         timeline_controls.append(&size);
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let actions = HeaderActions::default();
+        actions.set_items(vec![HeaderItem::Pinned(timeline_controls.clone().upcast())]);
         let pending = gtk::Spinner::new();
         pending.set_tooltip_text(Some("Storing changes"));
         pending.set_visible(false);
@@ -148,23 +181,20 @@ impl Header {
         menu.add_css_class("flat");
         menu.set_valign(gtk::Align::Center);
 
-        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        bar.add_css_class("glass-header");
-        bar.set_height_request(HEADER_HEIGHT);
-        bar.append(&window_controls(gtk::PackType::Start));
-        bar.append(&sidebar_toggle);
-        bar.append(&back);
-        bar.append(&title);
-        bar.append(&spacer);
-        bar.append(&pending);
-        bar.append(&actions);
-        bar.append(&timeline_controls);
-        bar.append(&menu);
-        bar.append(&window_controls(gtk::PackType::End));
-
-        let widget = gtk::WindowHandle::new();
-        widget.set_child(Some(&bar));
-        widget.set_valign(gtk::Align::Start);
+        let widget = bar(
+            &[
+                window_controls(gtk::PackType::Start).upcast_ref(),
+                sidebar_toggle.upcast_ref(),
+                back.upcast_ref(),
+                title.upcast_ref(),
+            ],
+            &actions,
+            &[
+                pending.upcast_ref(),
+                menu.upcast_ref(),
+                window_controls(gtk::PackType::End).upcast_ref(),
+            ],
+        );
         Self {
             widget,
             sidebar_toggle,

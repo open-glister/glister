@@ -15,6 +15,7 @@ mod format;
 mod frame_profile;
 mod glass;
 mod header;
+mod header_actions;
 mod hover_card;
 mod item_facts;
 pub mod layout;

@@ -30,7 +30,8 @@ use crate::{
     faces_mode::FacesMode,
     format, frame_profile,
     glass::{GlassFrame, Pane},
-    header::{HEADER_HEIGHT, icon_button, window_controls},
+    header::{HEADER_HEIGHT, bar, icon_button, window_controls},
+    header_actions::{HeaderActions, HeaderItem},
     item_facts::ItemFacts,
     layout::TileStyle,
     notifications::Notifications,
@@ -157,24 +158,23 @@ impl Viewer {
         let title = gtk::Label::new(None);
         title.add_css_class("header-title");
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        spacer.set_hexpand(true);
         let faces_button = toggle("auth-face-symbolic", "Faces in this photo");
         faces_button.set_visible(false);
         let info_button = toggle("help-about-symbolic", "Information");
-        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        bar.add_css_class("glass-header");
-        bar.set_height_request(HEADER_HEIGHT);
-        bar.append(&window_controls(gtk::PackType::Start));
-        bar.append(&back);
-        bar.append(&title);
-        bar.append(&spacer);
-        bar.append(&faces_button);
-        bar.append(&info_button);
-        bar.append(&window_controls(gtk::PackType::End));
-        let header = gtk::WindowHandle::new();
-        header.set_child(Some(&bar));
-        header.set_valign(gtk::Align::Start);
+        let actions = HeaderActions::default();
+        actions.set_items(vec![
+            HeaderItem::Pinned(faces_button.clone().upcast()),
+            HeaderItem::Pinned(info_button.clone().upcast()),
+        ]);
+        let header = bar(
+            &[
+                window_controls(gtk::PackType::Start).upcast_ref(),
+                back.upcast_ref(),
+                title.upcast_ref(),
+            ],
+            &actions,
+            &[window_controls(gtk::PackType::End).upcast_ref()],
+        );
 
         let strip = gtk::Box::new(gtk::Orientation::Horizontal, SLOT_GAP);
         strip.add_css_class("filmstrip");
