@@ -52,6 +52,7 @@ fn synthetic_item(index: usize) -> MediaItem {
         },
         video_duration: (kind == MediaKind::Video).then_some(Duration::from_secs(30)),
         favourite: index.is_multiple_of(100),
+        hidden: false,
         trashed_at_unix: index.is_multiple_of(1000).then_some(local),
         title: None,
         comment: None,

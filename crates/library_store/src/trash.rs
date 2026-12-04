@@ -33,7 +33,7 @@ pub(crate) const DELETE_CHUNK: usize = 256;
 /// the timeline.
 const TRASH_SQL: &str = "SELECT id, COALESCE(captured_local, imported_at_unix), kind, width, height, \
             orientation, video_duration_ms, favourite, relative_path, \
-            captured_local IS NOT NULL, import_batch \
+            captured_local IS NOT NULL, import_batch, hidden \
      FROM media_items \
      WHERE trashed_at_unix IS NOT NULL \
      ORDER BY COALESCE(captured_local, imported_at_unix) DESC, id DESC";

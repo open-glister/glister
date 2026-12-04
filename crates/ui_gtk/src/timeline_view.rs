@@ -1594,6 +1594,16 @@ impl TimelineView {
             .count()
     }
 
+    /// How many of the selected items are hidden.
+    pub fn selected_hidden(&self) -> usize {
+        let state = self.imp().state.borrow();
+        state
+            .items
+            .iter()
+            .filter(|item| item.hidden && state.selection.contains(item.id))
+            .count()
+    }
+
     /// The items `ids` are now favourites, or no longer: their tiles show
     /// it at once, without a new layout.
     pub fn set_favourite(&self, ids: &HashSet<ItemId>, favourite: bool) {

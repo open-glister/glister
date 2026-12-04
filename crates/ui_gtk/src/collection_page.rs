@@ -2,11 +2,16 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! Favourites, the Trash, an album, a tag, the pictures without a date,
-//! every picture by import, what a search found, or what was captured on
-//! this day in earlier years: some of the library's pictures in the
-//! timeline layout, newest first. One page serves them all, as the person page
-//! serves every person; while the collection is empty, it says how to fill
-//! it instead.
+//! every picture by import, what a search found, what was captured on
+//! this day in earlier years, or the hidden pictures: some of the
+//! library's pictures in the timeline layout, newest first. One page serves
+//! them all, as the person page serves every person; while the collection
+//! is empty, it says how to fill it instead.
+//!
+//! Hidden items stay out of the views made from the timeline (Favourites,
+//! No date, Recently imported, On this day, Missing files), as out of the
+//! timeline; those the user asks for by name (an album, a tag, a search, a
+//! smart album) show them, and so do Hidden and the Trash.
 //!
 //! "No date" and "Recently imported" gather their pictures by import,
 //! newest import first, so a scanned set is selected with a click on its
@@ -57,6 +62,8 @@ pub enum Collection {
     Search,
     /// The items captured on today's month and day in earlier years.
     OnThisDay,
+    /// The items the user hid.
+    Hidden,
 }
 
 impl Collection {
@@ -73,6 +80,7 @@ impl Collection {
             Collection::RecentlyImported => "recently imported",
             Collection::Search => "search",
             Collection::OnThisDay => "on this day",
+            Collection::Hidden => "hidden",
         }
     }
 
@@ -86,23 +94,23 @@ impl Collection {
             | Collection::Tag(_)
             | Collection::Search
             | Collection::Missing
-            | Collection::OnThisDay => Grouping::Month,
+            | Collection::OnThisDay
+            | Collection::Hidden => Grouping::Month,
         }
     }
 
     /// The collection's items, in its order, if it is made of the
-    /// timeline's `items`: Favourites, No date and Recently imported.
+    /// timeline's `items`: Favourites, No date and Recently imported,
+    /// without the hidden items, as the timeline, and Hidden.
     pub fn items_among(self, items: &[TimelineItem]) -> Option<Vec<TimelineItem>> {
+        let shown = || items.iter().filter(|item| !item.hidden);
         match self {
-            Collection::Favourites => Some(
-                items
-                    .iter()
-                    .filter(|item| item.favourite)
-                    .cloned()
-                    .collect(),
-            ),
-            Collection::NoDate => Some(by_import(items.iter().filter(|item| !item.dated))),
-            Collection::RecentlyImported => Some(by_import(items.iter())),
+            Collection::Favourites => {
+                Some(shown().filter(|item| item.favourite).cloned().collect())
+            }
+            Collection::NoDate => Some(by_import(shown().filter(|item| !item.dated))),
+            Collection::RecentlyImported => Some(by_import(shown())),
+            Collection::Hidden => Some(items.iter().filter(|item| item.hidden).cloned().collect()),
             Collection::Trash
             | Collection::Album(_)
             | Collection::SmartAlbum(_)
@@ -240,6 +248,11 @@ impl CollectionPage {
                 Some(Collection::OnThisDay) => (
                     "Nothing from this day",
                     "Photos and videos captured on this day in earlier years appear here.",
+                ),
+                Some(Collection::Hidden) => (
+                    "Nothing is hidden",
+                    "Hide screenshots, receipts and the like to keep them off the timeline: \
+                     select them, then choose “Hide” in their menu. Search still finds them.",
                 ),
                 Some(Collection::Search) => (
                     "Nothing found",

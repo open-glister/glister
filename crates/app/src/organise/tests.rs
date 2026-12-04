@@ -49,6 +49,7 @@ fn item(path: &str, day: Option<(i16, i8, i8)>) -> MediaItem {
         orientation: Orientation::Normal,
         video_duration: None,
         favourite: false,
+        hidden: false,
         trashed_at_unix: None,
         title: None,
         comment: None,

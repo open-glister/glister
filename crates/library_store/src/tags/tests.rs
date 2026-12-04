@@ -19,6 +19,7 @@ fn photo(index: u64) -> MediaItem {
         orientation: Orientation::Normal,
         video_duration: None,
         favourite: false,
+        hidden: false,
         trashed_at_unix: None,
         title: None,
         comment: None,

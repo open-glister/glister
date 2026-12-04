@@ -177,6 +177,7 @@ pub fn generate_items(count: usize, seed: u64) -> Vec<TimelineItem> {
                     MediaKind::Photo
                 },
                 favourite: random.below(100) < 3,
+                hidden: false,
                 dated: shot.dated,
                 import: ImportBatch(shot.import),
             }
@@ -531,12 +532,14 @@ impl MemoryAlbums {
             .and_then(|(known, _)| known.query.clone())
     }
 
-    /// Applies `change`; returns the items it changed. Favourites need
-    /// nothing, as the timeline is never read again: all of them count as
-    /// changed. The Trash's changes are [`MemoryTrash`]'s: none here.
+    /// Applies `change`; returns the items it changed. Favourites and
+    /// hidden items need nothing, as the timeline is never read again: all
+    /// of them count as changed. The Trash's changes are [`MemoryTrash`]'s: none here.
     pub fn change(&self, change: LibraryChange) -> Result<Vec<ItemId>, String> {
         let id = match &change {
-            LibraryChange::Favourite { items, .. } => return Ok(items.clone()),
+            LibraryChange::Favourite { items, .. } | LibraryChange::Hidden { items, .. } => {
+                return Ok(items.clone());
+            }
             LibraryChange::MoveToTrash(_)
             | LibraryChange::Restore(_)
             | LibraryChange::Relink(_)
@@ -583,6 +586,7 @@ impl MemoryAlbums {
         let mut changed = Vec::new();
         match change {
             LibraryChange::Favourite { .. }
+            | LibraryChange::Hidden { .. }
             | LibraryChange::MoveToTrash(_)
             | LibraryChange::Restore(_)
             | LibraryChange::Relink(_)

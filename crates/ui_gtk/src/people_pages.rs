@@ -1337,11 +1337,12 @@ impl PeoplePages {
                     match (items, faces) {
                         (Ok(items), Ok(faces)) => {
                             let theirs: HashSet<ItemId> = items.into_iter().collect();
+                            // Hidden ones stay out, as on the timeline.
                             let items = pages
                                 .items
                                 .borrow()
                                 .iter()
-                                .filter(|item| theirs.contains(&item.id))
+                                .filter(|item| !item.hidden && theirs.contains(&item.id))
                                 .cloned()
                                 .collect();
                             pages.person.timeline.set_items(items);

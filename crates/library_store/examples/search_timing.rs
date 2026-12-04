@@ -111,6 +111,7 @@ fn library() -> Vec<MediaItem> {
                 orientation: Orientation::Normal,
                 video_duration: video.then_some(Duration::from_secs(12)),
                 favourite: false,
+                hidden: false,
                 trashed_at_unix: (random.below(100) == 0).then_some(last),
                 title: (random.below(10) == 0)
                     .then(|| TITLES[random.below(TITLES.len() as u64) as usize].to_owned()),

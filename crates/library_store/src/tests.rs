@@ -37,6 +37,7 @@ fn photo(path: &str, captured_local: Option<i64>) -> MediaItem {
         orientation: Orientation::Normal,
         video_duration: None,
         favourite: false,
+        hidden: false,
         trashed_at_unix: None,
         title: None,
         comment: None,
@@ -2093,6 +2094,92 @@ fn a_time_corrected_in_shotwell_still_follows_shotwell() {
         .expect("merge again");
 
     assert_eq!(item_of(&store, a).captured, Some(later));
+}
+
+#[test]
+fn hidden_items_stay_on_the_timeline_marked_and_report_what_changed() {
+    let (mut store, ids) = store_with(&[
+        photo("a.jpg", Some(NOV_28_2026 + DAY)),
+        photo("b.jpg", Some(NOV_28_2026)),
+        video("c.mp4", NOV_28_2026 + 2 * DAY),
+    ]);
+    let hidden = |store: &LibraryStore| -> Vec<bool> {
+        let timeline = store.timeline().expect("timeline");
+        ids.iter()
+            .map(|id| {
+                timeline
+                    .iter()
+                    .find(|entry| entry.id == *id)
+                    .expect("on the timeline, hidden or not")
+                    .hidden
+            })
+            .collect()
+    };
+    assert_eq!(hidden(&store), [false, false, false]);
+
+    let mut changed = store.set_hidden(&ids[..2], true).expect("hide");
+
+    changed.sort_unstable();
+    assert_eq!(changed, [ids[0], ids[1]]);
+    assert_eq!(hidden(&store), [true, true, false]);
+    assert!(item_of(&store, ids[0]).hidden);
+    // Hiding again changes nothing; showing again reports only those.
+    assert_eq!(store.set_hidden(&ids[..1], true), Ok(Vec::new()));
+    assert_eq!(store.set_hidden(&ids[1..], false), Ok(vec![ids[1]]));
+    assert_eq!(hidden(&store), [true, false, false]);
+    // The Trash keeps it, and gives it back.
+    store.move_to_trash(&ids[..1], NOV_28_2026).expect("trash");
+    assert!(store.trash().expect("trash")[0].hidden);
+    store.restore_from_trash(&ids[..1]).expect("restore");
+    assert_eq!(hidden(&store), [true, false, false]);
+    // A gone item is skipped.
+    assert_eq!(
+        store.set_hidden(&[MediaItemId::new(999).expect("id")], true),
+        Ok(Vec::new())
+    );
+}
+
+#[test]
+fn a_reimport_changes_hidden_only_where_shotwell_changed_it() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    let hidden = |store: &LibraryStore| -> bool {
+        store
+            .connection
+            .query_row(
+                "SELECT hidden FROM media_items WHERE relative_path = CAST('a.jpg' AS BLOB)",
+                [],
+                |row| row.get(0),
+            )
+            .expect("hidden")
+    };
+    let set_in_glister = |store: &mut LibraryStore, on: bool| {
+        let id = store.timeline().expect("timeline")[0].id;
+        store.set_hidden(&[id], on).expect("set hidden");
+    };
+    let import = |store: &mut LibraryStore, shotwell_hidden: bool| {
+        let mut batch = shotwell_batch();
+        batch.items.truncate(1);
+        batch.items[0].item.hidden = shotwell_hidden;
+        store
+            .merge_shotwell(&batch, Path::new("/shotwell"))
+            .expect("merge");
+    };
+    // Hidden in Shotwell, hidden here.
+    import(&mut store, true);
+    assert!(hidden(&store));
+
+    // Shown again in Glister, kept while Shotwell's state stays as it was.
+    set_in_glister(&mut store, false);
+    import(&mut store, true);
+    assert!(!hidden(&store));
+    // Shotwell's own change wins.
+    set_in_glister(&mut store, true);
+    import(&mut store, false);
+    assert!(!hidden(&store));
+    // Hidden in Glister, kept while Shotwell's state stays as it was.
+    set_in_glister(&mut store, true);
+    import(&mut store, false);
+    assert!(hidden(&store));
 }
 
 #[test]

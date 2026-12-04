@@ -2,15 +2,16 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! The sidebar: the library's views, devices, albums, tags, and people.
-//! Photos, Favourites, On this day, Recently imported, No date, the Trash,
-//! the devices connected, the albums, the tags and People work; the other
-//! rows are placeholders for what the plan puts there. The tags show as a
-//! tree, always open, each indented under the tag it sits in, as
+//! Photos, Favourites, On this day, Recently imported, No date, Hidden, the
+//! Trash, the devices connected, the albums, the tags and People work; the
+//! other rows are placeholders for what the plan puts there. The tags show
+//! as a tree, always open, each indented under the tag it sits in, as
 //! Shotwell's and digiKam's. People shows only while it is on, and No date
 //! only while some item has no date: it is a list of work to do, which is
 //! done when it is empty, as Shotwell's "No Event". On this day shows only
 //! on days with something from earlier years: an empty row would invite a
-//! click to nothing every other day.
+//! click to nothing every other day. Hidden shows only while something is
+//! hidden.
 //! Smart albums, which save a search, sit among the albums by name, with an
 //! icon of their own.
 
@@ -94,6 +95,8 @@ pub enum Destination {
     NoDate,
     /// The items whose original is missing.
     Missing,
+    /// The items the user hid.
+    Hidden,
     Trash,
     Album(AlbumId),
     /// "New album": not a page, but what makes one.
@@ -115,6 +118,7 @@ pub struct Sidebar {
     recently_imported: Row,
     no_date: Row,
     missing: Row,
+    hidden: Row,
     trash: Row,
     /// One row per device connected, above "No device connected", which
     /// shows only without them.
@@ -163,6 +167,8 @@ impl Sidebar {
         no_date.row.set_visible(false);
         let missing = row(&list, "image-missing-symbolic", "Missing files", true);
         missing.row.set_visible(false);
+        let hidden = row(&list, "view-conceal-symbolic", "Hidden", true);
+        hidden.row.set_visible(false);
         let trash = row(&list, "user-trash-symbolic", "Trash", true);
         heading(&list, "Devices", None);
         let no_device = row(&list, "phone-symbolic", "No device connected", false);
@@ -191,6 +197,7 @@ impl Sidebar {
             recently_imported,
             no_date,
             missing,
+            hidden,
             trash,
             devices: RefCell::default(),
             no_device,
@@ -333,6 +340,12 @@ impl Sidebar {
         self.missing.count.set_label(&thousands(count));
     }
 
+    /// Shows how many items are hidden, or hides Hidden if none.
+    pub fn set_hidden_count(&self, count: usize) {
+        self.hidden.row.set_visible(count > 0);
+        self.hidden.count.set_label(&thousands(count));
+    }
+
     /// Shows People, with how many people are named, or hides it.
     pub fn set_people(&self, people: Option<usize>) {
         self.people_heading.set_visible(people.is_some());
@@ -383,6 +396,8 @@ impl Sidebar {
                 Destination::NoDate
             } else if *row == sidebar.missing.row {
                 Destination::Missing
+            } else if *row == sidebar.hidden.row {
+                Destination::Hidden
             } else if *row == sidebar.trash.row {
                 Destination::Trash
             } else if let Some(album) = album {
@@ -411,6 +426,7 @@ impl Sidebar {
             Some(Destination::RecentlyImported) => Some(self.recently_imported.row.clone()),
             Some(Destination::NoDate) => Some(self.no_date.row.clone()),
             Some(Destination::Missing) => Some(self.missing.row.clone()),
+            Some(Destination::Hidden) => Some(self.hidden.row.clone()),
             Some(Destination::Trash) => Some(self.trash.row.clone()),
             Some(Destination::Album(album)) => self.album_row(album),
             Some(Destination::Tag(tag)) => self.tag_row(tag),

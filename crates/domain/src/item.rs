@@ -236,6 +236,10 @@ pub struct MediaItem {
     pub orientation: Orientation,
     pub video_duration: Option<Duration>,
     pub favourite: bool,
+    /// Hidden, as screenshots and receipts are: off the timeline and the
+    /// views made from it, still found by search, in its albums and tags,
+    /// and in Hidden. Like favourites, it stays in the database.
+    pub hidden: bool,
     /// When the item was moved to the Trash, in Unix seconds. Emptying the
     /// Trash, by hand or [`TRASH_RETENTION_SECONDS`] later, deletes the file.
     pub trashed_at_unix: Option<i64>,
@@ -286,6 +290,7 @@ mod tests {
             orientation: Orientation::Normal,
             video_duration: None,
             favourite: false,
+            hidden: false,
             trashed_at_unix: None,
             title: None,
             comment: None,

@@ -21,8 +21,9 @@
 //!   is then marked as the user's edit (see [`crate::edits`]). A value
 //!   Shotwell no longer has is kept;
 //! - a capture time set in Glister, which no re-import replaces;
-//! - the favourite mark and the Trash, which Glister's user may change:
-//!   replaced only where Shotwell's changed since the last import. An item
+//! - the favourite mark, the hidden state and the Trash, which Glister's
+//!   user may change: replaced only where Shotwell's changed since the last
+//!   import. An item
 //!   newly in Shotwell's trash enters the Trash at the import's time;
 //! - the file path, which Glister owns once the item is in the library,
 //!   so an item Glister has moved is still matched by its mapping. A
@@ -194,9 +195,11 @@ fn merge_events(
 struct LastImport {
     /// The mapped item, or `None` once Glister deleted it.
     item_id: Option<i64>,
-    /// Whether Shotwell marked it a favourite, and had it in its trash.
+    /// Whether Shotwell marked it a favourite, had it in its trash, and
+    /// hid it.
     favourite: bool,
     trashed: bool,
+    hidden: bool,
     /// Its describing facts, unless imported before they were recorded.
     facts: Option<ShotwellFacts>,
 }
@@ -221,6 +224,7 @@ fn last_import(row: &rusqlite::Row<'_>) -> rusqlite::Result<LastImport> {
         item_id: row.get(0)?,
         favourite: row.get(1)?,
         trashed: row.get(2)?,
+        hidden: row.get(9)?,
         facts,
     })
 }
@@ -234,7 +238,7 @@ fn merge_items(
     let items = &batch.items;
     let mut lookup = transaction.prepare(
         "SELECT item_id, favourite, trashed, described, exposure_time, latitude, longitude, \
-                title, comment \
+                title, comment, hidden \
          FROM shotwell_items \
          WHERE shotwell_kind = ?1 AND shotwell_id = ?2 AND shotwell_path = ?3",
     )?;
@@ -247,6 +251,7 @@ fn merge_items(
             trashed_at_unix = CASE WHEN (?4 IS NOT NULL) = ?8 THEN trashed_at_unix \
                                    WHEN ?4 IS NULL THEN NULL \
                                    ELSE COALESCE(trashed_at_unix, ?4) END, \
+            hidden = CASE WHEN ?10 = ?11 THEN hidden ELSE ?10 END, \
             event_id = ?5, import_batch = ?9, \
             orientation = CASE WHEN kind = 0 THEN ?6 ELSE orientation END \
          WHERE id = ?1",
@@ -268,8 +273,8 @@ fn merge_items(
         "INSERT INTO shotwell_items \
             (shotwell_kind, shotwell_id, item_id, shotwell_path, flags, rating, \
              transformations, editable_path, favourite, trashed, described, exposure_time, \
-             latitude, longitude, title, comment) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?13, ?14, ?15) \
+             latitude, longitude, title, comment, hidden) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?13, ?14, ?15, ?16) \
          ON CONFLICT (shotwell_kind, shotwell_id, shotwell_path) DO UPDATE SET \
             flags = excluded.flags, rating = excluded.rating, \
             transformations = excluded.transformations, \
@@ -277,7 +282,7 @@ fn merge_items(
             trashed = excluded.trashed, described = 1, \
             exposure_time = excluded.exposure_time, latitude = excluded.latitude, \
             longitude = excluded.longitude, title = excluded.title, \
-            comment = excluded.comment",
+            comment = excluded.comment, hidden = excluded.hidden",
     )?;
     let mut merged = HashMap::with_capacity(items.len());
     for shotwell in items {
@@ -304,6 +309,7 @@ fn merge_items(
                 item_id: Some(id),
                 favourite: was_favourite,
                 trashed: was_trashed,
+                hidden: was_hidden,
                 facts: last,
             }) => {
                 update_item.execute(params![
@@ -316,6 +322,8 @@ fn merge_items(
                     was_favourite,
                     was_trashed,
                     item.import_batch,
+                    item.hidden,
+                    was_hidden,
                 ])?;
                 let (read, described, edited) = stored.query_row([id], |row| {
                     let (described, edited) = described_from_row(row, 1)?;
@@ -385,6 +393,7 @@ fn merge_items(
             now.location.map(|location| location.longitude),
             now.title,
             now.comment,
+            shotwell.item.hidden,
         ])?;
         merged.insert(source, id);
     }

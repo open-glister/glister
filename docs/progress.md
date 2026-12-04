@@ -887,6 +887,18 @@
   chooser. Like the Search page, an open smart album is read again after a tag or album change.
   Not measured: opening one costs one search (13–20 ms at 52,000 items, measured for #12) plus a
   primary-key read. Not done: no editing of a smart album's query (save a new search instead).
+- 2026-12-04: hidden items (#21, branch `hidden`). Schema v21 adds `media_items.hidden`, stored
+  as favourites are (database only), and `shotwell_items.hidden`, Shotwell's state at the last
+  import: its deprecated HIDDEN photo flag or a rejected rating, which Shotwell hides by default.
+  The migration fills both from the flags and rating the mapping already kept, so items imported
+  so far take Shotwell's state; a re-import changes it only where Shotwell's changed, as for
+  favourites. The store's timeline keeps hidden items, marked: the interface leaves them out of
+  Photos and its counts, Favourites, On this day, Recently imported, No date, Missing files and a
+  person's photos (and so out of their slideshows and viewers), while albums, tags, Search, smart
+  albums, the Trash and the new Hidden page show them. Hidden's sidebar row, before the Trash,
+  shows only while something is hidden. "Hide" and "Unhide" sit in the pictures' menu only (no
+  header button, no shortcut), with a note and undo. Not measured: the timeline query reads one
+  more column, and Photos takes the timeline's items through one filter, as it cloned them before.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

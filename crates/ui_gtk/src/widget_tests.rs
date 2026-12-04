@@ -40,6 +40,7 @@ use crate::{
     timeline_view::TimelineView,
 };
 
+mod hidden;
 mod hover_preview;
 mod missing;
 mod on_this_day;
@@ -2478,6 +2479,7 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Delete",
             "Export…",
             "F5",
+            "Hide",
             "Move to Trash",
             "Remove location",
             "Select all",
@@ -2509,6 +2511,7 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Export…",
             "F5",
             "Faces in this photo…",
+            "Hide",
             "Move to Trash",
             "Open",
             "Open with…",

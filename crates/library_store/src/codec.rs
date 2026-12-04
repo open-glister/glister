@@ -21,7 +21,7 @@ macro_rules! item_columns {
          imported_at_unix, width, height, orientation, video_duration_ms, favourite, \
          trashed_at_unix, title, comment, event_id, camera_make, camera_model, lens, f_number, \
          exposure_time_seconds, iso, focal_length_mm, focal_length_35mm, latitude, longitude, \
-         capture_modes, import_batch"
+         capture_modes, import_batch, hidden"
     };
 }
 pub(crate) use item_columns;
@@ -215,6 +215,7 @@ pub(crate) fn item_from_row(row: &Row<'_>) -> rusqlite::Result<MediaItem> {
         orientation: orientation_from_db(row, 9)?,
         video_duration: duration_from_db(row, 10)?,
         favourite: row.get(11)?,
+        hidden: row.get(28)?,
         trashed_at_unix: row.get(12)?,
         title: row.get(13)?,
         comment: row.get(14)?,
@@ -243,7 +244,7 @@ pub(crate) fn insert_item(
         "INSERT INTO media_items (",
         item_columns!(),
         ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-         ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)"
+         ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)"
     ))?;
     let facts = &item.facts;
     statement.execute(params![
@@ -277,6 +278,7 @@ pub(crate) fn insert_item(
         facts.location.map(|location| location.longitude),
         facts.modes.bits(),
         item.import_batch,
+        item.hidden,
     ])?;
     Ok(MediaItemId::new(connection.last_insert_rowid()).expect("SQLite rowids are positive"))
 }

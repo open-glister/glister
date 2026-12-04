@@ -1639,6 +1639,12 @@ impl LibrarySource for StoreSource {
                     store.set_favourite(&items, favourite).map(ids)
                 })
             }
+            LibraryChange::Hidden { items, hidden } => {
+                let items = media_items(&items);
+                self.with_store("change the hidden items", move |store| {
+                    store.set_hidden(&items, hidden).map(ids)
+                })
+            }
             LibraryChange::AddToAlbum { album, items } => {
                 let (Some(album), items) = (store_album(album), media_items(&items)) else {
                     return album_gone();
@@ -1983,6 +1989,7 @@ mod tests {
             orientation: glister_domain::Orientation::Normal,
             video_duration: None,
             favourite: false,
+            hidden: false,
             trashed_at_unix: None,
             title: None,
             comment: None,

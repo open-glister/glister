@@ -11,8 +11,8 @@
 //! timeline changes (a date set, items deleted or imported) and when the
 //! day changes ([`DayWatch`]): at midnight, or on resume once it has
 //! passed. The page and the sidebar's count take them from the timeline,
-//! so items in the Trash and undated items never show; missing originals
-//! do, as in every view. The row shows only on days with some.
+//! so items in the Trash, hidden and undated items never show; missing
+//! originals do, as in every view. The row shows only on days with some.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -43,13 +43,13 @@ pub(super) fn follow_days(window: &gtk::ApplicationWindow, navigation: &Rc<Navig
 
 impl Navigation {
     /// The timeline's items captured on this day in earlier years, as
-    /// last read, in its order.
+    /// last read, in its order; hidden ones stay out, as on the timeline.
     pub(super) fn on_this_day_items(&self) -> Vec<TimelineItem> {
         let found = self.on_this_day.borrow();
         self.items
             .borrow()
             .iter()
-            .filter(|item| found.contains(&item.id))
+            .filter(|item| !item.hidden && found.contains(&item.id))
             .cloned()
             .collect()
     }

@@ -318,6 +318,12 @@ fn flags_and_ratings_follow_shotwell() {
     assert_eq!(favourites, [true; 4]);
     assert!(!item_at(&store, "p7.jpg").favourite);
     assert!(!item_at(&store, "p5.jpg").favourite);
+    // The deprecated flag and a rejected rating hide it.
+    let hidden: Vec<_> = ["p5.jpg", "p6.jpg", "p2.jpg", "p7.jpg", "v2.mp4"]
+        .iter()
+        .map(|path| item_at(&store, path).hidden)
+        .collect();
+    assert_eq!(hidden, [true, true, false, false, false]);
 }
 
 #[test]

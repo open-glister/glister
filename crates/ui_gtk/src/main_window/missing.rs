@@ -107,13 +107,13 @@ fn removed_note(removed: &[TimelineItem], kept: &[TimelineItem]) -> String {
 
 impl Navigation {
     /// The timeline's items whose original was missing when last looked
-    /// for, in its order.
+    /// for, in its order; hidden ones stay out, as on the timeline.
     pub(super) fn missing_items(&self) -> Vec<TimelineItem> {
         let missing = self.missing.borrow();
         self.items
             .borrow()
             .iter()
-            .filter(|item| missing.contains(&item.id))
+            .filter(|item| !item.hidden && missing.contains(&item.id))
             .cloned()
             .collect()
     }

@@ -3,9 +3,10 @@
 
 //! What the user interface needs from a library: the timeline rows, the
 //! facts the hover card shows, thumbnails, full pictures, albums, tags, the
-//! Trash, search, and the user's changes to favourites, albums, tags and the Trash. The
-//! application implements [`LibrarySource`] over the library store, the
-//! thumbnail cache and the originals;
+//! Trash, search, and the user's changes to favourites, hidden items,
+//! albums, tags and the Trash. The application implements
+//! [`LibrarySource`] over the library store, the thumbnail cache and the
+//! originals;
 //! `glister --demo` runs the interface over a synthetic library.
 //!
 //! Every method but [`LibrarySource::originals`] returns a future the GTK
@@ -77,15 +78,20 @@ pub struct DeletedTag {
 }
 
 /// A change the user makes to the library, over a set of items at once.
-/// Favourites, albums, tags and the Trash live in the library database: no
-/// change is written to the files, nor deletes one. Tags edited also go to
-/// the files' XMP sidecars, beside them.
+/// Favourites, hidden items, albums, tags and the Trash live in the library
+/// database: no change is written to the files, nor deletes one. Tags
+/// edited also go to the files' XMP sidecars, beside them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LibraryChange {
     /// These items become favourites, or stop being ones.
     Favourite {
         items: Vec<ItemId>,
         favourite: bool,
+    },
+    /// These items are hidden, or shown again.
+    Hidden {
+        items: Vec<ItemId>,
+        hidden: bool,
     },
     AddToAlbum {
         album: AlbumId,
@@ -310,6 +316,9 @@ pub struct TimelineItem {
     pub aspect_ratio: f32,
     pub kind: MediaKind,
     pub favourite: bool,
+    /// Hidden: out of the timeline and the views made from it, still found
+    /// by search, in its albums and tags, and in Hidden.
+    pub hidden: bool,
     /// Whether the item has a capture time.
     pub dated: bool,
     /// The import that brought it in.

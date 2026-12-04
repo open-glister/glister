@@ -23,6 +23,7 @@ pub fn timeline_item(entry: &TimelineEntry) -> TimelineItem {
             },
         },
         favourite: entry.favourite,
+        hidden: entry.hidden,
         dated: entry.dated,
         import: ImportBatch(entry.import_batch),
     }
@@ -135,6 +136,7 @@ mod tests {
             orientation: Orientation::Rotate90,
             video_duration: None,
             favourite: false,
+            hidden: false,
             trashed_at_unix: None,
             title: None,
             comment: None,

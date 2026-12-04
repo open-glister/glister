@@ -619,3 +619,23 @@ pub(crate) const SCHEMA_V20_SQL: &str = r#"
 -- album_items. NULL for an album assembled by hand.
 ALTER TABLE albums ADD COLUMN search_query TEXT CHECK (search_query <> '');
 "#;
+
+/// Migration 21: hidden items, and Shotwell's hidden state.
+pub(crate) const SCHEMA_V21_SQL: &str = r#"
+-- 1 when the user hid the item (screenshots, receipts): off the timeline
+-- and the views made from it, still found by search, in its albums and
+-- tags, and in Hidden. Like favourites, it stays in the database.
+ALTER TABLE media_items
+    ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1));
+
+-- Whether Shotwell hid the item at the last import: a re-import changes
+-- the item's hidden state only where this changed, as for favourites.
+-- Shotwell hides a photo with its deprecated HIDDEN flag (0x01 in
+-- PhotoTable.flags) or a rejected rating (-1), and a video with a
+-- rejected rating (glister_shotwell_import::flags). The mapping keeps
+-- both verbatim: the items imported so far take Shotwell's state.
+ALTER TABLE shotwell_items ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+UPDATE shotwell_items SET hidden = ((shotwell_kind = 0 AND flags & 1 <> 0) OR rating = -1);
+UPDATE media_items SET hidden = 1
+WHERE id IN (SELECT item_id FROM shotwell_items WHERE hidden = 1);
+"#;

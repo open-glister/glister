@@ -5,8 +5,9 @@
 //! [`Action::ALL`], which feeds both the header (while something is
 //! selected) and the pictures' context menu: open, play a slideshow,
 //! change the date, export copies, share (send by email, open with, copy
-//! the originals, set as wallpaper: [`crate::share`]), mark as favourites, add to an album or
-//! take out of the album shown, tag or take the tag shown off, move to
+//! the originals, set as wallpaper: [`crate::share`]), mark as favourites,
+//! hide or show again, add to an album or take out of the album shown, tag
+//! or take the tag shown off, move to
 //! the Trash (or, in the Trash, restore or delete for good), remove from
 //! the library those whose original is missing, select.
 //!
@@ -41,6 +42,8 @@ pub enum Action {
     Share(Share),
     AddFavourite,
     RemoveFavourite,
+    Hide,
+    Unhide,
     AddToAlbum,
     RemoveFromAlbum,
     AddTag,
@@ -80,6 +83,8 @@ pub struct Selected {
     pub single: Option<TimelineItem>,
     /// How many of the selected items are favourites.
     pub favourites: usize,
+    /// How many of the selected items are hidden.
+    pub hidden: usize,
     /// Whether the timeline shown is an album's made by hand: a smart
     /// album's pictures never leave it by hand.
     pub album: bool,
@@ -97,7 +102,7 @@ pub struct Selected {
 
 impl Action {
     /// Every action, in the menu's order; the header keeps it.
-    pub const ALL: [Action; 21] = [
+    pub const ALL: [Action; 23] = [
         Action::Open,
         Action::Faces,
         Action::Slideshow,
@@ -109,6 +114,8 @@ impl Action {
         Action::Share(Share::Wallpaper),
         Action::AddFavourite,
         Action::RemoveFavourite,
+        Action::Hide,
+        Action::Unhide,
         Action::AddToAlbum,
         Action::RemoveFromAlbum,
         Action::AddTag,
@@ -131,6 +138,8 @@ impl Action {
             Action::Share(share) => share.name(),
             Action::AddFavourite => "add-favourite",
             Action::RemoveFavourite => "remove-favourite",
+            Action::Hide => "hide",
+            Action::Unhide => "unhide",
             Action::AddToAlbum => "add-to-album",
             Action::RemoveFromAlbum => "remove-from-album",
             Action::AddTag => "add-tag",
@@ -154,6 +163,8 @@ impl Action {
             Action::Share(share) => share.label(),
             Action::AddFavourite => "Add to favourites",
             Action::RemoveFavourite => "Remove from favourites",
+            Action::Hide => "Hide",
+            Action::Unhide => "Unhide",
             Action::AddToAlbum => "Add to album…",
             Action::RemoveFromAlbum => "Remove from album",
             Action::AddTag => "Add tag…",
@@ -181,6 +192,8 @@ impl Action {
             Action::Share(_) => 2,
             Action::AddFavourite
             | Action::RemoveFavourite
+            | Action::Hide
+            | Action::Unhide
             | Action::AddToAlbum
             | Action::RemoveFromAlbum
             | Action::AddTag
@@ -214,6 +227,8 @@ impl Action {
             // The header stays uncrowded: the menu, F5 and the viewer's
             // header offer it.
             Action::Slideshow | Action::SelectAll => InHeader::No,
+            // The header stays uncrowded: the menu offers them.
+            Action::Hide | Action::Unhide => InHeader::No,
             Action::SelectNone => InHeader::Icon("window-close-symbolic"),
             Action::Share(_) => InHeader::Share,
         }
@@ -263,6 +278,9 @@ impl Action {
             }
             Action::AddFavourite => organised && selected.favourites < selected.count,
             Action::RemoveFavourite => organised && selected.favourites == selected.count,
+            // A selection of both, as a search finds, offers both.
+            Action::Hide => organised && selected.hidden < selected.count,
+            Action::Unhide => organised && selected.hidden > 0,
             Action::AddToAlbum | Action::AddTag | Action::MoveToTrash => organised,
             Action::RemoveFromAlbum => organised && selected.album,
             Action::RemoveTag => organised && selected.tag,
@@ -471,6 +489,7 @@ mod tests {
             total: 10,
             single,
             favourites: 0,
+            hidden: 0,
             album: false,
             tag: false,
             trash: false,
@@ -519,6 +538,7 @@ mod tests {
                 copy,
                 wallpaper,
                 AddFavourite,
+                Hide,
                 AddToAlbum,
                 AddTag,
                 MoveToTrash,
@@ -539,6 +559,7 @@ mod tests {
                 copy,
                 wallpaper,
                 AddFavourite,
+                Hide,
                 AddToAlbum,
                 AddTag,
                 MoveToTrash,
@@ -557,6 +578,7 @@ mod tests {
                 open_with,
                 copy,
                 AddFavourite,
+                Hide,
                 AddToAlbum,
                 AddTag,
                 MoveToTrash,
@@ -573,6 +595,7 @@ mod tests {
                 email,
                 copy,
                 AddFavourite,
+                Hide,
                 AddToAlbum,
                 AddTag,
                 MoveToTrash,
@@ -589,6 +612,7 @@ mod tests {
                 email,
                 copy,
                 AddFavourite,
+                Hide,
                 AddToAlbum,
                 AddTag,
                 MoveToTrash,
@@ -611,6 +635,26 @@ mod tests {
             }),
             [SelectAll]
         );
+    }
+
+    #[test]
+    fn hide_and_unhide_follow_the_hidden_items_selected() {
+        let offered = |hidden: usize, trash: bool| {
+            let actions = applying(&Selected {
+                hidden,
+                trash,
+                ..selected(3, None, false)
+            });
+            (
+                actions.contains(&Action::Hide),
+                actions.contains(&Action::Unhide),
+            )
+        };
+        assert_eq!(offered(0, false), (true, false));
+        // A search finds both: either applies.
+        assert_eq!(offered(1, false), (true, true));
+        assert_eq!(offered(3, false), (false, true));
+        assert_eq!(offered(3, true), (false, false));
     }
 
     #[test]

@@ -24,9 +24,12 @@
 //!   a five-star rating (what Shotwell turns that flag into).
 //! - Trash: the item enters Glister's Trash on the first import that sees
 //!   it trashed, starting its 30 days then.
-//! - Hidden (deprecated flag, or a rejected rating) and offline: Glister has
-//!   no such states. The items are imported as usual and counted; Shotwell's
-//!   raw flags and rating are kept with the mapping.
+//! - Hidden: Shotwell's deprecated hidden flag, or a rejected rating (what
+//!   Shotwell turns that flag into, and hides by default). A re-import
+//!   changes it only where Shotwell's changed, as for favourites.
+//! - Offline: Glister has no such state. The items are imported as usual
+//!   and counted. Shotwell's raw flags and rating are kept with the
+//!   mapping.
 //! - Edits: the `transformations` text (red-eye, straightening, crop,
 //!   colour adjustments) is kept verbatim, and rendered over the photo
 //!   wherever it is shown (`glister_shotwell_edits`); a part that cannot be
@@ -360,6 +363,7 @@ fn convert(
             .unwrap_or_default(),
         video_duration: source.clip_duration,
         favourite,
+        hidden,
         trashed_at_unix: trashed.then_some(now_unix),
         title: source.title.filter(|title| !title.trim().is_empty()),
         comment: source.comment.filter(|comment| !comment.trim().is_empty()),

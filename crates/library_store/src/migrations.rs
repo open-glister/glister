@@ -15,7 +15,7 @@ use crate::{
         SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
         SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL, SCHEMA_V10_SQL, SCHEMA_V11_SQL,
         SCHEMA_V12_SQL, SCHEMA_V13_SQL, SCHEMA_V14_SQL, SCHEMA_V15_SQL, SCHEMA_V16_SQL,
-        SCHEMA_V17_SQL, SCHEMA_V18_SQL, SCHEMA_V19_SQL, SCHEMA_V20_SQL,
+        SCHEMA_V17_SQL, SCHEMA_V18_SQL, SCHEMA_V19_SQL, SCHEMA_V20_SQL, SCHEMA_V21_SQL,
     },
     shotwell::shotwell_levels,
 };
@@ -150,9 +150,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V20_SQL,
         then: None,
     },
+    Migration {
+        version: 21,
+        description: "hidden items",
+        sql: SCHEMA_V21_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 20;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 21;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -573,6 +579,48 @@ mod tests {
             .query_row("SELECT export_tags FROM preferences", [], |row| row.get(0))
             .expect("the preference");
         assert!(!on);
+    }
+
+    #[test]
+    fn a_version_20_library_hides_what_shotwell_hid() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 20).expect("version 20");
+        // From Shotwell: photos 1 (deprecated HIDDEN flag), 2 (rejected),
+        // 3 (flagged), and videos 4 (rejected) and 5 (0x01, its trash
+        // flag). 6 is not from Shotwell; Shotwell's 7 was deleted here.
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
+                    imported_at_unix) VALUES \
+                    (1, 0, X'61', 10, 'image/jpeg', 0), (2, 0, X'62', 10, 'image/jpeg', 0), \
+                    (3, 0, X'63', 10, 'image/jpeg', 0), (4, 1, X'64', 10, 'video/mp4', 0), \
+                    (5, 1, X'65', 10, 'video/mp4', 0), (6, 0, X'66', 10, 'image/jpeg', 0);
+                 INSERT INTO shotwell_items (shotwell_kind, shotwell_id, item_id, \
+                    shotwell_path, flags, rating) VALUES \
+                    (0, 1, 1, X'2F61', 1, 0), (0, 2, 2, X'2F62', 0, -1), \
+                    (0, 3, 3, X'2F63', 16, 0), (1, 4, 4, X'2F64', 0, -1), \
+                    (1, 5, 5, X'2F65', 1, 0), (0, 7, NULL, X'2F67', 1, 0);",
+            )
+            .expect("insert");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let hidden: Vec<i64> = connection
+            .prepare("SELECT id FROM media_items WHERE hidden = 1 ORDER BY id")
+            .expect("prepare")
+            .query_map([], |row| row.get(0))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows");
+        assert_eq!(hidden, [1, 2, 4]);
+        let remembered: Vec<i64> = connection
+            .prepare("SELECT shotwell_id FROM shotwell_items WHERE hidden = 1 ORDER BY shotwell_id")
+            .expect("prepare")
+            .query_map([], |row| row.get(0))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows");
+        assert_eq!(remembered, [1, 2, 4, 7]);
     }
 
     #[test]

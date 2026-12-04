@@ -44,7 +44,7 @@ fn captured_at(mut items: Vec<TimelineItem>, times: &[Option<LocalDateTime>]) ->
 }
 
 /// Whether the sidebar shows the row named `name`.
-fn row_shown(root: &gtk::Widget, name: &str) -> bool {
+pub(super) fn row_shown(root: &gtk::Widget, name: &str) -> bool {
     descendants::<gtk::ListBoxRow>(root).into_iter().any(|row| {
         row.is_visible()
             && row.has_css_class("sidebar-row")

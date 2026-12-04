@@ -28,6 +28,7 @@ fn item(index: u64, kind: MediaKind) -> MediaItem {
         orientation: Orientation::Normal,
         video_duration: None,
         favourite: false,
+        hidden: false,
         trashed_at_unix: None,
         title: None,
         comment: None,

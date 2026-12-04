@@ -550,6 +550,7 @@ mod tests {
                 MediaKind::Photo
             },
             favourite: false,
+            hidden: false,
             dated: true,
             import: ImportBatch(0),
         }

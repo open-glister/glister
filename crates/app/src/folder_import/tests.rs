@@ -244,6 +244,7 @@ pub(super) fn library_item(path: &str, file_size: u64) -> MediaItem {
         orientation: Orientation::Normal,
         video_duration: None,
         favourite: false,
+        hidden: false,
         trashed_at_unix: None,
         title: None,
         comment: None,

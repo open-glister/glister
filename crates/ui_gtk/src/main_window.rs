@@ -3,7 +3,7 @@
 
 //! The main window: the sidebar and the page shown, with the frosted
 //! header and notes floating over their top and bottom. The pages are the
-//! timeline, Favourites, Recently imported, No date, the Trash, the
+//! timeline, Favourites, Recently imported, No date, Hidden, the Trash, the
 //! albums and the tags, People and its people and groups, the settings, and the
 //! Shotwell import, which an empty library opens. The viewer opens over them, from a timeline or a face.
 //!
@@ -28,9 +28,13 @@
 //! to the Trash at once; in the Trash, it deletes for good, once
 //! confirmed, as GNOME Files does.
 //!
-//! Ctrl+Z undoes the last change to favourites, albums, tags, the Trash
-//! or dates, and Ctrl+Shift+Z redoes it ([`crate::undo`]); the note after
-//! such a change offers to undo it.
+//! "Hide" in the pictures' menu takes them off the timeline and the views
+//! made from it ([`crate::collection_page`]) into Hidden, where "Unhide"
+//! brings them back; search, albums and tags still show them.
+//!
+//! Ctrl+Z undoes the last change to favourites, hidden items, albums,
+//! tags, the Trash or dates, and Ctrl+Shift+Z redoes it
+//! ([`crate::undo`]); the note after such a change offers to undo it.
 //!
 //! The header's search field (Ctrl+F) shows what it finds as a page of its
 //! own, among the timeline's items, in place of the page shown, which back
@@ -121,6 +125,8 @@ pub enum Page {
     NoDate,
     /// Missing files: the items whose original is missing.
     Missing,
+    /// The items the user hid.
+    Hidden,
     Trash,
     Album(AlbumId),
     Tag(TagId),
@@ -145,6 +151,7 @@ impl Page {
             | Page::RecentlyImported
             | Page::NoDate
             | Page::Missing
+            | Page::Hidden
             | Page::Trash
             | Page::Album(_)
             | Page::Tag(_)
@@ -170,6 +177,7 @@ impl Page {
             Page::RecentlyImported => Some(Collection::RecentlyImported),
             Page::NoDate => Some(Collection::NoDate),
             Page::Missing => Some(Collection::Missing),
+            Page::Hidden => Some(Collection::Hidden),
             Page::Trash => Some(Collection::Trash),
             Page::Album(album) => Some(Collection::Album(album)),
             Page::Tag(tag) => Some(Collection::Tag(tag)),
@@ -187,6 +195,7 @@ impl Page {
             Page::RecentlyImported => Some(Destination::RecentlyImported),
             Page::NoDate => Some(Destination::NoDate),
             Page::Missing => Some(Destination::Missing),
+            Page::Hidden => Some(Destination::Hidden),
             Page::Trash => Some(Destination::Trash),
             Page::Album(album) => Some(Destination::Album(album)),
             Page::Tag(tag) => Some(Destination::Tag(tag)),
@@ -367,6 +376,7 @@ impl Navigation {
                 | Page::RecentlyImported
                 | Page::NoDate
                 | Page::Missing
+                | Page::Hidden
                 | Page::Trash
                 | Page::Album(_)
                 | Page::Tag(_)
@@ -441,6 +451,7 @@ impl Navigation {
             Page::OnThisDay => "On this day".to_owned(),
             Page::Search => "Search".to_owned(),
             Page::Missing => "Missing files".to_owned(),
+            Page::Hidden => "Hidden".to_owned(),
             _ => "Favourites".to_owned(),
         }
     }
@@ -522,7 +533,7 @@ impl Navigation {
                     started.elapsed().as_secs_f64() * 1000.0
                 );
             }
-            Page::Favourites | Page::RecentlyImported | Page::NoDate => {
+            Page::Favourites | Page::RecentlyImported | Page::NoDate | Page::Hidden => {
                 let Some(collection) = page.collection() else {
                     return;
                 };
@@ -860,6 +871,71 @@ impl Navigation {
         if self.current.get() == Page::Favourites {
             self.refresh_collection();
         }
+        self.update_selection();
+    }
+
+    /// Hides `ids`, or shows them again, then shows it everywhere.
+    fn set_hidden(self: &Rc<Self>, ids: Vec<ItemId>, hidden: bool) {
+        if ids.is_empty() {
+            return;
+        }
+        let started = Instant::now();
+        let change = LibraryChange::Hidden {
+            items: ids.clone(),
+            hidden,
+        };
+        // All of them show the change, even those that already had it.
+        self.store(change, move |navigation, changed| {
+            let count = ids.len();
+            navigation.hidden_changed(&ids.into_iter().collect(), hidden);
+            if !changed.is_empty() {
+                let what = navigation.items_text(&changed);
+                let what = if hidden {
+                    format!("hid {what}")
+                } else {
+                    format!("unhid {what}")
+                };
+                // They may leave the page shown: a note says so, with Undo.
+                navigation.record(
+                    Entry {
+                        what,
+                        undo: Step::Change(LibraryChange::Hidden {
+                            items: changed.clone(),
+                            hidden: !hidden,
+                        }),
+                        redo: Step::Change(LibraryChange::Hidden {
+                            items: changed.clone(),
+                            hidden,
+                        }),
+                        items: changed,
+                    },
+                    true,
+                );
+            }
+            glister_profiler::profile!(
+                "hidden: {count} items {} in {:.2}ms",
+                if hidden { "hidden" } else { "unhidden" },
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        });
+    }
+
+    /// `ids` are now hidden, or no longer: they leave the timeline and the
+    /// views made from it, or come back; Hidden and the counts follow.
+    fn hidden_changed(self: &Rc<Self>, ids: &HashSet<ItemId>, hidden: bool) {
+        for item in self
+            .items
+            .borrow_mut()
+            .iter_mut()
+            .chain(self.trash.borrow_mut().iter_mut())
+        {
+            if ids.contains(&item.id) {
+                item.hidden = hidden;
+            }
+        }
+        self.timeline_changed();
+        // A person's photos are read again.
+        self.refresh();
         self.update_selection();
     }
 
@@ -1272,9 +1348,12 @@ impl Navigation {
     }
 
     /// The timeline's items changed: Photos, its counts and the collection
-    /// shown follow them.
+    /// shown follow them. Hidden items stay out of Photos and its counts.
     fn timeline_changed(self: &Rc<Self>) {
-        let items = self.items.borrow().clone();
+        let all = self.items.borrow();
+        let items: Vec<TimelineItem> = all.iter().filter(|item| !item.hidden).cloned().collect();
+        let hidden = all.len() - items.len();
+        drop(all);
         let videos = items
             .iter()
             .filter(|item| matches!(item.kind, MediaKind::Video { .. }))
@@ -1282,6 +1361,7 @@ impl Navigation {
         self.sidebar.set_counts(items.len() - videos, videos);
         self.sidebar
             .set_no_date_count(items.iter().filter(|item| !item.dated).count());
+        self.sidebar.set_hidden_count(hidden);
         self.sidebar.set_missing_count(self.missing_items().len());
         self.photos.set_items(items);
         self.refresh_collection();
@@ -1698,6 +1778,7 @@ impl Navigation {
             total: view.item_count(),
             single: view.single_selected().map(|(_, item)| item),
             favourites: view.selected_favourites(),
+            hidden: view.selected_hidden(),
             // A smart album's pictures never leave it by hand.
             album: view == self.collection.timeline
                 && matches!(
@@ -1883,6 +1964,10 @@ impl Navigation {
             Action::AddFavourite | Action::RemoveFavourite => {
                 let ids = view.selected_items().iter().map(|item| item.id).collect();
                 self.set_favourite(ids, action == Action::AddFavourite);
+            }
+            Action::Hide | Action::Unhide => {
+                let ids = view.selected_items().iter().map(|item| item.id).collect();
+                self.set_hidden(ids, action == Action::Hide);
             }
             Action::AddToAlbum => self.choose_album(view.selected_items()),
             Action::RemoveFromAlbum => {
@@ -2077,6 +2162,9 @@ impl Navigation {
         match change {
             LibraryChange::Favourite { favourite, .. } => {
                 self.favourites_changed(&changed, *favourite);
+            }
+            LibraryChange::Hidden { hidden, .. } => {
+                self.hidden_changed(&changed, *hidden);
             }
             LibraryChange::AddToAlbum { .. } | LibraryChange::RemoveFromAlbum { .. } => {
                 self.refresh_collection();
@@ -2768,6 +2856,7 @@ pub fn build_with(
                     navigation.go_top(Page::Missing);
                     navigation.look_for_missing();
                 }
+                Destination::Hidden => navigation.go_top(Page::Hidden),
                 Destination::Trash => navigation.go_top(Page::Trash),
                 Destination::Album(album) => navigation.go_top(Page::Album(album)),
                 Destination::NewAlbum => navigation.new_album(),

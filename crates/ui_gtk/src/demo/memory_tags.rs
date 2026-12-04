@@ -199,6 +199,7 @@ impl MemoryTags {
                 Ok(items)
             }
             LibraryChange::Favourite { .. }
+            | LibraryChange::Hidden { .. }
             | LibraryChange::AddToAlbum { .. }
             | LibraryChange::RemoveFromAlbum { .. }
             | LibraryChange::RenameAlbum { .. }

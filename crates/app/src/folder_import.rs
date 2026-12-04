@@ -1129,6 +1129,7 @@ fn new_item(
         orientation: facts.orientation.unwrap_or(Orientation::Normal),
         video_duration: facts.video_duration,
         favourite: false,
+        hidden: false,
         trashed_at_unix: None,
         title: None,
         comment: None,

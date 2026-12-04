@@ -193,6 +193,7 @@ fn library_item(path: &str, width: u32, height: u32, orientation: Orientation) -
         orientation,
         video_duration: None,
         favourite: false,
+        hidden: false,
         trashed_at_unix: None,
         title: Some("Holiday".to_owned()),
         comment: Some("A sunny day".to_owned()),

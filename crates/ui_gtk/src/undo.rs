@@ -46,6 +46,7 @@ impl Step {
         match self {
             Step::Change(
                 LibraryChange::Favourite { items, .. }
+                | LibraryChange::Hidden { items, .. }
                 | LibraryChange::AddToAlbum { items, .. }
                 | LibraryChange::RemoveFromAlbum { items, .. }
                 | LibraryChange::RestoreAlbum { items, .. }

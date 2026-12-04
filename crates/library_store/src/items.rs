@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Media items: batched inserts, details, favourites, the timeline and
-//! its months.
+//! Media items: batched inserts, details, favourites, hidden items, the
+//! timeline and its months.
 
 use std::{rc::Rc, time::Duration};
 
@@ -33,6 +33,9 @@ pub struct TimelineEntry {
     pub aspect_ratio: f32,
     pub video_duration: Option<Duration>,
     pub favourite: bool,
+    /// [`MediaItem::hidden`]: the interface leaves it out of the timeline
+    /// it shows.
+    pub hidden: bool,
     /// Whether the item has a capture time; without one, `time` is its
     /// import time.
     pub dated: bool,
@@ -54,7 +57,7 @@ pub struct MonthCount {
 /// so SQLite walks the index instead of sorting.
 pub(crate) const TIMELINE_SQL: &str = "SELECT id, COALESCE(captured_local, imported_at_unix), kind, width, height, \
             orientation, video_duration_ms, favourite, relative_path, \
-            captured_local IS NOT NULL, import_batch \
+            captured_local IS NOT NULL, import_batch, hidden \
      FROM media_items \
      WHERE trashed_at_unix IS NULL \
      ORDER BY COALESCE(captured_local, imported_at_unix) DESC, id DESC";
@@ -74,6 +77,7 @@ pub(crate) fn timeline_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Timeli
         path: path_from_db(row, 8)?,
         dated: row.get(9)?,
         import_batch: row.get(10)?,
+        hidden: row.get(11)?,
     })
 }
 
@@ -119,7 +123,7 @@ impl LibraryStore {
         ))?;
         let items = statement
             .query_map([id_array(ids)], |row| {
-                Ok((id_from_db(row, 28, MediaItemId::new)?, item_from_row(row)?))
+                Ok((id_from_db(row, 29, MediaItemId::new)?, item_from_row(row)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(items)
@@ -154,8 +158,29 @@ impl LibraryStore {
         Ok(changed)
     }
 
-    /// Every item not in the Trash, newest first: by timeline time, then
-    /// by id, so items taken the same second keep a stable order.
+    /// Hides `items`, or shows them again. Like favourites, it stays in
+    /// the database. Returns the items that changed.
+    pub fn set_hidden(
+        &mut self,
+        items: &[MediaItemId],
+        hidden: bool,
+    ) -> StoreResult<Vec<MediaItemId>> {
+        let mut statement = self.connection.prepare_cached(
+            "UPDATE media_items SET hidden = ?1 \
+             WHERE hidden <> ?1 AND id IN rarray(?2) \
+             RETURNING id",
+        )?;
+        let changed = statement
+            .query_map(params![hidden, id_array(items)], |row| {
+                id_from_db(row, 0, MediaItemId::new)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(changed)
+    }
+
+    /// Every item not in the Trash, hidden ones included, newest first:
+    /// by timeline time, then by id, so items taken the same second keep a
+    /// stable order.
     pub fn timeline(&self) -> StoreResult<Vec<TimelineEntry>> {
         let mut statement = self.connection.prepare_cached(TIMELINE_SQL)?;
         let entries = statement
