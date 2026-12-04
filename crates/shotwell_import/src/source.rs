@@ -130,16 +130,33 @@ fn read_copy(path: &Path) -> rusqlite::Result<ShotwellLibrary> {
             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     let transaction = connection.transaction()?;
+    // `editable_id` names the copy an external editor wrote
+    // (BackingPhotoTable); -1, matching no row, when there is none. A
+    // library where no photo was ever edited externally has no such table.
+    let has_backing_photos: bool = transaction.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master \
+                        WHERE type = 'table' AND name = 'BackingPhotoTable')",
+        [],
+        |row| row.get(0),
+    )?;
+    let (editable_path, backing_join) = if has_backing_photos {
+        (
+            "b.filepath",
+            " LEFT JOIN BackingPhotoTable AS b ON b.id = p.editable_id",
+        )
+    } else {
+        ("NULL", "")
+    };
     let mut items = read_items(
         &transaction,
         MediaKind::Photo,
-        // `editable_id` names the copy an external editor wrote
-        // (BackingPhotoTable); -1, matching no row, when there is none.
-        "SELECT p.id, p.filename, p.width, p.height, p.filesize, p.exposure_time, \
-                p.orientation, p.event_id, p.transformations, p.time_created, p.flags, \
-                p.rating, p.file_format, p.title, p.comment, p.has_gps, p.gps_lat, p.gps_lon, \
-                NULL, b.filepath, p.import_id \
-         FROM PhotoTable AS p LEFT JOIN BackingPhotoTable AS b ON b.id = p.editable_id",
+        &format!(
+            "SELECT p.id, p.filename, p.width, p.height, p.filesize, p.exposure_time, \
+                    p.orientation, p.event_id, p.transformations, p.time_created, p.flags, \
+                    p.rating, p.file_format, p.title, p.comment, p.has_gps, p.gps_lat, \
+                    p.gps_lon, NULL, {editable_path}, p.import_id \
+             FROM PhotoTable AS p{backing_join}"
+        ),
     )?;
     items.extend(read_items(
         &transaction,

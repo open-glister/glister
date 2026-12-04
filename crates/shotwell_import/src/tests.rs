@@ -494,6 +494,27 @@ fn an_externally_edited_photo_keeps_its_original_and_the_edit_path() {
 }
 
 #[test]
+fn a_library_never_edited_externally_has_no_backing_photo_table() {
+    let library = SyntheticShotwellLibrary {
+        photos: vec![SyntheticPhoto::new(1, in_root("a.jpg"))],
+        ..SyntheticShotwellLibrary::default()
+    };
+    let scratch = Scratch::new("no-backing");
+    let shotwell = scratch.shotwell(&library);
+    rusqlite::Connection::open(&shotwell)
+        .expect("open")
+        .execute_batch("DROP TABLE BackingPhotoTable")
+        .expect("drop");
+
+    let read = source::read(&shotwell).expect("read");
+
+    assert_eq!(read.items.len(), 1);
+    assert_eq!(read.items[0].editable_path, None);
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    assert_eq!(import(&shotwell, &mut store).merged.items_inserted, 1);
+}
+
+#[test]
 fn a_legacy_event_key_is_a_photo_id() {
     let mut photo = SyntheticPhoto::new(7, in_root("a.jpg"));
     photo.event_id = 1;
