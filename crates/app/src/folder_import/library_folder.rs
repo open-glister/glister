@@ -7,9 +7,9 @@
 //! [`change_library_folder`] never moves a file, in either mode: it tells
 //! the library its folder is now elsewhere (moved, copied to another disk,
 //! or mounted at another place), and the items keep their paths under it.
-//! It is refused unless the new folder holds the library's files: at least
-//! one, and every one the old folder still holds, so that no item goes
-//! missing. A library kept organised needs a disk that can move files
+//! It is refused unless the new folder holds the library's files, each
+//! at its path and of the size the library records: at least one, and
+//! every one the old folder still holds, so that no item goes missing. A library kept organised needs a disk that can move files
 //! safely there too.
 //!
 //! [`scan_library_folder`] lists the library folder as an import lists a
@@ -92,6 +92,9 @@ pub fn change_library_folder(
         Ok(canonical) if canonical.is_dir() => canonical,
         _ => return Err(FolderChangeError::Missing(folder)),
     };
+    // No file moves between the check and the change: a run of organising
+    // holds this lock, and sees the change before its next batch.
+    let _files = library.lock_files();
     let (old, keep, stored) = on_library(library, |opened| {
         Ok((
             opened.root.clone(),
@@ -106,14 +109,17 @@ pub fn change_library_folder(
     if old.as_ref() == Some(&folder) {
         return Ok(());
     }
-    let is_file = |path: PathBuf| fs::symlink_metadata(path).is_ok_and(|found| found.is_file());
+    // A file of another size at an item's path is another file.
+    let holds = |path: PathBuf, size: u64| {
+        fs::symlink_metadata(path).is_ok_and(|found| found.is_file() && found.len() == size)
+    };
     let (mut found, mut left) = (0, 0);
     for file in &stored {
-        if is_file(file.path.resolve(&folder)) {
+        if holds(file.path.resolve(&folder), file.size) {
             found += 1;
         } else if old
             .as_ref()
-            .is_some_and(|old| is_file(file.path.resolve(old)))
+            .is_some_and(|old| holds(file.path.resolve(old), file.size))
         {
             left += 1;
         }

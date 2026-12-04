@@ -136,6 +136,8 @@ pub struct LibrarySettings {
     run: RefCell<Option<(Arc<AtomicBool>, Arc<AtomicBool>)>>,
     /// Whether another run is due once the one under way ends.
     again: Cell<bool>,
+    /// Whether a search or a folder change is under way.
+    busy: Cell<bool>,
 }
 
 impl LibrarySettings {
@@ -226,6 +228,7 @@ impl LibrarySettings {
             showing: Cell::new(false),
             run: RefCell::default(),
             again: Cell::new(false),
+            busy: Cell::new(false),
         });
         page.connect();
         page.read_folder();
@@ -324,6 +327,15 @@ impl LibrarySettings {
     /// Whether a search or a folder change is under way: the folder's
     /// buttons and the mode wait for it.
     fn set_busy(&self, busy: bool) {
+        self.busy.set(busy);
+        self.update_sensitive();
+    }
+
+    /// The folder's buttons and the mode wait for a search, a folder
+    /// change and a run of moves: a folder changed while files move would
+    /// point items at paths of the old folder. A run is stopped with Stop.
+    fn update_sensitive(&self) {
+        let busy = self.busy.get() || self.run.borrow().is_some();
         for widget in [
             self.change.upcast_ref::<gtk::Widget>(),
             self.look.upcast_ref(),
@@ -412,6 +424,7 @@ impl LibrarySettings {
         );
         self.run
             .replace(Some((Arc::clone(&pause), Arc::clone(&stop))));
+        self.update_sensitive();
         self.pause.set_label("Pause");
         self.pause.set_sensitive(true);
         self.stop.set_sensitive(true);
@@ -432,6 +445,7 @@ impl LibrarySettings {
                 return;
             };
             page.run.replace(None);
+            page.update_sensitive();
             page.moving.set_visible(false);
             let text = match result {
                 Ok(report) => report_text(&report),

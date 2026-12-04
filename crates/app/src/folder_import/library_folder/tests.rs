@@ -256,6 +256,15 @@ fn a_folder_without_the_library_files_is_refused() {
     );
     assert_eq!(fixture.root_now(), old);
 
+    // A file of another size at its path is another file.
+    write(&elsewhere.join("Old/b.jpg"), b"another file");
+    assert_eq!(
+        change_library_folder(&fixture.library, elsewhere.clone(), &Disk),
+        Err(FolderChangeError::FilesLeft(1))
+    );
+    assert_eq!(fixture.root_now(), old);
+    fs::remove_file(elsewhere.join("Old/b.jpg")).expect("remove");
+
     // The old folder gone, a folder without any of the files.
     fs::remove_file(elsewhere.join("a.jpg")).expect("remove");
     fs::rename(&fixture.root, fixture.root.with_file_name("gone")).expect("unmount");

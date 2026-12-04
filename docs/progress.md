@@ -724,7 +724,8 @@
   each batch of 64 is planned, journaled with `synchronous = FULL`, hard-linked (sidecar
   first, never replacing a name), then settled: folders synced, items pointed at the new path
   in one transaction (compare-and-set on either end), the old names removed by renaming them
-  aside (`.glister-unlink-<id>`) and unlinking only if still the same inode, folders synced
+  aside (`.glister-unlink-<id>`) and unlinking only if still the same inode and the new name
+  still holds it (checked just before the unlink), folders synced
   again, journal rows deleted, empty folders pruned. Recovery is the same settle, run in either
   mode at startup: a crash at any disk step of a test library leaves every
   item pointing at its own bytes, and the next run ends as an uninterrupted one (tested by a
@@ -735,8 +736,10 @@
   thumbnails stay valid (same inode, size and time).
   Changing the library folder never moves a file, in either mode: the library is told its
   folder moved (another place, another disk), accepted once the new folder holds every file
-  the old one still holds, and at least one; a library kept organised also needs the new disk
-  to pass the preflight. "Look for New Files" lists the library folder as an import lists a
+  the old one still holds, and at least one, each at its path and of its recorded size; a
+  library kept organised also needs the new disk to pass the preflight. The change holds the
+  files lock, a run re-reads the folder under it per batch and stops if it changed, and the
+  folder's buttons and the mode wait while files move (Stop ends a run). "Look for New Files" lists the library folder as an import lists a
   folder (hidden entries skipped), leaves out paths an item holds and files whose bytes an
   item holds, then adds the rest where they are under the files lock, read once as the
   indexer reads a file (sidecar date included), as one import batch; a library kept organised

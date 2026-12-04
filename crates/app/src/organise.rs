@@ -209,6 +209,10 @@ pub fn run(
     files::check(files, &root).map_err(OrganiseError::Unsupported)?;
     if !unfinished.is_empty() {
         let _files = library.lock_files();
+        if !same_root(library, &root)? {
+            report.stopped = true;
+            return Ok(report);
+        }
         finish(library, files, &root, &unfinished, &mut report)?;
     }
     if !keep {
@@ -236,6 +240,12 @@ pub fn run(
             break;
         }
         let _files = library.lock_files();
+        // The library folder changed meanwhile: its paths are another
+        // folder's now, and this run stops.
+        if !same_root(library, &root)? {
+            report.stopped = true;
+            break;
+        }
         let moves = plan(library, &root, &zone, batch, &mut report)?;
         on_library(library, {
             let moves = moves.clone();
@@ -260,6 +270,13 @@ pub fn run(
     }
     log(&report);
     Ok(report)
+}
+
+/// Whether the library folder is still `root`. Asked under the files
+/// lock, which a change of the library folder holds too.
+fn same_root(library: &Library, root: &Path) -> Result<bool, OrganiseError> {
+    let now = on_library(library, |opened| Ok(opened.root.clone()))?;
+    Ok(library_folder(now).is_ok_and(|now| now == root))
 }
 
 /// Settles `moves`, forgets them, and removes the folders the files
@@ -582,6 +599,7 @@ fn follow(
             files,
             &other,
             &aside(&other, file_move.item, false),
+            &at,
             file_move.file,
         )?;
     }
@@ -601,7 +619,13 @@ fn follow(
             "another file holds the name its sidecar would take",
         ));
     }
-    files::remove(files, &other, &aside(&other, file_move.item, true), sidecar)?;
+    files::remove(
+        files,
+        &other,
+        &aside(&other, file_move.item, true),
+        &at,
+        sidecar,
+    )?;
     Ok(())
 }
 

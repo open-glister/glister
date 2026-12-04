@@ -142,24 +142,34 @@ pub fn holds(path: &Path, identity: FileIdentity) -> bool {
 }
 
 /// Removes the name `path` if it still is the file `identity`, and never
-/// another file put there meanwhile: the name is first renamed to
-/// `aside`, a name in the same folder no one else uses, then checked
-/// there, and removed only if it is that file; anything else goes back.
-/// A crash in between leaves the file at `aside`, which [`put_back`]
-/// returns. Returns whether the name was removed.
+/// another file put there meanwhile, nor the file's last name: the name
+/// is first renamed to `aside`, a name in the same folder no one else
+/// uses, then removed only if it is that file there and `keep` still
+/// holds the file too, checked just before; otherwise it goes back. A
+/// crash in between leaves the file at `aside`, which [`put_back`]
+/// returns. Returns whether the name was removed; fails, the name back,
+/// if `keep` no longer holds the file.
 pub fn remove(
     files: &dyn FileSystem,
     path: &Path,
     aside: &Path,
+    keep: &Path,
     identity: FileIdentity,
 ) -> io::Result<bool> {
     files.rename(path, aside)?;
-    if holds(aside, identity) {
-        files.unlink(aside)?;
-        return Ok(true);
+    if !holds(aside, identity) {
+        files.rename(aside, path)?;
+        return Ok(false);
     }
-    files.rename(aside, path)?;
-    Ok(false)
+    if !holds(keep, identity) {
+        files.rename(aside, path)?;
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the file's new name no longer holds it",
+        ));
+    }
+    files.unlink(aside)?;
+    Ok(true)
 }
 
 /// Returns the file `identity` from `aside`, where a removal of the name

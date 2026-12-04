@@ -92,6 +92,9 @@ struct SmallLibrary {
     organised: RefCell<Vec<bool>>,
     /// How many times the library folder was searched for new files.
     searched: Cell<usize>,
+    /// A run of a library kept organised waits for a message here, when
+    /// set.
+    organise_gate: RefCell<Option<async_channel::Receiver<()>>>,
     /// What every folder read holds.
     folder_scan: FolderScan,
     /// Every folder read, in order.
@@ -142,6 +145,7 @@ impl SmallLibrary {
             keep_organised: Cell::new(false),
             organised: RefCell::default(),
             searched: Cell::new(0),
+            organise_gate: RefCell::default(),
             folder_scan: FolderScan::default(),
             scanned: RefCell::default(),
             folder_gate: None,
@@ -404,10 +408,16 @@ impl LibrarySource for SmallLibrary {
             total: 3,
             moved: 0,
         });
-        ready(Ok(OrganiseReport {
-            moved: 3,
-            ..OrganiseReport::default()
-        }))
+        let gate = self.organise_gate.borrow().clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.recv().await;
+            }
+            Ok(OrganiseReport {
+                moved: 3,
+                ..OrganiseReport::default()
+            })
+        })
     }
 
     fn scan_folder(
@@ -1672,6 +1682,22 @@ fn the_library_keeps_its_files_organised_only_once_confirmed() {
     assert_eq!(library.searched.get(), 1);
     assert!(label_starting(&root, "2 photos and videos added where they are.").is_some());
     assert_eq!(*library.organised.borrow(), [false, true, true]);
+
+    // While files move, the folder and the mode wait: Stop ends the run.
+    let (open, gate) = async_channel::bounded(1);
+    library.organise_gate.replace(Some(gate));
+    button_labelled(&root, "Look for New Files")
+        .expect("Look for New Files")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    let change = button_labelled(&root, "Change Folder…").expect("Change Folder…");
+    let look = button_labelled(&root, "Look for New Files").expect("Look for New Files");
+    assert!(!change.is_sensitive() && !look.is_sensitive());
+    assert!(!leave.is_sensitive() && !organise.is_sensitive());
+    assert!(button_labelled(&root, "Stop").is_some_and(|stop| stop.is_sensitive()));
+    open.send_blocking(()).expect("the run ends");
+    run_for(Duration::from_millis(100));
+    assert!(change.is_sensitive() && look.is_sensitive() && leave.is_sensitive());
 
     // Leaving the files alone asks nothing.
     leave.set_active(true);

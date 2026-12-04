@@ -677,3 +677,70 @@ fn a_paused_run_waits_and_a_stopped_one_ends() {
         ]
     );
 }
+
+#[test]
+fn a_run_stops_once_the_library_folder_changed() {
+    let fixture = Fixture::new(
+        &[item("a.jpg", Some(SUMMER)), item("b.jpg", Some(SPRING))],
+        &["a.jpg"],
+        &[],
+    );
+    fixture.keep_organised(true);
+    let before = tree(&fixture.root);
+    let elsewhere = fixture.root.with_file_name("elsewhere");
+    fs::create_dir(&elsewhere).expect("another folder");
+    let (pause, stop) = (AtomicBool::new(false), AtomicBool::new(false));
+
+    // The folder changes between the plan of the run and its first batch.
+    let report = run(&fixture.library, &Disk, &pause, &stop, &|_| {
+        let elsewhere = elsewhere.clone();
+        fixture
+            .library
+            .run(move |opened| {
+                opened.store.change_library_root(&elsewhere)?;
+                opened.root = Some(elsewhere);
+                StoreResult::Ok(())
+            })
+            .recv_blocking()
+            .expect("library")
+            .expect("changed");
+    })
+    .expect("ran");
+
+    assert!(report.stopped);
+    assert_eq!(report.moved, 0);
+    assert_eq!(tree(&fixture.root), before, "nothing moved");
+    assert_eq!(fixture.paths()[&fixture.ids[0]], "a.jpg");
+    assert!(fixture.journal().is_empty());
+}
+
+#[test]
+fn a_name_is_removed_only_while_the_files_other_name_holds_it() {
+    let dir = tempfile::tempdir().expect("temporary folder");
+    let (old, new, aside) = (
+        dir.path().join("old.jpg"),
+        dir.path().join("new.jpg"),
+        dir.path().join(".aside"),
+    );
+    fs::write(&old, b"bytes").expect("write");
+    let file = identity(&old);
+
+    // The new name is gone: the old one stays, the only one left.
+    assert!(files::remove(&Disk, &old, &aside, &new, file).is_err());
+    assert_eq!(fs::read(&old).expect("kept"), b"bytes");
+    assert!(!aside.exists());
+
+    // Another file at the new name does not hold it either.
+    fs::write(&new, b"other").expect("write");
+    assert!(files::remove(&Disk, &old, &aside, &new, file).is_err());
+    assert!(old.exists());
+
+    fs::remove_file(&new).expect("remove");
+    fs::hard_link(&old, &new).expect("link");
+    assert_eq!(
+        files::remove(&Disk, &old, &aside, &new, file).ok(),
+        Some(true)
+    );
+    assert!(!old.exists() && !aside.exists());
+    assert_eq!(fs::read(&new).expect("moved"), b"bytes");
+}
