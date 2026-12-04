@@ -379,6 +379,41 @@ fn duplicates_of_the_library_the_trash_and_the_card_are_skipped() {
 }
 
 #[test]
+fn a_file_the_library_lost_is_imported_again_despite_its_stored_hash() {
+    let fixture = Fixture::new();
+    let (lost, replaced) = (photo(SUMMER, 10), photo(SUMMER, 60));
+    // Both items' hashes are stored; one file is gone, the other now holds
+    // something else, of another length.
+    write(&fixture.root.join("old/replaced.jpg"), b"something else");
+    on_library(&fixture.library, {
+        let items = vec![
+            (
+                library_item("old/lost.jpg", lost.len() as u64),
+                hash_of(&lost),
+            ),
+            (
+                library_item("old/replaced.jpg", replaced.len() as u64),
+                hash_of(&replaced),
+            ),
+        ];
+        move |opened| opened.store.insert_imported(&items)
+    })
+    .expect("insert");
+    write(&fixture.card.join("lost.jpg"), &lost);
+    write(&fixture.card.join("replaced.jpg"), &replaced);
+
+    let scan = fixture.scan().expect("scan");
+
+    assert_eq!((scan.in_library, scan.new.len()), (0, 2));
+    let report = import_all(&fixture, &scan);
+    assert_eq!(report.imported, 2);
+    assert_eq!(
+        names(&fixture.root.join("2024/07/14")),
+        ["lost.jpg", "replaced.jpg"]
+    );
+}
+
+#[test]
 fn a_name_taken_gives_the_next_free_one_and_the_same_bytes_are_taken_as_they_are() {
     let fixture = Fixture::new();
     let summer = fixture.root.join("2024/07/14");

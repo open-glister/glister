@@ -429,8 +429,10 @@ pub(crate) const SCHEMA_V12_SQL: &str = r#"
 -- The SHA-256 of the file's bytes, once known (`glister_domain::ContentHash`).
 -- A folder import stores it with each copy it verified, and computes it for
 -- an item already in the library, Trash included, the first time a file of
--- the same size is imported: an exact duplicate has the same size. Files
--- are never modified in place, so it stays true.
+-- the same size is imported: an exact duplicate has the same size. It is
+-- the hash of the file as it was then: a file changed or lost outside
+-- Glister, or rewritten by a later edit, may no longer match it, so an
+-- import trusts it only while the item's file is there, as long as then.
 ALTER TABLE media_items
     ADD COLUMN content_hash BLOB CHECK (content_hash IS NULL OR length(content_hash) = 32);
 "#;

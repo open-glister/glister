@@ -9,7 +9,9 @@
 //! library holds already (in the Trash too), and the files repeated in the
 //! folder. An exact duplicate has the same size, so only files whose size
 //! the library or the folder holds twice are hashed, and only the
-//! library's items of those sizes, once each: their hash is stored.
+//! library's items of those sizes, once each: their hash is stored. A
+//! stored hash is trusted only while its item's file is still there, a
+//! regular file as long: a file lost outside Glister is imported again.
 //!
 //! [`import`] copies the new files one at a time, each in this order:
 //!
@@ -391,17 +393,21 @@ fn compare(
         Ok(())
     };
 
-    let mut known: HashSet<ContentHash> = same_size
-        .iter()
-        .filter_map(|item| item.content_hash)
-        .collect();
+    // Each hash the library holds, with the files of its items.
+    let mut known: HashMap<ContentHash, Vec<PathBuf>> = HashMap::new();
+    for item in &same_size {
+        if let Some(hash) = item.content_hash {
+            known.entry(hash).or_default().push(item.path.resolve(root));
+        }
+    }
     let mut computed = Vec::new();
     let mut missing = 0;
     for item in unhashed {
         advance()?;
-        match copy::hash_file(&item.path.resolve(root)) {
+        let path = item.path.resolve(root);
+        match copy::hash_file(&path) {
             Ok((hash, _)) => {
-                known.insert(hash);
+                known.entry(hash).or_default().push(path);
                 computed.push((item.id, hash));
             }
             Err(_) => missing += 1,
@@ -431,8 +437,19 @@ fn compare(
                 }
             }
         }
+        // One of the items holding these bytes still has its file: a
+        // regular file as long as this one, which is not hashed again.
+        let held = file
+            .hash
+            .and_then(|hash| known.get(&hash))
+            .is_some_and(|paths| {
+                paths.iter().any(|path| {
+                    fs::symlink_metadata(path)
+                        .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.size)
+                })
+            });
         match file.hash {
-            Some(hash) if known.contains(&hash) => scan.in_library += 1,
+            _ if held => scan.in_library += 1,
             Some(hash) if !seen.insert(hash) => scan.repeated += 1,
             _ => scan.new.push(file),
         }
