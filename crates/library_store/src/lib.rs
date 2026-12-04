@@ -267,6 +267,22 @@ impl LibraryStore {
             .execute("UPDATE preferences SET export_tags = ?1", [on])?;
         Ok(())
     }
+
+    /// Whether a video in the timeline plays in its thumbnail, muted,
+    /// while the pointer rests on it. On in a new library.
+    pub fn play_videos_on_hover(&self) -> StoreResult<bool> {
+        Ok(self.connection.query_row(
+            "SELECT play_videos_on_hover FROM preferences",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn set_play_videos_on_hover(&mut self, on: bool) -> StoreResult<()> {
+        self.connection
+            .execute("UPDATE preferences SET play_videos_on_hover = ?1", [on])?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

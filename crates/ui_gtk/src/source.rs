@@ -625,6 +625,12 @@ pub trait LibrarySource {
 
     fn set_export_tags(&self, on: bool) -> LocalFuture<Result<(), String>>;
 
+    /// Whether a video in the timeline plays in its thumbnail, muted,
+    /// while the pointer rests on it.
+    fn play_videos_on_hover(&self) -> LocalFuture<Result<bool, String>>;
+
+    fn set_play_videos_on_hover(&self, on: bool) -> LocalFuture<Result<(), String>>;
+
     /// Whether there is a Shotwell library on this computer, and what it
     /// holds.
     fn shotwell(&self) -> LocalFuture<Result<ShotwellSearch, String>>;

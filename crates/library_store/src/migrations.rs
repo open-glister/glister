@@ -13,7 +13,7 @@ use crate::{
         SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
         SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL, SCHEMA_V10_SQL, SCHEMA_V11_SQL,
         SCHEMA_V12_SQL, SCHEMA_V13_SQL, SCHEMA_V14_SQL, SCHEMA_V15_SQL, SCHEMA_V16_SQL,
-        SCHEMA_V17_SQL,
+        SCHEMA_V17_SQL, SCHEMA_V18_SQL,
     },
     shotwell::shotwell_levels,
 };
@@ -130,9 +130,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V17_SQL,
         then: None,
     },
+    Migration {
+        version: 18,
+        description: "preferences: videos playing on hover",
+        sql: SCHEMA_V18_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 17;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 18;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -464,6 +470,21 @@ mod tests {
             .query_row("SELECT export_tags FROM preferences", [], |row| row.get(0))
             .expect("the preference");
         assert!(!on);
+    }
+
+    #[test]
+    fn a_version_17_library_upgrades_with_videos_playing_on_hover() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 17).expect("version 17");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let on: bool = connection
+            .query_row("SELECT play_videos_on_hover FROM preferences", [], |row| {
+                row.get(0)
+            })
+            .expect("the preference");
+        assert!(on);
     }
 
     #[test]

@@ -60,6 +60,7 @@ struct SmallLibrary {
     details_delay: Cell<Option<async_channel::Receiver<()>>>,
     blurred_fill: Cell<bool>,
     export_tags: Cell<bool>,
+    play_videos_on_hover: Cell<bool>,
     shotwell: Option<ShotwellLibrary>,
     shotwell_items: Vec<TimelineItem>,
     /// Each timeline after the first, as it changes.
@@ -129,6 +130,7 @@ impl SmallLibrary {
             details_delay: Cell::new(None),
             blurred_fill: Cell::new(true),
             export_tags: Cell::new(false),
+            play_videos_on_hover: Cell::new(true),
             shotwell: None,
             shotwell_items: Vec::new(),
             reloads: async_channel::unbounded(),
@@ -249,6 +251,15 @@ impl LibrarySource for SmallLibrary {
 
     fn set_export_tags(&self, on: bool) -> LocalFuture<Result<(), String>> {
         self.export_tags.set(on);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn play_videos_on_hover(&self) -> LocalFuture<Result<bool, String>> {
+        Box::pin(std::future::ready(Ok(self.play_videos_on_hover.get())))
+    }
+
+    fn set_play_videos_on_hover(&self, on: bool) -> LocalFuture<Result<(), String>> {
+        self.play_videos_on_hover.set(on);
         Box::pin(std::future::ready(Ok(())))
     }
 

@@ -590,3 +590,11 @@ CREATE TABLE file_moves (
     CHECK ((sidecar_device IS NULL) = (sidecar_inode IS NULL))
 );
 "#;
+
+/// Migration 18: whether a video plays in its thumbnail while the pointer
+/// rests on it.
+pub(crate) const SCHEMA_V18_SQL: &str = r#"
+-- 1 (the default) when a video in the timeline plays in its thumbnail,
+-- muted, while the pointer rests on it; 0 for still thumbnails only.
+ALTER TABLE preferences ADD COLUMN play_videos_on_hover INTEGER NOT NULL DEFAULT 1 CHECK (play_videos_on_hover IN (0, 1));
+"#;

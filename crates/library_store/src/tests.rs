@@ -91,6 +91,14 @@ fn tags_stay_out_of_exports_until_turned_on() {
 }
 
 #[test]
+fn videos_play_on_hover_until_turned_off() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    assert_eq!(store.play_videos_on_hover(), Ok(true));
+    store.set_play_videos_on_hover(false).expect("stored");
+    assert_eq!(store.play_videos_on_hover(), Ok(false));
+}
+
+#[test]
 fn a_library_file_uses_wal_and_reopens() {
     let folder = std::env::temp_dir().join(format!("glister-store-{}", std::process::id()));
     let path = folder.join("nested").join("library.sqlite");

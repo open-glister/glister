@@ -468,6 +468,8 @@ pub struct DemoSource {
     blurred_fill: Cell<bool>,
     /// Whether exported copies list tags, for this run only.
     export_tags: Cell<bool>,
+    /// Whether videos play on hover, for this run only.
+    play_videos_on_hover: Cell<bool>,
     albums: MemoryAlbums,
     tags: MemoryTags,
     trash: MemoryTrash,
@@ -667,6 +669,7 @@ impl DemoSource {
             queue,
             blurred_fill: Cell::new(true),
             export_tags: Cell::new(false),
+            play_videos_on_hover: Cell::new(true),
             albums: MemoryAlbums::default(),
             tags: demo_tags(),
             trash: MemoryTrash::default(),
@@ -787,6 +790,15 @@ impl LibrarySource for DemoSource {
 
     fn set_export_tags(&self, on: bool) -> LocalFuture<Result<(), String>> {
         self.export_tags.set(on);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn play_videos_on_hover(&self) -> LocalFuture<Result<bool, String>> {
+        Box::pin(std::future::ready(Ok(self.play_videos_on_hover.get())))
+    }
+
+    fn set_play_videos_on_hover(&self, on: bool) -> LocalFuture<Result<(), String>> {
+        self.play_videos_on_hover.set(on);
         Box::pin(std::future::ready(Ok(())))
     }
 
