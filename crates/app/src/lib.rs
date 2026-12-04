@@ -15,6 +15,7 @@ pub mod folder_import;
 pub mod import;
 pub mod library;
 pub mod missing;
+pub mod organise;
 pub mod people;
 pub mod people_source;
 mod pictures;

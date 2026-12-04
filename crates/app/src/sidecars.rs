@@ -25,6 +25,10 @@
 //! it is: the item stays due, but is not tried again before Glister
 //! restarts, unless its value changes. Each pass logs what it did, in
 //! counts only.
+//!
+//! A pass holds the library's files lock (`Library::lock_files`), so that
+//! keeping the library organised never moves a file, or its sidecar,
+//! between the pass reading its path and writing beside it.
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -64,6 +68,8 @@ impl SidecarWriter {
             Arc::clone(&self.keywords_given_up),
         );
         self.rerun.request("glister-sidecars", move || {
+            // The paths stay those the writes go to.
+            let _files = library.lock_files();
             let mut given_up = given_up.lock().unwrap_or_else(PoisonError::into_inner);
             log("sidecars", &write_due(&library, &mut given_up));
             let mut given_up = keywords_given_up

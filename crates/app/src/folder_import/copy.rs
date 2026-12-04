@@ -190,7 +190,7 @@ pub(super) fn sync_folder(folder: &Path) -> io::Result<()> {
 /// Makes the folders of `relative` under `root` that are missing, syncing
 /// each one's parent, and returns its path. A symbolic link on the way is
 /// refused: copies never land outside the library folder.
-pub(super) fn make_folders(root: &Path, relative: &Path) -> io::Result<PathBuf> {
+pub(crate) fn make_folders(root: &Path, relative: &Path) -> io::Result<PathBuf> {
     let mut folder = root.to_owned();
     for component in relative.components() {
         let Component::Normal(name) = component else {

@@ -83,9 +83,9 @@ mod copy;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use copy::candidate_name;
 use copy::{AtName, Copied, CopyError};
 pub use copy::{Disk, Storage};
+pub(crate) use copy::{candidate_name, make_folders};
 
 /// Kept free on the library's disk beyond what an import copies: room for
 /// the database, the thumbnails and the system.
@@ -978,13 +978,9 @@ impl Run<'_> {
                 local_date(modified, &self.zone)
             }
         };
-        let (year, month, day) = date.ok_or_else(|| {
+        let relative = date.and_then(day_path).ok_or_else(|| {
             Stop::Failed(Failure::Read, "the file's date is out of range".to_owned())
         })?;
-        let relative =
-            RelativePath::new(format!("{year:04}/{month:02}/{day:02}")).ok_or_else(|| {
-                Stop::Failed(Failure::Read, "the file's date is out of range".to_owned())
-            })?;
         if !self.folders.contains_key(&relative) {
             let folder =
                 copy::make_folders(&self.root, relative.as_path()).map_err(write_failed)?;
@@ -1127,8 +1123,13 @@ impl Run<'_> {
     }
 }
 
+/// The Year/Month/Day folder of a date, under the library folder.
+pub(crate) fn day_path((year, month, day): (i16, i8, i8)) -> Option<RelativePath> {
+    RelativePath::new(format!("{year:04}/{month:02}/{day:02}"))
+}
+
 /// The calendar date of a wall-clock time.
-fn wall_clock_date(time: LocalDateTime) -> Option<(i16, i8, i8)> {
+pub(crate) fn wall_clock_date(time: LocalDateTime) -> Option<(i16, i8, i8)> {
     let date = Offset::UTC
         .to_datetime(Timestamp::from_second(time.seconds()).ok()?)
         .date();
@@ -1136,7 +1137,7 @@ fn wall_clock_date(time: LocalDateTime) -> Option<(i16, i8, i8)> {
 }
 
 /// The date a clock in `zone` showed at `time`.
-fn local_date(time: SystemTime, zone: &TimeZone) -> Option<(i16, i8, i8)> {
+pub(crate) fn local_date(time: SystemTime, zone: &TimeZone) -> Option<(i16, i8, i8)> {
     let date = zone.to_datetime(Timestamp::try_from(time).ok()?).date();
     (date.year() >= 1).then(|| (date.year(), date.month(), date.day()))
 }

@@ -16,7 +16,7 @@
 
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError, mpsc},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     thread,
     time::Instant,
 };
@@ -43,6 +43,11 @@ type Job = Box<dyn FnOnce(&mut Opened) + Send>;
 #[derive(Clone)]
 pub struct Library {
     jobs: mpsc::Sender<Job>,
+    /// Held by whoever changes the library's files off the library thread
+    /// from the paths the library holds: the sidecar writer, organising,
+    /// and adding the files found in the library folder. So none works
+    /// from paths another is changing.
+    files: Arc<Mutex<()>>,
 }
 
 impl Library {
@@ -71,7 +76,13 @@ impl Library {
                 }
             })
             .expect("spawn the library thread");
-        (Self { jobs }, result)
+        (
+            Self {
+                jobs,
+                files: Arc::default(),
+            },
+            result,
+        )
     }
 
     /// Run `job` on the library thread. Its result arrives on the returned
@@ -88,6 +99,13 @@ impl Library {
             let _ = reply.send_blocking(job(opened));
         }));
         result
+    }
+
+    /// Waits until no one else changes the library's files from the
+    /// paths it holds, and keeps them from it until dropped.
+    pub(crate) fn lock_files(&self) -> MutexGuard<'_, ()> {
+        // A holder that panicked left no state behind the lock to repair.
+        self.files.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
