@@ -783,7 +783,7 @@ fn reusing_a_shotwell_id_preserves_each_photos_import_metadata() {
             [old],
         )
         .expect("old edits");
-    let mut store = LibraryStore::from_connection(connection).expect("upgrade");
+    let mut store = LibraryStore::from_connection(connection, None).expect("upgrade");
 
     let mut new = shotwell_photo(1, "new.jpg");
     new.transformations = Some("new crop".into());
