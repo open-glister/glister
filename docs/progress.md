@@ -1017,6 +1017,9 @@
   JPEG q90 4:4:4 must score SSIMULACRA2 >= 80 and JPEG XL d0.5 e7 >= 85, on every 1,024-px tile
   against the source resampled to the same size; the result must be at most 90 % of the original.
   Anything else keeps the item and says why; the shared replacement step alone writes beside it.
+  Each item is read again just before it is made, and the replacement is refused if its file
+  changed meanwhile (another replacement, an undo). Lossless refuses a picture stored turned
+  (orientation other than 1): its JPEG XL decodes upright, so bit-exactness cannot be checked.
   Not measured on real scans (synthetic tests only).
 
 ## Next (M0)

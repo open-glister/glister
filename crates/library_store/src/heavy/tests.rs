@@ -109,6 +109,11 @@ fn heavy_pictures_are_listed_largest_first_by_the_domains_rule() {
                 "{:?} in {encoding:?}",
                 item.path
             );
+            // One item at a time, the same.
+            assert_eq!(
+                store.heavy_picture(rescaling, *id).expect("heavy").as_ref(),
+                pictures.iter().find(|picture| picture.id == *id),
+            );
         }
         pictures
             .into_iter()

@@ -311,6 +311,45 @@ fn lossless_is_bit_exact_and_carries_every_tag() {
 }
 
 #[test]
+fn a_turned_scan_is_refused_in_lossless_and_shrunk_upright_when_downscaled() {
+    let space = workspace();
+    let (width, height) = (320, 240);
+    let mut fields = structure(width, height, 2, 3, 8);
+    fields.extend(scan_metadata(width, height, true));
+    fields.push(field(Tag::Orientation, Value::Short(vec![6])));
+    let pixels = bytes(&samples(width, height, 3, 2), 8);
+    let source = space.write("turned.tif", &tiff(&[(fields, pixels)]));
+    let (_, stated) = decode_native(&source).expect("test data");
+    assert_eq!(stated.orientation, 6);
+
+    // Lossless cannot check a turned picture bit for bit: refused.
+    let kept = space
+        .shrink(&source, Encoding::JpegXlLossless, 2048)
+        .expect_err("kept");
+    assert!(
+        matches!(&kept, Kept::Refused(reason) if reason.contains("orientation 6")),
+        "{kept:?}"
+    );
+    space.assert_clean(None);
+
+    // Downscaled, the quarter turn goes along, and the gate checks it
+    // upright.
+    let shrunk = space
+        .shrink(&source, Encoding::JpegXl, 160)
+        .expect("shrunk");
+    let exif = exif::Reader::new()
+        .read_raw(jxl_boxes(&shrunk.file).exif.expect("test data"))
+        .expect("test data");
+    let orientation = exif
+        .get_field(Tag::Orientation, In::PRIMARY)
+        .and_then(|field| field.value.get_uint(0));
+    assert_eq!(orientation, Some(6));
+    let upright =
+        decode_in_sandbox(&shrunk.file, &gio::Cancellable::new(), None).expect("test data");
+    assert_eq!((upright.width, upright.height), (120, 160));
+}
+
+#[test]
 fn downscaling_fits_the_long_edge_and_scales_the_resolution() {
     let space = workspace();
     let source = space.write("scan.tif", &scan(640, 480, 3, 16, 2));

@@ -7,8 +7,10 @@
 //! the shared replacement step ([`replace::replace_file`]), which sends
 //! the original to the Trash for 30 days. Nothing runs unless asked.
 //!
-//! Only the selected items are read, and only those still heavy under
-//! the current settings, by the store's rule. Each is made in the working
+//! Only the selected items are read, each again just before it is made,
+//! and only those still heavy under the current settings, by the store's
+//! rule. Its smaller copy replaces it only if its file is still the one
+//! read: another replacement or an undo meanwhile keeps it. Each is made in the working
 //! folder under the user's cache ([`glister_media::shrink::work_dir`]),
 //! never beside the original; the replacement step alone writes there.
 //! Before each item, both folders must have room for it: the cache its
@@ -94,16 +96,11 @@ pub fn shrink(
     cancel: &AtomicBool,
     progress: &dyn Fn(Progress),
 ) -> Result<Report, String> {
-    let (root, rescaling, heavy) = library
-        .run(|opened| {
-            let rescaling = opened.store.photo_rescaling()?;
-            let heavy = opened.store.heavy_pictures(rescaling)?;
-            Ok::<_, glister_library_store::StoreError>((opened.root.clone(), rescaling, heavy))
-        })
+    let root = library
+        .run(|opened| opened.root.clone())
         .recv_blocking()
         .map_err(|_| "The library is not open.".to_owned())?
-        .map_err(|error| format!("Cannot read the heavy pictures: {error}"))?;
-    let root = root.ok_or_else(|| "The library has no folder yet.".to_owned())?;
+        .ok_or_else(|| "The library has no folder yet.".to_owned())?;
     prepare(work_dir).map_err(|error| {
         format!(
             "Cannot prepare the working folder {}: {error}",
@@ -119,11 +116,20 @@ pub fn shrink(
             report.cancelled = true;
             break;
         }
-        let Some(picture) = heavy.iter().find(|picture| picture.id == id) else {
-            report
-                .kept
-                .push((id, "no longer worth shrinking".to_owned()));
-            continue;
+        // As it is now: the user may have replaced its file, undone a
+        // replacement or changed the settings since the job started.
+        let (rescaling, picture) = match current(library, id) {
+            Ok((rescaling, Some(picture))) => (rescaling, picture),
+            Ok((_, None)) => {
+                report
+                    .kept
+                    .push((id, "no longer worth shrinking".to_owned()));
+                continue;
+            }
+            Err(error) => {
+                report.kept.push((id, error));
+                continue;
+            }
         };
         let job = Job {
             library,
@@ -136,7 +142,7 @@ pub fn shrink(
             cancel,
             threads,
         };
-        match job.run(picture) {
+        match job.run(&picture) {
             Outcome::Replaced { file, saved } => {
                 report.replaced.push((id, file));
                 report.saved += saved;
@@ -151,6 +157,23 @@ pub fn shrink(
     }
     progress(Progress { done: total, total });
     Ok(report)
+}
+
+/// The settings, and `id` as the library records it now if it is still
+/// worth shrinking under them.
+fn current(
+    library: &Library,
+    id: MediaItemId,
+) -> Result<(PhotoRescaling, Option<HeavyPicture>), String> {
+    library
+        .run(move |opened| {
+            let rescaling = opened.store.photo_rescaling()?;
+            let picture = opened.store.heavy_picture(rescaling, id)?;
+            Ok::<_, glister_library_store::StoreError>((rescaling, picture))
+        })
+        .recv_blocking()
+        .map_err(|_| "the library is not open".to_owned())?
+        .map_err(|error| format!("cannot read it: {error}"))
 }
 
 /// Makes `work_dir`, and removes what an interrupted job left in it.
@@ -234,12 +257,14 @@ impl Job<'_> {
         if identity(&source).ok() != Some(before) {
             return Outcome::Kept("it changed while being shrunk".to_owned());
         }
-        match replace::replace_file(
+        // Refused if its file is no longer the one shrunk.
+        match replace::replace_file_at(
             self.library,
             self.files,
             self.cache,
             picture.id,
             &shrunk.file,
+            Some(&picture.path),
         ) {
             Ok(file) => Outcome::Replaced {
                 file,

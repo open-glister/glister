@@ -29,7 +29,9 @@
 //!    - BMP: no embedded, linked or calibrated colour space.
 //! 2. **Decode** in a glycin sandbox, as stored (no orientation, no colour
 //!    conversion): 8 or 16-bit greyscale or RGB only, which refuses alpha
-//!    and floating point.
+//!    and floating point. Lossless refuses a picture stored turned (an
+//!    orientation other than 1): its result decodes upright, so the
+//!    bit-exact gate could not compare it.
 //! 3. **Resample** to the long edge with Lanczos 3 at the stored depth, in
 //!    the downscaling modes, never up.
 //! 4. **Encode**: JPEG at quality [`JPEG_QUALITY`], 4:4:4 (16-bit samples
@@ -215,7 +217,15 @@ pub fn shrink(request: &Request) -> Result<Shrunk, Kept> {
     drop(bytes);
     checkpoint(request)?;
 
-    let (stored, _) = decode_native(request.source)?;
+    let (stored, stated) = decode_native(request.source)?;
+    // A JPEG XL decoder applies the codestream orientation, so a turned
+    // picture's lossless copy cannot be compared pixel for pixel.
+    if !request.encoding.downscales() && stated.orientation != 1 {
+        return Err(Kept::Refused(format!(
+            "it is stored turned (orientation {}), which the lossless check cannot verify",
+            stated.orientation
+        )));
+    }
     let (width, height) = if request.encoding.downscales() {
         fit_long_edge(stored.width, stored.height, request.long_edge)
     } else {

@@ -122,6 +122,17 @@ impl Fixture {
     }
 
     fn shrink(&self, items: &[MediaItemId], disk: &dyn Storage, cancel: bool) -> Report {
+        self.shrink_with(items, disk, cancel, &|_| {})
+    }
+
+    /// [`Self::shrink`], `meanwhile` told each step as it is reached.
+    fn shrink_with(
+        &self,
+        items: &[MediaItemId],
+        disk: &dyn Storage,
+        cancel: bool,
+        meanwhile: &dyn Fn(Progress),
+    ) -> Report {
         let cancel = AtomicBool::new(cancel);
         let steps = std::cell::RefCell::new(Vec::new());
         let report = shrink(
@@ -132,7 +143,10 @@ impl Fixture {
             items,
             &self.work_dir(),
             &cancel,
-            &|progress| steps.borrow_mut().push(progress),
+            &|progress| {
+                steps.borrow_mut().push(progress);
+                meanwhile(progress);
+            },
         )
         .expect("the job runs");
         let total = items.len();
@@ -249,5 +263,55 @@ fn what_a_crash_left_in_the_working_folder_is_removed() {
 
     let report = fixture.shrink(&[], &Disk, false);
     assert_eq!(report, Report::default());
+    fixture.assert_clean();
+}
+
+#[test]
+fn a_file_replaced_meanwhile_is_kept_with_the_new_file() {
+    let fixture = Fixture::new();
+    let [a, c] = [fixture.scans[0], fixture.scans[2]];
+    let chosen = fixture.dir.path().join("chosen.tif");
+    let chosen_bytes = scan(200);
+    fs::write(&chosen, &chosen_bytes).expect("chosen");
+
+    // The user replaces the first item's file as the job reaches it.
+    let report = fixture.shrink_with(&[a, c], &Disk, false, &|progress| {
+        if progress.done == 0 {
+            replace::replace_file(&fixture.library, &files::Disk, &fixture.cache, a, &chosen)
+                .expect("replaced by the user");
+        }
+    });
+
+    assert_eq!(report.kept, [(a, "no longer worth shrinking".to_owned())]);
+    assert_eq!(
+        report
+            .replaced
+            .iter()
+            .map(|(item, _)| *item)
+            .collect::<Vec<_>>(),
+        [c]
+    );
+    // The user's file stays the item's, untouched, out of the Trash.
+    let item = fixture.item(a);
+    assert!(item.trashed_at_unix.is_none());
+    assert_eq!(item.mime_type, "image/tiff");
+    assert_eq!(
+        fs::read(fixture.root.join(fixture.path(a))).expect("new file"),
+        chosen_bytes
+    );
+
+    // A smaller copy made from a file the item no longer has is refused.
+    let stale = RelativePath::new(SCANS[0]).expect("relative path");
+    let before = fixture.path(a);
+    let refused = replace::replace_file_at(
+        &fixture.library,
+        &files::Disk,
+        &fixture.cache,
+        a,
+        &chosen,
+        Some(&stale),
+    );
+    assert_eq!(refused, Err("Its file changed meanwhile.".to_owned()));
+    assert_eq!(fixture.path(a), before);
     fixture.assert_clean();
 }

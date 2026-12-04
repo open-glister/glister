@@ -14,7 +14,7 @@
 //! was shrunk and what was kept, and why.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
     sync::{
         Arc,
@@ -140,6 +140,21 @@ impl Navigation {
             .collect()
     }
 
+    /// How many photos [`Self::heavy_items`] holds, without copying them.
+    pub(super) fn heavy_count(&self) -> usize {
+        let heavy: HashSet<ItemId> = self
+            .heavy
+            .borrow()
+            .iter()
+            .map(|picture| picture.id)
+            .collect();
+        self.items
+            .borrow()
+            .iter()
+            .filter(|item| !item.hidden && heavy.contains(&item.id))
+            .count()
+    }
+
     /// Reads the photos worth shrinking again, away from the main loop;
     /// Heavy pictures and its count follow.
     pub(super) fn look_for_heavy(self: &Rc<Self>) {
@@ -163,8 +178,7 @@ impl Navigation {
     /// The photos worth shrinking changed: Heavy pictures and its count
     /// follow.
     fn heavy_changed(self: &Rc<Self>) {
-        self.sidebar
-            .set_heavy_pictures_count(self.heavy_items().len());
+        self.sidebar.set_heavy_pictures_count(self.heavy_count());
         self.update_selection();
         if self.current.get() == Page::HeavyPictures {
             self.refresh_collection();
@@ -186,12 +200,13 @@ impl Navigation {
             return;
         }
         let saving: u64 = {
-            let heavy = self.heavy.borrow();
-            items
+            let savings: HashMap<ItemId, u64> = self
+                .heavy
+                .borrow()
                 .iter()
-                .filter_map(|item| heavy.iter().find(|picture| picture.id == item.id))
-                .map(|picture| picture.saving)
-                .sum()
+                .map(|picture| (picture.id, picture.saving))
+                .collect();
+            items.iter().filter_map(|item| savings.get(&item.id)).sum()
         };
         let parent = self.stack.root().and_downcast::<gtk::Window>();
         let navigation = Rc::downgrade(self);

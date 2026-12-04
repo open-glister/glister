@@ -240,6 +240,20 @@ pub fn replace_file(
     item: MediaItemId,
     new_file: &Path,
 ) -> Result<MediaItemId, String> {
+    replace_file_at(library, files, cache, item, new_file, None)
+}
+
+/// [`replace_file`], refused unless the item's file is still `expected`
+/// once the files lock is held: `new_file` was made from that file, and
+/// another replacement or an undo may have swapped it meanwhile.
+pub fn replace_file_at(
+    library: &Library,
+    files: &dyn FileSystem,
+    cache: &ThumbnailCache,
+    item: MediaItemId,
+    new_file: &Path,
+    expected: Option<&RelativePath>,
+) -> Result<MediaItemId, String> {
     let Some(kind) = kind_of(new_file) else {
         return Err(format!(
             "{} is not a photo or a video Glister can open.",
@@ -248,6 +262,9 @@ pub fn replace_file(
     };
     let _files = library.lock_files();
     let target = target(library, item)?;
+    if expected.is_some_and(|expected| *expected != target.path) {
+        return Err("Its file changed meanwhile.".to_owned());
+    }
     match (target.kind, kind) {
         (MediaKind::Photo, MediaKind::Video) => {
             return Err("A video cannot replace a photo.".to_owned());

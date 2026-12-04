@@ -1484,8 +1484,7 @@ impl Navigation {
             .set_no_date_count(items.iter().filter(|item| !item.dated).count());
         self.sidebar.set_hidden_count(hidden);
         self.sidebar.set_missing_count(self.missing_items().len());
-        self.sidebar
-            .set_heavy_pictures_count(self.heavy_items().len());
+        self.sidebar.set_heavy_pictures_count(self.heavy_count());
         self.photos.set_items(items);
         self.refresh_collection();
         // A date changed, or items came or went: the day is read again,
