@@ -389,6 +389,25 @@
   Photos first paint median 21.8-22.0 ms against 22.0 ms, month grouping at startup 1.9 ms
   against 1.5-1.9 ms. Not done: phone and folder imports set `import_batch` when they exist;
   undo (#16).
+- 2026-12-04: undo (#16, branch `undo`), no migration. One history per session, in memory:
+  favourites, adding to and removing from an album, creating, renaming and deleting an album,
+  moving to and restoring from the Trash, and date changes. Each entry is the inverse of what
+  the store reported changed, so undo never touches the other items. A deleted album comes
+  back with its id and its pictures (`delete_album` returns them, `restore_album` inserts the
+  same id); dates come back exactly, with their edited marks (`restore_capture_times`, one
+  `UPDATE … FROM json_each` for any number of items, 5,000 items well under the test's 2 s).
+  Ctrl+Z undoes and Ctrl+Shift+Z redoes, outside text fields; the note after an action carries
+  an Undo button, and undo or redo says what it did ("Undid: moved 3 photos to the Trash.").
+  Favourites, renames and new albums have no note, so they take the button away. Deleting for
+  good and emptying the Trash stay irreversible: an entry whose items are all gone says "Can’t
+  undo: the items were deleted." and is dropped, one partly gone undoes the rest; nothing is
+  recreated. Imports are not undoable. Redoing a restore restarts the 30-day Trash clock.
+  Sidecars follow: a date undone to another edit is written again; one undone to no edit takes
+  Glister's date back out (`metadata_writer::remove_capture_time`), only where the value is
+  the one Glister wrote, checked by parsing again. A sidecar left exactly as Glister's empty
+  template is deleted, after the same unchanged-since-read check as a replace; any other keeps
+  its other content (the namespace declaration Glister added stays). Not done: tags (not
+  modelled yet), undo across restarts, a history list, pausing the note while hovered.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
