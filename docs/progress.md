@@ -432,6 +432,31 @@
   0.96-1.01 s, 292-308 files/s, 160-169 MB/s. Not done: removable volumes in the sidebar's
   Devices (GIO VolumeMonitor), hashing the whole library in the background, phone import (#5).
 
+- 2026-12-04: export (#32, branch `export`), no migration. "Export…" on a selection (header,
+  context menu, Ctrl+Shift+E, Shotwell's shortcut) and in the viewer. A small dialog: size
+  (original, a long edge of 2048 (default), 3840 or a custom number of pixels, never enlarged),
+  JPEG quality (default 90), "Remove location" (on each time the dialog opens), "Remove all
+  metadata" (includes it), and the folder (Pictures, then the last one chosen in the session).
+  JPEG only: the existing encoder writes it cleanly, and every other container would have to be
+  proved free of metadata. Pixels are decoded again from the original through the thumbnail
+  path (fast in-process JPEG decode, else glycin), oriented as the file's EXIF says (as the
+  viewer shows it), converted to sRGB and written without an ICC profile; Lanczos3 resize.
+  Edits made in Shotwell (#29) are not rendered. The metadata is built from the library, never
+  copied: EXIF Orientation 1, camera, lens, exposure, capture time to the second with its offset
+  (Glister's own date edits included), the comment as UserComment, the title as XMP `dc:title`,
+  and the GPS position only when the location is kept. No IPTC, no other XMP. "Remove all"
+  leaves the JFIF header and the pixels. Each copy goes to a temporary file in the folder,
+  synced, then renamed without replacing (`name-1.jpg` on a clash); the folder is synced at the
+  end. Checks the folder's free space first (1-3 bytes a pixel plus 64 MiB); a full disk stops
+  the export, other failures are reported per photo; videos are left out and counted. Runs on
+  its own thread with progress, Cancel after the current photo, and a report in the dialog and
+  a note; logs hold counts only. Measured (release example `export_throughput`, 100 copies of
+  59 demo photos at 2048 px, quality 90, without location, ext4 on NVMe, balanced, AC, load
+  average 7.0-7.5 from another agent's build): 5.84 s twice, 17 copies/s, 58 ms a copy, one
+  photo at a time. Not done: tags (the tags branch had not landed), other formats, keeping the
+  original's ICC profile, altitude (not stored), Shotwell edits, removing a temporary copy a
+  crash left.
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
