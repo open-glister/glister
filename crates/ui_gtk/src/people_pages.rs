@@ -678,6 +678,18 @@ impl FaceGrid {
         self.faces(false)
     }
 
+    /// Selects every face.
+    pub fn select_all(&self) {
+        self.selection.select_all();
+    }
+
+    /// Clears the selection. Whether it had one.
+    pub fn clear_selection(&self) -> bool {
+        let had = !self.selection.selection().is_empty();
+        self.selection.unselect_all();
+        had
+    }
+
     fn clear(&self) {
         self.selection.unselect_all();
         self.store.remove_all();
@@ -1364,6 +1376,14 @@ impl PeoplePages {
             }
             None
         })
+    }
+
+    /// The grid of faces shown, if any: a person's faces, or a group's.
+    pub fn shown_grid(&self) -> Option<&FaceGrid> {
+        [&self.person.grid, &self.group.grid]
+            .into_iter()
+            .map(|grid| &**grid)
+            .find(|grid| grid.widget.is_mapped())
     }
 
     /// The page's title in the header.

@@ -1272,6 +1272,35 @@ fn a_grid_of_faces_fills_its_page_under_the_header() {
     run_for(Duration::from_millis(50));
 }
 
+/// Ctrl+A selects every face of a person's Faces page, as it selects
+/// every picture of a timeline, and Esc clears them (#69).
+#[gtk::test]
+fn ctrl_a_selects_every_face_shown() {
+    let items = generate_items(20, 7);
+    let people = Rc::new(FakePeople::new(&items));
+    let (window, root) = people_window(Rc::clone(&people));
+    open_people(&root);
+    select_adas_second_face(&root);
+    let (grid, _) = face_grid_and_header(&root);
+    let selection = grid.model().expect("a selection");
+
+    assert!(press_shortcut(&window, "<Control>a"));
+    assert_eq!(selection.selection().size(), 2, "both of Ada's faces");
+    let actions = header_actions(&root);
+    assert!(label_shown(actions.upcast_ref(), "2 selected"));
+    assert!(header_button(&root, "Confirm").is_some_and(|button| button.is_drawable()));
+
+    press_escape(&window);
+    assert!(selection.selection().is_empty());
+    assert!(!label_shown(actions.upcast_ref(), "2 selected"));
+    assert!(
+        grid.is_drawable(),
+        "Esc cleared the selection, not the page"
+    );
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
 /// The bounds of `widget` in `root`'s coordinates.
 fn bounds_in(widget: &impl IsA<gtk::Widget>, root: &gtk::Widget) -> gtk::graphene::Rect {
     widget.compute_bounds(root).expect("bounds")

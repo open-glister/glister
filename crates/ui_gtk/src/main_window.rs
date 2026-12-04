@@ -75,7 +75,7 @@ use crate::{
     import_page::ImportPage,
     name_chooser::{self, Choice},
     notifications::{NOTE_RADIUS, Notifications},
-    people_pages::{PeopleContext, PeoplePages},
+    people_pages::{FaceGrid, PeopleContext, PeoplePages},
     people_source::{GroupId, PeopleSource, PersonId},
     scrubber::YearScrubber,
     search_field::SearchField,
@@ -1636,10 +1636,23 @@ impl Navigation {
         self.selection.update(selected.as_ref());
     }
 
-    /// Clears the selection of the timeline shown. Whether it had one.
+    /// The grid of faces shown, if any, and not under the viewer.
+    fn shown_face_grid(&self) -> Option<&FaceGrid> {
+        if self.viewer.is_open() {
+            return None;
+        }
+        self.people.as_ref()?.shown_grid()
+    }
+
+    /// Clears the selection of the timeline or the grid of faces shown.
+    /// Whether it had one.
     fn clear_selection(&self) -> bool {
-        self.shown_timeline()
-            .is_some_and(|view| view.clear_selection())
+        match self.shown_face_grid() {
+            Some(grid) => grid.clear_selection(),
+            None => self
+                .shown_timeline()
+                .is_some_and(|view| view.clear_selection()),
+        }
     }
 
     /// Runs the window's shortcut for `command`: whether it was taken.
@@ -1698,8 +1711,17 @@ impl Navigation {
                 self.undo_or_redo(Direction::Redo);
                 true
             }
-            Command::SelectAll => self.selection.activate(Action::SelectAll),
-            Command::SelectNone => self.selection.activate(Action::SelectNone),
+            Command::SelectAll => match self.shown_face_grid() {
+                Some(grid) => {
+                    grid.select_all();
+                    true
+                }
+                None => self.selection.activate(Action::SelectAll),
+            },
+            Command::SelectNone => match self.shown_face_grid() {
+                Some(grid) => grid.clear_selection(),
+                None => self.selection.activate(Action::SelectNone),
+            },
             Command::Copy if viewing => self.viewer.share(Share::Copy),
             Command::Copy => self.selection.activate(Action::Share(Share::Copy)),
             Command::ChangeDate => match viewed {
