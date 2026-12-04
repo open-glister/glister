@@ -29,7 +29,9 @@ do not yet. The screenshots show an early build. See [the plan](docs/plan.html).
 
 Photos: JPEG, PNG, TIFF, BMP, WebP, HEIC, AVIF, JPEG XL and GIF (its first
 frame), as far as your system's glycin loaders decode them (Debian's do).
-Videos: whatever your GStreamer plugins play. Camera raw files are not
+Videos: whatever your GStreamer plugins play, in the viewer through GStreamer's
+GTK 4 sink (`gstreamer1.0-gtk4` on Debian), hardware-decoded where a VA-API
+decoder is installed (`gstreamer1.0-plugins-bad`). Camera raw files are not
 supported yet.
 
 ## Stack

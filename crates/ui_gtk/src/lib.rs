@@ -46,6 +46,7 @@ mod tile;
 mod timeline_view;
 mod trash;
 mod undo;
+mod video_player;
 mod viewer;
 #[cfg(test)]
 mod widget_tests;

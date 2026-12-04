@@ -1051,8 +1051,10 @@ dependencies = [
  "async-channel",
  "glib-build-tools",
  "glister-profiler",
+ "gstreamer",
  "gtk4",
  "hashlink",
+ "tempfile",
 ]
 
 [[package]]

@@ -765,11 +765,24 @@ impl LibrarySource for StoreSource {
 
     fn picture(&self, id: ItemId) -> LocalFuture<Option<gdk::Texture>> {
         match self.files.borrow().get(&id) {
-            Some(file) if file.kind == glister_media::MediaKind::Photo => self
+            Some(file) if file.kind == glister_media::MediaKind::Video => {
+                self.pictures.video_poster(file.path.clone())
+            }
+            Some(file) => self
                 .pictures
                 .picture(file.path.clone(), file.edited.clone()),
-            _ => Box::pin(std::future::ready(None)),
+            None => Box::pin(std::future::ready(None)),
         }
+    }
+
+    fn video(&self, id: ItemId) -> LocalFuture<Option<PathBuf>> {
+        let path = self
+            .files
+            .borrow()
+            .get(&id)
+            .filter(|file| file.kind == glister_media::MediaKind::Video)
+            .map(|file| file.path.clone());
+        Box::pin(std::future::ready(path))
     }
 
     fn viewer_blurred_fill(&self) -> LocalFuture<Result<bool, String>> {

@@ -38,4 +38,4 @@ pub use thumbnail::{
     PaddedThumbnail, Picture, PictureFormat, THUMBNAIL_SHORT_EDGE, Thumbnail, ThumbnailError,
     decode_photo, decode_picture, fit, fit_long_edge,
 };
-pub use video::{VideoMetadata, read_video_metadata};
+pub use video::{VideoMetadata, decode_video_poster, read_video_metadata};

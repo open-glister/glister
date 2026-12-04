@@ -499,9 +499,10 @@ faceavatar {
     border: 1px solid alpha(@theme_fg_color, 0.10);
 }
 
-/* A slideshow's controls (slideshow.rs): round buttons in a pill as
-   round. */
-.slideshow-controls {
+/* A slideshow's and a video's controls (slideshow.rs, video_player.rs):
+   round buttons in a pill as round. */
+.slideshow-controls,
+.video-controls {
     padding: 4px;
     border-radius: 22px;
     background-color: alpha(@theme_bg_color, 0.62);

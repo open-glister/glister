@@ -745,9 +745,14 @@ impl LibrarySource for DemoSource {
     /// A larger painting, as a photo would be.
     fn picture(&self, id: ItemId) -> LocalFuture<Option<gdk::Texture>> {
         match self.item(id) {
-            Some(item) if item.kind == MediaKind::Photo => self.thumbnail(id, DEMO_PICTURE_EDGE),
-            _ => Box::pin(std::future::ready(None)),
+            Some(_) => self.thumbnail(id, DEMO_PICTURE_EDGE),
+            None => Box::pin(std::future::ready(None)),
         }
+    }
+
+    /// The demo's videos have no file: they show their poster.
+    fn video(&self, _id: ItemId) -> LocalFuture<Option<PathBuf>> {
+        Box::pin(std::future::ready(None))
     }
 
     fn is_empty(&self) -> LocalFuture<Result<bool, String>> {

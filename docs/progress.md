@@ -616,6 +616,33 @@
   tag tree and `rarray` of the ids), in the same library job that reads the items; off, none
   is run. "Remove all metadata" still leaves the JFIF header and the pixels only; its tooltip
   now names the tags. The XMP packet is written for a title or tags, and not otherwise.
+- 2026-12-04: video playback in the viewer (#9, #59, branch `video`). A video shown outside a
+  slideshow plays at once, sound on, under minimal frosted controls above the filmstrip (play or
+  pause, seek bar between the elapsed and total times, mute), which come and go with the header;
+  Space plays or pauses it (the slideshow's key, one row of the shortcuts table now). `playbin`
+  picks decoders by rank, so VA-API ones are used, never forced; frames go to
+  `gtk4paintablesink` (gst-plugins-rs, `gstreamer1.0-gtk4`), whose paintable `PictureView` draws
+  in place of the poster from the first frame on; the sink applies phones' rotation tags and takes
+  DMA-BUF frames. The GTK thread never calls into a running pipeline: the sink waits for the GTK
+  thread inside some state changes while the pipeline's locks are held, so a position query from
+  the GTK thread deadlocked; state changes, seeks, mute and position queries run in order on a
+  thread per player, which reports the position every 200 ms. GStreamer's first init and plugin
+  load (12 ms and 20-30 ms measured) run off the GTK thread too. Leaving the item, closing the
+  viewer, Esc or a slideshow drop the player: its thread sets the pipeline to NULL, then hands it
+  back to the GTK thread to be freed. `LibrarySource::video` gives the file; `picture` now gives a
+  video's poster frame at the video's own size (#59, the same frame as its thumbnail, decoded on
+  the picture threads, prefetched like a photo), so the viewer no longer special-cases videos for
+  decoding and a slideshow shows sharp posters. Tests: synthetic clips encoded at test time (x264,
+  silent Opus), a clip plays, pauses, seeks, mutes and is torn down (NULL, then freed) when left
+  and on Esc; a clip tagged `rotate-90` plays upright; the full-size poster is upright. Decoders
+  picked on Juniperus for synthetic 1080p 4:2:0 clips: `vah264dec` (H.264) and `vah265dec` (HEVC);
+  10-bit 4:4:4 x264 output falls back to `avdec_h264`. Time to first frame, on battery, balanced,
+  load average 7-9 from other agents: pipeline alone (playbin to fakesink) 35-45 ms warm, 85-120 ms
+  for the first in a process (VA-API init); in the viewer under Xvfb (llvmpipe GL, no DMA-BUF)
+  H.264 156 ms warm, 566 ms first open (plugin load, VA and GL init), HEVC 274-282 ms; the
+  `viewer: video opened, first frame` paint landmark lands ~280 ms later still under Xvfb's
+  software rendering. Not measured: the viewer on Wayland with the Radeon (no headless way to
+  drive it here). Not done: the plan's scrub thumbnails; no volume control.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

@@ -20,6 +20,8 @@
 //!   thumbnail, into a small texture the view then stretches.
 //! - A slideshow cross-fades from one picture, with its fill, to the next
 //!   ([`PictureView::cross_fade_to`]).
+//! - A video playing is drawn in place of its poster, from the frames of
+//!   its paintable ([`PictureView::set_video`]), until the next item.
 //!
 //! The texture is drawn by the GPU, with mipmaps when it is shown smaller
 //! than it is, so a full-resolution picture stays smooth when fitted.
@@ -275,6 +277,9 @@ mod imp {
         pub(super) outgoing: RefCell<Option<Outgoing>>,
         pub(super) fade: Cell<f32>,
         pub(super) fade_tick: RefCell<Option<gtk::TickCallbackId>>,
+        /// The video playing, drawn in place of the texture, and its
+        /// handlers.
+        pub(super) video: RefCell<Option<(gdk::Paintable, [glib::SignalHandlerId; 2])>>,
     }
 
     #[glib::object_subclass]
@@ -300,6 +305,7 @@ mod imp {
         }
 
         fn dispose(&self) {
+            self.obj().set_video(None);
             for mark in self.marks.take() {
                 mark.frame.unparent();
                 mark.tag.unparent();
@@ -366,13 +372,21 @@ mod imp {
                 );
                 snapshot.pop();
             }
+            let video = self.video.borrow();
+            let video = video.as_ref().map(|(paintable, _)| paintable);
             view.snapshot_picture(
                 snapshot,
                 self.fill.borrow().as_ref(),
                 backdrop * self.fill_opacity.get(),
-                self.texture.borrow().as_ref(),
+                self.texture.borrow().as_ref().filter(|_| video.is_none()),
                 &rect,
             );
+            if let Some(video) = video {
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(rect.x(), rect.y()));
+                video.snapshot(snapshot, f64::from(rect.width()), f64::from(rect.height()));
+                snapshot.restore();
+            }
             if outgoing.is_some() {
                 snapshot.pop();
             }
@@ -436,6 +450,7 @@ impl PictureView {
         if let Some(tick) = imp.fade_tick.take() {
             tick.remove();
         }
+        self.set_video(None);
         self.set_marks(Vec::new());
         self.queue_allocate();
         self.queue_draw();
@@ -582,6 +597,51 @@ impl PictureView {
         }
         imp.texture.replace(Some(texture));
         self.queue_draw();
+    }
+
+    /// Draws `video`'s frames in place of the texture, fitted to its
+    /// shape, until another item is shown; `None` goes back to the
+    /// texture.
+    pub fn set_video(&self, video: Option<&gdk::Paintable>) {
+        let imp = self.imp();
+        if let Some((old, handlers)) = imp.video.take() {
+            for handler in handlers {
+                old.disconnect(handler);
+            }
+        }
+        if let Some(video) = video {
+            let view = self.downgrade();
+            let contents = video.connect_invalidate_contents(move |_| {
+                if let Some(view) = view.upgrade() {
+                    view.queue_draw();
+                }
+            });
+            let view = self.downgrade();
+            let size = video.connect_invalidate_size(move |video| {
+                if let Some(view) = view.upgrade() {
+                    view.video_shaped(video);
+                }
+            });
+            imp.video.replace(Some((video.clone(), [contents, size])));
+            self.video_shaped(video);
+        }
+        self.queue_draw();
+    }
+
+    /// Whether a video's frames are drawn.
+    pub fn has_video(&self) -> bool {
+        self.imp().video.borrow().is_some()
+    }
+
+    /// Fits the picture to `video`'s shape, once it knows it.
+    fn video_shaped(&self, video: &gdk::Paintable) {
+        let aspect = video.intrinsic_aspect_ratio() as f32;
+        let imp = self.imp();
+        if aspect > 0.0 && (aspect - imp.aspect.get()).abs() > 0.01 * imp.aspect.get() {
+            imp.aspect.set(aspect);
+            imp.zoomed.set(None);
+            self.queue_allocate();
+        }
     }
 
     /// The texture shown.

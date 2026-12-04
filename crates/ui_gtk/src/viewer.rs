@@ -22,6 +22,9 @@
 //! is. Delete moves the item to the Trash (the main window does it); the
 //! viewer then shows the next one.
 //!
+//! A video plays as it is shown, under its controls, which come and go
+//! with the header ([`crate::video_player`]); leaving it stops it.
+//!
 //! The header's Slideshow, or F5, plays the items full screen from the one
 //! shown ([`crate::slideshow`]); it can also open straight into one. Each
 //! picture stays [`slideshow::INTERVAL`], then cross-fades into the next
@@ -56,6 +59,7 @@ use crate::{
     thumbnails::{self, ThumbnailCache},
     tile::Tile,
     timeline_view::TimelineView,
+    video_player::VideoPlayback,
 };
 
 /// How long the header stays without pointer movement.
@@ -74,6 +78,10 @@ const MAX_SLOTS: usize = 21;
 
 /// The thumbnail shown until the full picture is decoded: the largest.
 const PREVIEW_EDGE: u32 = 512;
+
+/// A video's controls, above the filmstrip: they do not move when it
+/// comes up.
+const VIDEO_CONTROLS_MARGIN: i32 = 84;
 
 /// The radii of the frosted panes, as their CSS draws them.
 const FILMSTRIP_RADIUS: f32 = 12.0;
@@ -172,7 +180,7 @@ pub struct Viewer {
     inspector: gtk::Box,
     facts: ItemFacts,
     hint: gtk::Label,
-    video: gtk::Label,
+    video: Rc<VideoPlayback>,
     /// Starts a slideshow from the item shown.
     slideshow_button: gtk::Button,
     controls: Controls,
@@ -286,12 +294,8 @@ impl Viewer {
         hint.set_can_target(false);
         hint.set_visible(false);
 
-        let video = gtk::Label::new(None);
-        video.add_css_class("viewer-pill");
-        video.set_halign(gtk::Align::Center);
-        video.set_valign(gtk::Align::Center);
-        video.set_can_target(false);
-        video.set_visible(false);
+        let video = VideoPlayback::new(&picture, notifications);
+        video.widget.set_margin_bottom(VIDEO_CONTROLS_MARGIN);
 
         let controls = Controls::default();
 
@@ -302,7 +306,7 @@ impl Viewer {
             (strip.upcast_ref::<gtk::Widget>(), FILMSTRIP_RADIUS),
             (inspector.upcast_ref(), INSPECTOR_RADIUS),
             (hint.upcast_ref(), PILL_RADIUS),
-            (video.upcast_ref(), PILL_RADIUS),
+            (video.widget.upcast_ref(), slideshow::CONTROLS_RADIUS),
             (controls.widget.upcast_ref(), slideshow::CONTROLS_RADIUS),
         ] {
             widget.add_pane(
@@ -596,8 +600,12 @@ impl Viewer {
                 Command::Next => viewer.step(1),
                 Command::First => viewer.go_to(0),
                 Command::Last => viewer.go_to(last),
-                Command::PauseSlideshow if viewer.state.borrow().slideshow.is_some() => {
-                    viewer.toggle_pause();
+                Command::PlayPause => {
+                    if viewer.state.borrow().slideshow.is_some() {
+                        viewer.toggle_pause();
+                    } else if !viewer.video.toggle() {
+                        return false;
+                    }
                 }
                 // The window's and the timeline's own.
                 _ => return false,
@@ -717,7 +725,7 @@ impl Viewer {
         self.faces_button.set_active(false);
         self.info_button.set_active(false);
         self.set_filmstrip(false);
-        self.video.set_visible(false);
+        self.video.stop();
         self.controls.set_paused(false);
         // Space and the arrows go to the picture, even when the header's
         // button, now hidden, had the focus.
@@ -780,7 +788,7 @@ impl Viewer {
     }
 
     /// The interval is over: moves to the next item now if its picture is
-    /// decoded (or it has none, as a video), else once it is.
+    /// decoded, else once it is.
     fn advance(self: &Rc<Self>) {
         let waiting = {
             let mut state = self.state.borrow_mut();
@@ -791,9 +799,7 @@ impl Viewer {
             slideshow.timer = None;
             let next = state.neighbour(1).and_then(|index| state.items.get(index));
             let waiting = next
-                .filter(|item| {
-                    item.kind == MediaKind::Photo && !state.pictures.contains_key(&item.id)
-                })
+                .filter(|item| !state.pictures.contains_key(&item.id))
                 .map(|item| item.id);
             if let Some(slideshow) = state.slideshow.as_mut() {
                 slideshow.due = waiting.is_some();
@@ -852,7 +858,7 @@ impl Viewer {
         self.header.set_visible(false);
         self.set_filmstrip(false);
         self.info_button.set_active(false);
-        self.video.set_visible(false);
+        self.video.stop();
         self.widget.set_cursor(None);
         // Events go to the window's content again at once.
         self.widget.set_can_target(false);
@@ -994,7 +1000,6 @@ impl Viewer {
             return;
         };
         self.show_title(&item);
-        self.show_kind(&item);
         self.show_favourite(item.favourite);
         self.update_faces_button();
 
@@ -1020,11 +1025,11 @@ impl Viewer {
             None => {
                 show(item.aspect_ratio, thumbnail.clone());
                 self.state.borrow_mut().pending = Some(Pending { started, what });
-                if item.kind == MediaKind::Photo {
-                    self.decode(item.id);
-                }
+                self.decode(item.id);
             }
         }
+        // Once the picture is shown: a video's frames replace it.
+        self.show_kind(&item);
         if let Some(thumbnail) = thumbnail {
             if opening {
                 // After the first frame, while the backdrop fades in: the
@@ -1051,7 +1056,7 @@ impl Viewer {
             faces.show(item.id);
         }
         self.keep_near();
-        if self.state.borrow().pictures.contains_key(&item.id) || item.kind != MediaKind::Photo {
+        if self.state.borrow().pictures.contains_key(&item.id) {
             self.prefetch();
         }
         self.show_details();
@@ -1059,16 +1064,15 @@ impl Viewer {
         self.schedule_advance();
     }
 
-    /// The pill that says `item` is a video, outside a slideshow, which
-    /// shows its poster frame as a picture.
+    /// Plays `item` if it is a video, outside a slideshow, which shows
+    /// its poster frame as a picture; else stops the video playing.
     fn show_kind(&self, item: &TimelineItem) {
         match item.kind {
             MediaKind::Video { duration } if self.state.borrow().slideshow.is_none() => {
                 self.video
-                    .set_label(&format!("▶  Video {}", format::duration(duration)));
-                self.video.set_visible(true);
+                    .open(item.id, self.source.video(item.id), duration);
             }
-            _ => self.video.set_visible(false),
+            _ => self.video.stop(),
         }
     }
 
@@ -1158,9 +1162,7 @@ impl Viewer {
             if self.best_thumbnail(item.id).is_none() {
                 self.request_thumbnail(item.id, PREVIEW_EDGE);
             }
-            if item.kind == MediaKind::Photo {
-                self.decode(item.id);
-            }
+            self.decode(item.id);
         }
     }
 
@@ -1316,12 +1318,13 @@ impl Viewer {
         self.set_filmstrip(near_bottom && !self.faces_button.is_active() && !playing);
     }
 
-    /// Shows the header, or a slideshow's controls, and the pointer, then
-    /// hides them after a second without movement, unless the pointer
-    /// rests on them.
+    /// Shows the header and a video's controls, or a slideshow's
+    /// controls, and the pointer, then hides them after a second without
+    /// movement, unless the pointer rests on them.
     fn show_header(self: &Rc<Self>) {
         let playing = self.state.borrow().slideshow.is_some();
         self.header.set_visible(!playing);
+        self.video.reveal(!playing);
         self.controls.widget.set_visible(playing);
         self.widget.set_cursor(None);
         self.end_hide_timer();
@@ -1335,20 +1338,26 @@ impl Viewer {
                 return;
             }
             let pointer = viewer.state.borrow().pointer;
-            let controls = viewer
-                .controls
-                .widget
-                .compute_bounds(&viewer.widget)
-                .filter(|_| viewer.controls.widget.is_visible());
-            let resting = pointer.is_some_and(|(x, y)| match &controls {
-                Some(bounds) => bounds.contains_point(&graphene::Point::new(x as f32, y as f32)),
-                None => y < f64::from(HEADER_HEIGHT),
-            });
+            let over = |pane: &gtk::Widget| {
+                pane.is_visible()
+                    && pointer
+                        .zip(pane.compute_bounds(&viewer.widget))
+                        .is_some_and(|((x, y), bounds)| {
+                            bounds.contains_point(&graphene::Point::new(x as f32, y as f32))
+                        })
+            };
+            let resting = if viewer.controls.widget.is_visible() {
+                over(viewer.controls.widget.upcast_ref())
+            } else {
+                pointer.is_some_and(|(_, y)| y < f64::from(HEADER_HEIGHT))
+                    || over(viewer.video.widget.upcast_ref())
+            };
             if resting {
                 viewer.show_header();
                 return;
             }
             viewer.header.set_visible(false);
+            viewer.video.reveal(false);
             viewer.controls.widget.set_visible(false);
             viewer.widget.set_cursor_from_name(Some("none"));
         });

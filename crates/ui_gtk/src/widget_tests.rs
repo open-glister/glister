@@ -91,6 +91,8 @@ struct SmallLibrary {
     /// When set, the pictures of these items decode (to nothing) only
     /// once the channel closes.
     picture_gate: RefCell<Option<(Vec<ItemId>, async_channel::Receiver<()>)>>,
+    /// The files of the videos that have one.
+    video_files: RefCell<std::collections::HashMap<ItemId, PathBuf>>,
 }
 
 impl SmallLibrary {
@@ -122,6 +124,7 @@ impl SmallLibrary {
             exports: RefCell::default(),
             export_gate: None,
             picture_gate: RefCell::default(),
+            video_files: RefCell::default(),
         }
     }
 }
@@ -185,6 +188,10 @@ impl LibrarySource for SmallLibrary {
             }
             None
         })
+    }
+
+    fn video(&self, id: ItemId) -> LocalFuture<Option<PathBuf>> {
+        ready(self.video_files.borrow().get(&id).cloned())
     }
 
     fn is_empty(&self) -> LocalFuture<Result<bool, String>> {
@@ -4933,3 +4940,5 @@ fn tags_show_as_a_tree_and_the_inspector_lists_a_pictures_tags() {
     window.close();
     run_for(Duration::from_millis(50));
 }
+
+mod video;

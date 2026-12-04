@@ -44,7 +44,7 @@ pub enum Command {
     First,
     Last,
     Slideshow,
-    PauseSlideshow,
+    PlayPause,
 }
 
 /// Where a command works, which decides the widget its controller is on.
@@ -72,7 +72,7 @@ impl Command {
             | Command::Next
             | Command::First
             | Command::Last
-            | Command::PauseSlideshow => Scope::Viewer,
+            | Command::PlayPause => Scope::Viewer,
             _ => Scope::Window,
         }
     }
@@ -167,19 +167,17 @@ pub const SECTIONS: &[Section] = &[
             row(Command::Next, "Next picture", &["Right", "Page_Down"]),
             row(Command::First, "First picture", &["Home"]),
             row(Command::Last, "Last picture", &["End"]),
+            row(
+                Command::PlayPause,
+                "Play or pause the video or the slideshow",
+                &["space"],
+            ),
         ],
     },
     // The viewer's arrows and Esc work in a slideshow too.
     Section {
         title: "Slideshow",
-        shortcuts: &[
-            row(Command::Slideshow, "Play a slideshow", &["F5"]),
-            row(
-                Command::PauseSlideshow,
-                "Pause or play the slideshow",
-                &["space"],
-            ),
-        ],
+        shortcuts: &[row(Command::Slideshow, "Play a slideshow", &["F5"])],
     },
 ];
 

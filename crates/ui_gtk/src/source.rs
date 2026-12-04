@@ -538,9 +538,13 @@ pub trait LibrarySource {
     fn thumbnail(&self, id: ItemId, edge: u32) -> LocalFuture<Option<gdk::Texture>>;
 
     /// The photo `id` at full resolution, decoded from the original, or
-    /// `None` if it cannot be, or is a video, whose poster is its
-    /// thumbnail. Dropping the future cancels the decode.
+    /// for a video its poster frame at the video's own size; `None` if it
+    /// cannot be. Dropping the future cancels the decode.
     fn picture(&self, id: ItemId) -> LocalFuture<Option<gdk::Texture>>;
+
+    /// The file of the video `id`, for the viewer to play; `None` for a
+    /// photo or an item that is gone.
+    fn video(&self, id: ItemId) -> LocalFuture<Option<PathBuf>>;
 
     /// Whether the library holds no item, not even in the Trash: a new
     /// one, which opens on the Shotwell import.

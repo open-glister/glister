@@ -9,6 +9,9 @@
 //! are applied (`videoflip video-direction=auto`). `playbin` picks the
 //! decoder by rank, so VA-API hardware decoders are used when present.
 //! Cancelling a poster ends its waits at once and stops its pipeline.
+//!
+//! The same frame serves the cached thumbnail (`render_poster`) and the
+//! viewer, at the video's own size ([`decode_video_poster`]).
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -19,7 +22,9 @@ use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 
 use crate::metadata::{MetadataError, Orientation};
-use crate::thumbnail::{self, THUMBNAIL_SHORT_EDGE, Thumbnail, ThumbnailError};
+use crate::thumbnail::{
+    self, Picture, PictureFormat, THUMBNAIL_SHORT_EDGE, Thumbnail, ThumbnailError,
+};
 
 /// Upper bound on each pipeline state change (open, seek).
 const STEP_TIMEOUT: gst::ClockTime = gst::ClockTime::from_seconds(15);
@@ -42,6 +47,45 @@ pub(crate) fn render_poster(
     path: &Path,
     cancellable: &gio::Cancellable,
 ) -> Result<Thumbnail, ThumbnailError> {
+    let frame = packed(&poster_sample(path, cancellable)?)?;
+    let (width, height) = thumbnail::fit(frame.width, frame.height, THUMBNAIL_SHORT_EDGE);
+    Ok(thumbnail::downscale(&frame, width, height))
+}
+
+/// The poster frame `render_poster` makes the thumbnail of, oriented, at
+/// the video's own size, for the viewer, in the memory GStreamer filled.
+/// Cancelling `cancellable` ends the decode at once.
+pub fn decode_video_poster(
+    path: &Path,
+    cancellable: &gio::Cancellable,
+) -> Result<Picture, ThumbnailError> {
+    let sample = poster_sample(path, cancellable)?;
+    let info = frame_info(&sample)?;
+    let buffer = sample
+        .buffer_owned()
+        .ok_or_else(|| error("frame without buffer"))?;
+    let map = buffer
+        .into_mapped_buffer_readable()
+        .map_err(|_| error("unreadable frame"))?;
+    let stride = u32::try_from(info.stride()[0]).map_err(error)?;
+    if map.len() < stride as usize * info.height() as usize {
+        return Err(error("truncated frame"));
+    }
+    Ok(Picture {
+        width: info.width(),
+        height: info.height(),
+        stride,
+        format: PictureFormat::Rgb8,
+        bytes: gio::glib::Bytes::from_owned(map),
+    })
+}
+
+/// One representative frame of the video at `path`, RGB, oriented, at its
+/// own size.
+fn poster_sample(
+    path: &Path,
+    cancellable: &gio::Cancellable,
+) -> Result<gst::Sample, ThumbnailError> {
     init()?;
     if !path.is_file() {
         return Err(ThumbnailError::Io(std::io::Error::from(
@@ -92,9 +136,7 @@ pub(crate) fn render_poster(
         )
         .build()
         .map_err(error)?;
-    let frame = poster(&playbin, &sink, cancellable)?;
-    let (width, height) = thumbnail::fit(frame.width, frame.height, THUMBNAIL_SHORT_EDGE);
-    Ok(thumbnail::downscale(&frame, width, height))
+    poster(&playbin, &sink, cancellable)
 }
 
 /// Takes the frame from `pipeline`, whose video ends in `sink`, then stops
@@ -103,7 +145,7 @@ fn poster(
     pipeline: &gst::Element,
     sink: &gst_app::AppSink,
     cancellable: &gio::Cancellable,
-) -> Result<Thumbnail, ThumbnailError> {
+) -> Result<gst::Sample, ThumbnailError> {
     let bus = pipeline
         .bus()
         .ok_or_else(|| error("pipeline without bus"))?;
@@ -127,7 +169,7 @@ fn poster_from(
     playbin: &gst::Element,
     bus: &gst::Bus,
     sink: &gst_app::AppSink,
-) -> Result<Thumbnail, ThumbnailError> {
+) -> Result<gst::Sample, ThumbnailError> {
     playbin.set_state(gst::State::Paused).map_err(error)?;
     wait_for_preroll(bus)?;
     if let Some(duration) = playbin.query_duration::<gst::ClockTime>() {
@@ -140,11 +182,18 @@ fn poster_from(
             wait_for_preroll(bus)?;
         }
     }
-    let sample = sink
-        .try_pull_preroll(STEP_TIMEOUT)
-        .ok_or_else(|| error("no video frame"))?;
+    sink.try_pull_preroll(STEP_TIMEOUT)
+        .ok_or_else(|| error("no video frame"))
+}
+
+fn frame_info(sample: &gst::Sample) -> Result<gstreamer_video::VideoInfo, ThumbnailError> {
     let caps = sample.caps().ok_or_else(|| error("frame without caps"))?;
-    let info = gstreamer_video::VideoInfo::from_caps(caps).map_err(error)?;
+    gstreamer_video::VideoInfo::from_caps(caps).map_err(error)
+}
+
+/// The RGB frame of `sample`, its rows packed.
+fn packed(sample: &gst::Sample) -> Result<Thumbnail, ThumbnailError> {
+    let info = frame_info(sample)?;
     let buffer = sample
         .buffer()
         .ok_or_else(|| error("frame without buffer"))?;
@@ -319,6 +368,21 @@ mod tests {
             metadata.duration.map(|duration| duration.as_millis()),
             Some(2000)
         );
+    }
+
+    #[test]
+    fn the_viewers_poster_is_upright_at_the_videos_own_size() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("clip.mov");
+        rotated_clip(&path);
+
+        let poster = decode_video_poster(&path, &gio::Cancellable::new()).expect("a poster frame");
+
+        // Stored 320 × 240, turned a quarter: shown 240 × 320.
+        assert_eq!((poster.width, poster.height), (240, 320));
+        assert_eq!(poster.format, PictureFormat::Rgb8);
+        assert!(poster.stride >= 240 * 3);
+        assert!(poster.bytes.len() >= poster.stride as usize * 320);
     }
 
     #[test]
