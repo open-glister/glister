@@ -3776,8 +3776,9 @@ fn a_date_already_set_records_nothing_and_keeps_redo() {
     assert!(press_shortcut(&window, "<Control>z"));
     assert_eq!(moved(&view), 0);
 
-    // The newest picture's own year: nothing changes.
-    click(&view, 0, NONE);
+    // The newest picture, still selected, set to its own year: nothing
+    // changes.
+    assert_eq!(selected(&view), [0]);
     let year = view.items()[0].captured_at.civil().year;
     set_year(&year.to_string());
 

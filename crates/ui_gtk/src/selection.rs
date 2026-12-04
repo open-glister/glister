@@ -194,6 +194,7 @@ mod tests {
         assert_eq!(selected(&selection, &items), [2, 5, 7]);
         selection.toggle(&items, 5);
         assert_eq!(selected(&selection, &items), [2, 7]);
+        assert_eq!(selection.len(), 2);
         // A plain click narrows to one; on the only one selected, deselects it.
         selection.click(&items, 7);
         assert_eq!(selected(&selection, &items), [7]);
@@ -201,7 +202,6 @@ mod tests {
         assert!(selection.is_empty());
         selection.click(&items, 7);
         assert_eq!(selected(&selection, &items), [7]);
-        assert_eq!(selection.len(), 2);
         selection.clear();
         assert!(selection.is_empty());
     }
