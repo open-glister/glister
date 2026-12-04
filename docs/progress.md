@@ -827,6 +827,25 @@
   and paper size are its own design); no landmark numbers yet for a drag of a very large selection
   (one `GFile` per item). A drag from a selected picture in the Trash does nothing (it drew a band
   before).
+- 2026-12-04: Share, "Remove location" (#35, branch `share-location`), no migration. The Share
+  menus (header, viewer, context menu) open with a "Remove location" check, on each time, as in
+  Export; it is a widget in the menu (`PopoverMenu::add_child`), since toggling a menu's own check
+  item closes GTK's menu. It heads "Send by email…" and "Open with…": while on, those get copies
+  made by Export's path at full size, JPEG quality 95, without GPS or place names, Shotwell edits
+  rendered, in a 0700 folder of their own under `$XDG_CACHE_HOME/glister/shared`, off the main
+  loop, with a progress note ("Removing the location: 3 of 12…"). Decision: they are re-encoded;
+  Glister has no way to drop the location alone (its EXIF reader only reads; the `gufo` crates
+  glycin pulls in can rewrite JPEG segments but offer no location remover, for JPEG only), and a
+  copy built from the library's values cannot leak a field a stripper missed (maker notes,
+  previews, XMP, a Motion Photo's clip). Videos are left out, with a note ("1 video left out:
+  Glister cannot remove a video's location."): sending them with their location under a checked
+  box would leak the one thing asked to be removed, and turning the check off sends them. Copies
+  stay 24 hours, as a mail client may read its attachments only when the message goes; older ones
+  are removed as the window opens and before each new set, and those the desktop refused at once.
+  "Copy originals" (Ctrl+C, renamed from "Copy") and "Set as wallpaper…" sit in a section of their
+  own below and hand the originals, as a drag does; the wallpaper stays on this computer. Export
+  reports the copies it wrote (`ExportReport::copies`). Not measured: the time to make full-size
+  copies of a large selection.
 
 - 2026-12-04: "On this day" (#23, branch `onthisday`). Schema v19 adds the partial expression
   index `media_items_month_day` (`strftime('%m-%d', captured_local, 'unixepoch')`, dated items
