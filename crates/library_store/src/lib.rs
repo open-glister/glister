@@ -18,6 +18,7 @@ mod albums;
 mod capture_times;
 mod codec;
 mod content;
+mod duplicates;
 mod edits;
 mod faces;
 mod file_facts;
@@ -39,6 +40,10 @@ mod trash;
 pub use albums::AlbumSummary;
 pub use capture_times::{CaptureTimeChange, CaptureTimeChanged, CaptureTimeState};
 pub use content::{SameSizeItem, SourceFileHash};
+pub use duplicates::{
+    DuplicateGroup, DuplicateRemoval, MAX_ASPECT_DIFFERENCE, MAX_CAPTURE_GAP_SECONDS,
+    PictureSignature, RemovedDuplicates, SIGNATURE_BYTES,
+};
 pub use edits::{EditCounts, EditedFacts};
 pub use faces::{FaceStats, FaceToEmbed, UnscannedPhoto};
 pub use file_facts::{FileFacts, UnreadFile};
@@ -108,6 +113,9 @@ pub enum StoreError {
     YearOutOfRange(i32),
     /// A change names an item that no longer exists.
     UnknownItem(i64),
+    /// A removal of duplicates names this item both to keep and to
+    /// remove: a bug, refused before anything was moved.
+    KeptAndRemoved(i64),
 }
 
 impl std::fmt::Display for StoreError {
@@ -156,6 +164,10 @@ impl std::fmt::Display for StoreError {
             }
             Self::YearOutOfRange(year) => write!(f, "the year {year} is not between 1 and 9999"),
             Self::UnknownItem(id) => write!(f, "item {id} no longer exists"),
+            Self::KeptAndRemoved(id) => write!(
+                f,
+                "item {id} was both kept and marked for removal; nothing was moved"
+            ),
         }
     }
 }

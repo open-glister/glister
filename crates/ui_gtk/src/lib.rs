@@ -14,6 +14,7 @@ mod date_dialog;
 mod days;
 pub mod demo;
 pub mod device_source;
+mod duplicates_page;
 mod events_page;
 mod export_dialog;
 mod face_avatar;

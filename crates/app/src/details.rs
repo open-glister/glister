@@ -92,7 +92,7 @@ fn camera(make: Option<&str>, model: Option<&str>) -> Option<String> {
 }
 
 /// The short name of a file format, from its MIME type.
-fn format_name(mime_type: &str) -> String {
+pub(crate) fn format_name(mime_type: &str) -> String {
     match mime_type {
         "image/jpeg" => "JPEG",
         "image/png" => "PNG",

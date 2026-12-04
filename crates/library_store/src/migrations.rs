@@ -16,7 +16,7 @@ use crate::{
         SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL, SCHEMA_V10_SQL, SCHEMA_V11_SQL,
         SCHEMA_V12_SQL, SCHEMA_V13_SQL, SCHEMA_V14_SQL, SCHEMA_V15_SQL, SCHEMA_V16_SQL,
         SCHEMA_V17_SQL, SCHEMA_V18_SQL, SCHEMA_V19_SQL, SCHEMA_V20_SQL, SCHEMA_V21_SQL,
-        SCHEMA_V22_SQL,
+        SCHEMA_V22_SQL, SCHEMA_V23_SQL,
     },
     shotwell::shotwell_levels,
 };
@@ -163,9 +163,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V22_SQL,
         then: None,
     },
+    Migration {
+        version: 23,
+        description: "perceptual signatures, and the user's decisions about duplicates",
+        sql: SCHEMA_V23_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 22;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 23;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -437,6 +443,8 @@ mod tests {
             [
                 "album_items",
                 "albums",
+                "duplicate_dismissals",
+                "duplicate_keepers",
                 "events",
                 "face_index",
                 "face_rejections",
@@ -448,6 +456,7 @@ mod tests {
                 "library",
                 "media_items",
                 "persons",
+                "picture_signatures",
                 "preferences",
                 "shotwell_events",
                 "shotwell_item_tags",
@@ -586,6 +595,47 @@ mod tests {
             .query_row("SELECT export_tags FROM preferences", [], |row| row.get(0))
             .expect("the preference");
         assert!(!on);
+    }
+
+    #[test]
+    fn a_version_22_library_upgrades_with_every_photo_to_sign_and_no_choice() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 22).expect("version 22");
+        connection
+            .execute(
+                "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
+                    imported_at_unix) VALUES (1, 0, X'61', 10, 'image/jpeg', 0)",
+                [],
+            )
+            .expect("insert");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let counts: (i64, i64, i64) = connection
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM picture_signatures), \
+                        (SELECT COUNT(*) FROM duplicate_keepers), \
+                        (SELECT COUNT(*) FROM duplicate_dismissals)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("counts");
+        assert_eq!(counts, (0, 0, 0));
+        // A signature is 256 bytes, or none for a photo that cannot be read.
+        connection
+            .execute(
+                "INSERT INTO picture_signatures (item_id, signature) VALUES (1, NULL)",
+                [],
+            )
+            .expect("unreadable");
+        assert!(
+            connection
+                .execute(
+                    "UPDATE picture_signatures SET signature = X'00' WHERE item_id = 1",
+                    [],
+                )
+                .is_err()
+        );
     }
 
     #[test]

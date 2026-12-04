@@ -191,6 +191,52 @@ pub struct Relinked {
     pub after: Vec<(ItemId, PathBuf)>,
 }
 
+/// A photo in a group of copies, as Duplicates shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DuplicateItem {
+    pub id: ItemId,
+    /// Where its original is.
+    pub file: PathBuf,
+    /// Its width and height in pixels as displayed, if known.
+    pub pixel_size: Option<(u32, u32)>,
+    /// Its file's size in bytes.
+    pub file_size: u64,
+    /// Its file format's short name: JPEG, PNG, Raw.
+    pub format: String,
+    /// Width over height as displayed.
+    pub aspect_ratio: f32,
+}
+
+/// Copies of one picture ([`LibrarySource::duplicates`]): the item to keep
+/// first, then the copies, best kept first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DuplicateGroup {
+    pub items: Vec<DuplicateItem>,
+}
+
+/// One group's removal ([`LibrarySource::remove_duplicates`]): `remove`
+/// go to the Trash, after what they hold merged into `keep`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DuplicateRemoval {
+    pub keep: ItemId,
+    pub remove: Vec<ItemId>,
+}
+
+/// What [`LibrarySource::remove_duplicates`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemovedDuplicates {
+    /// The items moved to the Trash.
+    pub moved: Vec<ItemId>,
+    /// Kept items that became favourites: a copy moved was one.
+    pub favourites: Vec<ItemId>,
+    /// Kept items that gained a tag from a copy moved.
+    pub tagged: Vec<ItemId>,
+    /// Kept items that joined an album a copy moved was in.
+    pub in_albums: Vec<ItemId>,
+    /// Groups left as they were: their kept item is gone, or in the Trash.
+    pub skipped: usize,
+}
+
 /// A video inside another file, such as the clip of a Motion Photo:
 /// `length` bytes of `file`, from `offset`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -917,6 +963,30 @@ pub trait LibrarySource {
     /// deleted; the others stay in the Trash (their file could not be
     /// deleted, or is not one the library may delete).
     fn delete_for_good(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>>;
+
+    /// The groups of copies of one picture among the photos out of the
+    /// Trash, hidden ones included, newest first: resized or recompressed
+    /// copies, and files with the same bytes. Photos whose copies were not
+    /// looked for yet take no part until they are.
+    fn duplicates(&self) -> LocalFuture<Result<Vec<DuplicateGroup>, String>>;
+
+    /// The user keeps `keep` among `group`, the copies shown with it: it is
+    /// kept first from now on, and none of the others is.
+    fn keep_duplicate(&self, group: Vec<ItemId>, keep: ItemId) -> LocalFuture<Result<(), String>>;
+
+    /// The user says `group` are not copies of each other: no two of them
+    /// are grouped again.
+    fn dismiss_duplicates(&self, group: Vec<ItemId>) -> LocalFuture<Result<(), String>>;
+
+    /// Moves to the Trash exactly the items each of `removals` names to
+    /// remove, those out of it, after merging into its kept item their
+    /// albums, tags and favourite mark; no file is touched. A group whose
+    /// kept item is gone or in the Trash is left as it is. Fails, moving
+    /// nothing, when an item is named both to keep and to remove.
+    fn remove_duplicates(
+        &self,
+        removals: Vec<DuplicateRemoval>,
+    ) -> LocalFuture<Result<RemovedDuplicates, String>>;
 }
 
 #[cfg(test)]

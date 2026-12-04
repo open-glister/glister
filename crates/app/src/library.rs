@@ -12,7 +12,9 @@
 //! The [`Indexer`] reads the files the library has not read yet (see
 //! [`crate::facts`]) on a thread of its own, newest first, and stores what
 //! they say in batches. The [`SidecarWriter`] writes the edited values to
-//! the files' sidecars on another (see [`crate::sidecars`]).
+//! the files' sidecars on another (see [`crate::sidecars`]), and the
+//! signer the photos' perceptual signatures on a third (see
+//! `crate::duplicates`).
 
 use std::{
     path::PathBuf,
@@ -24,7 +26,7 @@ use std::{
 use glister_library_store::LibraryStore;
 use jiff::tz::TimeZone;
 
-use crate::{facts, sidecars::SidecarWriter, source::Reload};
+use crate::{duplicates::Signer, facts, sidecars::SidecarWriter, source::Reload};
 
 /// Files read between two writes.
 pub(crate) const INDEX_BATCH: usize = 256;
@@ -165,13 +167,15 @@ impl Rerun {
 
 /// Reads the files the library has not read yet, on a thread of its own,
 /// and stores what they say, then has the sidecars written: reading files
-/// imported from Shotwell finds the values corrected there. One runs at a
+/// imported from Shotwell finds the values corrected there; and the new
+/// photos signed, to find their copies. One runs at a
 /// time: asked while it runs, it looks again once done, so the files an
 /// import added meanwhile are read too.
 #[derive(Clone)]
 pub struct Indexer {
     rerun: Rerun,
     sidecars: SidecarWriter,
+    signer: Signer,
 }
 
 impl Indexer {
@@ -179,17 +183,23 @@ impl Indexer {
         Self {
             rerun: Rerun::default(),
             sidecars,
+            signer: Signer::default(),
         }
     }
 
     /// Read the unread files. `changed` gets a message after each batch
     /// that changed the timeline.
     pub fn request(&self, library: &Library, changed: &async_channel::Sender<Reload>) {
-        let (library, changed, sidecars) =
-            (library.clone(), changed.clone(), self.sidecars.clone());
+        let (library, changed, sidecars, signer) = (
+            library.clone(),
+            changed.clone(),
+            self.sidecars.clone(),
+            self.signer.clone(),
+        );
         self.rerun.request("glister-indexer", move || {
             index_unread(&library, &changed);
             sidecars.request(&library);
+            signer.request(&library, &changed);
         });
     }
 }

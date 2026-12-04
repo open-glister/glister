@@ -899,6 +899,34 @@
   shows only while something is hidden. "Hide" and "Unhide" sit in the pictures' menu only (no
   header button, no shortcut), with a note and undo. Not measured: the timeline query reads one
   more column, and Photos takes the timeline's items through one filter, as it cloned them before.
+- 2026-12-04: duplicate review (#38, branch `duplicates`). Schema v23 (v22 is the header
+  branch's, carried in this branch's first commit) adds `picture_signatures`, `duplicate_keepers`
+  and `duplicate_dismissals`. Diverges from the issue's "64-bit perceptual hash": a dHash was
+  measured unstable on flat areas (two renders differing only in sensor noise 9–23 bits apart, a
+  burst's next frame 8–27), so the signature is the luma of a 16 × 16 grid of cells (256 bytes)
+  and copies differ by at most 4 levels in every cell (`glister_media::perceptual` documents the
+  synthetic measurements: resized to 64–300 px and JPEG q30 within 1–4; a burst with the subject
+  moved 1 % of the width 5 or more). Also required: displayed aspect within 2 %, and capture
+  times at most 2 s apart when both are dated; the same content hash is a copy regardless.
+  Photos only, out of the Trash, hidden ones included. Grouping is leader clustering in the
+  order best kept (user's choice, most pixels, largest file, dated, oldest import), so groups
+  never chain; candidates come from bins of the four quarter means (at most 16 probes) and from
+  content-hash buckets, never from all pairs. The signer, after the indexer (so new imports too),
+  decodes each unsigned photo at a 128 px short edge on its own SCHED_IDLE thread; an
+  undecodable photo is recorded once, a missing file retried later. "Duplicates" in the
+  sidebar (Library, after Missing files, shown while there are groups) lists the groups with
+  each photo's size, file size, format and name (folder in the tooltip), the kept one first and
+  the others marked Remove; Keep and Not duplicates are stored, an unmarked copy is remembered
+  while the window is open. "Move marked to Trash…" takes exactly what is shown marked, asks with
+  the count, then in one transaction merges each group's tags, albums and the favourite mark into
+  the kept photo and trashes only the listed copies; a request naming a kept photo to remove is
+  refused whole, and a group whose kept photo left meanwhile is skipped. Faces are not merged:
+  the kept photo has its own scan. Undo restores the copies; merged metadata stays (additive).
+  Measured (release, nice 19, load average 8–9): grouping 51,000 photos with 1,000 copies
+  134–168 ms on the library thread, read again on each timeline change; a 12 MP JPEG signed in
+  about 56 ms, so a first pass over 50,000 photos takes about 47 min of idle CPU, copies showing
+  batch by batch. Not done: no partial-crop or heavy-recompression (q10) matching; a burst whose
+  subject did not move is indistinguishable from a copy and is left to the user.
 
 - 2026-12-04: events, first part (#14, branch `events`), no migration. An Events row in LIBRARY,
   after Photos, with the count; its page lists a card per event, the newest first, under year

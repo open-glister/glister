@@ -8,6 +8,7 @@
 
 mod details;
 pub mod devices;
+mod duplicates;
 pub mod export;
 mod face_crops;
 pub mod facts;

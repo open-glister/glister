@@ -33,18 +33,19 @@ use glister_media::{
 };
 use glister_shotwell_import::{ImportOptions, import_shotwell, survey_shotwell};
 use glister_ui_gtk::source::{
-    Album, AlbumId, DateChange, DatesChanged, DeletedTag, EmbeddedVideo, Event, EventId,
-    ExportFailure, ExportMetadata, ExportProgress, ExportReport, ExportSettings, FolderFailure,
-    FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, ImportFrom, ImportReport,
-    ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture,
-    NoThumbnail, OrganiseProgress, OrganiseReport, Relinked, ShotwellLibrary, ShotwellSearch,
-    StoredDate, Tag, TagId, TimelineItem,
+    Album, AlbumId, DateChange, DatesChanged, DeletedTag, DuplicateGroup, DuplicateRemoval,
+    EmbeddedVideo, Event, EventId, ExportFailure, ExportMetadata, ExportProgress, ExportReport,
+    ExportSettings, FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep,
+    FoundFiles, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange,
+    LibrarySource, LocalDateTime, LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport,
+    Relinked, RemovedDuplicates, ShotwellLibrary, ShotwellSearch, StoredDate, Tag, TagId,
+    TimelineItem,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
 use crate::{
     details::{item_details, timeline_item},
-    export,
+    duplicates, export,
     folder_import::{self, Failure, ImportError},
     import,
     library::{Indexer, Library, Opened},
@@ -662,7 +663,7 @@ impl StoreSource {
     }
 }
 
-fn media_items(items: &[ItemId]) -> Vec<MediaItemId> {
+pub(crate) fn media_items(items: &[ItemId]) -> Vec<MediaItemId> {
     items
         .iter()
         .filter_map(|item| MediaItemId::new(i64::try_from(item.0).ok()?))
@@ -2019,6 +2020,55 @@ impl LibrarySource for StoreSource {
                 files.remove(item);
             }
             Ok(deleted)
+        })
+    }
+
+    fn duplicates(&self) -> LocalFuture<Result<Vec<DuplicateGroup>, String>> {
+        let read = self.library.run(|opened| {
+            // A library without a folder has no photo.
+            let Some(root) = opened.root.clone() else {
+                return Ok(Vec::new());
+            };
+            duplicates::groups(&opened.store, &root)
+                .map_err(|error| format!("Cannot look for duplicates: {error}"))
+        });
+        Box::pin(async move {
+            read.recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+        })
+    }
+
+    fn keep_duplicate(&self, group: Vec<ItemId>, keep: ItemId) -> LocalFuture<Result<(), String>> {
+        let (group, keep) = (media_items(&group), media_items(&[keep]));
+        self.with_store("keep this copy", move |store| match keep.first() {
+            Some(&keep) => store.keep_duplicate(&group, keep),
+            None => Ok(()),
+        })
+    }
+
+    fn dismiss_duplicates(&self, group: Vec<ItemId>) -> LocalFuture<Result<(), String>> {
+        let group = media_items(&group);
+        self.with_store("mark these as not duplicates", move |store| {
+            store.dismiss_duplicates(&group)
+        })
+    }
+
+    fn remove_duplicates(
+        &self,
+        removals: Vec<DuplicateRemoval>,
+    ) -> LocalFuture<Result<RemovedDuplicates, String>> {
+        // Tags merged into the kept items go to their sidecars.
+        let removed = self.with_store("move the copies to the Trash", move |store| {
+            duplicates::remove(store, &removals, now_unix())
+        });
+        let (library, sidecars) = (self.library.clone(), self.sidecars.clone());
+        Box::pin(async move {
+            let removed = removed.await?;
+            if !removed.tagged.is_empty() {
+                sidecars.request(&library);
+            }
+            Ok(removed)
         })
     }
 }

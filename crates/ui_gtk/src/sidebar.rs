@@ -97,6 +97,8 @@ pub enum Destination {
     NoDate,
     /// The items whose original is missing.
     Missing,
+    /// The groups of copies of one picture.
+    Duplicates,
     /// The items the user hid.
     Hidden,
     Trash,
@@ -121,6 +123,7 @@ pub struct Sidebar {
     recently_imported: Row,
     no_date: Row,
     missing: Row,
+    duplicates: Row,
     hidden: Row,
     trash: Row,
     /// One row per device connected, above "No device connected", which
@@ -170,6 +173,8 @@ impl Sidebar {
         no_date.row.set_visible(false);
         let missing = row(&list, "image-missing-symbolic", "Missing files", true);
         missing.row.set_visible(false);
+        let duplicates = row(&list, "edit-copy-symbolic", "Duplicates", true);
+        duplicates.row.set_visible(false);
         let hidden = row(&list, "view-conceal-symbolic", "Hidden", true);
         hidden.row.set_visible(false);
         let trash = row(&list, "user-trash-symbolic", "Trash", true);
@@ -201,6 +206,7 @@ impl Sidebar {
             recently_imported,
             no_date,
             missing,
+            duplicates,
             hidden,
             trash,
             devices: RefCell::default(),
@@ -353,6 +359,13 @@ impl Sidebar {
         self.missing.count.set_label(&thousands(count));
     }
 
+    /// Shows how many groups of copies there are, or hides Duplicates if
+    /// none.
+    pub fn set_duplicates_count(&self, count: usize) {
+        self.duplicates.row.set_visible(count > 0);
+        self.duplicates.count.set_label(&thousands(count));
+    }
+
     /// Shows how many items are hidden, or hides Hidden if none.
     pub fn set_hidden_count(&self, count: usize) {
         self.hidden.row.set_visible(count > 0);
@@ -411,6 +424,8 @@ impl Sidebar {
                 Destination::NoDate
             } else if *row == sidebar.missing.row {
                 Destination::Missing
+            } else if *row == sidebar.duplicates.row {
+                Destination::Duplicates
             } else if *row == sidebar.hidden.row {
                 Destination::Hidden
             } else if *row == sidebar.trash.row {
@@ -442,6 +457,7 @@ impl Sidebar {
             Some(Destination::RecentlyImported) => Some(self.recently_imported.row.clone()),
             Some(Destination::NoDate) => Some(self.no_date.row.clone()),
             Some(Destination::Missing) => Some(self.missing.row.clone()),
+            Some(Destination::Duplicates) => Some(self.duplicates.row.clone()),
             Some(Destination::Hidden) => Some(self.hidden.row.clone()),
             Some(Destination::Trash) => Some(self.trash.row.clone()),
             Some(Destination::Album(album)) => self.album_row(album),

@@ -69,6 +69,7 @@ use std::{
 
 use gtk::{gio, glib, prelude::*};
 
+mod duplicates;
 mod missing;
 mod on_this_day;
 mod share;
@@ -78,6 +79,7 @@ use crate::{
     collection_page::{Collection, CollectionPage},
     date_dialog,
     device_source::{Device, DeviceId, DeviceSource},
+    duplicates_page::DuplicatesPage,
     events_page::{EventsPage, event_title},
     export_dialog,
     folder_import_page::{self, FolderImportPage},
@@ -137,6 +139,8 @@ pub enum Page {
     NoDate,
     /// Missing files: the items whose original is missing.
     Missing,
+    /// The groups of copies of one picture.
+    Duplicates,
     /// The items the user hid.
     Hidden,
     Trash,
@@ -173,6 +177,7 @@ impl Page {
             Page::People => "people",
             Page::Person(_) => "person",
             Page::Group(_) => "group",
+            Page::Duplicates => "duplicates",
             Page::Settings => "settings",
             Page::Import => "import",
             Page::FolderImport | Page::DeviceImport(_) => "folder-import",
@@ -211,6 +216,7 @@ impl Page {
             Page::RecentlyImported => Some(Destination::RecentlyImported),
             Page::NoDate => Some(Destination::NoDate),
             Page::Missing => Some(Destination::Missing),
+            Page::Duplicates => Some(Destination::Duplicates),
             Page::Hidden => Some(Destination::Hidden),
             Page::Trash => Some(Destination::Trash),
             Page::Album(album) => Some(Destination::Album(album)),
@@ -237,6 +243,7 @@ struct Navigation {
     people: Option<Rc<PeoplePages>>,
     import: Rc<ImportPage>,
     folder_import: Rc<FolderImportPage>,
+    duplicates: Rc<DuplicatesPage>,
     /// Kept for the window's life: its Library section runs the moves.
     settings: RefCell<Option<Rc<SettingsPage>>>,
     /// The page the import page shows as: from a folder or a device.
@@ -407,6 +414,10 @@ impl Navigation {
                 | Page::Search,
                 _,
             ) => self.collection_title(page),
+            (Page::Duplicates, _) => {
+                actions = self.duplicates.header_items();
+                "Duplicates".to_owned()
+            }
             (Page::Settings, _) => "Settings".to_owned(),
             (Page::Import, _) => {
                 actions = self.import.header_items();
@@ -1438,6 +1449,8 @@ impl Navigation {
         self.sidebar.set_hidden_count(hidden);
         self.sidebar.set_missing_count(self.missing_items().len());
         self.photos.set_items(items);
+        // Items came, went or changed dates, or more were signed.
+        self.look_for_duplicates();
         self.refresh_collection();
         // A date changed, or items came or went: the day is read again,
         // and the events' counts and covers.
@@ -2718,6 +2731,8 @@ pub fn build_with(
     stack.add_named(&import.widget, Some(Page::Import.name()));
     let folder_import = FolderImportPage::new(source.clone(), &notifications, top_inset as i32);
     stack.add_named(&folder_import.widget, Some(Page::FolderImport.name()));
+    let duplicates = DuplicatesPage::new(source.clone(), top_inset as i32);
+    stack.add_named(&duplicates.widget, Some(Page::Duplicates.name()));
     let preview = HoverPreview::new(source.clone(), play);
     let navigation = Rc::new_cyclic(|weak: &Weak<Navigation>| Navigation {
         stack: stack.clone(),
@@ -2731,6 +2746,7 @@ pub fn build_with(
         people: pages.clone(),
         import: Rc::clone(&import),
         folder_import: Rc::clone(&folder_import),
+        duplicates,
         settings: RefCell::default(),
         folder_import_as: Cell::new(Page::FolderImport),
         devices: devices.clone(),
@@ -2968,6 +2984,7 @@ pub fn build_with(
 
     open_on_activation(&view, Rc::downgrade(&navigation));
     missing::follow(&window, &navigation);
+    duplicates::follow(&navigation);
     on_this_day::follow_days(&window, &navigation);
     let weak = Rc::downgrade(&navigation);
     header.search.entry().connect_search_changed(move |_| {
@@ -3039,6 +3056,7 @@ pub fn build_with(
                     navigation.go_top(Page::Missing);
                     navigation.look_for_missing();
                 }
+                Destination::Duplicates => navigation.open_duplicates(),
                 Destination::Hidden => navigation.go_top(Page::Hidden),
                 Destination::Trash => navigation.go_top(Page::Trash),
                 Destination::Album(album) => navigation.go_top(Page::Album(album)),

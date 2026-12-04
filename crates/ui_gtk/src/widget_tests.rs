@@ -29,17 +29,19 @@ use crate::{
     },
     shortcuts::{self, Scope},
     source::{
-        Album, AlbumId, DateChange, DatesChanged, DeletedTag, EmbeddedVideo, Event, EventId,
-        ExportFailure, ExportMetadata, ExportProgress, ExportReport, ExportSettings, FolderFailure,
-        FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, ImportBatch,
-        ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource,
-        LocalDateTime, LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport, ShotwellLibrary,
-        ShotwellSearch, StoredDate, Tag, TagId, TimelineItem,
+        Album, AlbumId, DateChange, DatesChanged, DeletedTag, DuplicateGroup, DuplicateRemoval,
+        EmbeddedVideo, Event, EventId, ExportFailure, ExportMetadata, ExportProgress, ExportReport,
+        ExportSettings, FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep,
+        FoundFiles, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId,
+        LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail, OrganiseProgress,
+        OrganiseReport, RemovedDuplicates, ShotwellLibrary, ShotwellSearch, StoredDate, Tag, TagId,
+        TimelineItem,
     },
     tile::Tile,
     timeline_view::TimelineView,
 };
 
+mod duplicates;
 mod events;
 mod header;
 mod hidden;
@@ -133,6 +135,11 @@ struct SmallLibrary {
     motion_videos: RefCell<std::collections::HashMap<ItemId, EmbeddedVideo>>,
     /// How many full-size pictures were asked for.
     picture_requests: Cell<usize>,
+    /// The groups of copies, the kept photo first; those the user said
+    /// are not duplicates go.
+    duplicates: RefCell<Vec<DuplicateGroup>>,
+    /// Every removal of copies asked for, in order.
+    removals: RefCell<Vec<Vec<DuplicateRemoval>>>,
 }
 
 impl SmallLibrary {
@@ -180,6 +187,8 @@ impl SmallLibrary {
             video_files: RefCell::default(),
             motion_videos: RefCell::default(),
             picture_requests: Cell::default(),
+            duplicates: RefCell::default(),
+            removals: RefCell::default(),
         }
     }
 }
@@ -727,6 +736,72 @@ impl LibrarySource for SmallLibrary {
             .filter(|item| !undeletable.contains(item))
             .collect();
         Box::pin(std::future::ready(Ok(self.trash.delete(deletable))))
+    }
+
+    /// The groups given, without the photos in the Trash.
+    fn duplicates(&self) -> LocalFuture<Result<Vec<DuplicateGroup>, String>> {
+        let trashed: std::collections::HashSet<ItemId> = self
+            .trash
+            .items(&self.items)
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        let groups = self
+            .duplicates
+            .borrow()
+            .iter()
+            .map(|group| DuplicateGroup {
+                items: group
+                    .items
+                    .iter()
+                    .filter(|item| !trashed.contains(&item.id))
+                    .cloned()
+                    .collect(),
+            })
+            .filter(|group| group.items.len() > 1)
+            .collect();
+        ready(Ok(groups))
+    }
+
+    fn keep_duplicate(&self, group: Vec<ItemId>, keep: ItemId) -> LocalFuture<Result<(), String>> {
+        for shown in self.duplicates.borrow_mut().iter_mut() {
+            if shown.items.iter().any(|item| group.contains(&item.id))
+                && let Some(index) = shown.items.iter().position(|item| item.id == keep)
+            {
+                let kept = shown.items.remove(index);
+                shown.items.insert(0, kept);
+            }
+        }
+        ready(Ok(()))
+    }
+
+    fn dismiss_duplicates(&self, group: Vec<ItemId>) -> LocalFuture<Result<(), String>> {
+        self.duplicates
+            .borrow_mut()
+            .retain(|shown| !shown.items.iter().any(|item| group.contains(&item.id)));
+        ready(Ok(()))
+    }
+
+    /// Moves the copies named to the Trash, as the library does: none if
+    /// one is also kept.
+    fn remove_duplicates(
+        &self,
+        removals: Vec<DuplicateRemoval>,
+    ) -> LocalFuture<Result<RemovedDuplicates, String>> {
+        self.removals.borrow_mut().push(removals.clone());
+        let kept: Vec<ItemId> = removals.iter().map(|removal| removal.keep).collect();
+        let remove: Vec<ItemId> = removals
+            .iter()
+            .flat_map(|removal| removal.remove.iter().copied())
+            .collect();
+        if remove.iter().any(|item| kept.contains(item)) {
+            return ready(Err("A kept photo was marked for removal.".to_owned()));
+        }
+        let moved = self.trash.change(&LibraryChange::MoveToTrash(remove));
+        ready(Ok(RemovedDuplicates {
+            moved,
+            ..RemovedDuplicates::default()
+        }))
     }
 }
 

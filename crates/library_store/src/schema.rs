@@ -646,3 +646,35 @@ pub(crate) const SCHEMA_V22_SQL: &str = r#"
 -- 0 (the default) for their photos.
 ALTER TABLE preferences ADD COLUMN person_page_faces INTEGER NOT NULL DEFAULT 0 CHECK (person_page_faces IN (0, 1));
 "#;
+
+/// Migration 23: each photo's perceptual signature, and what the user
+/// decided in Duplicates.
+pub(crate) const SCHEMA_V23_SQL: &str = r#"
+-- The photo's perceptual signature (glister_media::picture_signature): the
+-- brightness of a 16 x 16 grid of cells, 256 bytes. Copies of a picture,
+-- resized or recompressed, have nearly the same cells (crate::duplicates).
+-- A row with a NULL signature is a photo that could not be decoded; a
+-- photo without a row has not been looked at yet. A table of its own, so
+-- the timeline's reads of media_items stay as small as they were.
+CREATE TABLE picture_signatures (
+    item_id INTEGER PRIMARY KEY REFERENCES media_items (id) ON DELETE CASCADE,
+    signature BLOB CHECK (signature IS NULL OR length(signature) = 256)
+);
+
+-- Items the user chose to keep among their copies, in Duplicates: such an
+-- item is offered for keeping first, and never marked for removal.
+CREATE TABLE duplicate_keepers (
+    item_id INTEGER PRIMARY KEY REFERENCES media_items (id) ON DELETE CASCADE
+);
+
+-- Pairs of items the user said are not copies of each other, the smaller
+-- id first: Duplicates never groups them together again.
+CREATE TABLE duplicate_dismissals (
+    item_a INTEGER NOT NULL REFERENCES media_items (id) ON DELETE CASCADE,
+    item_b INTEGER NOT NULL REFERENCES media_items (id) ON DELETE CASCADE,
+    PRIMARY KEY (item_a, item_b),
+    CHECK (item_a < item_b)
+) WITHOUT ROWID;
+-- For the foreign key, when an item is deleted.
+CREATE INDEX duplicate_dismissals_b ON duplicate_dismissals (item_b);
+"#;

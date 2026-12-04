@@ -13,6 +13,8 @@
 //!   poster frames (GStreamer), backed by the on-disk [`ThumbnailCache`].
 //! - [`export`]: exported copies, decoded as thumbnails are and encoded as
 //!   JPEG with only the metadata given.
+//! - [`picture_signature`]: what Duplicates compares to find copies of a
+//!   picture, resized or recompressed.
 //! - [`Edited`]: photos shown with the edits Shotwell stores for them, in
 //!   thumbnails, the viewer and exported copies.
 //!
@@ -24,6 +26,7 @@ mod edited;
 pub mod export;
 mod jpeg;
 pub mod metadata;
+mod perceptual;
 mod pool;
 mod thumbnail;
 mod video;
@@ -35,6 +38,10 @@ mod tests;
 
 pub use cache::{SourceFingerprint, ThumbnailCache};
 pub use edited::{Edited, FaceFrames, Fractions};
+pub use perceptual::{
+    MAX_CELL_DIFFERENCE, SIGNATURE_BYTES, Signature, picture_signature, signature_of,
+    signatures_match,
+};
 pub use pool::{MediaKind, PoolConfig, ThumbnailPool, ThumbnailResult, ThumbnailTicket};
 pub use thumbnail::{
     PaddedThumbnail, Picture, PictureFormat, THUMBNAIL_SHORT_EDGE, Thumbnail, ThumbnailError,

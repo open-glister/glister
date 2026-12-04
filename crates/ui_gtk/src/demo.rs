@@ -25,11 +25,11 @@ use gtk::{gdk, glib, prelude::*};
 
 use crate::source::{
     Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, DateChange, DatesChanged, DeletedTag,
-    EmbeddedVideo, Event, EventId, ExportProgress, ExportReport, ExportSettings, FolderProgress,
-    FolderReport, FolderScan, FolderScanStep, FoundFiles, ImportBatch, ImportFrom, ImportReport,
-    ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture,
-    MediaKind, OrganiseProgress, OrganiseReport, ShotwellSearch, StoredDate, Tag, TagId,
-    TimelineItem,
+    DuplicateGroup, DuplicateRemoval, EmbeddedVideo, Event, EventId, ExportProgress, ExportReport,
+    ExportSettings, FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles,
+    ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange,
+    LibrarySource, LocalDateTime, LocalFuture, MediaKind, OrganiseProgress, OrganiseReport,
+    RemovedDuplicates, ShotwellSearch, StoredDate, Tag, TagId, TimelineItem,
 };
 
 mod memory_events;
@@ -1119,6 +1119,30 @@ impl LibrarySource for DemoSource {
 
     fn delete_for_good(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>> {
         Box::pin(std::future::ready(Ok(self.trash.delete(items))))
+    }
+
+    /// The demo library's pictures are all different: none is a copy.
+    fn duplicates(&self) -> LocalFuture<Result<Vec<DuplicateGroup>, String>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
+    fn keep_duplicate(
+        &self,
+        _group: Vec<ItemId>,
+        _keep: ItemId,
+    ) -> LocalFuture<Result<(), String>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn dismiss_duplicates(&self, _group: Vec<ItemId>) -> LocalFuture<Result<(), String>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn remove_duplicates(
+        &self,
+        _removals: Vec<DuplicateRemoval>,
+    ) -> LocalFuture<Result<RemovedDuplicates, String>> {
+        Box::pin(std::future::ready(Ok(RemovedDuplicates::default())))
     }
 }
 
