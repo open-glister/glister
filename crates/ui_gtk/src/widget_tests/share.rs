@@ -162,16 +162,19 @@ fn a_drag_from_a_selected_picture_offers_the_selection_and_keeps_it() {
     assert_eq!(selected(&view), [1, 3]);
     let content = drag_from(&view, 3).expect("a drag of the selection");
     assert_eq!(uris(&content), [uri(&items[1]), uri(&items[3])]);
-    // The drag stops the click: no release narrows the selection.
-    gesture.emit_by_name::<()>("stopped", &[]);
-    gesture.emit_by_name::<()>("released", &[&1i32, &0.0f64, &0.0f64]);
-    run_for(Duration::from_millis(20));
+    // The drag cancels the click: no release narrows the selection.
+    gesture.emit_by_name::<()>("cancel", &[&None::<gdk::EventSequence>]);
+    release(&view, &gesture, 3);
+    assert_eq!(selected(&view), [1, 3]);
+
+    // Moved as far as a drag would, but with none, neither.
+    let gesture = press(&view, 3);
+    release(&view, &gesture, 5);
     assert_eq!(selected(&view), [1, 3]);
 
     // Released without a drag, it is a click: only it stays selected.
     let gesture = press(&view, 3);
-    gesture.emit_by_name::<()>("released", &[&1i32, &0.0f64, &0.0f64]);
-    run_for(Duration::from_millis(20));
+    release(&view, &gesture, 3);
     assert_eq!(selected(&view), [3]);
 
     // From a picture not selected, which the press selects, a drag draws
@@ -179,6 +182,48 @@ fn a_drag_from_a_selected_picture_offers_the_selection_and_keeps_it() {
     press(&view, 5);
     assert_eq!(selected(&view), [5]);
     assert!(drag_from(&view, 5).is_none());
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// Releases the press of `gesture` on the item at `index` of `view`.
+fn release(view: &TimelineView, gesture: &gtk::GestureClick, index: usize) {
+    let (x, y) = tile_centre(view, index);
+    gesture.emit_by_name::<()>("released", &[&1i32, &f64::from(x), &f64::from(y)]);
+    run_for(Duration::from_millis(20));
+}
+
+/// Holds the press of `gesture` past the double-click time, when GTK
+/// stops waiting for a second press while the button is still down.
+fn hold(view: &TimelineView, gesture: &gtk::GestureClick) {
+    let double_click = view.settings().gtk_double_click_time();
+    run_for(Duration::from_millis(
+        u64::try_from(double_click).unwrap_or(400) + 50,
+    ));
+    gesture.emit_by_name::<()>("stopped", &[]);
+}
+
+#[gtk::test]
+fn a_slow_click_on_a_selected_picture_still_narrows_the_selection() {
+    let items = generate_items(20, 7);
+    let (window, root, _) = share_window(Rc::new(SmallLibrary::new(items)));
+    let view = shown_timeline(&root);
+    click(&view, 1, NONE);
+    click(&view, 2, CTRL);
+    click(&view, 3, CTRL);
+
+    // Held past the double-click time, a click on one of three selected
+    // pictures still selects it alone.
+    let gesture = press(&view, 1);
+    hold(&view, &gesture);
+    release(&view, &gesture, 1);
+    assert_eq!(selected(&view), [1]);
+
+    // And on the only one selected, it still deselects it.
+    let gesture = press(&view, 1);
+    hold(&view, &gesture);
+    release(&view, &gesture, 1);
+    assert!(selected(&view).is_empty());
     window.close();
     run_for(Duration::from_millis(50));
 }

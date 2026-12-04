@@ -174,9 +174,9 @@ struct State {
     /// without Ctrl or Shift: a drag from there takes the selection out
     /// rather than draw a band.
     drag_armed: Option<u32>,
-    /// That press's picture, which a release without a drag selects alone,
-    /// as a click does.
-    narrow_on_release: Option<u32>,
+    /// That press's picture and point: a release near it, with no drag,
+    /// selects the picture alone, as a click does.
+    narrow_on_release: Option<(u32, (f32, f32))>,
     /// The item last clicked or opened, which Enter opens when the
     /// pointer is on none.
     current: Option<u32>,
@@ -323,6 +323,7 @@ fn drag_out_source(view: &TimelineView) -> gtk::DragSource {
             return;
         };
         view.end_hover();
+        view.imp().state.borrow_mut().narrow_on_release = None;
         let texture = {
             let state = view.imp().state.borrow();
             state
@@ -524,21 +525,24 @@ mod imp {
                     _ => {}
                 }
             });
-            // A release that ended no drag selects the picture pressed
-            // alone; a press that became a drag, or two, does not.
+            // A release near its press, however long held, selects the
+            // picture pressed alone; a press that became a drag, or moved
+            // as far as one would, or two, does not.
             let weak = view.downgrade();
-            click.connect_released(move |_, presses, _, _| {
-                if let Some(view) = weak.upgrade() {
-                    let pressed = view.imp().state.borrow_mut().narrow_on_release.take();
-                    if let Some(index) = pressed.filter(|_| presses == 1) {
-                        view.narrow_to(index);
-                    }
-                }
-            });
-            let weak = view.downgrade();
-            click.connect_stopped(move |_| {
-                if let Some(view) = weak.upgrade() {
-                    view.imp().state.borrow_mut().narrow_on_release = None;
+            click.connect_released(move |_, presses, x, y| {
+                let Some(view) = weak.upgrade() else {
+                    return;
+                };
+                let pressed = view.imp().state.borrow_mut().narrow_on_release.take();
+                if let Some((index, (start_x, start_y))) = pressed.filter(|_| presses == 1)
+                    && !view.drag_check_threshold(
+                        start_x as i32,
+                        start_y as i32,
+                        x as i32,
+                        y as i32,
+                    )
+                {
+                    view.narrow_to(index);
                 }
             });
             let weak = view.downgrade();
@@ -1411,7 +1415,7 @@ impl TimelineView {
         });
         let armed = on_selected.filter(|_| plain);
         state.drag_armed = armed;
-        state.narrow_on_release = armed;
+        state.narrow_on_release = armed.map(|index| (index, (x, y)));
         if armed.is_some() {
             state.current = armed;
             return;
