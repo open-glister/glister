@@ -27,6 +27,7 @@ use jiff::{civil::date, tz::Offset};
 use super::*;
 use crate::{
     folder_import::{set_library_folder, tests::photo},
+    library::ALREADY_OPEN,
     organise::{
         files::Disk,
         tests::{Crash, Crashing},
@@ -210,11 +211,31 @@ impl Fixture {
         replace_file(&self.library, files, &self.cache, self.photo, chosen)
     }
 
-    /// Closes the library and opens it again, as the next start does.
-    fn reopen(&mut self) {
-        let (library, opened) = Library::open(self.dir.path().join("library.db"), |_| Ok(()));
-        opened.recv_blocking().expect("opened").expect("open");
-        self.library = library;
+    /// Closes the library and opens it again, as the next start does,
+    /// once its thread has ended and released the library's lock.
+    fn reopen(self) -> Self {
+        let Self {
+            dir,
+            root,
+            card,
+            library,
+            cache,
+            photo,
+            video,
+            album,
+        } = self;
+        drop(library);
+        let library = crate::library::open_when_released(&dir.path().join("library.db"));
+        Self {
+            dir,
+            root,
+            card,
+            library,
+            cache,
+            photo,
+            video,
+            album,
+        }
     }
 }
 
@@ -531,7 +552,7 @@ fn a_crash_at_any_step_is_undone_at_the_next_start() {
             Err(panic) if panic.is::<Crash>() => true,
             Err(panic) => std::panic::resume_unwind(panic),
         };
-        fixture.reopen();
+        fixture = fixture.reopen();
         let state = (tree(&fixture.root), fixture.path(fixture.photo));
         assert!(fixture.journal().is_empty(), "crash at change {at}");
         if !crashed {
@@ -564,7 +585,7 @@ fn a_crash_while_putting_back_is_undone_at_the_next_start() {
             Err(panic) if panic.is::<Crash>() => true,
             Err(panic) => std::panic::resume_unwind(panic),
         };
-        fixture.reopen();
+        fixture = fixture.reopen();
         assert!(fixture.journal().is_empty(), "crash at change {at}");
         if !crashed {
             assert_eq!(fixture.path(fixture.photo), ORIGINAL);
@@ -594,10 +615,33 @@ fn a_crash_before_the_library_folder_returns_waits_for_it() {
     // The disk unmounted: nothing is undone, nothing forgotten.
     let unmounted = fixture.dir.path().join("unmounted");
     fs::rename(&fixture.root, &unmounted).expect("unmount");
-    fixture.reopen();
+    fixture = fixture.reopen();
     assert_eq!(fixture.journal().len(), 1);
     fs::rename(&unmounted, &fixture.root).expect("mount");
-    fixture.reopen();
+    fixture = fixture.reopen();
     assert!(fixture.journal().is_empty());
     assert_eq!(fixture.path(fixture.photo), ORIGINAL);
+}
+
+#[test]
+fn a_second_process_neither_opens_the_library_nor_undoes_a_replacement() {
+    let fixture = Fixture::new();
+    let chosen = fixture.chosen("new.png", &png(200));
+    // A replacement under way: its copy at its new name, journaled.
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        fixture.replace(&Crashing::new(1), &chosen)
+    }));
+    assert!(outcome.is_err());
+    let under_way = tree(&fixture.root);
+    assert!(under_way.contains_key("2020/a.png"));
+
+    // Another launch, while this one has the library open.
+    let (_second, opened) = Library::open(fixture.dir.path().join("library.db"), |_| Ok(()));
+    let error = opened
+        .recv_blocking()
+        .expect("answered")
+        .expect_err("refused");
+    assert!(error.ends_with(ALREADY_OPEN), "{error}");
+    assert_eq!(tree(&fixture.root), under_way);
+    assert_eq!(fixture.journal().len(), 1);
 }

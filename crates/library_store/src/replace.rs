@@ -401,8 +401,9 @@ impl LibraryStore {
     /// Puts the replaced file `file` back as its item's file, and the
     /// file the item has in the Trash in its place, as of `now_unix`, as
     /// journaled: the item's replacement goes from the item's path to
-    /// `file`'s. Then forgets the replacement. One transaction, synced.
-    /// Returns the item.
+    /// `file`'s. The item leaves the Trash if it was in it: its original
+    /// is restored with it. Then forgets the replacement. One
+    /// transaction, synced. Returns the item.
     ///
     /// Refused, changing nothing, unless `file` is a replaced file in the
     /// Trash and that replacement is journaled, from the paths they have.
@@ -433,6 +434,10 @@ impl LibraryStore {
             transaction.execute(
                 "UPDATE media_items SET trashed_at_unix = ?2 WHERE id = ?1",
                 params![file.get(), now_unix],
+            )?;
+            transaction.execute(
+                "UPDATE media_items SET trashed_at_unix = NULL WHERE id = ?1",
+                [item.get()],
             )?;
             // Shotwell's record goes with the file it describes, if
             // either has it.

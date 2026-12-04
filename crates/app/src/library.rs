@@ -9,6 +9,13 @@
 //! the user interface never touches the disk, and writes never contend
 //! with reads for the database.
 //!
+//! One process at a time opens a library: the thread holds an exclusive
+//! lock on `library.db.lock`, beside the database, while it runs. A second
+//! launch, which only hands over to the running Glister, cannot take it
+//! and leaves the library alone: above all, it never undoes the running
+//! one's replacement under way ([`crate::replace`]). The kernel releases
+//! the lock when the process ends, however it ends.
+//!
 //! The [`Indexer`] reads the files the library has not read yet (see
 //! [`crate::facts`]) on a thread of its own, newest first, and stores what
 //! they say in batches. The [`SidecarWriter`] writes the edited values to
@@ -17,7 +24,8 @@
 //! `crate::duplicates`).
 
 use std::{
-    path::PathBuf,
+    fs::{File, OpenOptions, TryLockError},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     thread,
     time::Instant,
@@ -64,7 +72,8 @@ impl Library {
         thread::Builder::new()
             .name("glister-library".to_owned())
             .spawn(move || {
-                let mut opened = match open(path) {
+                // Held until the thread ends.
+                let (_owner, mut opened) = match open(path) {
                     Ok(opened) => opened,
                     Err(error) => {
                         let _ =
@@ -111,8 +120,46 @@ impl Library {
     }
 }
 
-fn open(path: PathBuf) -> Result<Opened, String> {
+/// Why a library is not opened while another process has it open.
+pub(crate) const ALREADY_OPEN: &str = "another Glister has this library open";
+
+/// Opens the library at `database`, as the next start does, once the
+/// thread of one this process dropped has ended and released its lock.
+#[cfg(test)]
+pub(crate) fn open_when_released(database: &Path) -> Library {
+    for _ in 0..500 {
+        let (library, opened) = Library::open(database.to_owned(), |_| Ok(()));
+        match opened.recv_blocking().expect("opened") {
+            Ok(()) => return library,
+            Err(error) => assert!(error.ends_with(ALREADY_OPEN), "{error}"),
+        }
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+    unreachable!("the library's lock was never released")
+}
+
+/// The lock that makes this process the one with `database` open, taken.
+fn owner_lock(database: &Path) -> Result<File, String> {
+    let mut name = database.as_os_str().to_owned();
+    name.push(".lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&name)
+        .map_err(|error| format!("{}: {error}", Path::new(&name).display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(ALREADY_OPEN.to_owned()),
+        Err(TryLockError::Error(error)) => Err(format!("{}: {error}", Path::new(&name).display())),
+    }
+}
+
+fn open(path: PathBuf) -> Result<(File, Opened), String> {
     let started = Instant::now();
+    // Before the database: only the process that has it open may touch
+    // the library's files.
+    let owner = owner_lock(&path)?;
     let mut store = LibraryStore::open(&path).map_err(|error| error.to_string())?;
     let root = store.library_root().map_err(|error| error.to_string())?;
     // Before any job: nothing else reads the library, or its files, yet.
@@ -121,7 +168,7 @@ fn open(path: PathBuf) -> Result<Opened, String> {
         "library: opened in {:.1}ms",
         started.elapsed().as_secs_f64() * 1000.0
     );
-    Ok(Opened { store, root })
+    Ok((owner, Opened { store, root }))
 }
 
 /// Work that runs on a thread of its own, one run at a time: asked while

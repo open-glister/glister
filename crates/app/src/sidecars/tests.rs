@@ -104,13 +104,7 @@ impl Library {
 
     /// The library as Glister opens it at its next start.
     fn open(&self) -> crate::library::Library {
-        let (library, opened) =
-            crate::library::Library::open(self.folder.path().join("library.db"), |_| Ok(()));
-        opened
-            .recv_blocking()
-            .expect("opened")
-            .expect("no open error");
-        library
+        crate::library::open_when_released(&self.folder.path().join("library.db"))
     }
 
     fn store(&self) -> LibraryStore {
@@ -307,6 +301,7 @@ fn keywords_written_just_before_glister_stopped_are_still_its_own_to_take_out() 
 
     // At the next start the sidecar already holds the keyword: it stays
     // Glister's, and goes with the tag.
+    drop(opened);
     let reopened = library.open();
     let counts = write_keywords_due(&reopened, &mut HashSet::new());
     assert_eq!(counts.unchanged, 1, "{counts:?}");

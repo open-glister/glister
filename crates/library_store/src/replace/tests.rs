@@ -259,6 +259,32 @@ fn putting_back_swaps_the_files_and_again_swaps_them_back() {
 }
 
 #[test]
+fn putting_back_the_file_of_an_item_in_the_trash_restores_the_item() {
+    let (mut store, id) = library();
+    let file = replace(&mut store, id, "2020/a-1.jpg");
+    store.move_to_trash(&[id], 150).expect("trash");
+    store
+        .journal_replacement(&Replacement {
+            item: id,
+            from: path("2020/a-1.jpg"),
+            to: path("2020/a.jpg"),
+            placed: None,
+            sidecar: None,
+        })
+        .expect("journal");
+
+    assert_eq!(store.put_back(file, 200), Ok(id));
+
+    let item = store.item(id).expect("item").expect("exists");
+    assert_eq!(
+        (item.path, item.trashed_at_unix),
+        (path("2020/a.jpg"), None)
+    );
+    let other = store.item(file).expect("item").expect("exists");
+    assert_eq!(other.trashed_at_unix, Some(200));
+}
+
+#[test]
 fn a_replacement_not_as_journaled_changes_nothing() {
     let (mut store, id) = library();
     // Nothing journaled.
