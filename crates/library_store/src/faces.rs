@@ -44,6 +44,9 @@ use crate::{
     codec::{id_from_db, path_from_db},
 };
 
+/// Recomputes tried after a scanner batch while changes overtake them.
+const PASS_RECOMPUTES: usize = 3;
+
 /// A photo the active embedder has not scanned yet.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UnscannedPhoto {
@@ -120,7 +123,8 @@ impl LibraryStore {
 
     /// Stores what `embedder` found in each photo and marks the photos
     /// scanned, in one transaction, then recomputes assignments, clusters
-    /// and suggestions with `thresholds` ([`LibraryStore::recompute_faces`]).
+    /// and suggestions with `thresholds` ([`LibraryStore::recompute_faces`]),
+    /// whose failure is reported, not returned: the scans stay stored.
     /// Photos deleted since they were listed are skipped. Returns `false`,
     /// storing nothing, when People is off: it was turned off, and its data
     /// deleted, while the photos were being analysed.
@@ -153,7 +157,7 @@ impl LibraryStore {
         }
         write_machine_faces(&transaction, &before, &after)?;
         transaction.commit()?;
-        self.recompute_faces(embedder, thresholds)?;
+        self.recompute_after_pass(embedder, thresholds);
         Ok(true)
     }
 
@@ -235,7 +239,7 @@ impl LibraryStore {
         }
         write_machine_faces(&transaction, &before, &after)?;
         transaction.commit()?;
-        self.recompute_faces(embedder, thresholds)?;
+        self.recompute_after_pass(embedder, thresholds);
         Ok(true)
     }
 
@@ -256,6 +260,27 @@ impl LibraryStore {
         let mut after = before.clone();
         let suggestions = after.recompute(embedder, thresholds);
         self.write_recompute(&before, &after, &suggestions)
+    }
+
+    /// The recompute after a scanner batch, stored already: tried again
+    /// while changes overtake it, at most [`PASS_RECOMPUTES`] times, then
+    /// left to the next batch or correction. Its failure is reported, not
+    /// returned: the batch is stored, and the scan goes on.
+    fn recompute_after_pass(&mut self, embedder: &str, thresholds: &Thresholds) {
+        for _ in 0..PASS_RECOMPUTES {
+            match self.recompute_faces(embedder, thresholds) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(error) => {
+                    eprintln!("glister: cannot recompute People after a scan: {error}");
+                    return;
+                }
+            }
+        }
+        eprintln!(
+            "glister: People changed during {PASS_RECOMPUTES} recomputes after a scan; the next \
+             batch or correction recomputes"
+        );
     }
 
     /// Writes `after`, recomputed from `before`, unless the faces are no

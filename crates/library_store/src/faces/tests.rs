@@ -288,6 +288,47 @@ fn a_correction_made_during_a_recompute_is_stored_at_once_and_survives_it() {
     );
 }
 
+/// A scanner batch whose recompute fails, here on a trigger standing for
+/// a busy database, is stored all the same: the scanner goes on.
+#[test]
+fn a_batch_whose_recompute_fails_is_stored() {
+    let mut store = library(3);
+    store
+        .connection
+        .execute_batch(
+            "CREATE TEMP TRIGGER no_clusters BEFORE UPDATE OF cluster_id ON faces \
+             WHEN NEW.cluster_id IS NOT NULL BEGIN SELECT RAISE(ABORT, 'busy'); END;",
+        )
+        .expect("trigger");
+    // The same face on three photos: the recompute groups them.
+    let scans: Vec<_> = (1..=3)
+        .map(|photo| (id(photo), vec![odd_face(0)]))
+        .collect();
+
+    assert_eq!(store.record_face_scans(MODEL, &SFACE, &scans), Ok(true));
+
+    let set = store.face_set().expect("load");
+    assert_eq!(set.faces().count(), 3, "the batch is stored");
+    assert!(
+        set.faces().all(|face| face.cluster.is_none()),
+        "not recomputed"
+    );
+    assert_eq!(
+        store.unscanned_photos(MODEL).map(|photos| photos.len()),
+        Ok(0)
+    );
+    store
+        .connection
+        .execute_batch("DROP TRIGGER no_clusters;")
+        .expect("drop");
+    assert_eq!(store.recompute_faces(MODEL, &SFACE), Ok(true));
+    let set = store.face_set().expect("load");
+    assert!(
+        set.faces().all(|face| face.cluster.is_some()),
+        "recomputed later"
+    );
+}
+
 #[test]
 fn people_ids_are_never_reused_and_merges_delete_the_merged() {
     let mut store = library(1);

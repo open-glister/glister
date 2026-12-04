@@ -497,8 +497,13 @@ fn spawn_writer(
                     "people: change stored in {:.1}ms",
                     started.elapsed().as_secs_f64() * 1000.0
                 );
-                if result == Ok(true) {
-                    let _ = recompute.send(());
+                // A recompute thread that died (a panic, a bug) says so; the
+                // corrections are still stored.
+                if result == Ok(true) && recompute.send(()).is_err() {
+                    eprintln!(
+                        "glister: the People recompute thread stopped: automatic \
+                         assignments and groups are no longer updated"
+                    );
                 }
                 let _ = job.reply.send_blocking(result.map(|_| ()));
                 let _ = notify.try_send(());
@@ -508,11 +513,7 @@ fn spawn_writer(
     jobs
 }
 
-/// The recompute thread: its own connection, one recompute of the
-/// automatic assignments and groups at a time. The requests made during
-/// one make a single next one. A recompute that a change overtook writes
-/// nothing ([`LibraryStore::recompute_faces`]); that change's own request
-/// runs it again.
+/// The recompute thread: its own connection, running [`recompute_loop`].
 fn spawn_recompute(database: PathBuf, notify: async_channel::Sender<()>) -> mpsc::Sender<()> {
     let (requests, queue) = mpsc::channel::<()>();
     std::thread::Builder::new()
@@ -525,27 +526,48 @@ fn spawn_recompute(database: PathBuf, notify: async_channel::Sender<()>) -> mpsc
                     return;
                 }
             };
-            while queue.recv().is_ok() {
-                while queue.try_recv().is_ok() {}
-                let started = std::time::Instant::now();
-                let result = store.recompute_faces(Models::EMBEDDER_ID, &Thresholds::SFACE);
-                let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-                match result {
-                    Ok(true) => {
-                        glister_profiler::profile!(
-                            "people: recomputed after changes in {elapsed:.1}ms"
-                        );
-                        let _ = notify.try_send(());
-                    }
-                    Ok(false) => glister_profiler::profile!(
-                        "people: recompute of {elapsed:.1}ms dropped, the faces changed meanwhile"
-                    ),
-                    Err(error) => eprintln!("glister: cannot recompute People: {error}"),
-                }
-            }
+            recompute_loop(&queue, &notify, || {
+                store.recompute_faces(Models::EMBEDDER_ID, &Thresholds::SFACE)
+            });
         })
         .expect("spawn the People recompute thread");
     requests
+}
+
+/// One recompute of the automatic assignments and groups at a time, until
+/// `requests` closes; the requests made during one make a single next one.
+/// A recompute that a change overtook writes nothing
+/// ([`LibraryStore::recompute_faces`]) and runs again at once: not every
+/// change asks for one (a Trash emptied, a face drawn).
+fn recompute_loop(
+    requests: &mpsc::Receiver<()>,
+    notify: &async_channel::Sender<()>,
+    mut recompute: impl FnMut() -> Result<bool, StoreError>,
+) {
+    while requests.recv().is_ok() {
+        loop {
+            while requests.try_recv().is_ok() {}
+            let started = std::time::Instant::now();
+            let result = recompute();
+            let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+            match result {
+                Ok(true) => {
+                    glister_profiler::profile!(
+                        "people: recomputed after changes in {elapsed:.1}ms"
+                    );
+                    let _ = notify.try_send(());
+                    break;
+                }
+                Ok(false) => glister_profiler::profile!(
+                    "people: recompute of {elapsed:.1}ms dropped, the faces changed meanwhile; again"
+                ),
+                Err(error) => {
+                    eprintln!("glister: cannot recompute People: {error}");
+                    break;
+                }
+            }
+        }
+    }
 }
 
 /// A connection that waits as long as it takes for the face scanner's
@@ -886,6 +908,27 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(stored(&store), expected, "the recompute kept them");
+    }
+
+    /// A recompute that a change overtook runs again at once, without a
+    /// new request: the change may not ask for one.
+    #[test]
+    fn a_refused_recompute_runs_again_without_a_new_request() {
+        let (requests, queue) = mpsc::channel();
+        let (notify, notified) = async_channel::unbounded();
+        let answers = std::cell::RefCell::new(vec![Ok(true), Ok(false), Ok(false)]);
+        requests.send(()).expect("a request");
+        drop(requests);
+
+        recompute_loop(&queue, &notify, || {
+            answers.borrow_mut().pop().expect("an answer")
+        });
+
+        assert!(
+            answers.borrow().is_empty(),
+            "ran three times for one request"
+        );
+        assert_eq!(notified.len(), 1, "said once, when written");
     }
 
     /// A library at `database` of `photos` synthetic photos showing 1 to 4
