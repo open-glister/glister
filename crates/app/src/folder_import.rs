@@ -50,6 +50,12 @@
 //! which importing the same folder again takes as its item, or a sidecar
 //! renamed before its picture, which that import places the picture next
 //! to. Cancelling stops after the current file.
+//!
+//! Placing a copy under its name and storing its item hold the library's
+//! files lock (`Library::lock_files`): keeping the library organised and
+//! adding the files found in the library folder never see one without the
+//! other. The library folder itself, telling the library it moved and
+//! adding the files found in it, is `library_folder`'s.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -80,12 +86,16 @@ use crate::{
 };
 
 mod copy;
+mod library_folder;
 #[cfg(test)]
 mod tests;
 
 use copy::{AtName, Copied, CopyError};
 pub use copy::{Disk, Storage};
 pub(crate) use copy::{candidate_name, make_folders};
+pub use library_folder::{
+    Added, FolderChangeError, add_found, change_library_folder, scan_library_folder,
+};
 
 /// Kept free on the library's disk beyond what an import copies: room for
 /// the database, the thumbnails and the system.
@@ -916,13 +926,16 @@ impl Run<'_> {
             .file_name()
             .ok_or_else(|| Stop::Failed(Failure::Read, "the file has no name".to_owned()))?;
         let (hash, length) = (copied.hash, copied.length);
+        // No file is added from the library folder, nor moved into its
+        // day folder, between the copy taking its name and its item.
+        let _files = self.library.lock_files();
         let placed = self.place(&folder, &day, name, copied, sidecar)?;
         let (path, sidecar, found) = match placed {
             Placed::Duplicate => return Ok(Outcome::Duplicate),
             Placed::Copied { path, sidecar } => (path, sidecar, false),
             Placed::Found { path, sidecar } => (path, sidecar, true),
         };
-        let item = |relative| self.item(file, &facts, relative, length);
+        let item = |relative| new_item(file, &facts, relative, length, self.batch);
         let relative = match self.store(&folder, &day, &path, item, hash) {
             Ok(relative) => relative,
             Err(stop) => {
@@ -1087,39 +1100,40 @@ impl Run<'_> {
             "no free name for the copy".to_owned(),
         ))
     }
+}
 
-    /// The item for `file`, copied to `path`: what the import knows of it
-    /// until the indexer reads the copy.
-    fn item(
-        &self,
-        file: &SourceFile,
-        facts: &FileFacts,
-        path: RelativePath,
-        length: u64,
-    ) -> MediaItem {
-        MediaItem {
-            kind: file.kind,
-            path,
-            file_size: length,
-            mime_type: facts
-                .mime_type
-                .clone()
-                .unwrap_or_else(|| file.mime_type.to_owned()),
-            // The file's own: the indexer applies its sidecar's, as for any
-            // file it reads.
-            captured: facts.captured,
-            imported_at_unix: now_unix(),
-            import_batch: self.batch,
-            pixel_size: facts.pixel_size,
-            orientation: facts.orientation.unwrap_or(Orientation::Normal),
-            video_duration: facts.video_duration,
-            favourite: false,
-            trashed_at_unix: None,
-            title: None,
-            comment: None,
-            event: None,
-            facts: CaptureFacts::default(),
-        }
+/// The item for `file`, at `path` under the library folder, holding
+/// `length` bytes, of the import `batch`: what reading it said, until the
+/// indexer reads it.
+fn new_item(
+    file: &SourceFile,
+    facts: &FileFacts,
+    path: RelativePath,
+    length: u64,
+    batch: i64,
+) -> MediaItem {
+    MediaItem {
+        kind: file.kind,
+        path,
+        file_size: length,
+        mime_type: facts
+            .mime_type
+            .clone()
+            .unwrap_or_else(|| file.mime_type.to_owned()),
+        // The file's own: the indexer applies its sidecar's, as for any
+        // file it reads.
+        captured: facts.captured,
+        imported_at_unix: now_unix(),
+        import_batch: batch,
+        pixel_size: facts.pixel_size,
+        orientation: facts.orientation.unwrap_or(Orientation::Normal),
+        video_duration: facts.video_duration,
+        favourite: false,
+        trashed_at_unix: None,
+        title: None,
+        comment: None,
+        event: None,
+        facts: CaptureFacts::default(),
     }
 }
 

@@ -24,7 +24,7 @@ use glister_media::{
 use super::*;
 
 /// A 64 × 48 JPEG taken on `date` at noon, its pixels all `shade`.
-fn photo((year, month, day): (u16, u8, u8), shade: u8) -> Vec<u8> {
+pub(super) fn photo((year, month, day): (u16, u8, u8), shade: u8) -> Vec<u8> {
     let metadata = PhotoMetadata {
         format: ImageFormat::Jpeg,
         width: 64,
@@ -56,10 +56,10 @@ fn photo((year, month, day): (u16, u8, u8), shade: u8) -> Vec<u8> {
     synthetic::jpeg(&vec![shade; 64 * 48 * 3], 64, 48, &metadata, None).expect("jpeg")
 }
 
-const SUMMER: (u16, u8, u8) = (2024, 7, 14);
+pub(super) const SUMMER: (u16, u8, u8) = (2024, 7, 14);
 
 /// Writes `bytes` at `path`, making its folders.
-fn write(path: &Path, bytes: &[u8]) {
+pub(super) fn write(path: &Path, bytes: &[u8]) {
     fs::create_dir_all(path.parent().expect("parent")).expect("folders");
     fs::write(path, bytes).expect("write");
 }
@@ -108,15 +108,15 @@ fn hash_of(bytes: &[u8]) -> ContentHash {
 
 /// A library in a temporary folder with its library folder set, and a
 /// card to import from.
-struct Fixture {
+pub(super) struct Fixture {
     _dir: tempfile::TempDir,
-    root: PathBuf,
+    pub(super) root: PathBuf,
     card: PathBuf,
-    library: Library,
+    pub(super) library: Library,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().expect("temporary folder");
         let root = dir.path().join("library");
         let card = dir.path().join("card");
@@ -191,7 +191,7 @@ impl Fixture {
     }
 
     /// Stores `items` as the library's.
-    fn insert(&self, items: Vec<MediaItem>) -> Vec<MediaItemId> {
+    pub(super) fn insert(&self, items: Vec<MediaItem>) -> Vec<MediaItemId> {
         on_library(&self.library, move |opened| {
             opened.store.insert_items(&items)
         })
@@ -231,7 +231,7 @@ impl Fixture {
 }
 
 /// An item of the library, imported long ago, at `path` in its folder.
-fn library_item(path: &str, file_size: u64) -> MediaItem {
+pub(super) fn library_item(path: &str, file_size: u64) -> MediaItem {
     MediaItem {
         kind: MediaKind::Photo,
         path: RelativePath::new(path).expect("path"),
