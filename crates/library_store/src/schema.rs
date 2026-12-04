@@ -561,3 +561,32 @@ UPDATE media_items SET file_facts_read = 0
 WHERE kind = 1 AND file_facts_read = 1
   AND id IN (SELECT item_id FROM shotwell_items);
 "#;
+
+/// Migration 17: whether Glister keeps the library organised, and the
+/// journal of the moves that organise it.
+pub(crate) const SCHEMA_V17_SQL: &str = r#"
+-- 1 when Glister keeps the library organised: it moves each file into the
+-- Year/Month/Day folder of its date. 0 (the default): it never moves or
+-- renames a file.
+ALTER TABLE preferences ADD COLUMN keep_organised INTEGER NOT NULL DEFAULT 0 CHECK (keep_organised IN (0, 1));
+
+-- The moves under way: an item's file, with its XMP sidecar if it has
+-- one, going from `from_path` to `to_path`, the raw bytes of paths
+-- relative to the library root. A row is written durably before the file
+-- gets its new name, and deleted once the old name is gone: the rows a
+-- crash leaves say which items to settle at the next start. `device` and
+-- `inode` identify the file on its disk, and `sidecar_device` and
+-- `sidecar_inode` its sidecar, so that what lies at either name is known
+-- to be it, or not. No foreign key: a row outlives its item, so that a
+-- move begun is always settled.
+CREATE TABLE file_moves (
+    item_id INTEGER PRIMARY KEY,
+    from_path BLOB NOT NULL,
+    to_path BLOB NOT NULL CHECK (to_path <> from_path),
+    device INTEGER NOT NULL,
+    inode INTEGER NOT NULL,
+    sidecar_device INTEGER,
+    sidecar_inode INTEGER,
+    CHECK ((sidecar_device IS NULL) = (sidecar_inode IS NULL))
+);
+"#;

@@ -13,6 +13,7 @@ use crate::{
         SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
         SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL, SCHEMA_V10_SQL, SCHEMA_V11_SQL,
         SCHEMA_V12_SQL, SCHEMA_V13_SQL, SCHEMA_V14_SQL, SCHEMA_V15_SQL, SCHEMA_V16_SQL,
+        SCHEMA_V17_SQL,
     },
     shotwell::shotwell_levels,
 };
@@ -123,9 +124,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V16_SQL,
         then: None,
     },
+    Migration {
+        version: 17,
+        description: "keeping the library organised, and the journal of its moves",
+        sql: SCHEMA_V17_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 16;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 17;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -314,6 +321,7 @@ mod tests {
                 "face_scans",
                 "face_suggestions",
                 "faces",
+                "file_moves",
                 "item_tags",
                 "library",
                 "media_items",
@@ -456,6 +464,50 @@ mod tests {
             .query_row("SELECT export_tags FROM preferences", [], |row| row.get(0))
             .expect("the preference");
         assert!(!on);
+    }
+
+    #[test]
+    fn a_version_16_library_upgrades_with_its_files_left_alone() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 16).expect("version 16");
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
+                    imported_at_unix) VALUES (1, 0, X'61', 10, 'image/jpeg', 0);",
+            )
+            .expect("insert");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let (organised, moves, items): (bool, i64, i64) = connection
+            .query_row(
+                "SELECT keep_organised, (SELECT COUNT(*) FROM file_moves), \
+                        (SELECT COUNT(*) FROM media_items) FROM preferences",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("state");
+        assert_eq!((organised, moves, items), (false, 0, 1));
+        assert!(
+            connection
+                .execute(
+                    "INSERT INTO file_moves (item_id, from_path, to_path, device, inode) \
+                     VALUES (1, X'61', X'61', 1, 2)",
+                    []
+                )
+                .is_err(),
+            "a move goes somewhere else"
+        );
+        assert!(
+            connection
+                .execute(
+                    "INSERT INTO file_moves (item_id, from_path, to_path, device, inode, \
+                        sidecar_device) VALUES (1, X'61', X'62', 1, 2, 3)",
+                    []
+                )
+                .is_err(),
+            "a sidecar's identity is whole or absent"
+        );
     }
 
     #[test]

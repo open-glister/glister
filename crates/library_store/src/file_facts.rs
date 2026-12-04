@@ -79,6 +79,21 @@ impl LibraryStore {
         ensure_library_root(&self.connection, root, true)
     }
 
+    /// Records `root` as the library root, in place of the one recorded,
+    /// if any: the library's files are now under it, at the same paths
+    /// relative to it. The caller checks that they are.
+    pub fn change_library_root(&mut self, root: &Path) -> StoreResult<()> {
+        if !root.is_absolute() {
+            return Err(StoreError::LibraryRootNotAbsolute(root.to_owned()));
+        }
+        self.connection.execute(
+            "INSERT INTO library (id, root) VALUES (1, ?1) \
+             ON CONFLICT (id) DO UPDATE SET root = excluded.root",
+            [root.as_os_str().as_bytes()],
+        )?;
+        Ok(())
+    }
+
     /// Every item whose file has not been read yet, newest first, so the
     /// top of the timeline is read first.
     pub fn unread_files(&self) -> StoreResult<Vec<UnreadFile>> {
