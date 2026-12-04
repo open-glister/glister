@@ -76,8 +76,12 @@ mod imp {
                 if let Some(field) = weak.upgrade() {
                     if button.is_active() {
                         field.imp().opening.set(true);
-                    } else {
+                    } else if field.imp().entry_shown() {
                         field.close();
+                    } else {
+                        // Open with a query but out of sight, as after a
+                        // click outside its popover: it shows again.
+                        field.open();
                     }
                 }
             });
@@ -200,6 +204,11 @@ mod imp {
         /// Whether the field is in place, not in the popover.
         pub(super) fn holds_entry(&self) -> bool {
             self.entry.parent().as_ref() == Some(self.obj().upcast_ref())
+        }
+
+        /// Whether the field is in sight: in place or in the popover.
+        pub(super) fn entry_shown(&self) -> bool {
+            self.popover.is_visible() || (self.holds_entry() && self.entry.is_child_visible())
         }
 
         /// Whether the field is open and in place.

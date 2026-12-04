@@ -5641,15 +5641,62 @@ fn ctrl_f_puts_the_keys_in_the_search_field() {
 }
 
 /// The search field's slot in the header, and its search button.
-fn search_slot(root: &gtk::Widget) -> (gtk::Widget, gtk::Button) {
+fn search_slot(root: &gtk::Widget) -> (gtk::Widget, gtk::ToggleButton) {
     let slot = search_field(root)
         .ancestor(crate::search_field::SearchField::static_type())
         .expect("the field's slot");
-    let button = descendants::<gtk::Button>(&slot)
+    let button = descendants::<gtk::ToggleButton>(&slot)
         .into_iter()
         .find(|button| button.icon_name().as_deref() == Some("system-search-symbolic"))
         .expect("the search button");
     (slot, button)
+}
+
+#[gtk::test]
+fn a_query_left_in_a_closed_popover_comes_back_with_the_button() {
+    let (window, root) = small_window(Rc::new(SmallLibrary::new(items_without_favourites(20))));
+    let (_, button) = search_slot(&root);
+    let field = search_field(&root);
+    // A selection leaves no room for the field in place: it opens in a
+    // popover.
+    let select_first = || {
+        let view = shown_timeline(&root);
+        click(&view, photos(&view)[0] as usize, NONE);
+        run_for(Duration::from_millis(300));
+    };
+    select_first();
+    button.emit_clicked();
+    run_for(Duration::from_millis(300));
+    assert!(field.ancestor(gtk::Popover::static_type()).is_some());
+    search_for(&root, "photo");
+    assert_eq!(header_title(&root), "Search");
+
+    // A click outside closes the popover; the query stays, out of sight
+    // while a found photo is selected.
+    field
+        .ancestor(gtk::Popover::static_type())
+        .and_downcast::<gtk::Popover>()
+        .expect("the popover")
+        .popdown();
+    select_first();
+    assert!(!field.is_drawable() && button.is_active());
+    assert_eq!(field.text(), "photo");
+
+    // The button shows it again, query intact.
+    button.emit_clicked();
+    run_for(Duration::from_millis(300));
+    assert!(field.is_drawable() && field.ancestor(gtk::Popover::static_type()).is_some());
+    assert!(button.is_active());
+    assert_eq!(field.text(), "photo");
+    assert_eq!(header_title(&root), "Search");
+
+    // Shown, the button closes it.
+    button.emit_clicked();
+    run_for(Duration::from_millis(300));
+    assert!(!field.is_drawable() && !button.is_active());
+    assert_eq!(field.text(), "");
+    window.close();
+    run_for(Duration::from_millis(50));
 }
 
 #[gtk::test]
