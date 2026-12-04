@@ -13,7 +13,13 @@
 //! threads and only completes the future on the main loop, so the user
 //! interface never waits on it.
 
-use std::{future::Future, pin::Pin, time::Duration};
+use std::{
+    future::Future,
+    path::PathBuf,
+    pin::Pin,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
 
 use gtk::gdk;
 
@@ -323,6 +329,71 @@ pub struct ImportReport {
     pub shotwell_unchanged: bool,
 }
 
+/// How far reading a folder to import is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderScanStep {
+    /// Listing the folder: `found` photos and videos so far.
+    Listing { found: u32 },
+    /// Comparing the files whose size the library or the folder holds
+    /// twice: `done` of `total`.
+    Comparing { done: u32, total: u32 },
+}
+
+/// What a folder holds, as an import would copy it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderScan {
+    /// The photos and videos to copy.
+    pub new: u32,
+    /// What they and their XMP sidecars take, in bytes.
+    pub bytes: u64,
+    /// Files whose content the library holds, in the Trash or not.
+    pub in_library: u32,
+    /// Files identical to another one in the folder, copied once.
+    pub repeated: u32,
+    /// Files that are not photos or videos Glister imports.
+    pub unsupported: u32,
+    /// Files and folders that could not be read.
+    pub unreadable: u32,
+}
+
+/// How far a folder import is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FolderProgress {
+    pub files_done: u32,
+    pub files_total: u32,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+}
+
+/// What a folder import did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderReport {
+    pub imported: u32,
+    /// Files skipped because the library holds them or the folder repeats
+    /// them.
+    pub duplicates: u32,
+    /// The files not imported, by reason, such as "could not be read", and
+    /// the first error the system gave for it, if any.
+    pub failed: Vec<FolderFailure>,
+    /// Files that are not photos or videos Glister imports.
+    pub unsupported: u32,
+    /// Whether the user stopped it before its last file.
+    pub cancelled: bool,
+    /// The library failed, which stopped the import.
+    pub stopped: Option<String>,
+    pub elapsed: Duration,
+}
+
+/// Files a folder import could not import, for one reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderFailure {
+    pub count: u32,
+    /// What happened to them: "could not be read".
+    pub reason: String,
+    /// The system's error for the first of them, if any.
+    pub error: Option<String>,
+}
+
 /// The library as the user interface sees it.
 pub trait LibrarySource {
     /// Every item on the timeline, newest first. The first call completes
@@ -384,6 +455,32 @@ pub trait LibrarySource {
         &self,
         step: Box<dyn Fn(ImportStep)>,
     ) -> LocalFuture<Result<ImportReport, String>>;
+
+    /// The folder new imports are copied into, in Year/Month/Day folders;
+    /// `None` until the library has one.
+    fn library_folder(&self) -> LocalFuture<Result<Option<PathBuf>, String>>;
+
+    /// Gives a library without one `folder` to copy its imports into.
+    fn set_library_folder(&self, folder: PathBuf) -> LocalFuture<Result<(), String>>;
+
+    /// Reads `folder` and compares its files with the library's; `step` is
+    /// told how far it is. Completes with `None` once `cancel` is set.
+    fn scan_folder(
+        &self,
+        folder: PathBuf,
+        step: Box<dyn Fn(FolderScanStep)>,
+        cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<Option<FolderScan>, String>>;
+
+    /// Copies the new files the last [`LibrarySource::scan_folder`] found
+    /// into the library folder, as one import; `progress` is told how far
+    /// it is. Once `cancel` is set, it stops after the current file and
+    /// keeps what it copied. The timeline changes once it is done.
+    fn import_folder(
+        &self,
+        progress: Box<dyn Fn(FolderProgress)>,
+        cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<FolderReport, String>>;
 
     /// Every album, by name.
     fn albums(&self) -> LocalFuture<Result<Vec<Album>, String>>;

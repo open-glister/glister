@@ -32,6 +32,7 @@ use std::{
     cell::{Cell, RefCell},
     cmp::Reverse,
     collections::{HashMap, HashSet},
+    path::PathBuf,
     rc::{Rc, Weak},
     time::{Duration, Instant},
 };
@@ -41,7 +42,9 @@ use gtk::{gio, glib, prelude::*};
 use crate::{
     albums,
     collection_page::{Collection, CollectionPage},
-    date_dialog, frame_profile,
+    date_dialog,
+    folder_import_page::{self, FolderImportPage},
+    frame_profile,
     glass::{GlassFrame, Pane},
     header::{DEFAULT_STYLE, HEADER_HEIGHT, Header, set_view_controls},
     header_actions::{self, HeaderActions},
@@ -90,6 +93,7 @@ pub enum Page {
     Group(GroupId),
     Settings,
     Import,
+    FolderImport,
 }
 
 impl Page {
@@ -106,6 +110,7 @@ impl Page {
             Page::Group(_) => "group",
             Page::Settings => "settings",
             Page::Import => "import",
+            Page::FolderImport => "folder-import",
         }
     }
 
@@ -134,7 +139,7 @@ impl Page {
             Page::NoDate => Some(Destination::NoDate),
             Page::Trash => Some(Destination::Trash),
             Page::Album(album) => Some(Destination::Album(album)),
-            Page::Settings | Page::Import => None,
+            Page::Settings | Page::Import | Page::FolderImport => None,
             Page::People | Page::Person(_) | Page::Group(_) => Some(Destination::People),
         }
     }
@@ -152,6 +157,7 @@ struct Navigation {
     sidebar: Rc<Sidebar>,
     people: Option<Rc<PeoplePages>>,
     import: Rc<ImportPage>,
+    folder_import: Rc<FolderImportPage>,
     viewer: Rc<Viewer>,
     /// The Photos timeline.
     photos: TimelineView,
@@ -275,6 +281,10 @@ impl Navigation {
                 actions = self.import.header_items();
                 self.import.opened();
                 "Import from Shotwell".to_owned()
+            }
+            (Page::FolderImport, _) => {
+                actions = self.folder_import.header_items();
+                "Import from Folder".to_owned()
             }
             (_, Some(people)) => {
                 people.open(page);
@@ -1313,6 +1323,47 @@ impl Navigation {
         albums::items_text(&items)
     }
 
+    /// Imports `folder`, or a folder the user chooses. A library without a
+    /// folder to copy into is given one first. While a folder is read or
+    /// imported, shows it instead.
+    fn import_folder(self: &Rc<Self>, folder: Option<PathBuf>) {
+        if self.folder_import.busy() {
+            self.go(Page::FolderImport);
+            return;
+        }
+        let parent = self.stack.root().and_downcast::<gtk::Window>();
+        let (source, notifications) = (self.source.clone(), self.notifications.clone());
+        let navigation = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            match source.library_folder().await {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    let Some(root) =
+                        folder_import_page::choose_library_folder(parent.clone()).await
+                    else {
+                        return;
+                    };
+                    if let Err(error) = source.set_library_folder(root).await {
+                        notifications.show(&error);
+                        return;
+                    }
+                }
+                Err(error) => {
+                    notifications.show(&error);
+                    return;
+                }
+            }
+            let folder = match folder {
+                Some(folder) => Some(folder),
+                None => folder_import_page::choose_folder(parent).await,
+            };
+            if let (Some(folder), Some(navigation)) = (folder, navigation.upgrade()) {
+                navigation.go(Page::FolderImport);
+                navigation.folder_import.scan(folder);
+            }
+        });
+    }
+
     /// People was turned on or off, or deleted.
     fn set_enabled(self: &Rc<Self>, on: bool) {
         self.enabled.set(on);
@@ -1503,6 +1554,8 @@ pub fn build(
     });
     let import = ImportPage::new(source.clone(), &notifications, top_inset as i32);
     stack.add_named(&import.widget, Some(Page::Import.name()));
+    let folder_import = FolderImportPage::new(source.clone(), &notifications, top_inset as i32);
+    stack.add_named(&folder_import.widget, Some(Page::FolderImport.name()));
     let navigation = Rc::new_cyclic(|weak: &Weak<Navigation>| Navigation {
         stack: stack.clone(),
         back: header.back.clone(),
@@ -1513,6 +1566,7 @@ pub fn build(
         sidebar: Rc::clone(&sidebar),
         people: pages.clone(),
         import: Rc::clone(&import),
+        folder_import: Rc::clone(&folder_import),
         viewer: Rc::clone(&viewer),
         photos: view.clone(),
         items: Rc::clone(&items),
@@ -1612,11 +1666,38 @@ pub fn build(
             }
         })
         .build();
-    window.add_action_entries([open_settings, open_import]);
+    let weak = Rc::downgrade(&navigation);
+    let import_folder = gio::ActionEntry::builder("import-folder")
+        .activate(move |_: &gtk::ApplicationWindow, _, _| {
+            if let Some(navigation) = weak.upgrade() {
+                navigation.import_folder(None);
+            }
+        })
+        .build();
+    // The folder to import given, as a removable drive's row may give it.
+    let weak = Rc::downgrade(&navigation);
+    let import_from = gio::ActionEntry::builder("import-from")
+        .parameter_type(Some(glib::VariantTy::STRING))
+        .activate(move |_: &gtk::ApplicationWindow, _, folder| {
+            if let (Some(navigation), Some(folder)) = (
+                weak.upgrade(),
+                folder.and_then(|folder| folder.get::<String>()),
+            ) {
+                navigation.import_folder(Some(PathBuf::from(folder)));
+            }
+        })
+        .build();
+    window.add_action_entries([open_settings, open_import, import_folder, import_from]);
     let weak = Rc::downgrade(&navigation);
     import.connect_show_photos(move || {
         if let Some(navigation) = weak.upgrade() {
             navigation.go_top(Page::Photos);
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
+    folder_import.connect_show_imported(move || {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.go_top(Page::RecentlyImported);
         }
     });
     let mut timelines = vec![view.clone(), navigation.collection.timeline.clone()];

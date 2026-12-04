@@ -14,6 +14,7 @@ mod date_dialog;
 pub mod demo;
 mod face_avatar;
 mod faces_mode;
+mod folder_import_page;
 mod format;
 mod frame_profile;
 mod glass;

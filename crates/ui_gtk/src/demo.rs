@@ -15,7 +15,8 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
     f32::consts::TAU,
-    sync::{Arc, Condvar, Mutex, OnceLock},
+    path::PathBuf,
+    sync::{Arc, Condvar, Mutex, OnceLock, atomic::AtomicBool},
     thread,
     time::Duration,
 };
@@ -23,9 +24,10 @@ use std::{
 use gtk::{gdk, glib, prelude::*};
 
 use crate::source::{
-    Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, DateChange, DatesChanged, ImportBatch,
-    ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime,
-    LocalFuture, MediaKind, ShotwellSearch, StoredDate, TimelineItem,
+    Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, DateChange, DatesChanged,
+    FolderProgress, FolderReport, FolderScan, FolderScanStep, ImportBatch, ImportReport,
+    ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture,
+    MediaKind, ShotwellSearch, StoredDate, TimelineItem,
 };
 
 /// How many items the demo library holds.
@@ -748,6 +750,39 @@ impl LibrarySource for DemoSource {
         &self,
         _step: Box<dyn Fn(ImportStep)>,
     ) -> LocalFuture<Result<ImportReport, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library imports nothing.".to_owned()
+        )))
+    }
+
+    fn library_folder(&self) -> LocalFuture<Result<Option<PathBuf>, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library imports nothing.".to_owned()
+        )))
+    }
+
+    fn set_library_folder(&self, _folder: PathBuf) -> LocalFuture<Result<(), String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library imports nothing.".to_owned()
+        )))
+    }
+
+    fn scan_folder(
+        &self,
+        _folder: PathBuf,
+        _step: Box<dyn Fn(FolderScanStep)>,
+        _cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<Option<FolderScan>, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library imports nothing.".to_owned()
+        )))
+    }
+
+    fn import_folder(
+        &self,
+        _progress: Box<dyn Fn(FolderProgress)>,
+        _cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<FolderReport, String>> {
         Box::pin(std::future::ready(Err(
             "The demo library imports nothing.".to_owned()
         )))

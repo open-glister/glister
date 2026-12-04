@@ -7,7 +7,12 @@
 
 use std::{
     cell::{Cell, RefCell},
+    path::PathBuf,
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -23,9 +28,10 @@ use crate::{
         PeopleSource, Person, PersonId, ScanStatus,
     },
     source::{
-        Album, AlbumId, DateChange, DatesChanged, ImportBatch, ImportReport, ImportStep,
-        ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture,
-        ShotwellLibrary, ShotwellSearch, StoredDate, TimelineItem,
+        Album, AlbumId, DateChange, DatesChanged, FolderFailure, FolderProgress, FolderReport,
+        FolderScan, FolderScanStep, ImportBatch, ImportReport, ImportStep, ItemDetails, ItemId,
+        LibraryChange, LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch,
+        StoredDate, TimelineItem,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -64,6 +70,15 @@ struct SmallLibrary {
     deletions: RefCell<Vec<Vec<ItemId>>>,
     /// Items whose file cannot be deleted: they stay in the Trash.
     undeletable: RefCell<Vec<ItemId>>,
+    /// The folder imports are copied into, once it has one.
+    library_folder: RefCell<Option<PathBuf>>,
+    /// What every folder read holds.
+    folder_scan: FolderScan,
+    /// Every folder read, in order.
+    scanned: RefCell<Vec<PathBuf>>,
+    /// A folder import copies half its files, then waits for a message
+    /// here, when set; cancelled meanwhile, it stops there.
+    folder_gate: Option<async_channel::Receiver<()>>,
 }
 
 impl SmallLibrary {
@@ -86,6 +101,10 @@ impl SmallLibrary {
             change_gate: RefCell::default(),
             deletions: RefCell::default(),
             undeletable: RefCell::default(),
+            library_folder: RefCell::new(Some(PathBuf::from("/home/user/Pictures"))),
+            folder_scan: FolderScan::default(),
+            scanned: RefCell::default(),
+            folder_gate: None,
         }
     }
 }
@@ -255,6 +274,61 @@ impl LibrarySource for SmallLibrary {
                 tags: 1,
                 elapsed: Duration::from_millis(300),
                 shotwell_unchanged: true,
+            })
+        })
+    }
+
+    fn library_folder(&self) -> LocalFuture<Result<Option<PathBuf>, String>> {
+        ready(Ok(self.library_folder.borrow().clone()))
+    }
+
+    fn set_library_folder(&self, folder: PathBuf) -> LocalFuture<Result<(), String>> {
+        self.library_folder.replace(Some(folder));
+        ready(Ok(()))
+    }
+
+    fn scan_folder(
+        &self,
+        folder: PathBuf,
+        step: Box<dyn Fn(FolderScanStep)>,
+        _cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<Option<FolderScan>, String>> {
+        self.scanned.borrow_mut().push(folder);
+        step(FolderScanStep::Listing { found: 3 });
+        step(FolderScanStep::Comparing { done: 1, total: 2 });
+        ready(Ok(Some(self.folder_scan.clone())))
+    }
+
+    fn import_folder(
+        &self,
+        progress: Box<dyn Fn(FolderProgress)>,
+        cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<FolderReport, String>> {
+        let (total, bytes) = (self.folder_scan.new, self.folder_scan.bytes);
+        let gate = self.folder_gate.clone();
+        Box::pin(async move {
+            progress(FolderProgress {
+                files_done: total / 2,
+                files_total: total,
+                bytes_done: bytes / 2,
+                bytes_total: bytes,
+            });
+            if let Some(gate) = gate {
+                let _ = gate.recv().await;
+            }
+            let cancelled = cancel.load(Ordering::Relaxed);
+            Ok(FolderReport {
+                imported: if cancelled { total / 2 } else { total },
+                duplicates: 2,
+                failed: vec![FolderFailure {
+                    count: 1,
+                    reason: "could not be read".to_owned(),
+                    error: Some("Input/output error (os error 5)".to_owned()),
+                }],
+                unsupported: 1,
+                cancelled,
+                stopped: None,
+                elapsed: Duration::from_millis(1_500),
             })
         })
     }
@@ -2010,6 +2084,160 @@ fn the_menu_opens_the_import_which_esc_leaves() {
 
     press_escape(&window);
     assert_eq!(header_title(&root), "Photos");
+    window.close();
+}
+
+/// The labels of the main menu's entries.
+fn main_menu(root: &gtk::Widget) -> Vec<String> {
+    let menu = descendants::<gtk::MenuButton>(root)
+        .into_iter()
+        .find(|button| button.tooltip_text().as_deref() == Some("Main menu"))
+        .and_then(|button| button.menu_model())
+        .expect("the main menu");
+    (0..menu.n_items())
+        .filter_map(|index| {
+            menu.item_attribute_value(index, "label", Some(glib::VariantTy::STRING))
+                .and_then(|label| label.get::<String>())
+        })
+        .collect()
+}
+
+/// The shown progress bar.
+fn shown_progress(root: &gtk::Widget) -> gtk::ProgressBar {
+    descendants::<gtk::ProgressBar>(root)
+        .into_iter()
+        .find(|progress| progress.is_drawable())
+        .expect("the progress")
+}
+
+#[gtk::test]
+fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
+    let (open_gate, gate) = async_channel::bounded(1);
+    let mut library = SmallLibrary::new(generate_items(10, 1));
+    library.folder_scan = FolderScan {
+        new: 4,
+        bytes: 8_000_000,
+        in_library: 2,
+        repeated: 0,
+        unsupported: 1,
+        unreadable: 0,
+    };
+    library.folder_gate = Some(gate);
+    let library = Rc::new(library);
+    let (window, root) = small_window(Rc::clone(&library));
+    assert_eq!(
+        main_menu(&root),
+        ["Import from Folder…", "Import from Shotwell…", "Settings"]
+    );
+
+    // The folder is read, then what it holds is said, with where the
+    // copies go.
+    WidgetExt::activate_action(
+        &window,
+        "win.import-from",
+        Some(&"/media/user/CARD/DCIM".to_variant()),
+    )
+    .expect("the import of a given folder");
+    run_for(Duration::from_millis(100));
+    assert_eq!(header_title(&root), "Import from Folder");
+    assert_eq!(
+        *library.scanned.borrow(),
+        [PathBuf::from("/media/user/CARD/DCIM")]
+    );
+    assert!(label_shown(&root, "DCIM"));
+    let size = |bytes| crate::format::file_size(bytes);
+    assert!(label_shown(
+        &root,
+        &format!("4 new photos and videos, {}.", size(8_000_000))
+    ));
+    assert!(label_shown(
+        &root,
+        "2 already in the library.\n1 file Glister does not import."
+    ));
+    let destination = label_starting(&root, "Glister copies the new photos and videos into")
+        .expect("where the copies go");
+    assert!(
+        destination.contains("/home/user/Pictures, in Year/Month/Day folders"),
+        "{destination}"
+    );
+    assert!(header_button(&root, "Cancel").is_none());
+
+    // While it copies, its progress shows, and Cancel stops it after the
+    // current file.
+    header_button(&root, "Import")
+        .expect("Import, centred in the header")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    let progress = shown_progress(&root);
+    assert_eq!(
+        progress.text().as_deref(),
+        Some(format!("2 of 4 · {} of {}", size(4_000_000), size(8_000_000)).as_str())
+    );
+    assert!((progress.fraction() - 0.5).abs() < 1e-9);
+    assert!(header_button(&root, "Import").is_none());
+    let cancel = header_button(&root, "Cancel").expect("Cancel");
+    cancel.emit_clicked();
+    assert_eq!(
+        progress.text().as_deref(),
+        Some("Stopping after the current file…")
+    );
+    assert!(!cancel.is_sensitive());
+
+    // Done: what it did, and the way to what it imported.
+    open_gate.send_blocking(()).expect("let the import finish");
+    run_for(Duration::from_millis(100));
+    let report =
+        label_starting(&root, "Imported 2 photos and videos in 1.5 s.").expect("the report");
+    for line in [
+        "2 the library already held, or repeated in the folder, skipped.",
+        "1 could not be read: Input/output error (os error 5).",
+        "1 file Glister does not import, left out.",
+        "Cancelled: the other files were not copied.",
+    ] {
+        assert!(report.contains(line), "{report}");
+    }
+    assert!(!progress.is_drawable());
+    assert!(header_button(&root, "Cancel").is_none());
+    header_button(&root, "Show Imported")
+        .expect("Show Imported")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert_eq!(header_title(&root), "Recently imported");
+    window.close();
+}
+
+#[gtk::test]
+fn a_library_without_a_folder_asks_for_one_before_importing() {
+    let library = SmallLibrary::new(generate_items(10, 1));
+    library.library_folder.replace(None);
+    let library = Rc::new(library);
+    let (window, root) = small_window(Rc::clone(&library));
+
+    WidgetExt::activate_action(
+        &window,
+        "win.import-from",
+        Some(&"/media/user/CARD".to_variant()),
+    )
+    .expect("the import of a given folder");
+    run_for(Duration::from_millis(100));
+    let (dialog, cancel) = dialog_button("Choose a Library Folder", "Cancel");
+    assert!(
+        label_starting(
+            dialog.upcast_ref(),
+            "Glister copies the photos and videos you import into one folder, in \
+         Year/Month/Day folders"
+        )
+        .is_some()
+    );
+    assert!(button_labelled(dialog.upcast_ref(), "Choose Folder…").is_some());
+
+    // Cancelled, nothing is read and the library still has no folder.
+    cancel.emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert!(!dialog.is_visible());
+    assert_eq!(header_title(&root), "Photos");
+    assert!(library.scanned.borrow().is_empty());
+    assert!(library.library_folder.borrow().is_none());
     window.close();
 }
 

@@ -197,6 +197,7 @@ impl Header {
         pending.set_visible(false);
 
         let menu_model = gtk::gio::Menu::new();
+        menu_model.append(Some("Import from Folder…"), Some("win.import-folder"));
         menu_model.append(Some("Import from Shotwell…"), Some("win.import-shotwell"));
         menu_model.append(Some("Settings"), Some("win.settings"));
         let menu = gtk::MenuButton::new();

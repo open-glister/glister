@@ -79,7 +79,7 @@ fn contents(library: &ShotwellLibrary) -> String {
 }
 
 /// `value` and the noun that goes with it.
-fn counted(value: u32, one: &str, many: &str) -> String {
+pub(crate) fn counted(value: u32, one: &str, many: &str) -> String {
     format!(
         "{} {}",
         thousands(value as usize),

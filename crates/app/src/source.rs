@@ -15,6 +15,8 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
+    sync::{Arc, atomic::AtomicBool},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -29,14 +31,16 @@ use glister_media::{
 };
 use glister_shotwell_import::{ImportOptions, import_shotwell, survey_shotwell};
 use glister_ui_gtk::source::{
-    Album, AlbumId, DateChange, DatesChanged, ImportReport, ImportStep, ItemDetails, ItemId,
-    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch,
-    StoredDate, TimelineItem,
+    Album, AlbumId, DateChange, DatesChanged, FolderFailure, FolderProgress, FolderReport,
+    FolderScan, FolderScanStep, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange,
+    LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch, StoredDate,
+    TimelineItem,
 };
 use gtk::{gdk, glib, prelude::*};
 
 use crate::{
     details::{item_details, timeline_item},
+    folder_import::{self, Failure, ImportError},
     import,
     library::{Indexer, Library, Opened},
     now_unix,
@@ -96,6 +100,8 @@ pub struct StoreSource {
     /// People's face scanner, once [`StoreSource::people`] started it: an
     /// import that adds items asks it to look for work.
     scanner: RefCell<Weak<Scanner>>,
+    /// The folder last read for an import, until it is imported.
+    folder_scan: Rc<RefCell<Option<folder_import::Scan>>>,
 }
 
 /// The timeline or the Trash, with what each item's thumbnail is made from.
@@ -140,6 +146,7 @@ impl StoreSource {
             shotwell: shotwell.into(),
             first_timeline: RefCell::new(Some(first_timeline)),
             scanner: RefCell::default(),
+            folder_scan: Rc::default(),
         }
     }
 
@@ -321,6 +328,89 @@ fn import_found_shotwell(
         elapsed: started.elapsed(),
         shotwell_unchanged: before == after,
     })
+}
+
+/// Runs `job` on a thread of its own: a folder import's reading and
+/// copying wait on the disks and on the library thread. Its result arrives
+/// on the returned channel, which closes without one if the thread could
+/// not start.
+fn on_import_thread<T: Send + 'static>(
+    job: impl FnOnce() -> T + Send + 'static,
+) -> async_channel::Receiver<T> {
+    let (reply, result) = async_channel::bounded(1);
+    let spawned = thread::Builder::new()
+        .name("glister-import".to_owned())
+        .spawn(move || {
+            let _ = reply.send_blocking(job());
+        });
+    if let Err(error) = spawned {
+        eprintln!("glister: cannot start the folder import: {error}");
+    }
+    result
+}
+
+/// What the interface shows of `scan`.
+fn folder_scan(scan: &folder_import::Scan) -> FolderScan {
+    FolderScan {
+        new: count(scan.new.len()),
+        bytes: scan.bytes(),
+        in_library: count(scan.in_library),
+        repeated: count(scan.repeated),
+        unsupported: count(scan.unsupported),
+        unreadable: count(scan.unreadable),
+    }
+}
+
+/// What the interface shows of the import of `scan`: its failures by
+/// reason, the files the scan could not read with those that failed to
+/// read, and every duplicate, found by the scan or by the import.
+fn folder_report(
+    scan: &folder_import::Scan,
+    report: &folder_import::Report,
+    elapsed: Duration,
+) -> FolderReport {
+    let reasons = [
+        (Failure::Read, "could not be read", scan.unreadable),
+        (
+            Failure::Write,
+            "could not be written into the library folder",
+            0,
+        ),
+        (
+            Failure::Mismatch,
+            "did not match the original when read back",
+            0,
+        ),
+    ];
+    let failed = reasons
+        .into_iter()
+        .filter_map(|(failure, reason, before)| {
+            let total = before + report.failed(failure);
+            let error = report
+                .failed
+                .iter()
+                .find(|(failed, _)| *failed == failure)
+                .map(|(_, error)| error.clone());
+            (total > 0).then(|| FolderFailure {
+                count: count(total),
+                reason: reason.to_owned(),
+                error,
+            })
+        })
+        .collect();
+    FolderReport {
+        imported: count(report.imported),
+        duplicates: count(scan.in_library + scan.repeated + report.duplicates),
+        failed,
+        unsupported: count(scan.unsupported),
+        cancelled: report.cancelled,
+        stopped: report.stopped.clone(),
+        elapsed,
+    }
+}
+
+fn count(value: usize) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
 }
 
 /// The short edge of a picture whose long edge is `edge` pixels.
@@ -725,6 +815,154 @@ impl LibrarySource for StoreSource {
                 scanner.rescan();
             }
             Ok(report)
+        })
+    }
+
+    fn library_folder(&self) -> LocalFuture<Result<Option<PathBuf>, String>> {
+        let root = self.library.run(|opened| opened.root.clone());
+        Box::pin(async move {
+            root.recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())
+        })
+    }
+
+    fn set_library_folder(&self, folder: PathBuf) -> LocalFuture<Result<(), String>> {
+        let library = self.library.clone();
+        let set = on_import_thread(move || folder_import::set_library_folder(&library, folder));
+        Box::pin(async move {
+            set.recv()
+                .await
+                .map_err(|_| "Cannot set the library folder.".to_owned())?
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn scan_folder(
+        &self,
+        folder: PathBuf,
+        step: Box<dyn Fn(FolderScanStep)>,
+        cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<Option<FolderScan>, String>> {
+        let started = Instant::now();
+        self.folder_scan.replace(None);
+        let library = self.library.clone();
+        // Only the last step matters: a newer one replaces one not shown.
+        let (steps, stepped) = async_channel::bounded(1);
+        // `steps` goes with the job: the channel closes once it is done.
+        let scan = on_import_thread(move || {
+            folder_import::scan(&library, &folder, &cancel, &|step| {
+                let _ = steps.force_send(match step {
+                    folder_import::ScanStep::Listing { found } => FolderScanStep::Listing {
+                        found: count(found),
+                    },
+                    folder_import::ScanStep::Comparing { done, total } => {
+                        FolderScanStep::Comparing {
+                            done: count(done),
+                            total: count(total),
+                        }
+                    }
+                });
+            })
+        });
+        let kept = Rc::clone(&self.folder_scan);
+        Box::pin(async move {
+            while let Ok(next) = stepped.recv().await {
+                step(next);
+            }
+            let scan = match scan.recv().await {
+                Ok(Ok(scan)) => scan,
+                Ok(Err(ImportError::Cancelled)) => return Ok(None),
+                Ok(Err(error)) => return Err(error.to_string()),
+                Err(_) => return Err("Cannot read the folder.".to_owned()),
+            };
+            glister_profiler::profile!(
+                "folder import: {} new files found in {:.1}ms",
+                scan.new.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            let shown = folder_scan(&scan);
+            kept.replace(Some(scan));
+            Ok(Some(shown))
+        })
+    }
+
+    fn import_folder(
+        &self,
+        progress: Box<dyn Fn(FolderProgress)>,
+        cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<FolderReport, String>> {
+        let Some(scan) = self.folder_scan.take() else {
+            return Box::pin(std::future::ready(Err(
+                "Read the folder again before importing it.".to_owned(),
+            )));
+        };
+        let started = Instant::now();
+        let batch = now_unix();
+        let library = self.library.clone();
+        let (steps, stepped) = async_channel::bounded(1);
+        let import = on_import_thread(move || {
+            let report = folder_import::import(
+                &library,
+                &scan,
+                batch,
+                &folder_import::Disk,
+                &cancel,
+                &|done| {
+                    let _ = steps.force_send(FolderProgress {
+                        files_done: count(done.files_done),
+                        files_total: count(done.files_total),
+                        bytes_done: done.bytes_done,
+                        bytes_total: done.bytes_total,
+                    });
+                },
+            );
+            (scan, report)
+        });
+        let (library, changed, indexer, scanner, kept) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.indexer.clone(),
+            self.scanner.borrow().clone(),
+            Rc::clone(&self.folder_scan),
+        );
+        Box::pin(async move {
+            let mut copied = 0;
+            while let Ok(next) = stepped.recv().await {
+                copied = next.bytes_done;
+                progress(next);
+            }
+            let (scan, report) = import
+                .recv()
+                .await
+                .map_err(|_| "Cannot import the folder.".to_owned())?;
+            let report = match report {
+                Ok(report) => report,
+                Err(error) => {
+                    // Nothing was copied: the same scan may be imported
+                    // once the cause is fixed, room made for instance.
+                    kept.replace(Some(scan));
+                    return Err(error.to_string());
+                }
+            };
+            let elapsed = started.elapsed();
+            glister_profiler::profile!(
+                "folder import: {} files imported in {:.1}ms, {:.1} MB/s",
+                report.imported,
+                elapsed.as_secs_f64() * 1000.0,
+                copied as f64 / 1e6 / elapsed.as_secs_f64().max(1e-3)
+            );
+            if report.imported > 0 {
+                // The timeline shows the new items, and the indexer reads
+                // their files.
+                let _ = changed.try_send(Reload::Now);
+                indexer.request(&library, &changed);
+                // The scanner does nothing while People is off.
+                if let Some(scanner) = scanner.upgrade() {
+                    scanner.rescan();
+                }
+            }
+            Ok(folder_report(&scan, &report, elapsed))
         })
     }
 
