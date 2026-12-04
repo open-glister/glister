@@ -2077,6 +2077,15 @@ fn an_album_needs_a_name_and_a_failed_creation_stores_nothing() {
     assert_eq!(store.albums().expect("albums")[0].name, "A");
 }
 
+/// The capture time `due` is to write.
+fn to_write(due: &SidecarDue) -> CaptureTime {
+    match due.change {
+        SidecarChange::Write(captured) => Some(captured),
+        SidecarChange::Remove(_) => None,
+    }
+    .expect("a write, not a removal")
+}
+
 #[test]
 fn edited_capture_times_are_due_in_sidecars_until_written() {
     let (mut store, ids) = dated_photos();
@@ -2094,19 +2103,22 @@ fn edited_capture_times_are_due_in_sidecars_until_written() {
             SidecarDue {
                 id: ids[0],
                 path: RelativePath::new("tokyo.jpg").expect("path"),
-                captured: captured_at(time, Some(9)),
+                change: SidecarChange::Write(captured_at(time, Some(9))),
             },
             SidecarDue {
                 id: ids[1],
                 path: RelativePath::new("scan.jpg").expect("path"),
-                captured: captured_at(time, None),
+                change: SidecarChange::Write(captured_at(time, None)),
             },
         ]
     );
 
     // Written, then changed again before the second write is recorded.
     store
-        .record_sidecars(&[(ids[0], due[0].captured), (ids[1], due[1].captured)])
+        .record_sidecars(&[
+            (ids[0], Some(to_write(&due[0]))),
+            (ids[1], Some(to_write(&due[1]))),
+        ])
         .expect("record");
     assert_eq!(store.sidecars_due().expect("due"), []);
     store
@@ -2119,14 +2131,14 @@ fn edited_capture_times_are_due_in_sidecars_until_written() {
         )
         .expect("change");
     store
-        .record_sidecars(&[(ids[1], due[1].captured)])
+        .record_sidecars(&[(ids[1], Some(to_write(&due[1])))])
         .expect("record the older write");
 
     let due = store.sidecars_due().expect("due");
     assert_eq!(due.len(), 1);
     assert_eq!(due[0].id, ids[1]);
     assert_eq!(
-        due[0].captured,
+        to_write(&due[0]),
         captured_at(wall_clock(1990, 7, 14, 10, 1), None)
     );
 }
@@ -2148,7 +2160,7 @@ fn a_capture_time_corrected_in_shotwell_is_due_in_its_sidecar() {
     let due = store.sidecars_due().expect("due");
     assert_eq!(due.len(), 1);
     assert_eq!(due[0].id, a);
-    assert_eq!(Some(due[0].captured), item_of(&store, a).captured);
+    assert_eq!(Some(to_write(&due[0])), item_of(&store, a).captured);
 }
 
 #[test]
@@ -2221,7 +2233,7 @@ fn a_sidecar_equal_to_the_file_is_no_edit_and_a_date_set_in_glister_wins() {
     );
     let due = store.sidecars_due().expect("due");
     assert_eq!(due.len(), 1);
-    assert_eq!(due[0].captured, captured_at(set, None));
+    assert_eq!(to_write(&due[0]), captured_at(set, None));
 }
 
 #[test]
@@ -2235,9 +2247,9 @@ fn a_sidecar_glister_wrote_never_overrides_a_newer_shotwell_correction() {
         .record_file_facts(&[(a, read_facts())], &TimeZone::UTC)
         .expect("first read");
     // Glister mirrored Shotwell's correction to the sidecar.
-    let mirrored = store.sidecars_due().expect("due")[0].captured;
+    let mirrored = to_write(&store.sidecars_due().expect("due")[0]);
     store
-        .record_sidecars(&[(a, mirrored)])
+        .record_sidecars(&[(a, Some(mirrored))])
         .expect("record the write");
 
     // The user corrects the time again in Shotwell, and imports it.
@@ -2272,7 +2284,7 @@ fn a_sidecar_glister_wrote_never_overrides_a_newer_shotwell_correction() {
     assert_eq!(item_of(&store, a).captured, newer);
     let due = store.sidecars_due().expect("due");
     assert_eq!(due.len(), 1);
-    assert_eq!(Some(due[0].captured), newer);
+    assert_eq!(Some(to_write(&due[0])), newer);
 }
 
 /// Deletes `items` for good, as emptying the Trash does.
@@ -2376,6 +2388,76 @@ fn restoring_thousands_of_capture_times_is_one_quick_change() {
     assert_eq!(store.edit_counts().expect("counts").capture_time, 0);
     // Generous for a debug build on a loaded machine.
     assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+}
+
+#[test]
+fn an_undone_capture_time_comes_back_out_of_its_sidecar() {
+    let (mut store, ids) = dated_photos();
+    let time = wall_clock(1990, 7, 14, 10, 0);
+    let changed = store
+        .change_capture_times(&ids[..2], CaptureTimeChange::Set(time))
+        .expect("change");
+    let undo: Vec<CaptureTimeState> = changed.iter().map(CaptureTimeChanged::before).collect();
+    let redo: Vec<CaptureTimeState> = changed.iter().map(CaptureTimeChanged::after).collect();
+    // Only the first sidecar was written before the undo.
+    let written = captured_at(time, Some(9));
+    store
+        .record_sidecars(&[(ids[0], Some(written))])
+        .expect("record");
+
+    store.restore_capture_times(&undo).expect("undo");
+
+    // The first sidecar is to lose the date written there; the second
+    // never held one.
+    assert_eq!(
+        store.sidecars_due().expect("due"),
+        [SidecarDue {
+            id: ids[0],
+            path: RelativePath::new("tokyo.jpg").expect("path"),
+            change: SidecarChange::Remove(written),
+        }]
+    );
+    store.record_sidecars(&[(ids[0], None)]).expect("record");
+    assert_eq!(store.sidecars_due().expect("due"), []);
+
+    // Redone, both are due again.
+    store.restore_capture_times(&redo).expect("redo");
+    let due = store.sidecars_due().expect("due");
+    assert_eq!(due.len(), 2);
+    assert_eq!(to_write(&due[0]), written);
+}
+
+#[test]
+fn undoing_back_to_an_earlier_edit_rewrites_the_sidecar() {
+    let (mut store, ids) = dated_photos();
+    let first = wall_clock(1990, 7, 14, 10, 0);
+    store
+        .change_capture_times(&ids[1..2], CaptureTimeChange::Set(first))
+        .expect("first change");
+    store
+        .record_sidecars(&[(ids[1], Some(captured_at(first, None)))])
+        .expect("record");
+    let second = store
+        .change_capture_times(
+            &ids[1..2],
+            CaptureTimeChange::Set(wall_clock(1991, 1, 1, 0, 0)),
+        )
+        .expect("second change");
+    let second_time = captured_at(wall_clock(1991, 1, 1, 0, 0), None);
+    store
+        .record_sidecars(&[(ids[1], Some(second_time))])
+        .expect("record");
+
+    store
+        .restore_capture_times(&[second[0].before()])
+        .expect("undo");
+
+    let due = store.sidecars_due().expect("due");
+    assert_eq!(due.len(), 1);
+    assert_eq!(
+        due[0].change,
+        SidecarChange::Write(captured_at(first, None))
+    );
 }
 
 #[test]

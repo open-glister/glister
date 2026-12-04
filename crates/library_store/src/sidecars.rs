@@ -13,6 +13,10 @@
 //!
 //! Only edited values go there: a value still equal to the file's own
 //! needs no sidecar. Favourites, albums and People are never written.
+//!
+//! An item whose capture time is no longer an edit (its change was
+//! undone) while its sidecar holds the one Glister wrote is due too: that
+//! date comes back out of the sidecar.
 
 use glister_domain::{CaptureTime, MediaItemId, RelativePath};
 use rusqlite::{params, types::Type};
@@ -22,45 +26,73 @@ use crate::{
     codec::{captured_from_db, id_from_db, path_from_db},
 };
 
-/// An item whose sidecar does not hold its edited capture time yet.
+/// What an item's sidecar is due.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum SidecarChange {
+    /// Writing the item's edited capture time.
+    Write(CaptureTime),
+    /// Taking out the capture time Glister wrote there: the item no
+    /// longer has an edited one.
+    Remove(CaptureTime),
+}
+
+/// An item whose sidecar does not hold what the library says yet.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SidecarDue {
     pub id: MediaItemId,
     pub path: RelativePath,
-    pub captured: CaptureTime,
+    pub change: SidecarChange,
+}
+
+/// The capture time at `index` and the UTC offset after it, which must
+/// not be NULL.
+fn capture_time(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<CaptureTime> {
+    captured_from_db(row, index)?.ok_or_else(|| {
+        rusqlite::Error::InvalidColumnType(index, "a capture time".to_owned(), Type::Null)
+    })
 }
 
 impl LibraryStore {
-    /// Every item whose sidecar is due a write, in one query.
+    /// Every item whose sidecar is due a change, in one query: those with
+    /// an edited capture time it does not hold yet, and those without one
+    /// whose sidecar holds a capture time Glister wrote.
     pub fn sidecars_due(&self) -> StoreResult<Vec<SidecarDue>> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT id, relative_path, captured_local, captured_utc_offset FROM media_items \
-             WHERE edited & ?1 <> 0 AND captured_local IS NOT NULL \
-               AND (sidecar_captured_local IS NOT captured_local \
-                    OR sidecar_captured_utc_offset IS NOT captured_utc_offset) \
+            "SELECT id, relative_path, \
+                    edited & ?1 <> 0 AND captured_local IS NOT NULL AS has_edit, \
+                    captured_local, captured_utc_offset, \
+                    sidecar_captured_local, sidecar_captured_utc_offset \
+             FROM media_items \
+             WHERE CASE WHEN edited & ?1 <> 0 AND captured_local IS NOT NULL \
+                        THEN sidecar_captured_local IS NOT captured_local \
+                             OR sidecar_captured_utc_offset IS NOT captured_utc_offset \
+                        ELSE sidecar_captured_local IS NOT NULL END \
              ORDER BY id",
         )?;
         let due = statement
             .query_map([EditedFacts::CAPTURE_TIME.bits()], |row| {
+                let has_edit: bool = row.get(2)?;
                 Ok(SidecarDue {
                     id: id_from_db(row, 0, MediaItemId::new)?,
                     path: path_from_db(row, 1)?,
-                    captured: captured_from_db(row, 2)?.ok_or_else(|| {
-                        rusqlite::Error::InvalidColumnType(
-                            2,
-                            "captured_local".to_owned(),
-                            Type::Null,
-                        )
-                    })?,
+                    change: if has_edit {
+                        SidecarChange::Write(capture_time(row, 3)?)
+                    } else {
+                        SidecarChange::Remove(capture_time(row, 5)?)
+                    },
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(due)
     }
 
-    /// Records that the sidecars of `written` hold these capture times, in
-    /// one transaction. An item changed again meanwhile stays due.
-    pub fn record_sidecars(&mut self, written: &[(MediaItemId, CaptureTime)]) -> StoreResult<()> {
+    /// Records that the sidecars of `written` hold these capture times
+    /// (`None`: none Glister wrote), in one transaction. An item changed
+    /// again meanwhile stays due.
+    pub fn record_sidecars(
+        &mut self,
+        written: &[(MediaItemId, Option<CaptureTime>)],
+    ) -> StoreResult<()> {
         let transaction = self.connection.transaction()?;
         {
             let mut record = transaction.prepare_cached(
@@ -71,8 +103,10 @@ impl LibraryStore {
             for (id, captured) in written {
                 record.execute(params![
                     id.get(),
-                    captured.local.seconds(),
-                    captured.utc_offset.map(|offset| offset.seconds()),
+                    captured.map(|captured| captured.local.seconds()),
+                    captured
+                        .and_then(|captured| captured.utc_offset)
+                        .map(|offset| offset.seconds()),
                 ])?;
             }
         }

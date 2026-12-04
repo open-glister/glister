@@ -7,9 +7,12 @@ use std::{
 };
 
 use glister_domain::{
-    CaptureFacts, LocalDateTime, MediaItem, MediaKind, Orientation, PixelSize, RelativePath,
+    CaptureFacts, CaptureTime, LocalDateTime, MediaItem, MediaKind, Orientation, PixelSize,
+    RelativePath,
 };
-use glister_library_store::{CaptureTimeChange, LibraryStore};
+use glister_library_store::{
+    CaptureTimeChange, CaptureTimeChanged, CaptureTimeState, LibraryStore,
+};
 
 use super::*;
 
@@ -47,6 +50,8 @@ fn photo(path: &str) -> MediaItem {
 struct Library {
     folder: tempfile::TempDir,
     paths: Vec<PathBuf>,
+    /// What undoes the change to 1990.
+    undo: Vec<CaptureTimeState>,
 }
 
 impl Library {
@@ -64,10 +69,15 @@ impl Library {
         let mut store = LibraryStore::open(folder.path().join("library.db")).expect("store");
         store.set_library_root(&root).expect("root");
         let ids = store.insert_items(&items).expect("items");
-        store
+        let changed = store
             .change_capture_times(&ids, CaptureTimeChange::Year(1990))
             .expect("change");
-        Self { folder, paths }
+        let undo = changed.iter().map(CaptureTimeChanged::before).collect();
+        Self {
+            folder,
+            paths,
+            undo,
+        }
     }
 
     fn album(&self) -> PathBuf {
@@ -85,12 +95,12 @@ impl Library {
         library
     }
 
+    fn store(&self) -> LibraryStore {
+        LibraryStore::open(self.folder.path().join("library.db")).expect("store")
+    }
+
     fn due(&self) -> usize {
-        LibraryStore::open(self.folder.path().join("library.db"))
-            .expect("store")
-            .sidecars_due()
-            .expect("due")
-            .len()
+        self.store().sidecars_due().expect("due").len()
     }
 
     fn assert_pictures_untouched(&self) {
@@ -100,8 +110,12 @@ impl Library {
     }
 }
 
+fn sidecar_path(path: &Path) -> PathBuf {
+    glister_metadata_writer::sidecar_path(path)
+}
+
 fn sidecar(path: &Path) -> Option<String> {
-    fs::read_to_string(glister_metadata_writer::sidecar_path(path)).ok()
+    fs::read_to_string(sidecar_path(path)).ok()
 }
 
 #[test]
@@ -166,5 +180,37 @@ fn a_large_change_is_written_in_batches() {
             .iter()
             .all(|path| sidecar(path).is_some_and(|text| text.contains("1990-03-12")))
     );
+    library.assert_pictures_untouched();
+}
+
+#[test]
+fn an_undone_date_comes_back_out_of_the_sidecars() {
+    let library = Library::new(2);
+    // One picture had a sidecar of another program's already.
+    let foreign = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n \
+         <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n  \
+         <rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"\n   \
+         xmp:Rating=\"4\"/>\n </rdf:RDF>\n</x:xmpmeta>\n";
+    fs::write(sidecar_path(&library.paths[1]), foreign).expect("foreign sidecar");
+    let opened = library.open();
+    assert_eq!(write_due(&opened, &mut HashSet::new()).written, 2);
+    assert!(sidecar(&library.paths[1]).is_some_and(|text| text.contains("1990-03-12")));
+
+    // The change is undone: neither picture has an edited date any more.
+    library
+        .store()
+        .restore_capture_times(&library.undo)
+        .expect("undo");
+    assert_eq!(library.due(), 2);
+    let counts = write_due(&opened, &mut HashSet::new());
+
+    assert_eq!(counts.written, 2, "{counts:?}");
+    assert_eq!(library.due(), 0);
+    // The sidecar Glister made is gone; the other keeps all it held, and
+    // the namespaces Glister declared there.
+    assert_eq!(sidecar(&library.paths[0]), None);
+    let kept = sidecar(&library.paths[1]).expect("the other sidecar");
+    assert!(!kept.contains("Date"), "{kept}");
+    assert!(kept.contains("xmp:Rating=\"4\""), "{kept}");
     library.assert_pictures_untouched();
 }
