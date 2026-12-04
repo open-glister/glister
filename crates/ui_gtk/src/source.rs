@@ -833,6 +833,12 @@ pub trait LibrarySource {
     /// or, for a date (2019, 2019-07, 2019-07-14), its capture date.
     fn search(&self, query: String) -> LocalFuture<Result<Vec<ItemId>, String>>;
 
+    /// The items out of the Trash captured on the month and day of
+    /// `today`, any wall-clock time of that day, in an earlier year, in no
+    /// particular order. On 28 February of a year without a 29th, those
+    /// of 29 February come too.
+    fn on_this_day(&self, today: LocalDateTime) -> LocalFuture<Result<Vec<ItemId>, String>>;
+
     /// Deletes for good those of `items` that are in the Trash: their
     /// files, then the library's records of them. Completes with the items
     /// deleted; the others stay in the Trash (their file could not be

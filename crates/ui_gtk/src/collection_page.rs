@@ -2,14 +2,18 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! Favourites, the Trash, an album, a tag, the pictures without a date,
-//! every picture by import, or what a search found: some of the library's pictures in the timeline
-//! layout, newest first. One page serves them all, as the person page
+//! every picture by import, what a search found, or what was captured on
+//! this day in earlier years: some of the library's pictures in the
+//! timeline layout, newest first. One page serves them all, as the person page
 //! serves every person; while the collection is empty, it says how to fill
 //! it instead.
 //!
 //! "No date" and "Recently imported" gather their pictures by import,
 //! newest import first, so a scanned set is selected with a click on its
 //! header and dated in one go (Ctrl+Shift+D).
+//!
+//! "On this day" keeps the timeline's months: all its pictures share one
+//! month, so each section is one year, the latest first.
 //!
 //! An album's or a tag's own actions, Rename and Delete, and the Trash's,
 //! Empty Trash, sit in the header after the selection's
@@ -45,6 +49,8 @@ pub enum Collection {
     RecentlyImported,
     /// The items the header's search finds, out of the Trash.
     Search,
+    /// The items captured on today's month and day in earlier years.
+    OnThisDay,
 }
 
 impl Collection {
@@ -59,6 +65,7 @@ impl Collection {
             Collection::Missing => "missing files",
             Collection::RecentlyImported => "recently imported",
             Collection::Search => "search",
+            Collection::OnThisDay => "on this day",
         }
     }
 
@@ -70,7 +77,8 @@ impl Collection {
             | Collection::Album(_)
             | Collection::Tag(_)
             | Collection::Search
-            | Collection::Missing => Grouping::Month,
+            | Collection::Missing
+            | Collection::OnThisDay => Grouping::Month,
         }
     }
 
@@ -91,7 +99,8 @@ impl Collection {
             | Collection::Album(_)
             | Collection::Tag(_)
             | Collection::Search
-            | Collection::Missing => None,
+            | Collection::Missing
+            | Collection::OnThisDay => None,
         }
     }
 }
@@ -210,6 +219,10 @@ impl CollectionPage {
                 Some(Collection::RecentlyImported) => (
                     "Nothing imported yet",
                     "Photos and videos you import appear here, newest import first.",
+                ),
+                Some(Collection::OnThisDay) => (
+                    "Nothing from this day",
+                    "Photos and videos captured on this day in earlier years appear here.",
                 ),
                 Some(Collection::Search) => (
                     "Nothing found",

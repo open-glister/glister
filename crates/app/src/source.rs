@@ -1863,6 +1863,20 @@ impl LibrarySource for StoreSource {
         })
     }
 
+    fn on_this_day(&self, today: LocalDateTime) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let today = glister_domain::LocalDateTime::from_seconds(today.0);
+        self.with_store("read the photos of this day", move |store| {
+            let started = Instant::now();
+            let found = store.on_this_day(today)?;
+            glister_profiler::profile!(
+                "on this day: {} found in {:.2}ms",
+                found.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            Ok(found.into_iter().map(item_id).collect())
+        })
+    }
+
     fn delete_for_good(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>> {
         let items = media_items(&items);
         let cache = self.cache.clone();

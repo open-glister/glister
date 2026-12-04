@@ -2,13 +2,15 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! The sidebar: the library's views, devices, albums, tags, and people.
-//! Photos, Favourites, Recently imported, No date, the Trash, the devices
-//! connected, the albums, the tags and People work; the other rows are
-//! placeholders for what the plan puts there. The tags show as a tree,
-//! always open, each indented under the tag it sits in, as Shotwell's and
-//! digiKam's. People shows only while it is on, and No date only while
-//! some item has no date: it is a list of work to do, which is done when
-//! it is empty, as Shotwell's "No Event".
+//! Photos, Favourites, On this day, Recently imported, No date, the Trash,
+//! the devices connected, the albums, the tags and People work; the other
+//! rows are placeholders for what the plan puts there. The tags show as a
+//! tree, always open, each indented under the tag it sits in, as
+//! Shotwell's and digiKam's. People shows only while it is on, and No date
+//! only while some item has no date: it is a list of work to do, which is
+//! done when it is empty, as Shotwell's "No Event". On this day shows only
+//! on days with something from earlier years: an empty row would invite a
+//! click to nothing every other day.
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -84,6 +86,8 @@ fn new_row(icon: &str, name: &str, enabled: bool) -> Row {
 pub enum Destination {
     Photos,
     Favourites,
+    /// The items captured on today's month and day in earlier years.
+    OnThisDay,
     RecentlyImported,
     NoDate,
     /// The items whose original is missing.
@@ -105,6 +109,7 @@ pub struct Sidebar {
     photos: Row,
     videos: gtk::Label,
     favourites: Row,
+    on_this_day: Row,
     recently_imported: Row,
     no_date: Row,
     missing: Row,
@@ -137,6 +142,13 @@ impl Sidebar {
         let photos = row(&list, "image-x-generic-symbolic", "Photos", true);
         row(&list, "x-office-calendar-symbolic", "Events", false);
         let favourites = row(&list, "glister-heart-filled-symbolic", "Favourites", true);
+        let on_this_day = row(
+            &list,
+            "preferences-system-time-symbolic",
+            "On this day",
+            true,
+        );
+        on_this_day.row.set_visible(false);
         let videos = row(&list, "camera-video-symbolic", "Videos", false);
         row(&list, "drive-harddisk-symbolic", "Heavy videos", false);
         let recently_imported = row(
@@ -173,6 +185,7 @@ impl Sidebar {
             photos,
             videos: videos.count,
             favourites,
+            on_this_day,
             recently_imported,
             no_date,
             missing,
@@ -293,6 +306,13 @@ impl Sidebar {
         });
     }
 
+    /// Shows how many items were captured on this day in earlier years, or
+    /// hides On this day if none.
+    pub fn set_on_this_day_count(&self, count: usize) {
+        self.on_this_day.row.set_visible(count > 0);
+        self.on_this_day.count.set_label(&thousands(count));
+    }
+
     /// Shows how many items have no date, or hides No date if none.
     pub fn set_no_date_count(&self, count: usize) {
         self.no_date.row.set_visible(count > 0);
@@ -348,6 +368,8 @@ impl Sidebar {
                 Destination::Photos
             } else if *row == sidebar.favourites.row {
                 Destination::Favourites
+            } else if *row == sidebar.on_this_day.row {
+                Destination::OnThisDay
             } else if *row == sidebar.recently_imported.row {
                 Destination::RecentlyImported
             } else if *row == sidebar.no_date.row {
@@ -378,6 +400,7 @@ impl Sidebar {
         let row = match destination {
             Some(Destination::Photos) => Some(self.photos.row.clone()),
             Some(Destination::Favourites) => Some(self.favourites.row.clone()),
+            Some(Destination::OnThisDay) => Some(self.on_this_day.row.clone()),
             Some(Destination::RecentlyImported) => Some(self.recently_imported.row.clone()),
             Some(Destination::NoDate) => Some(self.no_date.row.clone()),
             Some(Destination::Missing) => Some(self.missing.row.clone()),
@@ -496,6 +519,29 @@ mod tests {
         assert_eq!(device_rows(&sidebar), ["No device connected (off)"]);
         sidebar.select(Some(Destination::Device(DeviceId(2))));
         assert_eq!(sidebar.list.selected_row(), None);
+    }
+
+    #[gtk::test]
+    fn on_this_day_shows_only_with_items_and_opens_them() {
+        let sidebar = Rc::new(Sidebar::new(0));
+        let row = sidebar.on_this_day.row.clone();
+        assert!(!row.is_visible());
+        let activated = Rc::new(Cell::new(None));
+        sidebar.connect_activated({
+            let activated = Rc::clone(&activated);
+            move |destination| activated.set(Some(destination))
+        });
+
+        sidebar.set_on_this_day_count(1_204);
+        assert!(row.is_visible());
+        assert_eq!(sidebar.on_this_day.count.label(), "1,204");
+        sidebar.list.emit_by_name::<()>("row-activated", &[&row]);
+        assert_eq!(activated.get(), Some(Destination::OnThisDay));
+        sidebar.select(Some(Destination::OnThisDay));
+        assert_eq!(sidebar.list.selected_row(), Some(row.clone()));
+
+        sidebar.set_on_this_day_count(0);
+        assert!(!row.is_visible());
     }
 
     #[test]

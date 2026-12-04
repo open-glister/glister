@@ -57,6 +57,7 @@ use std::{
 use gtk::{gio, glib, prelude::*};
 
 mod missing;
+mod on_this_day;
 mod share;
 
 use crate::{
@@ -112,6 +113,8 @@ const PEOPLE_READ_PAUSE: Duration = Duration::from_millis(500);
 pub enum Page {
     Photos,
     Favourites,
+    /// The items captured on today's month and day in earlier years.
+    OnThisDay,
     RecentlyImported,
     NoDate,
     /// Missing files: the items whose original is missing.
@@ -136,6 +139,7 @@ impl Page {
         match self {
             Page::Photos => "photos",
             Page::Favourites
+            | Page::OnThisDay
             | Page::RecentlyImported
             | Page::NoDate
             | Page::Missing
@@ -160,6 +164,7 @@ impl Page {
     fn collection(self) -> Option<Collection> {
         match self {
             Page::Favourites => Some(Collection::Favourites),
+            Page::OnThisDay => Some(Collection::OnThisDay),
             Page::RecentlyImported => Some(Collection::RecentlyImported),
             Page::NoDate => Some(Collection::NoDate),
             Page::Missing => Some(Collection::Missing),
@@ -176,6 +181,7 @@ impl Page {
         match self {
             Page::Photos => Some(Destination::Photos),
             Page::Favourites => Some(Destination::Favourites),
+            Page::OnThisDay => Some(Destination::OnThisDay),
             Page::RecentlyImported => Some(Destination::RecentlyImported),
             Page::NoDate => Some(Destination::NoDate),
             Page::Missing => Some(Destination::Missing),
@@ -220,6 +226,8 @@ struct Navigation {
     trash: RefCell<Vec<TimelineItem>>,
     /// The items whose original was missing when last looked for.
     missing: RefCell<HashSet<ItemId>>,
+    /// The items captured on this day in earlier years, as last read.
+    on_this_day: RefCell<HashSet<ItemId>>,
     /// Favourites, the Trash, an album or a tag.
     collection: CollectionPage,
     /// Every album, by name, as last read.
@@ -350,6 +358,7 @@ impl Navigation {
             (Page::Photos, _) => "Photos".to_owned(),
             (
                 Page::Favourites
+                | Page::OnThisDay
                 | Page::RecentlyImported
                 | Page::NoDate
                 | Page::Missing
@@ -424,6 +433,7 @@ impl Navigation {
             Page::Trash => "Trash".to_owned(),
             Page::RecentlyImported => "Recently imported".to_owned(),
             Page::NoDate => "No date".to_owned(),
+            Page::OnThisDay => "On this day".to_owned(),
             Page::Search => "Search".to_owned(),
             Page::Missing => "Missing files".to_owned(),
             _ => "Favourites".to_owned(),
@@ -499,6 +509,15 @@ impl Navigation {
                 self.collection.show(items);
                 glister_profiler::profile!(
                     "missing files: {count} items shown in {:.2}ms",
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+            Page::OnThisDay => {
+                let items = self.on_this_day_items();
+                let count = items.len();
+                self.collection.show(items);
+                glister_profiler::profile!(
+                    "on this day: {count} items shown in {:.2}ms",
                     started.elapsed().as_secs_f64() * 1000.0
                 );
             }
@@ -1229,6 +1248,8 @@ impl Navigation {
         self.sidebar.set_missing_count(self.missing_items().len());
         self.photos.set_items(items);
         self.refresh_collection();
+        // A date changed, or items came or went: the day is read again.
+        self.read_on_this_day();
     }
 
     /// Moves `items` to the Trash, then out of every other view, the
@@ -2353,6 +2374,7 @@ pub fn build_with(
         items: Rc::clone(&items),
         trash: RefCell::default(),
         missing: RefCell::default(),
+        on_this_day: RefCell::default(),
         collection,
         albums: RefCell::default(),
         tags: RefCell::default(),
@@ -2562,6 +2584,7 @@ pub fn build_with(
 
     open_on_activation(&view, Rc::downgrade(&navigation));
     missing::follow(&window, &navigation);
+    on_this_day::follow_days(&window, &navigation);
     let weak = Rc::downgrade(&navigation);
     header.search.entry().connect_search_changed(move |_| {
         if let Some(navigation) = weak.upgrade() {
@@ -2624,6 +2647,7 @@ pub fn build_with(
             match destination {
                 Destination::Photos => navigation.go_top(Page::Photos),
                 Destination::Favourites => navigation.go_top(Page::Favourites),
+                Destination::OnThisDay => navigation.go_top(Page::OnThisDay),
                 Destination::RecentlyImported => navigation.go_top(Page::RecentlyImported),
                 Destination::NoDate => navigation.go_top(Page::NoDate),
                 Destination::Missing => {

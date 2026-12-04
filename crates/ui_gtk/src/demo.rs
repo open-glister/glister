@@ -34,7 +34,7 @@ use crate::source::{
 mod memory_search;
 mod memory_tags;
 
-pub(crate) use memory_search::search;
+pub(crate) use memory_search::{on_this_day, search};
 pub(crate) use memory_tags::MemoryTags;
 
 /// How many items the demo library holds.
@@ -1001,6 +1001,15 @@ impl LibrarySource for DemoSource {
         let items = self.items.get().map(Vec::as_slice).unwrap_or_default();
         let found = search(items, &self.albums, &self.tags, &self.trash, &query);
         Box::pin(std::future::ready(Ok(found)))
+    }
+
+    fn on_this_day(&self, today: LocalDateTime) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let items = self.items.get().map(Vec::as_slice).unwrap_or_default();
+        Box::pin(std::future::ready(Ok(on_this_day(
+            items,
+            &self.trash,
+            today,
+        ))))
     }
 
     fn delete_for_good(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>> {

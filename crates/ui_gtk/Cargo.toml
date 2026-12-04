@@ -13,6 +13,8 @@ path = "src/lib.rs"
 
 [dependencies]
 async-channel = "2"
+# Reads the day watch's timer on the main loop.
+gio-unix = "0.22"
 glister-profiler = { path = "../profiler" }
 # Video playback in the viewer: playbin into gtk4paintablesink
 # (gstreamer1.0-gtk4), found at run time.
@@ -21,6 +23,9 @@ gstreamer = "0.25"
 gstreamer-app = "0.25"
 gtk.workspace = true
 hashlink = "0.12.0"
+# `time`: the day watch's timer on the real-time clock (`timerfd`), which
+# wakes on resume and when the clock is set, as GLib's timeouts do not.
+rustix = { version = "1.1", features = ["time"] }
 
 [dev-dependencies]
 tempfile = "3.27"

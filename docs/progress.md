@@ -828,6 +828,26 @@
   (one `GFile` per item). A drag from a selected picture in the Trash does nothing (it drew a band
   before).
 
+- 2026-12-04: "On this day" (#23, branch `onthisday`). Schema v19 adds the partial expression
+  index `media_items_month_day` (`strftime('%m-%d', captured_local, 'unixepoch')`, dated items
+  out of the Trash). One query, `LibraryStore::on_this_day`, finds the items captured on today's
+  month and day in an earlier year; `EXPLAIN QUERY PLAN` in a store test checks it searches the
+  index. "Today" is this computer's local date; capture times stay on the camera's wall clock, so
+  no zone is converted. 29 February comes back on 28 February in years without one (2100
+  included), and on its own day in leap years. A sidebar row after Favourites, hidden on days
+  with nothing, as No date; its page is the collection page with the timeline's month sections:
+  every item shares the month, so a section per year, newest first. The page and the count take
+  the items from the timeline, so Trash and undated items never show, and missing originals do,
+  as in every view. The ids are read again when the timeline changes and when the day does: one
+  `timerfd` on the real-time clock, set for the next local midnight, which (unlike GLib's
+  timeouts, which stop counting during a suspend) fires on resume once midnight has passed, and
+  wakes when the clock is set; `rustix` (`time`) and `gio-unix`, both already in the lock file,
+  are new dependencies of the UI crate. `--profile` landmarks: "on this day: N found" (store)
+  and "on this day: N items shown". Measured, release, AC, power-saver, load average 8.6-9.9
+  (another build running): the query takes 17 µs for 123 items among 50,000 in the scale test.
+  Not measured: the page's first paint, and the one-time index build when a library upgrades.
+  Not done: a change of time zone while the app runs (GLib keeps the zone it first read).
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

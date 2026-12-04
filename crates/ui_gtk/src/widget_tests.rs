@@ -42,6 +42,7 @@ use crate::{
 
 mod hover_preview;
 mod missing;
+mod on_this_day;
 mod share;
 
 /// A library whose timeline arrives at once, and changes only with a
@@ -84,6 +85,8 @@ struct SmallLibrary {
     deletions: RefCell<Vec<Vec<ItemId>>>,
     /// Every search asked for, in order.
     searches: RefCell<Vec<String>>,
+    /// Every day "On this day" was asked for, in order.
+    days_asked: RefCell<Vec<LocalDateTime>>,
     /// Items whose file cannot be deleted: they stay in the Trash.
     undeletable: RefCell<Vec<ItemId>>,
     /// The folder imports are copied into, once it has one.
@@ -146,6 +149,7 @@ impl SmallLibrary {
             change_gate: RefCell::default(),
             deletions: RefCell::default(),
             searches: RefCell::default(),
+            days_asked: RefCell::default(),
             undeletable: RefCell::default(),
             library_folder: RefCell::new(Some(PathBuf::from("/home/user/Pictures"))),
             keep_organised: Cell::new(false),
@@ -629,6 +633,15 @@ impl LibrarySource for SmallLibrary {
             &query,
         );
         ready(Ok(found))
+    }
+
+    fn on_this_day(&self, today: LocalDateTime) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        self.days_asked.borrow_mut().push(today);
+        ready(Ok(crate::demo::on_this_day(
+            &self.current.borrow(),
+            &self.trash,
+            today,
+        )))
     }
 
     fn delete_for_good(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>> {

@@ -7,11 +7,11 @@
 //! tags (in the inspector only: the hover card stays short), and the
 //! picture's size.
 
-use gtk::{glib, prelude::*};
+use gtk::prelude::*;
 
 use crate::{
-    format,
-    source::{BadgeKind, CivilDateTime, ItemDetails, LocalDateTime, MediaKind, TimelineItem},
+    days, format,
+    source::{BadgeKind, ItemDetails, MediaKind, TimelineItem},
 };
 
 /// One value of the exposure row, over its caption.
@@ -155,7 +155,7 @@ impl ItemFacts {
         self.time.set_label(&format!(
             "{} · {}",
             format::time_of_day(captured),
-            format::days_ago(details.captured_at.day_number(), today())
+            format::days_ago(details.captured_at.day_number(), days::today().day_number(),)
         ));
 
         self.badges.remove_all();
@@ -207,20 +207,4 @@ impl ItemFacts {
             .collect();
         self.footer.set_label(&footer.join(" · "));
     }
-}
-
-/// Today's day number on the local clock, to say how long ago an item was
-/// captured.
-fn today() -> i64 {
-    glib::DateTime::now_local().map_or(0, |now| {
-        LocalDateTime::from_civil(CivilDateTime {
-            year: now.year(),
-            month: now.month() as u32,
-            day: now.day_of_month() as u32,
-            hour: 0,
-            minute: 0,
-            second: 0,
-        })
-        .day_number()
-    })
 }

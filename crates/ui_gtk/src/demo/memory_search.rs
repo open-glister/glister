@@ -6,12 +6,13 @@
 //! match, ignoring case, the item's camera, its kind ("photo", "video"),
 //! the path of one of its tags or the name of one of its albums, or, for a
 //! date (2019, 2019-07, 2019-07-14), its capture date. The Trash is left
-//! out. Its names are plain ASCII: accents are not folded.
+//! out. Its names are plain ASCII: accents are not folded. "On this day"
+//! follows the library's rule too.
 
 use std::collections::HashSet;
 
 use super::{MemoryAlbums, MemoryTags, MemoryTrash, camera_for};
-use crate::source::{ItemId, MediaKind, TimelineItem};
+use crate::source::{ItemId, LocalDateTime, MediaKind, TimelineItem};
 
 /// The items of `library` out of `trash` that match `query`.
 pub(crate) fn search(
@@ -64,6 +65,31 @@ pub(crate) fn search(
                     || kind.contains(word.as_str())
                     || (is_date && item.dated && date.starts_with(word.as_str()))
             })
+        })
+        .map(|item| item.id)
+        .collect()
+}
+
+/// The items of `library` out of `trash` captured on the month and day of
+/// `today` in an earlier year, by the library's rule: on 28 February of a
+/// year without a 29th, those of 29 February come too.
+pub(crate) fn on_this_day(
+    library: &[TimelineItem],
+    trash: &MemoryTrash,
+    today: LocalDateTime,
+) -> Vec<ItemId> {
+    let today = today.civil();
+    let leap = today.year % 4 == 0 && (today.year % 100 != 0 || today.year % 400 == 0);
+    let leap_day_too = (today.month, today.day) == (2, 28) && !leap;
+    let trashed: HashSet<ItemId> = trash.items(library).iter().map(|item| item.id).collect();
+    library
+        .iter()
+        .filter(|item| item.dated && !trashed.contains(&item.id))
+        .filter(|item| {
+            let captured = item.captured_at.civil();
+            let day = (captured.month, captured.day);
+            captured.year < today.year
+                && (day == (today.month, today.day) || (leap_day_too && day == (2, 29)))
         })
         .map(|item| item.id)
         .collect()

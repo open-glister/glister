@@ -11,6 +11,7 @@
 mod albums;
 mod collection_page;
 mod date_dialog;
+mod days;
 pub mod demo;
 pub mod device_source;
 mod export_dialog;
