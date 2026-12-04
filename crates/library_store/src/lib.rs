@@ -42,7 +42,7 @@ pub use capture_times::{CaptureTimeChange, CaptureTimeChanged, CaptureTimeState}
 pub use content::{SameSizeItem, SourceFileHash};
 pub use duplicates::{
     DuplicateGroup, DuplicateRemoval, MAX_ASPECT_DIFFERENCE, MAX_CAPTURE_GAP_SECONDS,
-    PictureSignature, RemovedDuplicates, SIGNATURE_BYTES,
+    PictureSignature, RemovedDuplicates, SIGNATURE_BYTES, Unmerged,
 };
 pub use edits::{EditCounts, EditedFacts};
 pub use faces::{FaceStats, FaceToEmbed, UnscannedPhoto};

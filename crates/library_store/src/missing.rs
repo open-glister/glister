@@ -47,8 +47,9 @@ impl LibraryStore {
     }
 
     /// Points each item of `moves` at its new path, relative to the
-    /// library root, in one transaction. A path another item holds is
-    /// left to it: that move is not made. Returns the items moved.
+    /// library root, in one transaction, and forgets its perceptual
+    /// signature. A path another item holds is left to it: that move is
+    /// not made. Returns the items moved.
     pub fn relink(
         &mut self,
         moves: &[(MediaItemId, RelativePath)],
@@ -68,6 +69,11 @@ impl LibraryStore {
                 moved.extend(changed);
             }
         }
+        // Another file: Duplicates signs it again.
+        transaction.execute(
+            "DELETE FROM picture_signatures WHERE item_id IN rarray(?1)",
+            [crate::items::id_array(&moved)],
+        )?;
         transaction.commit()?;
         Ok(moved)
     }

@@ -1449,8 +1449,6 @@ impl Navigation {
         self.sidebar.set_hidden_count(hidden);
         self.sidebar.set_missing_count(self.missing_items().len());
         self.photos.set_items(items);
-        // Items came, went or changed dates, or more were signed.
-        self.look_for_duplicates();
         self.refresh_collection();
         // A date changed, or items came or went: the day is read again,
         // and the events' counts and covers.
@@ -1506,6 +1504,7 @@ impl Navigation {
         merge(&mut trash, &items);
         self.set_trash(trash);
         self.timeline_changed();
+        self.look_for_duplicates(false);
         // The tags count items out of the Trash.
         glib::spawn_future_local(self.read_tags());
         // A person's photos are read again with People; until then,
@@ -1575,6 +1574,7 @@ impl Navigation {
         }
         merge(&mut self.items.borrow_mut(), &items);
         self.timeline_changed();
+        self.look_for_duplicates(false);
         glib::spawn_future_local(self.read_tags());
         self.refresh();
         self.update_selection();
@@ -3155,6 +3155,8 @@ pub fn build_with(
                     navigation.refresh();
                 }
                 navigation.timeline_changed();
+                // Imports, dates and relinks change the groups.
+                navigation.look_for_duplicates(false);
                 if looked_for.replace(count) != Some(count) {
                     navigation.look_for_missing();
                 }

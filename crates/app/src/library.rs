@@ -179,11 +179,12 @@ pub struct Indexer {
 }
 
 impl Indexer {
-    pub fn new(sidecars: SidecarWriter) -> Self {
+    /// `signed` gets a message after each batch of photos signed.
+    pub fn new(sidecars: SidecarWriter, signed: async_channel::Sender<()>) -> Self {
         Self {
             rerun: Rerun::default(),
             sidecars,
-            signer: Signer::default(),
+            signer: Signer::new(signed),
         }
     }
 
@@ -199,7 +200,7 @@ impl Indexer {
         self.rerun.request("glister-indexer", move || {
             index_unread(&library, &changed);
             sidecars.request(&library);
-            signer.request(&library, &changed);
+            signer.request(&library);
         });
     }
 }

@@ -99,6 +99,8 @@ pub struct StoreSource {
     changed: async_channel::Sender<Reload>,
     changes: async_channel::Receiver<Reload>,
     indexer: Indexer,
+    /// Gets a message after each batch of photos signed for Duplicates.
+    signed: async_channel::Receiver<()>,
     /// Writes the edited values to the files' sidecars once committed.
     sidecars: SidecarWriter,
     /// Where to look for a Shotwell library, first found first.
@@ -141,6 +143,7 @@ impl StoreSource {
         let expired = cache.clone();
         drop(library.run(move |opened| empty_expired_trash(opened, &expired)));
         let sidecars = SidecarWriter::default();
+        let (signer, signed) = async_channel::unbounded();
         Self {
             library,
             pool,
@@ -150,7 +153,8 @@ impl StoreSource {
             files: Rc::default(),
             changed,
             changes,
-            indexer: Indexer::new(sidecars.clone()),
+            indexer: Indexer::new(sidecars.clone(), signer),
+            signed,
             sidecars,
             shotwell: shotwell.into(),
             first_timeline: RefCell::new(Some(first_timeline)),
@@ -2036,6 +2040,18 @@ impl LibrarySource for StoreSource {
             read.recv()
                 .await
                 .map_err(|_| "The library is not open.".to_owned())?
+        })
+    }
+
+    fn duplicates_changed(&self) -> LocalFuture<()> {
+        let signed = self.signed.clone();
+        Box::pin(async move {
+            if signed.recv().await.is_err() {
+                // The signer is gone: nothing more will change.
+                std::future::pending::<()>().await;
+            }
+            // Batches stored meanwhile are one change.
+            while signed.try_recv().is_ok() {}
         })
     }
 

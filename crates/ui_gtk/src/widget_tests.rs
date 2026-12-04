@@ -763,6 +763,10 @@ impl LibrarySource for SmallLibrary {
         ready(Ok(groups))
     }
 
+    fn duplicates_changed(&self) -> LocalFuture<()> {
+        Box::pin(std::future::pending())
+    }
+
     fn keep_duplicate(&self, group: Vec<ItemId>, keep: ItemId) -> LocalFuture<Result<(), String>> {
         for shown in self.duplicates.borrow_mut().iter_mut() {
             if shown.items.iter().any(|item| group.contains(&item.id))

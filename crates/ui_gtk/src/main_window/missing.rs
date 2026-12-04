@@ -202,6 +202,7 @@ impl Navigation {
             .borrow_mut()
             .retain(|item| !gone.contains(item));
         self.timeline_changed();
+        self.look_for_duplicates(false);
         glib::spawn_future_local(self.read_tags());
         if let Some(people) = &self.people {
             let person = &people.person.timeline;

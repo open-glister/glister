@@ -8,16 +8,21 @@
 //!
 //! In each group one photo is kept, the one the library suggests (the
 //! most pixels, then the largest file, a capture date, the oldest import)
-//! or the one the user chose; the others are marked "Remove". The user can
-//! keep another, unmark a copy, or say the group is "Not duplicates"; the
-//! kept photo and "Not duplicates" are stored, the unmarked copies only
-//! remembered while the window is open. [`DuplicatesPage::marked`] is
-//! exactly what the page shows marked: the window moves those, and only
-//! those, to the Trash.
+//! or the one the user chose; the others are marked "Remove", but for a
+//! copy holding what the kept photo would not get (named faces, a title):
+//! that one says so and is left unmarked. The user can keep another, mark
+//! or unmark a copy, or say the group is "Not duplicates"; the kept photo
+//! and "Not duplicates" are stored, the marks only remembered while the
+//! window is open.
+//!
+//! While the page shows, groups found meanwhile do not replace its list:
+//! a note offers to show them. So [`DuplicatesPage::marked`] is exactly
+//! what the user can see marked: the window moves those, and only those,
+//! to the Trash.
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     rc::Rc,
 };
 
@@ -42,8 +47,14 @@ pub struct DuplicatesPage {
     /// One [`DuplicateGroup`] per row, as shown: the kept photo first.
     store: gio::ListStore,
     summary: gtk::Label,
-    /// The copies the user unmarked: they stay.
-    spared: RefCell<HashSet<ItemId>>,
+    /// Says groups were found since the list was shown, with "Show".
+    news: gtk::Box,
+    news_label: gtk::Label,
+    /// Those groups, until shown.
+    pending: RefCell<Option<Vec<DuplicateGroup>>>,
+    /// The copies the user marked to remove (`true`) or not, in place of
+    /// what the page suggests.
+    marks: RefCell<HashMap<ItemId, bool>>,
     /// Bumped by each choice of the user, so a read the choice may not
     /// have reached is not shown.
     choices: Cell<u64>,
@@ -92,23 +103,43 @@ impl DuplicatesPage {
 
         let move_marked = gtk::Button::with_label("Move marked to Trash…");
         move_marked.set_sensitive(false);
+        let news_label = gtk::Label::new(None);
+        let show_news = gtk::Button::with_label("Show");
+        let news = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        news.add_css_class("duplicates-news");
+        news.append(&news_label);
+        news.append(&show_news);
+        news.set_visible(false);
         let page = Rc::new(Self {
             widget,
             move_marked,
             source,
             store,
             summary,
-            spared: RefCell::default(),
+            news,
+            news_label,
+            pending: RefCell::default(),
+            marks: RefCell::default(),
             choices: Cell::new(0),
             storing: Cell::new(0),
             chosen: RefCell::default(),
         });
         list.set_factory(Some(&page.factory()));
         // The summary stays under the header, above the groups.
-        let header = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         header.set_margin_top(top_inset);
+        page.summary.set_hexpand(true);
         header.append(&page.summary);
+        header.append(&page.news);
         content.prepend(&header);
+        let weak = Rc::downgrade(&page);
+        show_news.connect_clicked(move |_| {
+            if let Some(page) = weak.upgrade()
+                && let Some(groups) = page.pending.take()
+            {
+                page.show(groups);
+            }
+        });
         page
     }
 
@@ -136,14 +167,35 @@ impl DuplicatesPage {
         self.choices.get()
     }
 
-    /// Shows `groups`, read when [`Self::choices`] was `choices`, unless
-    /// the user chose since or a choice is still being stored. Whether it
-    /// did.
-    pub fn set_groups(&self, groups: Vec<DuplicateGroup>, choices: u64) -> bool {
+    /// Takes `groups`, read when [`Self::choices`] was `choices`, unless
+    /// the user chose since or a choice is still being stored; whether it
+    /// did. With `replace`, or when they hold the groups shown, they are
+    /// shown; otherwise the list stays as the user sees it and a note
+    /// offers them.
+    pub fn set_groups(&self, groups: Vec<DuplicateGroup>, choices: u64, replace: bool) -> bool {
         if choices != self.choices.get() || self.storing.get() > 0 {
             return false;
         }
-        self.show(groups);
+        let shown: Vec<Vec<ItemId>> = self.groups().iter().map(ids).collect();
+        if replace || shown.is_empty() || groups.iter().map(ids).eq(shown.iter().cloned()) {
+            self.show(groups);
+            return true;
+        }
+        // New: kept by none of the groups shown.
+        let found = groups
+            .iter()
+            .filter(|group| {
+                let kept = group.items.first().map(|item| item.id);
+                !shown.iter().any(|ids| ids.first().copied() == kept)
+            })
+            .count();
+        self.news_label.set_label(&if found > 0 {
+            format!("{} found", count(found, "more group", "more groups"))
+        } else {
+            "The groups changed".to_owned()
+        });
+        self.news.set_visible(true);
+        self.pending.replace(Some(groups));
         true
     }
 
@@ -152,18 +204,26 @@ impl DuplicatesPage {
         self.store.n_items() as usize
     }
 
+    /// How many groups the library holds, as last read: those offered,
+    /// else those shown.
+    pub fn found_count(&self) -> usize {
+        match &*self.pending.borrow() {
+            Some(groups) => groups.len(),
+            None => self.group_count(),
+        }
+    }
+
     /// What the page shows marked: in each group, the kept photo and the
     /// copies marked "Remove". Groups with none are left out.
     pub fn marked(&self) -> Vec<DuplicateRemoval> {
-        let spared = self.spared.borrow();
         self.groups()
             .into_iter()
             .filter_map(|group| {
                 let (kept, copies) = group.items.split_first()?;
                 let remove: Vec<ItemId> = copies
                     .iter()
+                    .filter(|item| self.is_marked(item))
                     .map(|item| item.id)
-                    .filter(|id| !spared.contains(id))
                     .collect();
                 (!remove.is_empty()).then_some(DuplicateRemoval {
                     keep: kept.id,
@@ -187,6 +247,16 @@ impl DuplicatesPage {
         self.show(groups);
     }
 
+    /// Whether the copy `item` is marked to remove: as the user marked
+    /// it, else unless it holds what the kept photo would not get.
+    fn is_marked(&self, item: &DuplicateItem) -> bool {
+        self.marks
+            .borrow()
+            .get(&item.id)
+            .copied()
+            .unwrap_or(item.unmerged.is_none())
+    }
+
     /// The groups shown, in order.
     fn groups(&self) -> Vec<DuplicateGroup> {
         (0..self.store.n_items())
@@ -201,6 +271,8 @@ impl DuplicatesPage {
 
     fn show(&self, mut groups: Vec<DuplicateGroup>) {
         groups.retain(|group| group.items.len() > 1);
+        self.pending.take();
+        self.news.set_visible(false);
         let objects: Vec<glib::BoxedAnyObject> =
             groups.into_iter().map(glib::BoxedAnyObject::new).collect();
         self.store.splice(0, self.store.n_items(), &objects);
@@ -246,7 +318,7 @@ impl DuplicatesPage {
                 }
                 let kept = group.items.remove(index);
                 group.items.insert(0, kept);
-                self.spared.borrow_mut().remove(&keep);
+                self.marks.borrow_mut().remove(&keep);
                 self.store
                     .splice(position, 1, &[glib::BoxedAnyObject::new(group)]);
             }
@@ -262,13 +334,7 @@ impl DuplicatesPage {
 
     /// The user marked `item` to remove, or unmarked it.
     fn mark(&self, item: ItemId, remove: bool) {
-        let mut spared = self.spared.borrow_mut();
-        if remove {
-            spared.remove(&item);
-        } else {
-            spared.insert(item);
-        }
-        drop(spared);
+        self.marks.borrow_mut().insert(item, remove);
         self.counts_changed();
     }
 
@@ -333,11 +399,10 @@ impl DuplicatesPage {
         row.append(&heading);
 
         let cards = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let spared = self.spared.borrow();
         let mut first: Option<gtk::CheckButton> = None;
         for (index, item) in group.items.iter().enumerate() {
             let kept = index == 0;
-            let (card, keep, remove) = self.card(item, kept, !spared.contains(&item.id));
+            let (card, keep, remove) = self.card(item, kept, self.is_marked(item));
             match &first {
                 Some(first) => keep.set_group(Some(first)),
                 None => first = Some(keep.clone()),
@@ -417,9 +482,13 @@ impl DuplicatesPage {
         facts.push(format::file_size(item.file_size));
         facts.push(item.format.clone());
         let facts = gtk::Label::new(Some(&facts.join(" · ")));
+        let unmerged = gtk::Label::new(item.unmerged.as_deref());
+        unmerged.add_css_class("duplicate-unmerged");
+        unmerged.set_visible(!kept && item.unmerged.is_some());
         facts.add_css_class("card-subtitle");
         card.append(&name);
         card.append(&facts);
+        card.append(&unmerged);
 
         let keep = gtk::CheckButton::with_label("Keep");
         keep.set_active(kept);
@@ -435,6 +504,11 @@ impl DuplicatesPage {
         card.append(&buttons);
         (card, keep, remove)
     }
+}
+
+/// The ids of `group`'s photos, in order.
+fn ids(group: &DuplicateGroup) -> Vec<ItemId> {
+    group.items.iter().map(|item| item.id).collect()
 }
 
 /// Empties `row`.

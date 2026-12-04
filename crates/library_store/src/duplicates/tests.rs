@@ -98,7 +98,7 @@ fn id(index: i64) -> MediaItemId {
 /// Each group's ids, the kept one first.
 fn groups(store: &LibraryStore) -> Vec<Vec<i64>> {
     store
-        .duplicate_groups(MAX_CELL)
+        .duplicate_groups(MAX_CELL, &HashSet::new())
         .expect("groups")
         .iter()
         .map(|group| group.items.iter().map(|(id, _)| id.get()).collect())
@@ -194,7 +194,9 @@ fn copies_group_under_the_one_best_kept() {
     ]);
 
     assert_eq!(groups(&store), [vec![1, 3, 2]]);
-    let group = &store.duplicate_groups(MAX_CELL).expect("groups")[0];
+    let group = &store
+        .duplicate_groups(MAX_CELL, &HashSet::new())
+        .expect("groups")[0];
     assert_eq!(group.keep(), id(1));
     assert_eq!(
         group.items[2].1.path,
@@ -356,7 +358,9 @@ fn removing_merges_albums_tags_and_the_favourite_into_the_kept_item() {
     let trip = store.create_album(&album("Trip"), &[id(2)]).expect("album");
     let mine = store.create_album(&album("Mine"), &[id(1)]).expect("album");
 
-    let groups = store.duplicate_groups(MAX_CELL).expect("groups");
+    let groups = store
+        .duplicate_groups(MAX_CELL, &HashSet::new())
+        .expect("groups");
     let mut removed = store
         .remove_duplicates(&marked(&groups), NOW)
         .expect("remove");
@@ -413,7 +417,9 @@ fn only_the_items_marked_move_and_never_one_kept() {
         ids.sort_unstable();
         ids
     };
-    let shown = store.duplicate_groups(MAX_CELL).expect("groups");
+    let shown = store
+        .duplicate_groups(MAX_CELL, &HashSet::new())
+        .expect("groups");
     assert_eq!(groups(&store), [vec![6, 7], vec![4, 5], vec![1, 2, 3]]);
 
     // The user keeps 3 in group 1 instead; meanwhile a rescan changed
@@ -504,7 +510,11 @@ fn a_group_whose_kept_item_left_meanwhile_stays_whole() {
         (photo("c", 300, 3), Some(picture(19))),
         (photo("d", 200, 4), Some(picture(19))),
     ]);
-    let marks = marked(&store.duplicate_groups(MAX_CELL).expect("groups"));
+    let marks = marked(
+        &store
+            .duplicate_groups(MAX_CELL, &HashSet::new())
+            .expect("groups"),
+    );
     // The kept 1 goes to the Trash from another view before the move.
     store.move_to_trash(&[id(1)], NOW - 10).expect("trash");
 
@@ -603,4 +613,95 @@ fn twenty_thousand_photos_are_grouped_without_comparing_every_pair() {
         assert_eq!(members.len(), 2);
         assert_eq!(members[0], (members[1] - 20_000) * 37);
     }
+}
+
+#[test]
+fn a_photo_whose_file_is_missing_is_never_kept() {
+    // The first file went; the same picture was imported again as the
+    // second, and a smaller copy as the third.
+    let store = library(&[
+        (photo("gone", 300, 1), Some(picture(1))),
+        (photo("again", 300, 2), Some(picture(1))),
+        (sized(photo("small", 20, 3), 160, 120), Some(picture(1))),
+    ]);
+    let missing = HashSet::from([id(1)]);
+    let shown: Vec<Vec<i64>> = store
+        .duplicate_groups(MAX_CELL, &missing)
+        .expect("groups")
+        .iter()
+        .map(|group| group.items.iter().map(|(id, _)| id.get()).collect())
+        .collect();
+    assert_eq!(shown, [vec![2, 3]]);
+    // Without its copy, the photo left alone is in no group.
+    let missing = HashSet::from([id(1), id(3)]);
+    assert!(
+        store
+            .duplicate_groups(MAX_CELL, &missing)
+            .expect("groups")
+            .is_empty()
+    );
+}
+
+#[test]
+fn copies_holding_what_the_merge_leaves_are_told_apart() {
+    let store = library(&[
+        (photo("a", 100, 1), Some(picture(1))),
+        (photo("faces", 100, 2), Some(picture(1))),
+        (photo("titled", 100, 3), Some(picture(1))),
+        (photo("dated", 100, 4), Some(picture(1))),
+        (photo("plain", 100, 5), Some(picture(1))),
+    ]);
+    store
+        .connection
+        .execute_batch(
+            "INSERT INTO persons (id, name) VALUES (1, 'Ada');
+             INSERT INTO faces (id, item_id, x, y, width, height, origin, status, person_id, \
+                assigned_by) VALUES (1, 2, 0.1, 0.1, 0.2, 0.2, 0, 0, 1, 1), \
+                (2, 5, 0.1, 0.1, 0.2, 0.2, 0, 0, 1, 0);
+             UPDATE media_items SET title = 'Beach' WHERE id = 3;
+             UPDATE media_items SET edited = 1 WHERE id = 4;",
+        )
+        .expect("user data");
+
+    let unmerged = store
+        .unmerged(&[id(1), id(2), id(3), id(4), id(5)])
+        .expect("unmerged");
+    // A face the machine named is the machine's: rescanned on the kept
+    // photo anyway.
+    assert_eq!(
+        unmerged,
+        HashMap::from([
+            (id(2), Unmerged::NamedFaces),
+            (id(3), Unmerged::TitleOrComment),
+            (id(4), Unmerged::EditedDateOrPlace),
+        ])
+    );
+}
+
+#[test]
+fn a_relinked_photo_is_signed_again() {
+    let mut store = library(&[
+        (photo("a", 100, 1), Some(picture(1))),
+        (photo("b", 100, 2), Some(picture(1))),
+    ]);
+    assert!(
+        store
+            .photos_without_signature()
+            .expect("unsigned")
+            .is_empty()
+    );
+
+    let moved = store
+        .relink(&[(id(1), RelativePath::new("moved/a.jpg").expect("path"))])
+        .expect("relink");
+
+    assert_eq!(moved, [id(1)]);
+    let unsigned: Vec<MediaItemId> = store
+        .photos_without_signature()
+        .expect("unsigned")
+        .iter()
+        .map(|file| file.id)
+        .collect();
+    assert_eq!(unsigned, [id(1)]);
+    assert!(groups(&store).is_empty());
 }

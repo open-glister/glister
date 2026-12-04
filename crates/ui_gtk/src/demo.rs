@@ -1126,6 +1126,10 @@ impl LibrarySource for DemoSource {
         Box::pin(std::future::ready(Ok(Vec::new())))
     }
 
+    fn duplicates_changed(&self) -> LocalFuture<()> {
+        Box::pin(std::future::pending())
+    }
+
     fn keep_duplicate(
         &self,
         _group: Vec<ItemId>,

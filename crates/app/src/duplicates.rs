@@ -8,14 +8,16 @@
 //! The [`Signer`] decodes each photo not signed yet, newest first, at a
 //! reduced size, on a thread of its own at idle CPU and I/O priority, and
 //! stores the signatures in batches. The indexer asks it to run once it
-//! has read the files, so new imports are signed too. A photo that cannot
-//! be decoded is recorded as such and not tried again; one whose file is
-//! not there now (an unmounted disk) is tried again next time.
+//! has read the files, so new imports are signed too, and tells the
+//! interface after each batch, without reading the timeline again. A
+//! photo that cannot be decoded is recorded as such and not tried again;
+//! one whose file is not there now (an unmounted disk) is tried again
+//! next time.
 
-use std::{path::Path, time::Instant};
+use std::{collections::HashSet, path::Path, time::Instant};
 
 use glister_domain::{MediaItem, MediaItemId};
-use glister_library_store::{LibraryStore, PictureSignature, StoreResult, UnreadFile};
+use glister_library_store::{LibraryStore, PictureSignature, StoreResult, Unmerged, UnreadFile};
 use glister_media::ThumbnailError;
 use glister_ui_gtk::source::{
     DuplicateGroup, DuplicateItem, DuplicateRemoval, ItemId, RemovedDuplicates,
@@ -25,22 +27,31 @@ use gtk::gio;
 use crate::{
     details::format_name,
     library::{INDEX_BATCH, Library, Rerun},
-    source::{Reload, item_id, media_items},
+    source::{item_id, media_items},
 };
 
 /// Signs the photos not signed yet, on a thread of its own at idle
 /// priority. One runs at a time: asked while it runs, it looks again once
 /// done.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Signer {
     rerun: Rerun,
+    /// Gets a message after each batch stored, so the interface looks for
+    /// copies again.
+    signed: async_channel::Sender<()>,
 }
 
 impl Signer {
-    /// Signs the photos not signed yet. `changed` gets a message after
-    /// each batch stored, so the interface looks for copies again.
-    pub(crate) fn request(&self, library: &Library, changed: &async_channel::Sender<Reload>) {
-        let (library, changed) = (library.clone(), changed.clone());
+    pub(crate) fn new(signed: async_channel::Sender<()>) -> Self {
+        Self {
+            rerun: Rerun::default(),
+            signed,
+        }
+    }
+
+    /// Signs the photos not signed yet.
+    pub(crate) fn request(&self, library: &Library) {
+        let (library, changed) = (library.clone(), self.signed.clone());
         self.rerun.request("glister-signer", move || {
             // Only when nothing else wants the processor or the disk; the
             // decoders' threads and processes inherit it.
@@ -53,7 +64,7 @@ impl Signer {
 }
 
 /// Signs the photos not signed yet.
-fn sign_unsigned(library: &Library, changed: &async_channel::Sender<Reload>) {
+fn sign_unsigned(library: &Library, changed: &async_channel::Sender<()>) {
     let started = Instant::now();
     let unsigned = library.run(|opened| {
         opened
@@ -85,7 +96,7 @@ fn sign_unsigned(library: &Library, changed: &async_channel::Sender<Reload>) {
                 // A first pass over a large library takes long: its copies
                 // show as they are found.
                 if count > 0 {
-                    let _ = changed.try_send(Reload::Soon);
+                    let _ = changed.try_send(());
                 }
             }
             Ok(Err(error)) => {
@@ -125,10 +136,30 @@ fn signature(
 }
 
 /// The groups of copies, as the interface shows them, the originals under
-/// `root`.
+/// `root`. A photo whose original is missing takes no part: it must never
+/// be the one kept. Only the photos grouped are looked for, and grouping
+/// runs again without those missing until none is.
 pub(crate) fn groups(store: &LibraryStore, root: &Path) -> StoreResult<Vec<DuplicateGroup>> {
     let started = Instant::now();
-    let groups = store.duplicate_groups(glister_media::MAX_CELL_DIFFERENCE)?;
+    let mut missing = HashSet::new();
+    let groups = loop {
+        let groups = store.duplicate_groups(glister_media::MAX_CELL_DIFFERENCE, &missing)?;
+        let gone: Vec<_> = groups
+            .iter()
+            .flat_map(|group| &group.items)
+            .filter(|(_, item)| !item.path.resolve(root).exists())
+            .map(|(id, _)| *id)
+            .collect();
+        if gone.is_empty() {
+            break groups;
+        }
+        missing.extend(gone);
+    };
+    let ids: Vec<_> = groups
+        .iter()
+        .flat_map(|group| group.items.iter().map(|(id, _)| *id))
+        .collect();
+    let unmerged = store.unmerged(&ids)?;
     glister_profiler::profile!(
         "duplicates: {} groups found in {:.2}ms",
         groups.len(),
@@ -140,14 +171,14 @@ pub(crate) fn groups(store: &LibraryStore, root: &Path) -> StoreResult<Vec<Dupli
             items: group
                 .items
                 .iter()
-                .map(|(id, item)| shown(item_id(*id), item, root))
+                .map(|(id, item)| shown(item_id(*id), item, root, unmerged.get(id).copied()))
                 .collect(),
         })
         .collect())
 }
 
 /// `item` as Duplicates shows it.
-fn shown(id: ItemId, item: &MediaItem, root: &Path) -> DuplicateItem {
+fn shown(id: ItemId, item: &MediaItem, root: &Path, unmerged: Option<Unmerged>) -> DuplicateItem {
     DuplicateItem {
         id,
         file: item.path.resolve(root),
@@ -161,6 +192,14 @@ fn shown(id: ItemId, item: &MediaItem, root: &Path) -> DuplicateItem {
         file_size: item.file_size,
         format: format_name(&item.mime_type),
         aspect_ratio: item.displayed_aspect_ratio(),
+        unmerged: unmerged.map(|unmerged| {
+            match unmerged {
+                Unmerged::NamedFaces => "Has named faces",
+                Unmerged::TitleOrComment => "Has a title or comment",
+                Unmerged::EditedDateOrPlace => "Has an edited date or place",
+            }
+            .to_owned()
+        }),
     }
 }
 

@@ -28,6 +28,7 @@ fn copy(id: ItemId, width: u32) -> DuplicateItem {
         file_size: u64::from(width) * 1000,
         format: "JPEG".to_owned(),
         aspect_ratio: 4.0 / 3.0,
+        unmerged: None,
     }
 }
 
@@ -188,7 +189,7 @@ fn the_move_takes_exactly_the_copies_shown_marked_and_undo_brings_them_back() {
     // Cancelled: nothing moves.
     header_button(&root, MOVE).expect(MOVE).emit_clicked();
     run_for(Duration::from_millis(100));
-    let question = "Move 2 copies marked to the Trash?";
+    let question = "Move 2 copies marked in 2 groups to the Trash?";
     dialog_button(question, "Cancel").1.emit_clicked();
     run_for(Duration::from_millis(100));
     assert!(library.removals.borrow().is_empty());
@@ -222,11 +223,69 @@ fn the_move_takes_exactly_the_copies_shown_marked_and_undo_brings_them_back() {
     ));
     assert!(!header_button(&root, MOVE).expect(MOVE).is_sensitive());
 
-    // Undone: back out of the Trash, and in their groups.
+    // Undone: back out of the Trash. The list shown stays as it is, so
+    // nothing the user has not seen can be moved; a note offers the group
+    // found again.
     assert!(press_shortcut(&window, "<Control>z"));
     run_for(Duration::from_millis(200));
     assert!(trashed(&library).is_empty());
     assert_eq!(sidebar_count(&root, "Duplicates"), "2");
+    assert!(label_shown(
+        &root,
+        "1 group of copies · 0 copies marked to remove"
+    ));
+    assert!(label_shown(&root, "1 more group found"));
+    assert!(!header_button(&root, MOVE).expect(MOVE).is_sensitive());
+    super::button_labelled(&root, "Show")
+        .expect("Show")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert!(label_shown(
+        &root,
+        "2 groups of copies · 2 copies marked to remove"
+    ));
+    assert!(!label_shown(&root, "1 more group found"));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_copy_holding_what_the_merge_leaves_is_not_marked_by_itself() {
+    let (library, groups) = library_with_copies();
+    let named = groups[0][2];
+    library.duplicates.borrow_mut()[0].items[2].unmerged = Some("Has named faces".to_owned());
+    let (window, root) = small_window(Rc::clone(&library));
+    run_for(Duration::from_millis(100));
+    choose_in_sidebar(&root, "Duplicates");
+    run_for(Duration::from_millis(100));
+
+    assert!(label_shown(&root, "Has named faces"));
+    assert!(!card_button(&root, "remove", named).is_active());
+    assert!(card_button(&root, "remove", groups[0][1]).is_active());
+    assert!(label_shown(
+        &root,
+        "2 groups of copies · 2 copies marked to remove"
+    ));
+
+    // Marked by hand, it moves with the others.
+    card_button(&root, "remove", named).set_active(true);
+    assert!(label_shown(
+        &root,
+        "2 groups of copies · 3 copies marked to remove"
+    ));
+    header_button(&root, MOVE).expect(MOVE).emit_clicked();
+    run_for(Duration::from_millis(100));
+    dialog_button(
+        "Move 3 copies marked in 2 groups to the Trash?",
+        "Move to Trash",
+    )
+    .1
+    .emit_clicked();
+    run_for(Duration::from_millis(200));
+    assert_eq!(
+        trashed(&library),
+        HashSet::from([groups[0][1], named, groups[1][1]])
+    );
     window.close();
     run_for(Duration::from_millis(50));
 }

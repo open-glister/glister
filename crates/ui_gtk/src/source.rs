@@ -205,6 +205,10 @@ pub struct DuplicateItem {
     pub format: String,
     /// Width over height as displayed.
     pub aspect_ratio: f32,
+    /// What it holds that moving it to the Trash would lose, such as
+    /// "Has named faces": Duplicates does not mark it for removal by
+    /// itself. `None` when the kept photo gets all it holds.
+    pub unmerged: Option<String>,
 }
 
 /// Copies of one picture ([`LibrarySource::duplicates`]): the item to keep
@@ -967,8 +971,14 @@ pub trait LibrarySource {
     /// The groups of copies of one picture among the photos out of the
     /// Trash, hidden ones included, newest first: resized or recompressed
     /// copies, and files with the same bytes. Photos whose copies were not
-    /// looked for yet take no part until they are.
+    /// looked for yet take no part until they are, nor photos whose
+    /// original is missing.
     fn duplicates(&self) -> LocalFuture<Result<Vec<DuplicateGroup>, String>>;
+
+    /// Completes once more photos were looked at for copies since it was
+    /// last asked: [`Self::duplicates`] may find more. The timeline does
+    /// not change for it.
+    fn duplicates_changed(&self) -> LocalFuture<()>;
 
     /// The user keeps `keep` among `group`, the copies shown with it: it is
     /// kept first from now on, and none of the others is.

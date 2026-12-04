@@ -2,12 +2,14 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! Duplicates, in the sidebar while there are groups of copies
-//! ([`crate::duplicates_page`]). The groups are read again whenever the
-//! timeline changes (items come, go or change dates, or more photos were
-//! signed) and when the page opens.
+//! ([`crate::duplicates_page`]). The groups are read again, away from the
+//! main loop, when the page opens, after the user's choices, when more
+//! photos were signed, when the timeline is read again (imports, dates,
+//! relinks) and when items go to the Trash or leave it. While the page
+//! shows, those found meanwhile are offered rather than shown.
 //!
 //! "Move marked to Trash…" takes exactly what the page shows marked when
-//! clicked, says how many, and asks first. Once confirmed, the library
+//! clicked, says how many copies in how many groups, and asks first. Once confirmed, the library
 //! merges each group's copies' albums, tags and favourite mark into the
 //! photo kept, then moves those copies, and only those, to the Trash
 //! (`LibrarySource::remove_duplicates`). The note offers to undo it, as
@@ -28,6 +30,18 @@ use crate::{
 /// Connects `navigation`'s Duplicates page: the user's choices are
 /// stored, and "Move marked to Trash…" moves what is marked.
 pub(super) fn follow(navigation: &Rc<Navigation>) {
+    // More photos signed: read again, the timeline unchanged.
+    let weak = Rc::downgrade(navigation);
+    let source = navigation.source.clone();
+    glib::spawn_future_local(async move {
+        loop {
+            source.duplicates_changed().await;
+            match weak.upgrade() {
+                Some(navigation) => navigation.look_for_duplicates(false),
+                None => break,
+            }
+        }
+    });
     let weak = Rc::downgrade(navigation);
     navigation.duplicates.connect_chosen(move |group, keep| {
         if let Some(navigation) = weak.upgrade() {
@@ -42,20 +56,25 @@ pub(super) fn follow(navigation: &Rc<Navigation>) {
     });
 }
 
-/// Asks, over `parent`, whether to move `count` copies to the Trash.
-/// Cancel is the default. Completes with the answer.
-fn confirm_move(parent: Option<gtk::Window>, count: usize) -> LocalFuture<bool> {
+/// Asks, over `parent`, whether to move `count` copies, from `groups`
+/// groups, to the Trash. Cancel is the default. Completes with the answer.
+fn confirm_move(parent: Option<gtk::Window>, count: usize, groups: usize) -> LocalFuture<bool> {
     let copies = if count == 1 {
         "1 copy".to_owned()
     } else {
         format!("{count} copies")
     };
+    let groups = if groups == 1 {
+        "1 group".to_owned()
+    } else {
+        format!("{groups} groups")
+    };
     let dialog = gtk::AlertDialog::builder()
-        .message(format!("Move {copies} marked to the Trash?"))
+        .message(format!("Move {copies} marked in {groups} to the Trash?"))
         .detail(
-            "Only the copies marked Remove move. Their albums, tags and favourite mark go to \
-             the photo kept in their group first; faces are not moved, as the photo kept has \
-             its own. They stay in the Trash for 30 days, and can be restored.",
+            "Only the copies marked Remove in the groups shown move. Their albums, tags and \
+             favourite mark go to the photo kept in their group first; named faces, titles and \
+             comments do not. They stay in the Trash for 30 days, and can be restored.",
         )
         .buttons(["Cancel", "Move to Trash"])
         .cancel_button(0)
@@ -67,8 +86,9 @@ fn confirm_move(parent: Option<gtk::Window>, count: usize) -> LocalFuture<bool> 
 
 impl Navigation {
     /// Reads the groups of copies again, away from the main loop;
-    /// Duplicates and its count follow.
-    pub(super) fn look_for_duplicates(self: &Rc<Self>) {
+    /// Duplicates and its count follow. Unless `asked` by the user, the
+    /// page, while shown, keeps its list and offers the new groups.
+    pub(super) fn look_for_duplicates(self: &Rc<Self>, asked: bool) {
         let reading = self.source.duplicates();
         let choices = self.duplicates.choices();
         let navigation = Rc::downgrade(self);
@@ -81,7 +101,8 @@ impl Navigation {
                 // A read the user's latest choice may not have reached is
                 // left: the one after it shows.
                 Ok(groups) => {
-                    if navigation.duplicates.set_groups(groups, choices) {
+                    let replace = asked || navigation.current.get() != Page::Duplicates;
+                    if navigation.duplicates.set_groups(groups, choices, replace) {
                         navigation.duplicates_changed();
                     }
                 }
@@ -90,24 +111,24 @@ impl Navigation {
         });
     }
 
-    /// The groups shown changed: the sidebar counts them.
+    /// The groups found changed: the sidebar counts them.
     fn duplicates_changed(&self) {
         self.sidebar
-            .set_duplicates_count(self.duplicates.group_count());
+            .set_duplicates_count(self.duplicates.found_count());
     }
 
     /// Stores the user's choice in `group`: the photo kept, or `None`,
     /// not duplicates; then reads the groups again.
     fn store_choice(self: &Rc<Self>, group: Vec<ItemId>, keep: Option<ItemId>) {
         self.duplicates_changed();
-        let stored = match keep {
-            Some(keep) => self.source.keep_duplicate(group, keep),
-            None => self.source.dismiss_duplicates(group),
-        };
+        let source = self.source.clone();
         let navigation = Rc::downgrade(self);
         // After the changes asked before, and before the next ones.
         self.write(async move {
-            let result = stored.await;
+            let result = match keep {
+                Some(keep) => source.keep_duplicate(group, keep).await,
+                None => source.dismiss_duplicates(group).await,
+            };
             let Some(navigation) = navigation.upgrade() else {
                 return;
             };
@@ -115,7 +136,7 @@ impl Navigation {
             if let Err(error) = result {
                 navigation.notifications.show(&error);
             }
-            navigation.look_for_duplicates();
+            navigation.look_for_duplicates(true);
         });
     }
 
@@ -131,7 +152,7 @@ impl Navigation {
         let source = self.source.clone();
         let navigation = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            if !confirm_move(parent, count).await {
+            if !confirm_move(parent, count, removals.len()).await {
                 return;
             }
             let Some(asked) = navigation.upgrade() else {
@@ -147,7 +168,7 @@ impl Navigation {
                     Ok(removed) => removed,
                     Err(error) => {
                         navigation.notifications.show(&error);
-                        navigation.look_for_duplicates();
+                        navigation.look_for_duplicates(true);
                         return;
                     }
                 };
@@ -197,6 +218,6 @@ impl Navigation {
     /// Opens Duplicates, with the groups read again.
     pub(super) fn open_duplicates(self: &Rc<Self>) {
         self.go_top(Page::Duplicates);
-        self.look_for_duplicates();
+        self.look_for_duplicates(true);
     }
 }

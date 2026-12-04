@@ -5,7 +5,7 @@
 //! photos are signed in the background; a smaller copy of a photo is
 //! grouped under it, while the next frame of its burst and another photo
 //! are not. Moving the copy marked puts it, and only it, in the Trash; no
-//! file moves or goes.
+//! file moves or goes. A photo whose file is missing is never kept.
 
 use std::{
     cell::RefCell,
@@ -23,7 +23,7 @@ use glister_media::{
 use glister_shotwell_import::synthetic::{
     SyntheticPhoto, SyntheticShotwellLibrary, write_synthetic_shotwell_db,
 };
-use glister_ui_gtk::source::{DuplicateRemoval, ItemId, LibrarySource};
+use glister_ui_gtk::source::{DuplicateRemoval, ItemId, LibraryChange, LibrarySource};
 use gtk::glib;
 
 fn wait<T: 'static>(future: impl std::future::Future<Output = T> + 'static) -> T {
@@ -230,4 +230,14 @@ fn a_smaller_copy_is_found_and_only_it_moves_to_the_trash() {
     for (name, ..) in files {
         assert!(pictures.join(name).is_file(), "{name} is still there");
     }
+
+    // The photo kept goes missing, and the copy comes back: a missing
+    // photo is never kept, so the copy, alone on disk, is in no group.
+    std::fs::remove_file(pictures.join("photo.jpg")).expect("remove the photo");
+    wait(source.change(LibraryChange::Restore(vec![copy]))).expect("restored");
+    assert!(
+        wait(source.duplicates())
+            .expect("the duplicates")
+            .is_empty()
+    );
 }

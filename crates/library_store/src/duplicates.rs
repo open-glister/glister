@@ -19,7 +19,8 @@
 //!   [`MAX_CAPTURE_GAP_SECONDS`] apart: a copy keeps its picture's time or
 //!   loses it, while frames of a burst a few seconds apart look alike.
 //!
-//! Videos take no part.
+//! Videos take no part, nor items the caller says are missing: a photo
+//! whose file is gone must never be the one kept.
 //!
 //! # Groups
 //!
@@ -109,6 +110,19 @@ pub struct RemovedDuplicates {
     pub in_albums: Vec<MediaItemId>,
     /// Groups left as they were: their kept item is gone, or in the Trash.
     pub skipped: usize,
+}
+
+/// What a copy holds that removing it would lose: the merge moves its
+/// albums, tags and favourite mark, not these. Duplicates does not mark
+/// such a copy for removal by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unmerged {
+    /// Faces the user named.
+    NamedFaces,
+    /// A title or a comment.
+    TitleOrComment,
+    /// A capture time or a location the user set.
+    EditedDateOrPlace,
 }
 
 /// A photo as grouping compares it.
@@ -353,9 +367,13 @@ impl LibraryStore {
     }
 
     /// The groups of copies among the photos out of the Trash, hidden ones
-    /// included, newest first. Signatures match when no cell differs by
-    /// more than `max_cell_difference`.
-    pub fn duplicate_groups(&self, max_cell_difference: u8) -> StoreResult<Vec<DuplicateGroup>> {
+    /// included, but not those in `missing`, newest first. Signatures
+    /// match when no cell differs by more than `max_cell_difference`.
+    pub fn duplicate_groups(
+        &self,
+        max_cell_difference: u8,
+        missing: &HashSet<MediaItemId>,
+    ) -> StoreResult<Vec<DuplicateGroup>> {
         let photos = {
             let mut statement = self.connection.prepare_cached(
                 "SELECT m.id, s.signature, m.content_hash, m.width, m.height, m.orientation, \
@@ -388,7 +406,10 @@ impl LibraryStore {
                         kept: row.get(9)?,
                     })
                 })?
-                .collect::<rusqlite::Result<Vec<_>>>()?
+                .collect::<rusqlite::Result<Vec<Photo>>>()?
+                .into_iter()
+                .filter(|photo| !missing.contains(&photo.id))
+                .collect::<Vec<_>>()
         };
         let dismissed: HashSet<(MediaItemId, MediaItemId)> = {
             let mut statement = self
@@ -423,6 +444,34 @@ impl LibraryStore {
             })
             .filter(|group| group.items.len() > 1)
             .collect())
+    }
+
+    /// Those of `items` that hold what [`Self::remove_duplicates`] does
+    /// not merge, with the first such thing found.
+    pub fn unmerged(&self, items: &[MediaItemId]) -> StoreResult<HashMap<MediaItemId, Unmerged>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT id, \
+                    EXISTS (SELECT 1 FROM faces WHERE item_id = m.id AND assigned_by = 1), \
+                    COALESCE(title, '') <> '' OR COALESCE(comment, '') <> '', \
+                    edited & 3 <> 0 \
+             FROM media_items AS m WHERE id IN rarray(?1)",
+        )?;
+        let rows = statement
+            .query_map([id_array(items)], |row| {
+                let id = id_from_db(row, 0, MediaItemId::new)?;
+                let unmerged = if row.get(1)? {
+                    Some(Unmerged::NamedFaces)
+                } else if row.get(2)? {
+                    Some(Unmerged::TitleOrComment)
+                } else if row.get(3)? {
+                    Some(Unmerged::EditedDateOrPlace)
+                } else {
+                    None
+                };
+                Ok(unmerged.map(|unmerged| (id, unmerged)))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.into_iter().flatten().collect())
     }
 
     /// The user keeps `keep` among `group`, the copies Duplicates showed

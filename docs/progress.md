@@ -923,10 +923,18 @@
   refused whole, and a group whose kept photo left meanwhile is skipped. Faces are not merged:
   the kept photo has its own scan. Undo restores the copies; merged metadata stays (additive).
   Measured (release, nice 19, load average 8–9): grouping 51,000 photos with 1,000 copies
-  134–168 ms on the library thread, read again on each timeline change; a 12 MP JPEG signed in
+  134–168 ms on the library thread; a 12 MP JPEG signed in
   about 56 ms, so a first pass over 50,000 photos takes about 47 min of idle CPU, copies showing
   batch by batch. Not done: no partial-crop or heavy-recompression (q10) matching; a burst whose
   subject did not move is indistinguishable from a copy and is left to the user.
+  After review: a photo whose original is missing takes no part (grouping runs again without the
+  members found missing), so it is never kept; a copy with named faces, a title or comment, or a
+  date or place the user set is shown unmarked with why, and can be marked by hand; while the
+  page shows, groups found meanwhile are offered by a note ("N more groups found", Show) instead
+  of replacing the list, and the confirmation counts copies and groups; a relink forgets the
+  item's signature; the signer tells the window after each batch without reloading the
+  timeline, and groups are read again on timeline reloads, Trash moves and the user's choices,
+  not on every timeline change.
 
 - 2026-12-04: events, first part (#14, branch `events`), no migration. An Events row in LIBRARY,
   after Photos, with the count; its page lists a card per event, the newest first, under year

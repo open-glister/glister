@@ -558,6 +558,14 @@ eventcover {
     border-radius: 12px;
 }
 
+.duplicates-news {
+    padding: 0 24px 8px 0;
+}
+
+.duplicate-unmerged {
+    color: @warning_color;
+}
+
 .duplicate-card.kept {
     background-color: alpha(@glister_accent_bg_color, 0.2);
 }
