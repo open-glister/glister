@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! The sidebar: the library's views, devices, albums, tags, and people.
+//! The sidebar: the library's views, devices, people, albums and tags.
 //! Photos, Events, Favourites, On this day, Recently imported, No date,
-//! Hidden, the Trash, the devices connected, the albums, the tags and People
+//! Hidden, the Trash, the devices connected, People, the albums and the tags
 //! work; the other rows are placeholders for what the plan puts there. The
 //! tags show as a tree, always open, each indented under the tag it sits
 //! in, as Shotwell's and digiKam's. People shows only while it is on, and No date
@@ -130,7 +130,7 @@ pub struct Sidebar {
     /// One row per album, by name, above "New album".
     albums: RefCell<Vec<(AlbumId, gtk::ListBoxRow)>>,
     new_album: Row,
-    /// One row per tag, as a tree, above People.
+    /// One row per tag, as a tree, at the end.
     tags: RefCell<Vec<(TagId, gtk::ListBoxRow)>>,
     /// Says there are none, while there are none.
     no_tags: gtk::ListBoxRow,
@@ -175,14 +175,14 @@ impl Sidebar {
         let trash = row(&list, "user-trash-symbolic", "Trash", true);
         heading(&list, "Devices", None);
         let no_device = row(&list, "phone-symbolic", "No device connected", false);
-        heading(&list, "Albums", None);
-        let new_album = row(&list, "list-add-symbolic", "New album", true);
-        heading(&list, "Tags", None);
-        let no_tags = row(&list, "user-bookmarks-symbolic", "No tags yet", false).row;
         let people_heading = heading(&list, "People", None);
         let people = row(&list, "avatar-default-symbolic", "People", true);
         people_heading.set_visible(false);
         people.row.set_visible(false);
+        heading(&list, "Albums", None);
+        let new_album = row(&list, "list-add-symbolic", "New album", true);
+        heading(&list, "Tags", None);
+        let no_tags = row(&list, "user-bookmarks-symbolic", "No tags yet", false).row;
         list.select_row(Some(&photos.row));
 
         let widget = gtk::ScrolledWindow::new();
@@ -279,7 +279,7 @@ impl Sidebar {
             if tag.count > 0 {
                 row.count.set_label(&thousands(tag.count as usize));
             }
-            self.list.insert(&row.row, self.people_heading.index());
+            self.list.append(&row.row);
             rows.push((tag.id, row.row));
         }
         self.no_tags.set_visible(tags.is_empty());
@@ -528,6 +528,23 @@ mod tests {
             name: name.to_owned(),
             kind,
         }
+    }
+
+    #[gtk::test]
+    fn people_sits_between_the_devices_and_the_albums_and_tags_close_the_list() {
+        let sidebar = Sidebar::new(0);
+        sidebar.set_people(Some(2));
+        sidebar.set_tags(&[Tag {
+            id: TagId(1),
+            parent: None,
+            name: "Holidays".to_owned(),
+            count: 3,
+        }]);
+        let tag = sidebar.tag_row(TagId(1)).expect("the tag is listed");
+        assert!(sidebar.no_device.row.index() < sidebar.people.row.index());
+        assert!(sidebar.people.row.index() < sidebar.new_album.row.index());
+        assert!(sidebar.new_album.row.index() < tag.index());
+        assert_eq!(sidebar.list.last_child(), Some(tag.upcast()));
     }
 
     #[gtk::test]
