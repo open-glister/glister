@@ -2,8 +2,8 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! Content hashes, and what a folder import needs from the library: the
-//! items a file may duplicate, the names already taken in a folder, and
-//! its new items with their hashes.
+//! items a file may duplicate, the names already taken in a folder, its
+//! new items with their hashes, and the hashes of the files it read.
 
 use std::{collections::HashSet, os::unix::ffi::OsStrExt, rc::Rc};
 
@@ -24,6 +24,16 @@ pub struct SameSizeItem {
     pub file_size: u64,
     /// `None` until computed.
     pub content_hash: Option<ContentHash>,
+}
+
+/// A file an import read, on a device or in a folder, with the hash of
+/// what it held while it had this size and modification time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceFileHash {
+    pub uri: String,
+    pub file_size: u64,
+    pub modified_unix: i64,
+    pub content_hash: ContentHash,
 }
 
 fn hash_from_db(bytes: Option<Vec<u8>>) -> Option<ContentHash> {
@@ -64,6 +74,58 @@ impl LibraryStore {
                 .prepare_cached("UPDATE media_items SET content_hash = ?2 WHERE id = ?1")?;
             for (id, hash) in hashes {
                 update.execute(params![id.get(), hash.0.as_slice()])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The hashes known for the files under the folder at `folder`, a URI.
+    pub fn source_file_hashes(&self, folder: &str) -> StoreResult<Vec<SourceFileHash>> {
+        // The URIs after "folder/" and before "folder0", as in
+        // [`Self::paths_under`].
+        let folder = folder.trim_end_matches('/');
+        let mut statement = self.connection.prepare_cached(
+            "SELECT uri, file_size, modified_unix, content_hash FROM source_files \
+             WHERE uri > ?1 AND uri < ?2",
+        )?;
+        let files = statement
+            .query_map(params![format!("{folder}/"), format!("{folder}0")], |row| {
+                let hash: Vec<u8> = row.get(3)?;
+                Ok(SourceFileHash {
+                    uri: row.get(0)?,
+                    file_size: row.get::<_, i64>(1)? as u64,
+                    modified_unix: row.get(2)?,
+                    // The schema keeps every hash 32 bytes long.
+                    content_hash: ContentHash(hash.try_into().map_err(|_| {
+                        rusqlite::Error::InvalidColumnType(
+                            3,
+                            "content_hash".to_owned(),
+                            rusqlite::types::Type::Blob,
+                        )
+                    })?),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(files)
+    }
+
+    /// Stores the hash of each of `files`, replacing the one known for its
+    /// URI.
+    pub fn remember_source_files(&mut self, files: &[SourceFileHash]) -> StoreResult<()> {
+        let transaction = self.connection.transaction()?;
+        {
+            let mut insert = transaction.prepare_cached(
+                "INSERT OR REPLACE INTO source_files \
+                 (uri, file_size, modified_unix, content_hash) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for file in files {
+                insert.execute(params![
+                    file.uri,
+                    file.file_size as i64,
+                    file.modified_unix,
+                    file.content_hash.0.as_slice()
+                ])?;
             }
         }
         transaction.commit()?;
@@ -196,6 +258,44 @@ mod tests {
             .map(|path| RelativePath::new(path).expect("path"))
             .collect();
         assert_eq!(paths, expected);
+    }
+
+    #[test]
+    fn the_hashes_of_source_files_are_found_under_their_folder() {
+        let mut store = LibraryStore::open_in_memory().expect("store");
+        let file = |uri: &str, hash: u8| SourceFileHash {
+            uri: uri.to_owned(),
+            file_size: 10,
+            modified_unix: 1_800_000_000,
+            content_hash: ContentHash([hash; 32]),
+        };
+        store
+            .remember_source_files(&[
+                file("mtp://phone/DCIM/a.jpg", 1),
+                file("mtp://phone/DCIM/Camera/b.jpg", 2),
+                file("mtp://phone0/DCIM/c.jpg", 3),
+                file("mtp://phonebook/d.jpg", 4),
+            ])
+            .expect("remember");
+        // Read again, a file's hash replaces the one known.
+        store
+            .remember_source_files(&[file("mtp://phone/DCIM/a.jpg", 5)])
+            .expect("again");
+
+        let mut found = store.source_file_hashes("mtp://phone/").expect("hashes");
+        found.sort_by(|a, b| a.uri.cmp(&b.uri));
+
+        assert_eq!(
+            found,
+            [
+                file("mtp://phone/DCIM/Camera/b.jpg", 2),
+                file("mtp://phone/DCIM/a.jpg", 5),
+            ]
+        );
+        assert_eq!(
+            store.source_file_hashes("mtp://phone/DCIM/Camera"),
+            Ok(vec![file("mtp://phone/DCIM/Camera/b.jpg", 2)])
+        );
     }
 
     #[test]

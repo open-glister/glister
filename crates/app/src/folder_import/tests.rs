@@ -10,6 +10,7 @@ use std::{
     collections::BTreeMap,
     fs::File,
     io::Write,
+    os::unix::fs::PermissionsExt,
     sync::{Mutex, atomic::AtomicBool},
     time::{Duration, UNIX_EPOCH},
 };
@@ -133,7 +134,25 @@ impl Fixture {
     }
 
     fn scan(&self) -> Result<Scan, ImportError> {
-        scan(&self.library, &self.card, &AtomicBool::new(false), &|_| {})
+        scan(
+            &self.library,
+            &gio::File::for_path(&self.card),
+            false,
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+    }
+
+    /// Scans the card as a device, through its URI as a phone's is read.
+    fn scan_device(&self) -> Result<Scan, ImportError> {
+        let uri = gio::File::for_path(&self.card).uri();
+        scan(
+            &self.library,
+            &gio::File::for_uri(&uri),
+            true,
+            &AtomicBool::new(false),
+            &|_| {},
+        )
     }
 
     /// Scans the card and imports it as the import started at 1,000.
@@ -144,9 +163,26 @@ impl Fixture {
             &scan,
             1_000,
             storage,
+            false,
             &AtomicBool::new(false),
             &|_| {},
         )
+    }
+
+    /// Scans the card as a device, then imports it through `storage`,
+    /// deleting the files imported.
+    fn import_deleting(&self, storage: &dyn Storage) -> Report {
+        let scan = self.scan_device().expect("scan");
+        import(
+            &self.library,
+            &scan,
+            1_000,
+            storage,
+            true,
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+        .expect("import")
     }
 
     /// Stores `items` as the library's.
@@ -218,6 +254,7 @@ fn import_all(fixture: &Fixture, scan: &Scan) -> Report {
         scan,
         1_000,
         &Disk,
+        false,
         &AtomicBool::new(false),
         &|_| {},
     )
@@ -254,7 +291,7 @@ fn a_card_is_copied_by_day_with_its_sidecar_and_left_as_it_was() {
     assert_eq!(
         scan.new
             .iter()
-            .map(|file| file.path.strip_prefix(card).expect("in the card"))
+            .map(|file| file.path.as_path())
             .collect::<Vec<_>>(),
         [
             Path::new("DCIM/100CANON/IMG_1.JPG"),
@@ -621,6 +658,7 @@ fn cancelling_stops_after_the_current_file_and_keeps_what_was_copied() {
         &scan,
         1_000,
         &Disk,
+        false,
         &cancel,
         &|progress| {
             seen.lock().expect("progress").push(progress);
@@ -648,14 +686,27 @@ fn a_folder_inside_the_library_is_refused_and_the_library_inside_a_folder_left_o
     write(&inside.join("IMG_1.jpg"), &photo(SUMMER, 10));
 
     assert_eq!(
-        scan(&fixture.library, &inside, &AtomicBool::new(false), &|_| {}),
+        scan(
+            &fixture.library,
+            &gio::File::for_path(&inside),
+            false,
+            &AtomicBool::new(false),
+            &|_| {}
+        ),
         Err(ImportError::InsideLibrary)
     );
 
     // The folder holding both the card and the library: the card only.
     write(&fixture.card.join("IMG_2.jpg"), &photo(SUMMER, 60));
     let parent = fixture.root.parent().expect("parent");
-    let found = scan(&fixture.library, parent, &AtomicBool::new(false), &|_| {}).expect("scan");
+    let found = scan(
+        &fixture.library,
+        &gio::File::for_path(parent),
+        false,
+        &AtomicBool::new(false),
+        &|_| {},
+    )
+    .expect("scan");
     assert_eq!(
         found
             .new
@@ -672,11 +723,17 @@ fn a_copy_a_crash_left_half_made_is_deleted_by_the_next_import_there() {
     let summer = fixture.root.join("2024/07/14");
     write(&summer.join(".glister-import-Ab12Cd"), b"half a copy");
     write(&summer.join(".other"), b"someone else's");
+    // Copies are made in the library folder, then moved to their day.
+    write(
+        &fixture.root.join(".glister-import-Ef34Gh.jpg"),
+        b"half a copy",
+    );
     write(&fixture.card.join("IMG_1.jpg"), &photo(SUMMER, 10));
 
     fixture.import_with(&Disk).expect("import");
 
     assert_eq!(names(&summer), [".other", "IMG_1.jpg"]);
+    assert_eq!(names(&fixture.root), ["2024"]);
 }
 
 #[test]
@@ -686,7 +743,13 @@ fn a_library_without_a_folder_cannot_import() {
     opened.recv_blocking().expect("opened").expect("open");
 
     assert_eq!(
-        scan(&library, dir.path(), &AtomicBool::new(false), &|_| {}),
+        scan(
+            &library,
+            &gio::File::for_path(dir.path()),
+            false,
+            &AtomicBool::new(false),
+            &|_| {}
+        ),
         Err(ImportError::NoLibraryFolder)
     );
 }
@@ -772,4 +835,236 @@ fn every_photo_format_is_imported_by_its_date() {
     .expect("items");
     imported.sort();
     assert_eq!(imported, expected);
+}
+
+/// The files under `folder`, by their path in it.
+fn relative_files(folder: &Path) -> Vec<String> {
+    files_under(folder)
+        .into_iter()
+        .map(|path| {
+            path.strip_prefix(folder)
+                .expect("inside")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn a_device_is_read_in_its_dcim_folders_through_its_uri() {
+    let fixture = Fixture::new();
+    // A phone: its storage holds DCIM, and the pictures of its apps.
+    let storage = fixture.card.join("Internal shared storage");
+    write(&storage.join("DCIM/Camera/PXL_1.jpg"), &photo(SUMMER, 10));
+    write(&storage.join("DCIM/Camera/PXL_1.jpg.xmp"), b"<x:xmpmeta/>");
+    write(&storage.join("Pictures/Chat/meme.jpg"), &photo(SUMMER, 60));
+
+    let scan = fixture.scan_device().expect("scan");
+
+    assert!(scan.device);
+    assert_eq!(
+        scan.new
+            .iter()
+            .map(|file| (
+                file.path.as_path(),
+                file.file.uri_scheme().as_deref() == Some("file")
+            ))
+            .collect::<Vec<_>>(),
+        [(
+            Path::new("Internal shared storage/DCIM/Camera/PXL_1.jpg"),
+            true
+        )]
+    );
+    assert_eq!(
+        scan.new[0].sidecar.as_ref().map(|sidecar| sidecar.size),
+        Some(12)
+    );
+    // Read as a folder, all of it.
+    assert_eq!(fixture.scan().expect("scan").new.len(), 2);
+
+    // A card with DCIM at its root; a drive without one is read whole.
+    fs::rename(storage.join("DCIM"), fixture.card.join("DCIM")).expect("move");
+    let scan = fixture.scan_device().expect("scan");
+    assert_eq!(
+        scan.new
+            .iter()
+            .map(|file| file.path.as_path())
+            .collect::<Vec<_>>(),
+        [Path::new("DCIM/Camera/PXL_1.jpg")]
+    );
+    fs::remove_dir_all(fixture.card.join("DCIM")).expect("remove");
+    let scan = fixture.scan_device().expect("scan");
+    assert_eq!(
+        scan.new
+            .iter()
+            .map(|file| file.path.as_path())
+            .collect::<Vec<_>>(),
+        [Path::new("Internal shared storage/Pictures/Chat/meme.jpg")]
+    );
+}
+
+#[test]
+fn only_the_files_copied_and_verified_are_deleted_from_the_device() {
+    let fixture = Fixture::new();
+    let (new, held, twice) = (photo(SUMMER, 10), photo(SUMMER, 60), photo(SUMMER, 120));
+    write(&fixture.root.join("old/held.jpg"), &held);
+    fixture.insert(vec![library_item("old/held.jpg", held.len() as u64)]);
+    let dcim = fixture.card.join("DCIM");
+    write(&dcim.join("100/IMG_1.jpg"), &new);
+    write(&dcim.join("100/IMG_1.jpg.xmp"), b"<x:xmpmeta/>");
+    write(&dcim.join("100/IMG_2.jpg"), &held);
+    write(&dcim.join("100/IMG_3.jpg"), &twice);
+    write(&dcim.join("101/IMG_3.jpg"), &twice);
+    write(&dcim.join("101/notes.txt"), b"notes");
+    write(&dcim.join(".thumbnails/IMG_1.jpg"), &new);
+
+    let report = fixture.import_deleting(&Disk);
+
+    assert_eq!((report.imported, report.deleted), (2, 2));
+    assert_eq!(report.not_deleted, Vec::<String>::new());
+    assert_eq!(
+        names(&fixture.root.join("2024/07/14")),
+        ["IMG_1.jpg", "IMG_1.jpg.xmp", "IMG_3.jpg"]
+    );
+    // Gone: the two files copied. Left: the sidecar, the file the library
+    // held, the second of two identical files, what Glister does not
+    // import, hidden files, and every folder.
+    assert_eq!(
+        relative_files(&fixture.card),
+        [
+            "DCIM/.thumbnails/IMG_1.jpg",
+            "DCIM/100/IMG_1.jpg.xmp",
+            "DCIM/100/IMG_2.jpg",
+            "DCIM/101/IMG_3.jpg",
+            "DCIM/101/notes.txt",
+        ]
+    );
+}
+
+#[test]
+fn a_copy_that_reads_back_wrong_deletes_nothing_from_the_device() {
+    let fixture = Fixture::new();
+    write(&fixture.card.join("DCIM/IMG_1.jpg"), &photo(SUMMER, 10));
+    write(&fixture.card.join("DCIM/IMG_2.jpg"), &photo(SUMMER, 60));
+    let before = tree(&fixture.card);
+
+    let report = fixture.import_deleting(&Corrupting);
+
+    assert_eq!(
+        (
+            report.imported,
+            report.failed(Failure::Mismatch),
+            report.deleted
+        ),
+        (0, 2, 0)
+    );
+    assert_eq!(tree(&fixture.card), before);
+    assert_eq!(files_under(&fixture.root), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_copy_not_stored_deletes_nothing_from_the_device() {
+    let fixture = Fixture::new();
+    write(&fixture.card.join("DCIM/IMG_1.jpg"), &photo(SUMMER, 10));
+    let before = tree(&fixture.card);
+
+    let report = fixture.import_deleting(&Unsyncable);
+
+    assert_eq!((report.failed(Failure::Write), report.deleted), (1, 0));
+    assert_eq!(tree(&fixture.card), before);
+    assert_eq!(fixture.items(), []);
+}
+
+#[test]
+fn cancelling_deletes_only_the_files_imported_before() {
+    let fixture = Fixture::new();
+    for (name, shade) in [("IMG_1.jpg", 10), ("IMG_2.jpg", 60), ("IMG_3.jpg", 120)] {
+        write(&fixture.card.join("DCIM").join(name), &photo(SUMMER, shade));
+    }
+    let scan = fixture.scan_device().expect("scan");
+    let cancel = AtomicBool::new(false);
+
+    let report = import(
+        &fixture.library,
+        &scan,
+        1_000,
+        &Disk,
+        true,
+        &cancel,
+        &|progress| {
+            // Asked while the first file is copied: it is the last one.
+            if progress.bytes_done > 0 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        },
+    )
+    .expect("import");
+
+    assert_eq!(
+        (report.imported, report.deleted, report.cancelled),
+        (1, 1, true)
+    );
+    assert_eq!(
+        relative_files(&fixture.card),
+        ["DCIM/IMG_2.jpg", "DCIM/IMG_3.jpg"]
+    );
+    assert_eq!(fixture.paths(), ["2024/07/14/IMG_1.jpg"]);
+}
+
+#[test]
+fn a_file_the_device_keeps_is_reported_and_stays_imported() {
+    let fixture = Fixture::new();
+    let folder = fixture.card.join("DCIM");
+    write(&folder.join("IMG_1.jpg"), &photo(SUMMER, 10));
+    // A folder whose files cannot be deleted, as a write-protected card.
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).expect("read only");
+
+    let report = fixture.import_deleting(&Disk);
+
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).expect("writable");
+    assert_eq!((report.imported, report.deleted), (1, 0));
+    assert_eq!(report.not_deleted.len(), 1);
+    assert_eq!(relative_files(&fixture.card), ["DCIM/IMG_1.jpg"]);
+    assert_eq!(fixture.paths(), ["2024/07/14/IMG_1.jpg"]);
+}
+
+#[test]
+fn a_file_read_once_is_not_read_again_while_unchanged() {
+    let fixture = Fixture::new();
+    let folder = fixture.card.join("DCIM");
+    let (first, second) = (photo(SUMMER, 10), photo(SUMMER, 60));
+    write(&folder.join("IMG_1.jpg"), &first);
+    write(&folder.join("IMG_2.jpg"), &second);
+    let report = fixture.import_deleting(&Disk);
+    assert_eq!(report.deleted, 2);
+    // Put back on the device, as when the user keeps them there.
+    write(&folder.join("IMG_1.jpg"), &first);
+    write(&folder.join("IMG_2.jpg"), &second);
+    let scan = fixture.scan_device().expect("scan");
+    assert_eq!((scan.in_library, scan.new.len()), (2, 0));
+
+    // Unreadable now, they are still known: their hashes were remembered.
+    let unreadable = fs::Permissions::from_mode(0o000);
+    for name in ["IMG_1.jpg", "IMG_2.jpg"] {
+        fs::set_permissions(folder.join(name), unreadable.clone()).expect("unreadable");
+    }
+    let scan = fixture.scan_device().expect("scan");
+    assert_eq!((scan.in_library, scan.unreadable), (2, 0));
+
+    // One modified since: read again, which fails.
+    fs::set_permissions(folder.join("IMG_2.jpg"), fs::Permissions::from_mode(0o644))
+        .expect("readable");
+    File::options()
+        .write(true)
+        .open(folder.join("IMG_2.jpg"))
+        .expect("open")
+        .set_modified(UNIX_EPOCH + Duration::from_secs(1_622_894_430))
+        .expect("touch");
+    fs::set_permissions(folder.join("IMG_2.jpg"), unreadable).expect("unreadable");
+    let scan = fixture.scan_device().expect("scan");
+    assert_eq!((scan.in_library, scan.unreadable), (1, 1));
+    for name in ["IMG_1.jpg", "IMG_2.jpg"] {
+        fs::set_permissions(folder.join(name), fs::Permissions::from_mode(0o644))
+            .expect("readable");
+    }
 }

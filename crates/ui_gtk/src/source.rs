@@ -329,6 +329,17 @@ pub struct ImportReport {
     pub shotwell_unchanged: bool,
 }
 
+/// What an import reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportFrom {
+    /// A folder the user chose: read whole, and only read.
+    Folder(PathBuf),
+    /// A device, a phone, a camera, a memory card or a USB drive, named
+    /// `name`, its files at `uri`. Only its DCIM folders are read if it
+    /// has any, and the files imported may be deleted from it.
+    Device { name: String, uri: String },
+}
+
 /// How far reading a folder to import is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FolderScanStep {
@@ -382,6 +393,10 @@ pub struct FolderReport {
     /// The library failed, which stopped the import.
     pub stopped: Option<String>,
     pub elapsed: Duration,
+    /// The files deleted from the device once imported.
+    pub deleted: u32,
+    /// The files imported that could not be deleted from the device.
+    pub not_deleted: Option<FolderFailure>,
 }
 
 /// Files a folder import could not import, for one reason.
@@ -521,11 +536,12 @@ pub trait LibrarySource {
     /// Gives a library without one `folder` to copy its imports into.
     fn set_library_folder(&self, folder: PathBuf) -> LocalFuture<Result<(), String>>;
 
-    /// Reads `folder` and compares its files with the library's; `step` is
-    /// told how far it is. Completes with `None` once `cancel` is set.
+    /// Reads `from`, a folder or a device, and compares its files with the
+    /// library's; `step` is told how far it is. Completes with `None` once
+    /// `cancel` is set.
     fn scan_folder(
         &self,
-        folder: PathBuf,
+        from: ImportFrom,
         step: Box<dyn Fn(FolderScanStep)>,
         cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<Option<FolderScan>, String>>;
@@ -534,8 +550,11 @@ pub trait LibrarySource {
     /// into the library folder, as one import; `progress` is told how far
     /// it is. Once `cancel` is set, it stops after the current file and
     /// keeps what it copied. The timeline changes once it is done.
+    /// `delete_from_device` deletes each file from the device it was read
+    /// on once its copy is verified and stored: refused for a folder.
     fn import_folder(
         &self,
+        delete_from_device: bool,
         progress: Box<dyn Fn(FolderProgress)>,
         cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<FolderReport, String>>;

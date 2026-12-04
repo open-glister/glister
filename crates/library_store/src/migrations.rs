@@ -12,7 +12,7 @@ use crate::{
     schema::{
         SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
         SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL, SCHEMA_V10_SQL, SCHEMA_V11_SQL,
-        SCHEMA_V12_SQL,
+        SCHEMA_V12_SQL, SCHEMA_V13_SQL,
     },
 };
 
@@ -83,9 +83,14 @@ const MIGRATIONS: &[Migration] = &[
         description: "each item's content hash",
         sql: SCHEMA_V12_SQL,
     },
+    Migration {
+        version: 13,
+        description: "the hashes of the files imports read",
+        sql: SCHEMA_V13_SQL,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 12;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 13;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -191,6 +196,7 @@ mod tests {
                 "preferences",
                 "shotwell_events",
                 "shotwell_items",
+                "source_files",
                 "sqlite_sequence",
                 "tags",
             ]
@@ -681,5 +687,39 @@ mod tests {
                 [],
             )
             .expect("a 32-byte hash");
+    }
+
+    #[test]
+    fn a_version_12_library_keeps_its_items_and_knows_no_source_file() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 12).expect("version 12");
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
+                    imported_at_unix, import_batch, content_hash) \
+                    VALUES (1, 0, X'61', 10, 'image/jpeg', 100, 100, zeroblob(32));",
+            )
+            .expect("insert");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let (items, sources): (i64, i64) = connection
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM media_items WHERE content_hash IS NOT NULL), \
+                        (SELECT COUNT(*) FROM source_files)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("counts");
+        assert_eq!((items, sources), (1, 0));
+        assert!(
+            connection
+                .execute(
+                    "INSERT INTO source_files VALUES ('file:///a.jpg', 1, 2, X'00')",
+                    []
+                )
+                .is_err(),
+            "a hash is 32 bytes"
+        );
     }
 }

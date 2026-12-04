@@ -44,6 +44,19 @@ pub fn read_files(
 
 /// What `path` says about itself, or `None` if it cannot be read now.
 pub fn read_file(path: &Path, kind: MediaKind, zone: &TimeZone) -> Option<FileFacts> {
+    let sidecar = glister_metadata_writer::sidecar_path(path);
+    read_file_and_sidecar(path, Some(&sidecar), kind, zone)
+}
+
+/// What `path` and its XMP sidecar at `sidecar`, if any, say about the
+/// file, or `None` if it cannot be read now: an import reads a copy that
+/// does not have its final name yet.
+pub fn read_file_and_sidecar(
+    path: &Path,
+    sidecar: Option<&Path>,
+    kind: MediaKind,
+    zone: &TimeZone,
+) -> Option<FileFacts> {
     let file_size = fs::metadata(path).ok()?.len();
     let facts = match kind {
         MediaKind::Photo => match metadata::read_photo_metadata(path) {
@@ -65,10 +78,11 @@ pub fn read_file(path: &Path, kind: MediaKind, zone: &TimeZone) -> Option<FileFa
             Err(MetadataError::UnsupportedFormat) => FileFacts::default(),
         },
     };
-    let sidecar = glister_metadata_writer::sidecar_path(path);
     Some(FileFacts {
         file_size: Some(file_size),
-        sidecar_captured: metadata::read_sidecar_capture_time(&sidecar).and_then(capture_time),
+        sidecar_captured: sidecar
+            .and_then(metadata::read_sidecar_capture_time)
+            .and_then(capture_time),
         ..facts
     })
 }

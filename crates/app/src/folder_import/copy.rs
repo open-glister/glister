@@ -3,7 +3,9 @@
 
 //! Copying one file into the library folder without ever replacing one:
 //! hashing, the verified copy to a temporary file, the folders made on
-//! the way, and the free name its copy takes.
+//! the way, and the free name its copy takes. Files imported from are
+//! read through GIO, which reads a phone or a camera (MTP, PTP) as it
+//! reads a local file.
 
 use std::{
     ffi::{OsStr, OsString},
@@ -11,9 +13,11 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     os::unix::fs::PermissionsExt,
     path::{Component, Path, PathBuf},
+    time::SystemTime,
 };
 
 use glister_domain::ContentHash;
+use gtk::{gio, prelude::*};
 use sha2::{Digest, Sha256};
 use tempfile::TempPath;
 
@@ -82,6 +86,19 @@ pub(super) fn hash_file(path: &Path) -> io::Result<(ContentHash, u64)> {
     hash_reader(File::open(path)?, &mut |_| Ok(()))
 }
 
+/// `file`, opened for reading.
+fn open(file: &gio::File) -> io::Result<impl Read> {
+    Ok(file
+        .read(gio::Cancellable::NONE)
+        .map_err(io::Error::other)?
+        .into_read())
+}
+
+/// The hash of `file`, imported from, and its length.
+pub(super) fn hash_source(file: &gio::File) -> io::Result<(ContentHash, u64)> {
+    hash_reader(open(file)?, &mut |_| Ok(()))
+}
+
 /// A verified copy, under a temporary name in its destination folder,
 /// which is deleted when dropped unless it was given its final name.
 pub(super) struct Copied {
@@ -102,27 +119,27 @@ pub(super) enum CopyError {
     Mismatch,
 }
 
-/// Copies `source` to a new temporary file in `folder`, written through
-/// `storage`, with the source's modification time and the permissions of
-/// a newly made file. The copy is synced to the disk, then read back from
-/// it and hashed: it must hold exactly the bytes read from the source,
-/// whose hash it returns. `progress` is told each piece's length as it is
-/// written.
+/// Copies `source` to a new temporary file in `folder` whose name ends in
+/// `suffix` (its extension, so its type reads as the source's), written
+/// through `storage`, with the modification time `modified` if known and
+/// the permissions of a newly made file. The copy is synced to the disk,
+/// then read back from it and hashed: it must hold exactly the bytes read
+/// from the source, whose hash it returns. `progress` is told each
+/// piece's length as it is written.
 pub(super) fn copy_to_temporary(
-    source: &Path,
+    source: &gio::File,
+    modified: Option<SystemTime>,
+    suffix: &OsStr,
     folder: &Path,
     storage: &dyn Storage,
     progress: &mut dyn FnMut(u64),
 ) -> Result<Copied, CopyError> {
-    let input = File::open(source).map_err(CopyError::Read)?;
-    let modified = input
-        .metadata()
-        .and_then(|metadata| metadata.modified())
-        .map_err(CopyError::Read)?;
+    let input = open(source).map_err(CopyError::Read)?;
     // 0666 less the umask, as for any file a program makes; tempfile's
     // own default, 0600, would hide the photo from other accounts.
     let (mut file, temporary) = tempfile::Builder::new()
         .prefix(TEMPORARY_PREFIX)
+        .suffix(suffix)
         .permissions(fs::Permissions::from_mode(0o666))
         .tempfile_in(folder)
         .map_err(CopyError::Write)?
@@ -143,7 +160,9 @@ pub(super) fn copy_to_temporary(
         (Err(error), None) => return Err(CopyError::Read(error)),
         (Ok(read), None) => read,
     };
-    file.set_modified(modified).map_err(CopyError::Write)?;
+    if let Some(modified) = modified {
+        file.set_modified(modified).map_err(CopyError::Write)?;
+    }
     file.sync_all().map_err(CopyError::Write)?;
     // Synced, its pages are clean: dropping them from the cache makes the
     // read below come from the disk. Only advice: without it, the read

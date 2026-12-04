@@ -132,7 +132,7 @@ fn main() -> ExitCode {
     if options.demo {
         let source = Rc::new(DemoSource::new());
         glister_profiler::profile_mark!(origin, "demo library generation started");
-        return glister_ui_gtk::run(source, None, origin).into();
+        return glister_ui_gtk::run(source, None, None, origin).into();
     }
     let database = database_path(&data_dir());
     if let Some(shotwell) = &options.import_shotwell {
@@ -178,7 +178,9 @@ fn main() -> ExitCode {
     ));
     let people = Rc::new(source.people(&database, options.models));
     glister_profiler::profile_mark!(origin, "library opening started");
-    let exit = glister_ui_gtk::run(source, Some(people.clone()), origin);
+    // The volume monitor starts only once the window lists the devices.
+    let devices = Rc::new(glister_app::devices::VolumeDevices::default());
+    let exit = glister_ui_gtk::run(source, Some(people.clone()), Some(devices), origin);
     // The application has quit, but its tasks still hold People, which is
     // never dropped: stop the face scanner here, storing what it found.
     people.stop_scanner();

@@ -436,3 +436,19 @@ pub(crate) const SCHEMA_V12_SQL: &str = r#"
 ALTER TABLE media_items
     ADD COLUMN content_hash BLOB CHECK (content_hash IS NULL OR length(content_hash) = 32);
 "#;
+
+/// Migration 13: the hashes of the files imports read on devices.
+pub(crate) const SCHEMA_V13_SQL: &str = r#"
+-- The SHA-256 of a file an import read, on a phone, a camera, a card or in
+-- a folder, by the file's URI: the next import from there takes it from
+-- here instead of reading the file again (a phone reads at tens of MB/s),
+-- as long as the file still has the size and modification time (Unix
+-- seconds) it had then. It only says what the file holds: whether the
+-- library holds those bytes is checked as for any hash.
+CREATE TABLE source_files (
+    uri TEXT PRIMARY KEY NOT NULL,
+    file_size INTEGER NOT NULL,
+    modified_unix INTEGER NOT NULL,
+    content_hash BLOB NOT NULL CHECK (length(content_hash) = 32)
+) WITHOUT ROWID;
+"#;

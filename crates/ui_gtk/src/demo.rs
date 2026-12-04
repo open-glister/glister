@@ -26,8 +26,9 @@ use gtk::{gdk, glib, prelude::*};
 use crate::source::{
     Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, DateChange, DatesChanged,
     ExportProgress, ExportReport, ExportSettings, FolderProgress, FolderReport, FolderScan,
-    FolderScanStep, ImportBatch, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange,
-    LibrarySource, LocalDateTime, LocalFuture, MediaKind, ShotwellSearch, StoredDate, TimelineItem,
+    FolderScanStep, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId,
+    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, MediaKind, ShotwellSearch,
+    StoredDate, TimelineItem,
 };
 
 /// How many items the demo library holds.
@@ -769,7 +770,7 @@ impl LibrarySource for DemoSource {
 
     fn scan_folder(
         &self,
-        _folder: PathBuf,
+        _from: ImportFrom,
         _step: Box<dyn Fn(FolderScanStep)>,
         _cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<Option<FolderScan>, String>> {
@@ -780,6 +781,7 @@ impl LibrarySource for DemoSource {
 
     fn import_folder(
         &self,
+        _delete_from_device: bool,
         _progress: Box<dyn Fn(FolderProgress)>,
         _cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<FolderReport, String>> {

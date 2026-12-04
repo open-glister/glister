@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Importing a folder: an SD card, a camera's storage, a USB drive or any
-//! folder. Its new photos and videos are copied into the library folder,
-//! in Year/Month/Day folders; the folder imported from is only read.
+//! Importing a folder or a device: an SD card, a camera, a phone, a USB
+//! drive or any folder. Its new photos and videos are copied into the
+//! library folder, in Year/Month/Day folders. Files are read through GIO,
+//! so a phone or a camera (MTP, PTP) is read as a local folder is; on a
+//! device, its DCIM folders are read if it has any. What is imported from
+//! is only read, but for the deletion the user may ask for on a device.
 //!
 //! [`scan`] lists the folder, then finds the files whose content the
 //! library holds already (in the Trash too), and the files repeated in the
@@ -12,48 +15,56 @@
 //! library's items of those sizes, once each: their hash is stored. A
 //! stored hash is trusted only while its item's file is still there, a
 //! regular file as long: a file lost outside Glister is imported again.
+//! The hash of each file read is remembered by its URI, size and
+//! modification time, so a phone's files are not read again at the next
+//! import to find that the library holds them.
 //!
 //! [`import`] copies the new files one at a time, each in this order:
 //!
-//! 1. Its day folder comes from its capture time (its XMP sidecar's, then
-//!    its own), or else from its modification time; folders are made as
-//!    needed, and the copies a crash left half made in it are deleted.
-//! 2. It is copied to a temporary file in that folder, synced, then read
-//!    back from the disk: the copy must hash as what was read from the
-//!    source (`copy::copy_to_temporary`). So is its sidecar, if any.
-//! 3. The copy takes the first free name, `IMG_1.jpg`, `IMG_1-1.jpg`…:
-//!    free on the disk, with no sidecar (but one holding exactly its own
-//!    sidecar's bytes, which a crash left), and no item's. It is renamed
-//!    there without replacing anything, its sidecar first, and the folder
-//!    synced. A file at the name holding the same bytes, with no item, is
-//!    a copy an earlier import left there: it becomes the item.
+//! 1. It is copied to a temporary file in the library folder, synced,
+//!    then read back from the disk: the copy must hash as what was read
+//!    from the source (`copy::copy_to_temporary`). So is its sidecar, if
+//!    any. The file is read once: a phone is slow to read.
+//! 2. Its day folder comes from the copy's capture time (its XMP
+//!    sidecar's, then its own), or else from its modification time;
+//!    folders are made as needed, and the copies a crash left half made
+//!    in it are deleted.
+//! 3. The copy takes the first free name in its day folder, `IMG_1.jpg`,
+//!    `IMG_1-1.jpg`…: free on the disk, with no sidecar (but one holding
+//!    exactly its own sidecar's bytes, which a crash left), and no item's.
+//!    It is renamed there without replacing anything, its sidecar first,
+//!    and the folder synced. A file at the name holding the same bytes,
+//!    with no item, is a copy an earlier import left there: it becomes the
+//!    item.
 //! 4. Only then is its item stored, with its hash. If that fails, the
 //!    files it placed are deleted and the import stops.
+//! 5. If the user asked for it, and only then, the file is deleted from
+//!    the device it was imported from: never its sidecar, a folder, or a
+//!    file whose copy failed or that the library held already.
 //!
-//! So an item never lacks its verified file. A crash leaves at most a
-//! temporary file, deleted by the next import into its folder, or one
-//! copy renamed whose item was not stored yet, which importing the same
-//! folder again takes as its item, or a sidecar renamed before its
-//! picture, which that import places the picture next to. Cancelling
-//! stops after the current file. The source is never written, moved or
-//! deleted.
+//! So an item never lacks its verified file, and a file is deleted only
+//! once its item has one. A crash leaves at most a temporary file, deleted
+//! by the next import, or one copy renamed whose item was not stored yet,
+//! which importing the same folder again takes as its item, or a sidecar
+//! renamed before its picture, which that import places the picture next
+//! to. Cancelling stops after the current file.
 
 use std::{
     collections::{HashMap, HashSet},
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fmt, fs, io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
-    time::SystemTime,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use glister_domain::{
     CaptureFacts, ContentHash, LocalDateTime, MediaItem, MediaKind, Orientation, RelativePath,
     media_format,
 };
-use glister_library_store::{FileFacts, StoreResult};
+use glister_library_store::{FileFacts, SourceFileHash, StoreResult};
 use glister_metadata_writer::sidecar_path;
-use gtk::glib;
+use gtk::{gio, glib, prelude::*};
 use jiff::{
     Timestamp,
     tz::{Offset, TimeZone},
@@ -131,21 +142,55 @@ impl fmt::Display for ImportError {
 /// A file an import may copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceFile {
+    pub file: gio::File,
+    /// Its path under the folder or device imported from, which orders the
+    /// files and ends with its name.
     pub path: PathBuf,
     pub kind: MediaKind,
     /// From its name's extension, until the indexer reads the copy.
     pub mime_type: &'static str,
     pub size: u64,
-    /// Its XMP sidecar, `<file name>.xmp`, and that file's size.
-    pub sidecar: Option<(PathBuf, u64)>,
-    /// Its hash, when the scan computed it: another file in the folder, or
-    /// an item of the library, has its size.
+    /// When it was last modified, as the folder or device says.
+    pub modified: Option<SystemTime>,
+    /// Its XMP sidecar, `<file name>.xmp`.
+    pub sidecar: Option<Sidecar>,
+    /// Its hash, when the scan computed it or remembered it: another file
+    /// in the folder, or an item of the library, has its size.
     pub hash: Option<ContentHash>,
+}
+
+/// A file's XMP sidecar, imported with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sidecar {
+    pub file: gio::File,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+}
+
+impl SourceFile {
+    /// Its bytes and its sidecar's.
+    fn bytes(&self) -> u64 {
+        self.size + self.sidecar.as_ref().map_or(0, |sidecar| sidecar.size)
+    }
+
+    /// What to remember of it, holding `hash`, if it has a modification
+    /// time to tell whether it changed.
+    fn remembered(&self, hash: ContentHash) -> Option<SourceFileHash> {
+        Some(SourceFileHash {
+            uri: self.file.uri().into(),
+            file_size: self.size,
+            modified_unix: unix_seconds(self.modified?),
+            content_hash: hash,
+        })
+    }
 }
 
 /// What a folder holds, as an import would copy it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scan {
+    /// Whether it read a device, whose files an import may delete once
+    /// copied.
+    pub device: bool,
     /// The files to copy, in the order of their paths.
     pub new: Vec<SourceFile>,
     /// Files whose content the library holds, in the Trash or not.
@@ -162,10 +207,7 @@ pub struct Scan {
 impl Scan {
     /// The bytes the import copies: the new files and their sidecars.
     pub fn bytes(&self) -> u64 {
-        self.new
-            .iter()
-            .map(|file| file.size + file.sidecar.as_ref().map_or(0, |(_, size)| *size))
-            .sum()
+        self.new.iter().map(SourceFile::bytes).sum()
     }
 }
 
@@ -211,6 +253,11 @@ pub struct Report {
     pub cancelled: bool,
     /// The library failed, which stopped the import.
     pub stopped: Option<String>,
+    /// The files deleted from the device, once imported.
+    pub deleted: usize,
+    /// Each file imported that could not be deleted from the device: the
+    /// system's error.
+    pub not_deleted: Vec<String>,
 }
 
 impl Report {
@@ -257,48 +304,153 @@ pub fn set_library_folder(library: &Library, folder: PathBuf) -> Result<(), Impo
     })
 }
 
-/// Lists `source` and compares its files with the library's. `step` is
-/// told how far it is. Stops with [`ImportError::Cancelled`] once
-/// `cancel` is set.
+/// Lists `source` and compares its files with the library's. On a
+/// `device`, only its DCIM folders are listed if it has any. `step` is
+/// told how far it is. Stops with [`ImportError::Cancelled`] once `cancel`
+/// is set.
 pub fn scan(
     library: &Library,
-    source: &Path,
+    source: &gio::File,
+    device: bool,
     cancel: &AtomicBool,
     step: &dyn Fn(ScanStep),
 ) -> Result<Scan, ImportError> {
     let root = library_folder(library)?;
-    let source = source
-        .canonicalize()
-        .map_err(|error| ImportError::Unreadable(error.to_string()))?;
-    if source.starts_with(&root) {
-        return Err(ImportError::InsideLibrary);
-    }
-    let mut scan = Scan::default();
-    let files = list(&source, &root, &mut scan, cancel, step)?;
-    compare(library, &root, files, &mut scan, cancel, step)?;
+    let source = match source.path().filter(|_| source.is_native()) {
+        Some(path) => {
+            let path = path
+                .canonicalize()
+                .map_err(|error| ImportError::Unreadable(error.to_string()))?;
+            if path.starts_with(&root) {
+                return Err(ImportError::InsideLibrary);
+            }
+            gio::File::for_path(path)
+        }
+        None => source.clone(),
+    };
+    let folders = if device {
+        dcim_folders(&source)?
+    } else {
+        vec![source.clone()]
+    };
+    let mut scan = Scan {
+        device,
+        ..Scan::default()
+    };
+    let files = list(&source, folders, &root, &mut scan, cancel, step)?;
+    let uri = String::from(source.uri());
+    let remembered = on_library(library, move |opened| opened.store.source_file_hashes(&uri))?;
+    compare(library, &root, files, &remembered, &mut scan, cancel, step)?;
     Ok(scan)
 }
 
-/// The photos and videos under `source`, in the order of their paths,
-/// leaving out hidden files and folders, symbolic links, and the library
-/// folder `root` if it lies inside. Counts the unsupported and unreadable
-/// files in `scan`.
+/// The attributes of a listed file the import reads.
+const ATTRIBUTES: &str = "standard::name,standard::type,standard::size,time::modified,\
+                          time::modified-usec";
+
+/// The entries of `folder` but the hidden ones, and how many could not be
+/// read: an error ends the listing.
+fn entries(folder: &gio::File) -> Result<(Vec<gio::FileInfo>, usize), glib::Error> {
+    let mut entries = Vec::new();
+    let mut errors = 0;
+    for entry in folder.enumerate_children(
+        ATTRIBUTES,
+        gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+        gio::Cancellable::NONE,
+    )? {
+        match entry {
+            Ok(info) if !info.name().as_os_str().as_encoded_bytes().starts_with(b".") => {
+                entries.push(info);
+            }
+            Ok(_) => {}
+            Err(_) => {
+                errors += 1;
+                break;
+            }
+        }
+    }
+    Ok((entries, errors))
+}
+
+/// A device's DCIM folders, where cameras and phones keep their photos:
+/// at its root, or else in each of its storages (a phone's "Internal
+/// shared storage"). The whole device if it has none.
+fn dcim_folders(device: &gio::File) -> Result<Vec<gio::File>, ImportError> {
+    let folders = |folder: &gio::File| -> Result<Vec<gio::File>, glib::Error> {
+        Ok(entries(folder)?
+            .0
+            .into_iter()
+            .filter(|info| info.file_type() == gio::FileType::Directory)
+            .map(|info| folder.child(info.name()))
+            .collect())
+    };
+    let is_dcim = |folder: &gio::File| {
+        folder
+            .basename()
+            .is_some_and(|name| name.as_os_str().eq_ignore_ascii_case("DCIM"))
+    };
+    let top = folders(device).map_err(|error| ImportError::Unreadable(error.to_string()))?;
+    let mut found: Vec<gio::File> = top
+        .iter()
+        .filter(|folder| is_dcim(folder))
+        .cloned()
+        .collect();
+    if found.is_empty() {
+        for storage in &top {
+            // A storage that cannot be read offers no DCIM folder.
+            if let Ok(inner) = folders(storage) {
+                found.extend(inner.into_iter().filter(|folder| is_dcim(folder)));
+            }
+        }
+    }
+    if found.is_empty() {
+        found.push(device.clone());
+    }
+    Ok(found)
+}
+
+/// When `info`'s file was last modified, if it says.
+fn modified(info: &gio::FileInfo) -> Option<SystemTime> {
+    let time = info.modification_date_time()?;
+    let seconds = Duration::from_secs(time.to_unix().unsigned_abs());
+    let whole = if time.to_unix() >= 0 {
+        UNIX_EPOCH.checked_add(seconds)?
+    } else {
+        UNIX_EPOCH.checked_sub(seconds)?
+    };
+    whole.checked_add(Duration::from_micros(time.microsecond().max(0) as u64))
+}
+
+/// `time` in whole Unix seconds.
+fn unix_seconds(time: SystemTime) -> i64 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(after) => after.as_secs() as i64,
+        Err(before) => -(before.duration().as_secs_f64().ceil() as i64),
+    }
+}
+
+/// The photos and videos in `folders`, which lie in `source`, in the order
+/// of their paths, leaving out hidden files and folders, symbolic links,
+/// and the library folder `root` if it lies inside. Counts the
+/// unsupported and unreadable files in `scan`.
 fn list(
-    source: &Path,
+    source: &gio::File,
+    folders: Vec<gio::File>,
     root: &Path,
     scan: &mut Scan,
     cancel: &AtomicBool,
     step: &dyn Fn(ScanStep),
 ) -> Result<Vec<SourceFile>, ImportError> {
     let mut files = Vec::new();
-    let mut folders = vec![source.to_owned()];
-    while let Some(folder) = folders.pop() {
+    let mut folders: Vec<(gio::File, bool)> =
+        folders.into_iter().map(|folder| (folder, true)).collect();
+    while let Some((folder, first)) = folders.pop() {
         if cancel.load(Ordering::Relaxed) {
             return Err(ImportError::Cancelled);
         }
-        let entries = match fs::read_dir(&folder) {
+        let (entries, errors) = match entries(&folder) {
             Ok(entries) => entries,
-            Err(error) if folder == source => {
+            Err(error) if first => {
                 return Err(ImportError::Unreadable(error.to_string()));
             }
             Err(_) => {
@@ -306,55 +458,50 @@ fn list(
                 continue;
             }
         };
-        let mut paths = Vec::new();
-        for entry in entries {
-            let Ok(entry) = entry else {
-                scan.unreadable += 1;
-                continue;
-            };
-            if entry.file_name().as_encoded_bytes().starts_with(b".") {
-                continue;
-            }
-            match entry.file_type() {
-                Ok(kind) if kind.is_dir() || kind.is_file() => {
-                    paths.push((entry.path(), kind.is_dir()));
+        scan.unreadable += errors;
+        // The regular files, by name, for the sidecars.
+        let regular: HashMap<OsString, gio::FileInfo> = entries
+            .iter()
+            .filter(|info| info.file_type() == gio::FileType::Regular)
+            .map(|info| (info.name().into_os_string(), info.clone()))
+            .collect();
+        for info in entries {
+            let name = info.name();
+            let child = folder.child(&name);
+            match info.file_type() {
+                gio::FileType::Directory if child.path().is_none_or(|path| path != root) => {
+                    folders.push((child, false));
                 }
-                // Symbolic links and special files are left alone.
-                Ok(_) => {}
-                Err(_) => scan.unreadable += 1,
+                gio::FileType::Regular => {
+                    let extension = name.extension().and_then(OsStr::to_str).unwrap_or("");
+                    if extension.eq_ignore_ascii_case("xmp") {
+                        continue;
+                    }
+                    let Some((kind, mime_type)) = media_format(extension) else {
+                        scan.unsupported += 1;
+                        continue;
+                    };
+                    let sidecar = sidecar_path(&name).into_os_string();
+                    let sidecar = regular.get(&sidecar).map(|info| Sidecar {
+                        file: folder.child(&sidecar),
+                        size: info.size() as u64,
+                        modified: modified(info),
+                    });
+                    files.push(SourceFile {
+                        path: source.relative_path(&child).unwrap_or(name),
+                        file: child,
+                        kind,
+                        mime_type,
+                        size: info.size() as u64,
+                        modified: modified(&info),
+                        sidecar,
+                        hash: None,
+                    });
+                }
+                // Symbolic links, special files and the library folder are
+                // left alone.
+                _ => {}
             }
-        }
-        for (path, _) in paths.iter().filter(|(_, folder)| *folder) {
-            if path != root {
-                folders.push(path.clone());
-            }
-        }
-        for (path, _) in paths.into_iter().filter(|(_, folder)| !*folder) {
-            let extension = path.extension().and_then(OsStr::to_str).unwrap_or("");
-            if extension.eq_ignore_ascii_case("xmp") {
-                continue;
-            }
-            let Some((kind, mime_type)) = media_format(extension) else {
-                scan.unsupported += 1;
-                continue;
-            };
-            let Ok(metadata) = fs::metadata(&path) else {
-                scan.unreadable += 1;
-                continue;
-            };
-            let sidecar = sidecar_path(&path);
-            let sidecar = fs::symlink_metadata(&sidecar)
-                .ok()
-                .filter(fs::Metadata::is_file)
-                .map(|metadata| (sidecar, metadata.len()));
-            files.push(SourceFile {
-                path,
-                kind,
-                mime_type,
-                size: metadata.len(),
-                sidecar,
-                hash: None,
-            });
         }
         step(ScanStep::Listing { found: files.len() });
     }
@@ -364,15 +511,30 @@ fn list(
 
 /// Sorts `files` into the new ones, those the library holds and those
 /// repeated in the folder, hashing what has to be (see the module's
-/// documentation).
+/// documentation), but for the files whose hash is `remembered`.
 fn compare(
     library: &Library,
     root: &Path,
-    files: Vec<SourceFile>,
+    mut files: Vec<SourceFile>,
+    remembered: &[SourceFileHash],
     scan: &mut Scan,
     cancel: &AtomicBool,
     step: &dyn Fn(ScanStep),
 ) -> Result<(), ImportError> {
+    let remembered: HashMap<&str, &SourceFileHash> = remembered
+        .iter()
+        .map(|file| (file.uri.as_str(), file))
+        .collect();
+    for file in &mut files {
+        let Some(known) = remembered.get(file.file.uri().as_str()) else {
+            continue;
+        };
+        if Some(known.modified_unix) == file.modified.map(unix_seconds)
+            && known.file_size == file.size
+        {
+            file.hash = Some(known.content_hash);
+        }
+    }
     let mut per_size: HashMap<u64, usize> = HashMap::new();
     for file in &files {
         *per_size.entry(file.size).or_default() += 1;
@@ -384,8 +546,9 @@ fn compare(
         .iter()
         .filter(|item| item.content_hash.is_none())
         .collect();
-    let to_hash =
-        |file: &SourceFile| library_sizes.contains(&file.size) || per_size[&file.size] > 1;
+    let to_hash = |file: &SourceFile| {
+        file.hash.is_none() && (library_sizes.contains(&file.size) || per_size[&file.size] > 1)
+    };
     let total = unhashed.len() + files.iter().filter(|file| to_hash(file)).count();
     let mut done = 0;
     let mut advance = || -> Result<(), ImportError> {
@@ -430,11 +593,15 @@ fn compare(
     }
 
     let mut seen = HashSet::new();
+    let mut learnt = Vec::new();
     for mut file in files {
         if to_hash(&file) {
             advance()?;
-            match copy::hash_file(&file.path) {
-                Ok((hash, _)) => file.hash = Some(hash),
+            match copy::hash_source(&file.file) {
+                Ok((hash, _)) => {
+                    file.hash = Some(hash);
+                    learnt.extend(file.remembered(hash));
+                }
                 Err(_) => {
                     scan.unreadable += 1;
                     continue;
@@ -459,18 +626,34 @@ fn compare(
         }
     }
     step(ScanStep::Comparing { done, total });
+    remember(library, learnt);
     Ok(())
+}
+
+/// Remembers the hashes of `files`, read from a folder or a device. Only
+/// spares reading them again: a failure is logged.
+fn remember(library: &Library, files: Vec<SourceFileHash>) {
+    if files.is_empty() {
+        return;
+    }
+    if let Err(error) = on_library(library, move |opened| {
+        opened.store.remember_source_files(&files)
+    }) {
+        eprintln!("glister: folder import: cannot remember the files read: {error}");
+    }
 }
 
 /// Copies the new files `scan` found into the library folder, as items of
 /// the import named `batch` (the Unix second it started), writing through
-/// `storage`. `progress` is told how far it is; once `cancel` is set, it
-/// stops after the current file.
+/// `storage`. With `delete_imported`, each file imported is then deleted
+/// from where it was read: never anything else. `progress` is told how
+/// far it is; once `cancel` is set, it stops after the current file.
 pub fn import(
     library: &Library,
     scan: &Scan,
     batch: i64,
     storage: &dyn Storage,
+    delete_imported: bool,
     cancel: &AtomicBool,
     progress: &dyn Fn(Progress),
 ) -> Result<Report, ImportError> {
@@ -482,6 +665,9 @@ pub fn import(
     if available < needed.saturating_add(FREE_SPACE_MARGIN) {
         return Err(ImportError::NotEnoughSpace { needed, available });
     }
+    // The copies are made in the library folder, then moved to their day
+    // folder: those a crash left half made go first.
+    remove_leftovers(&root);
     let mut run = Run {
         library,
         root,
@@ -489,6 +675,7 @@ pub fn import(
         zone: TimeZone::system(),
         batch,
         folders: HashMap::new(),
+        learnt: Vec::new(),
     };
     let mut report = Report::default();
     let mut done = Progress {
@@ -508,7 +695,17 @@ pub fn import(
             progress(done);
         });
         match outcome {
-            Ok(Outcome::Imported) => report.imported += 1,
+            Ok(Outcome::Imported) => {
+                report.imported += 1;
+                // The only deletion: of a file whose copy was read back
+                // and matched, then stored as an item.
+                if delete_imported {
+                    match file.file.delete(gio::Cancellable::NONE) {
+                        Ok(()) => report.deleted += 1,
+                        Err(error) => report.not_deleted.push(error.to_string()),
+                    }
+                }
+            }
             Ok(Outcome::Duplicate) => report.duplicates += 1,
             Err(Stop::Failed(failure, detail)) => report.failed.push((failure, detail)),
             Err(Stop::Library(error)) => {
@@ -517,11 +714,24 @@ pub fn import(
             }
         }
         done.files_done += 1;
-        done.bytes_done = before + file.size + file.sidecar.as_ref().map_or(0, |(_, size)| *size);
+        done.bytes_done = before + file.bytes();
         progress(done);
     }
+    remember(library, run.learnt);
     log(&report);
     Ok(report)
+}
+
+/// Deletes the copies a crash left half made in `folder`, saying how many.
+fn remove_leftovers(folder: &Path) {
+    match copy::remove_leftovers(folder) {
+        Ok(0) => {}
+        Ok(removed) => eprintln!(
+            "glister: folder import: {removed} copies left half made by an earlier import \
+             deleted"
+        ),
+        Err(error) => eprintln!("glister: folder import: cannot clean a folder: {error}"),
+    }
 }
 
 /// Logs what an import did, in counts only: never a file's name.
@@ -537,6 +747,12 @@ fn log(report: &Report) {
     }
     if let Some(error) = &report.stopped {
         eprintln!("glister: folder import stopped: {error}");
+    }
+    if !report.not_deleted.is_empty() {
+        eprintln!(
+            "glister: folder import: {} files imported could not be deleted from the device",
+            report.not_deleted.len()
+        );
     }
 }
 
@@ -594,6 +810,8 @@ struct Run<'a> {
     /// Each day folder used so far, and the paths of its items: the
     /// library's when first used, then the copies made.
     folders: HashMap<RelativePath, HashSet<RelativePath>>,
+    /// The hash of each file read, to remember.
+    learnt: Vec<SourceFileHash>,
 }
 
 impl Run<'_> {
@@ -602,27 +820,58 @@ impl Run<'_> {
         file: &SourceFile,
         progress: &mut dyn FnMut(u64),
     ) -> Result<Outcome, Stop> {
-        let facts = facts::read_file(&file.path, file.kind, &self.zone).ok_or_else(|| {
-            Stop::Failed(Failure::Read, "the file can no longer be read".to_owned())
-        })?;
-        let day = self.day_folder(file, &facts)?;
-        let folder = day.resolve(&self.root);
-        let copied = copy::copy_to_temporary(&file.path, &folder, self.storage, progress)?;
-        if copied.length != file.size || file.hash.is_some_and(|hash| hash != copied.hash) {
+        let suffix = |path: &Path| {
+            path.extension().map_or_else(OsString::new, |extension| {
+                let mut suffix = OsString::from(".");
+                suffix.push(extension);
+                suffix
+            })
+        };
+        let copied = copy::copy_to_temporary(
+            &file.file,
+            file.modified,
+            &suffix(&file.path),
+            &self.root,
+            self.storage,
+            progress,
+        )?;
+        if copied.length != file.size {
+            return Err(Stop::Failed(
+                Failure::Read,
+                "the file changed since the folder was read".to_owned(),
+            ));
+        }
+        // What it holds, as long as it keeps the size and modification
+        // time it was listed with: a hash remembered before that
+        // disagrees is replaced, and the next import copies it.
+        self.learnt.extend(file.remembered(copied.hash));
+        if file.hash.is_some_and(|hash| hash != copied.hash) {
             return Err(Stop::Failed(
                 Failure::Read,
                 "the file changed since the folder was read".to_owned(),
             ));
         }
         let sidecar = match &file.sidecar {
-            Some((path, _)) => Some(copy::copy_to_temporary(
-                path,
-                &folder,
+            Some(sidecar) => Some(copy::copy_to_temporary(
+                &sidecar.file,
+                sidecar.modified,
+                OsStr::new(".xmp"),
+                &self.root,
                 self.storage,
                 progress,
             )?),
             None => None,
         };
+        // Read from the copy: the file is read only once.
+        let facts = facts::read_file_and_sidecar(
+            &copied.temporary,
+            sidecar.as_ref().map(|sidecar| &*sidecar.temporary),
+            file.kind,
+            &self.zone,
+        )
+        .ok_or_else(|| Stop::Failed(Failure::Write, "the copy cannot be read".to_owned()))?;
+        let day = self.day_folder(file, &facts)?;
+        let folder = day.resolve(&self.root);
         let name = file
             .path
             .file_name()
@@ -684,9 +933,9 @@ impl Run<'_> {
         let date = match facts.sidecar_captured.or(facts.captured) {
             Some(captured) => wall_clock_date(captured.local),
             None => {
-                let modified = fs::metadata(&file.path)
-                    .and_then(|metadata| metadata.modified())
-                    .map_err(|error| Stop::Failed(Failure::Read, error.to_string()))?;
+                let modified = file.modified.ok_or_else(|| {
+                    Stop::Failed(Failure::Read, "the file has no date".to_owned())
+                })?;
                 local_date(modified, &self.zone)
             }
         };
@@ -700,14 +949,7 @@ impl Run<'_> {
         if !self.folders.contains_key(&relative) {
             let folder =
                 copy::make_folders(&self.root, relative.as_path()).map_err(write_failed)?;
-            match copy::remove_leftovers(&folder) {
-                Ok(0) => {}
-                Ok(removed) => eprintln!(
-                    "glister: folder import: {removed} copies left half made by an earlier \
-                     import deleted"
-                ),
-                Err(error) => eprintln!("glister: folder import: cannot clean a folder: {error}"),
-            }
+            remove_leftovers(&folder);
             let under = relative.clone();
             let taken = on_library(self.library, move |opened| opened.store.paths_under(&under))
                 .map_err(|error| Stop::Library(error.to_string()))?;

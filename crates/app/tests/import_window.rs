@@ -134,7 +134,7 @@ fn the_first_run_imports_shotwells_library_and_leaves_it_untouched() {
     let app = gtk::Application::builder().build();
     app.register(None::<&gtk::gio::Cancellable>)
         .expect("register the application");
-    let window = glister_ui_gtk::build_window(&app, source.clone(), None);
+    let window = glister_ui_gtk::build_window(&app, source.clone(), None, None);
     window.set_default_size(1000, 700);
     window.present();
     let root = window.clone().upcast::<gtk::Widget>();

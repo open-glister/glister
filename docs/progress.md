@@ -525,6 +525,21 @@
   that wakes the poster's GStreamer bus wait, and the pipeline goes to Null, instead of holding
   a renderer for up to the 15 s step timeouts. Tested on a live source that never prerolls:
   cancelled after 0.2 s, it returns at once (16 s and a timeout error without the change).
+- 2026-12-04 (branch devices): import from devices (#5, #6). Phones (`mtp://`, `afc://`),
+  cameras (`gphoto2://`) and removable drives from GIO's VolumeMonitor appear live as rows under
+  Devices; a row mounts its volume if needed, then reads it in the import page. Folder and device
+  imports share one pipeline over `gio::File`, on the worker thread: a device is read in its DCIM
+  tree (at its root or one storage down), else whole. Each file is copied once to a staged file in
+  the library, read back and hashed, and its facts are read from that copy. Schema v13 adds
+  `source_files`: the hash of each file read, by URI, reused while its size and time match, so an
+  unchanged phone is not read twice. Deleting from the device is opt-in, off by default, confirmed
+  with the exact count, and only for files whose copy matched and was stored in this run; never a
+  folder, a sidecar, a failed file or one the library already held; each failure is reported.
+  Measured on 300 photos and 12 videos (84.5 MB, release, on AC, load 9–10): import 239–256
+  files/s (205–259 before), scan 1.4–3.3 ms (about 2 before). Not done: the plan's thumbnail
+  browser and per-row "N new" counts. Untested on real hardware: any MTP or PTP device, the
+  passphrase prompt of an encrypted drive, the VolumeMonitor's listing time. Device rows skip
+  AVCHD under `PRIVATE/` on cards (Import from Folder reads it).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

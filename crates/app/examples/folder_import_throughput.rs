@@ -33,13 +33,15 @@ fn main() {
     folder_import::set_library_folder(&library, root).expect("library folder");
     let cancel = AtomicBool::new(false);
 
+    // Outside the timing: the application has GIO set up long before.
+    let source = gtk::gio::File::for_path(source);
     let started = Instant::now();
-    let scan = folder_import::scan(&library, &source, &cancel, &|_| {}).expect("scan");
+    let scan = folder_import::scan(&library, &source, false, &cancel, &|_| {}).expect("scan");
     let scanned = started.elapsed();
     let bytes = scan.bytes();
     let started = Instant::now();
     let report =
-        folder_import::import(&library, &scan, 1, &Disk, &cancel, &|_| {}).expect("import");
+        folder_import::import(&library, &scan, 1, &Disk, false, &cancel, &|_| {}).expect("import");
     let copied = started.elapsed().as_secs_f64();
 
     println!(

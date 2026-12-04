@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod details;
+pub mod devices;
 pub mod export;
 mod face_crops;
 pub mod facts;

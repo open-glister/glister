@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Importing a folder: an SD card, a camera's storage, a USB drive or any
-//! folder. The page reads the folder and says what is new, what the
+//! Importing a folder or a device: a phone, a camera, an SD card, a USB
+//! drive or any folder. The page reads it and says what is new, what the
 //! library holds already and what Glister does not import; then it copies
 //! the new photos and videos into the library folder, with their progress,
 //! and says what it did. Its actions sit in the header's centre
 //! ([`FolderImportPage::header_items`]); errors go to the notifications.
+//!
+//! From a device, the user may also have the files imported deleted from
+//! it: off each time a device is read, and confirmed with their number
+//! before the import starts. Each file is deleted only once its copy is
+//! verified and stored.
 //!
 //! Reading and copying run on the source's threads. Leaving the page
 //! stops neither: it shows where they are when opened again. Cancel stops
@@ -31,8 +36,8 @@ use crate::{
     notifications::Notifications,
     sidebar::thousands,
     source::{
-        FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep, LibrarySource,
-        LocalFuture,
+        FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep, ImportFrom,
+        LibrarySource, LocalFuture,
     },
 };
 
@@ -62,10 +67,17 @@ pub struct FolderImportPage {
     destination: gtk::Box,
     destination_text: gtk::Label,
     progress: gtk::ProgressBar,
+    /// "Delete from the device…": only for a device, off each time one is
+    /// read.
+    delete: gtk::CheckButton,
     import: gtk::Button,
     cancel: gtk::Button,
     show_imported: gtk::Button,
     state: Cell<State>,
+    /// The device read, by name, or `None` for a folder.
+    device: RefCell<Option<String>>,
+    /// The new files the scan found: the files deletion would delete.
+    new_files: Cell<u32>,
     /// Set to stop the reading or the import under way.
     stop: RefCell<Arc<AtomicBool>>,
     /// Told when the user asks to see what was imported.
@@ -168,6 +180,18 @@ fn report_details(report: &FolderReport) -> String {
             counted(report.unsupported, "file", "files")
         ));
     }
+    if report.deleted > 0 {
+        lines.push(format!(
+            "{} deleted from the device once {} copied and verified.",
+            thousands(report.deleted as usize),
+            if report.deleted == 1 {
+                "it was"
+            } else {
+                "they were"
+            }
+        ));
+    }
+    lines.extend(report.not_deleted.iter().map(failure_text));
     if report.cancelled {
         lines.push("Cancelled: the other files were not copied.".to_owned());
     }
@@ -196,10 +220,11 @@ fn progress_text(progress: &FolderProgress) -> String {
     )
 }
 
-fn step_text(step: FolderScanStep) -> String {
+fn step_text(step: FolderScanStep, device: bool) -> String {
     match step {
         FolderScanStep::Listing { found } => format!(
-            "Reading the folder… {} found",
+            "Reading the {}… {} found",
+            if device { "device" } else { "folder" },
             counted(found, "photo or video", "photos and videos")
         ),
         FolderScanStep::Comparing { done, total } => format!(
@@ -234,6 +259,14 @@ impl FolderImportPage {
         let destination_text = paragraph(&["card-subtitle"]);
         destination.append(&destination_text);
 
+        let delete = gtk::CheckButton::with_label(
+            "Delete each file from the device once its copy is verified",
+        );
+        delete.set_tooltip_text(Some(
+            "Only the files copied by this import are deleted, each after its copy in the \
+             library is read back and matches",
+        ));
+
         let progress = gtk::ProgressBar::new();
         progress.set_show_text(true);
         progress.update_property(&[gtk::accessible::Property::Label("Import progress")]);
@@ -248,6 +281,7 @@ impl FolderImportPage {
         content.append(&summary);
         content.append(&details);
         content.append(&destination);
+        content.append(&delete);
         content.append(&progress);
         let widget = gtk::ScrolledWindow::new();
         widget.set_hscrollbar_policy(gtk::PolicyType::Never);
@@ -273,10 +307,13 @@ impl FolderImportPage {
             destination,
             destination_text,
             progress,
+            delete,
             import,
             cancel,
             show_imported,
             state: Cell::new(State::Idle),
+            device: RefCell::default(),
+            new_files: Cell::new(0),
             stop: RefCell::default(),
             imported: RefCell::default(),
         });
@@ -284,7 +321,7 @@ impl FolderImportPage {
         let weak = Rc::downgrade(&page);
         page.import.connect_clicked(move |_| {
             if let Some(page) = weak.upgrade() {
-                page.start();
+                page.confirm_and_start();
             }
         });
         let weak = Rc::downgrade(&page);
@@ -320,6 +357,14 @@ impl FolderImportPage {
         self.imported.replace(Some(Box::new(imported)));
     }
 
+    /// The header's title: the device's name, or "Import from Folder".
+    pub fn title(&self) -> String {
+        self.device
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| "Import from Folder".to_owned())
+    }
+
     /// Whether a folder is being read or imported.
     pub fn busy(&self) -> bool {
         matches!(self.state.get(), State::Scanning | State::Importing)
@@ -338,6 +383,10 @@ impl FolderImportPage {
         );
         self.destination
             .set_visible(matches!(state, State::Ready | State::Importing));
+        self.delete.set_visible(
+            self.device.borrow().is_some() && matches!(state, State::Ready | State::Importing),
+        );
+        self.delete.set_sensitive(state == State::Ready);
     }
 
     /// A new flag to stop what starts now.
@@ -347,29 +396,48 @@ impl FolderImportPage {
         stop
     }
 
-    /// Reads `folder` and shows what it holds. Refused while another
-    /// folder is read or imported.
-    pub fn scan(self: &Rc<Self>, folder: PathBuf) {
+    /// Reads `from`, a folder or a device, and shows what it holds.
+    /// Refused while another is read or imported: returns whether it
+    /// started.
+    pub fn scan(self: &Rc<Self>, from: ImportFrom) -> bool {
         if self.busy() {
             self.notifications
-                .show("Another folder is being imported. Wait for it, or cancel it.");
-            return;
+                .show("Another import is under way. Wait for it, or cancel it.");
+            return false;
         }
-        let name = folder.file_name().map_or_else(
-            || folder.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        );
-        self.heading.set_label(&name);
-        self.folder.set_label(&folder.display().to_string());
-        self.summary.set_label("Reading the folder…");
+        let (heading, location, device) = match &from {
+            ImportFrom::Folder(folder) => (
+                folder.file_name().map_or_else(
+                    || folder.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                ),
+                folder.display().to_string(),
+                None,
+            ),
+            ImportFrom::Device { name, uri } => {
+                (name.clone(), location_text(uri), Some(name.clone()))
+            }
+        };
+        let reading = if device.is_some() {
+            "Reading the device…"
+        } else {
+            "Reading the folder…"
+        };
+        let on_device = device.is_some();
+        self.device.replace(device);
+        self.heading.set_label(&heading);
+        self.folder.set_label(&location);
+        self.summary.set_label(reading);
         self.details.set_label("");
         self.progress.set_fraction(0.0);
-        self.progress.set_text(Some("Reading the folder…"));
+        self.progress.set_text(Some(reading));
+        self.delete.set_active(false);
+        self.new_files.set(0);
         self.show_state(State::Scanning);
         let stop = self.new_stop();
         let progress = self.progress.clone();
         let scan = self.source.scan_folder(
-            folder,
+            from,
             Box::new(move |step| {
                 match step {
                     FolderScanStep::Listing { .. } => progress.pulse(),
@@ -377,7 +445,7 @@ impl FolderImportPage {
                         progress.set_fraction(f64::from(done) / f64::from(total.max(1)));
                     }
                 }
-                progress.set_text(Some(&step_text(step)));
+                progress.set_text(Some(&step_text(step, on_device)));
             }),
             stop,
         );
@@ -385,15 +453,18 @@ impl FolderImportPage {
         let page = Rc::clone(self);
         glib::spawn_future_local(async move {
             if let Ok(Some(root)) = destination.await {
-                page.destination_text.set_label(&destination_text(&root));
+                page.destination_text
+                    .set_label(&destination_text(&root, on_device));
             }
             match scan.await {
                 Ok(Some(scan)) => {
                     page.summary.set_label(&summary_text(&scan));
                     page.details.set_label(&details_text(&scan));
+                    page.new_files.set(scan.new);
                     page.show_state(State::Ready);
                     page.import.set_sensitive(scan.new > 0);
                     page.destination.set_visible(scan.new > 0);
+                    page.delete.set_visible(on_device && scan.new > 0);
                 }
                 Ok(None) => {
                     page.summary.set_label("Cancelled.");
@@ -406,9 +477,48 @@ impl FolderImportPage {
                 }
             }
         });
+        true
     }
 
-    fn start(self: &Rc<Self>) {
+    /// Starts the import, once the user confirmed the deletion from the
+    /// device if asked for.
+    fn confirm_and_start(self: &Rc<Self>) {
+        if self.state.get() != State::Ready {
+            return;
+        }
+        let device = self.device.borrow().clone();
+        let Some(device) = device.filter(|_| self.delete.is_active()) else {
+            self.start(false);
+            return;
+        };
+        let count = self.new_files.get();
+        let question = gtk::AlertDialog::builder()
+            .message(format!(
+                "Delete {} from {device}?",
+                counted(count, "File", "Files")
+            ))
+            .detail(format!(
+                "Glister imports the {} new {} and deletes each one from {device} once its copy \
+                 in the library is read back and matches. A file that fails to copy stays on \
+                 the device, and so does every other file.",
+                thousands(count as usize),
+                if count == 1 { "file" } else { "files" }
+            ))
+            .buttons(["Cancel", "Import and Delete"])
+            .cancel_button(0)
+            .default_button(0)
+            .modal(true)
+            .build();
+        let parent = self.widget.root().and_downcast::<gtk::Window>();
+        let page = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            if question.choose_future(parent.as_ref()).await == Ok(1) && page.delete.is_active() {
+                page.start(true);
+            }
+        });
+    }
+
+    fn start(self: &Rc<Self>, delete_from_device: bool) {
         if self.state.get() != State::Ready {
             return;
         }
@@ -418,6 +528,7 @@ impl FolderImportPage {
         let stop = self.new_stop();
         let progress = self.progress.clone();
         let import = self.source.import_folder(
+            delete_from_device,
             Box::new(move |done| {
                 if done.bytes_total > 0 {
                     progress.set_fraction(done.bytes_done as f64 / done.bytes_total as f64);
@@ -515,12 +626,29 @@ pub fn choose_folder(parent: Option<gtk::Window>) -> LocalFuture<Option<PathBuf>
     })
 }
 
-/// Where the copies go, and that the folder imported from stays as it is.
-fn destination_text(root: &Path) -> String {
+/// A device's location, as text: its path if it has one, or else its URI
+/// unescaped. Only the text is read: naming a phone's files through GIO
+/// may already ask its daemon.
+fn location_text(uri: &str) -> String {
+    glib::filename_from_uri(uri)
+        .map(|(path, _)| path.display().to_string())
+        .ok()
+        .or_else(|| glib::Uri::unescape_string(uri, None::<&str>).map(String::from))
+        .unwrap_or_else(|| uri.to_owned())
+}
+
+/// Where the copies go, and that what is imported from stays as it is,
+/// unless asked otherwise on a `device`.
+fn destination_text(root: &Path, device: bool) -> String {
     format!(
         "Glister copies the new photos and videos into {}, in Year/Month/Day folders, and \
-         checks each copy against the original. The folder you import from stays as it is.",
-        root.display()
+         checks each copy against the original. {}",
+        root.display(),
+        if device {
+            "The device stays as it is, unless you choose below to delete the files copied."
+        } else {
+            "The folder you import from stays as it is."
+        }
     )
 }
 
@@ -529,6 +657,18 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_device_location_reads_as_a_path_or_a_plain_uri() {
+        assert_eq!(
+            location_text("file:///media/user/EOS%20DIGITAL"),
+            "/media/user/EOS DIGITAL"
+        );
+        assert_eq!(
+            location_text("mtp://Google_Pixel_9_Pro_1A2B/Internal%20shared%20storage/"),
+            "mtp://Google_Pixel_9_Pro_1A2B/Internal shared storage/"
+        );
+    }
 
     #[test]
     fn counts_and_reports_read_plainly() {
@@ -567,6 +707,12 @@ mod tests {
             cancelled: true,
             stopped: None,
             elapsed: Duration::from_millis(12_340),
+            deleted: 240,
+            not_deleted: Some(FolderFailure {
+                count: 5,
+                reason: "could not be deleted from the device".to_owned(),
+                error: Some("Operation not supported".to_owned()),
+            }),
         };
         assert_eq!(
             report_headline(&report),
@@ -576,6 +722,8 @@ mod tests {
             report_details(&report),
             "3 the library already held, or repeated in the folder, skipped.\n\
              2 could not be read: Permission denied (os error 13).\n\
+             240 deleted from the device once they were copied and verified.\n\
+             5 could not be deleted from the device: Operation not supported.\n\
              Cancelled: the other files were not copied.\n\
              \nTheir details fill in as Glister reads the copies, in the background."
         );

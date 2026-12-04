@@ -138,7 +138,7 @@ fn a_folder_is_imported_through_the_window_and_left_as_it_was() {
     let app = gtk::Application::builder().build();
     app.register(None::<&gtk::gio::Cancellable>)
         .expect("register the application");
-    let window = glister_ui_gtk::build_window(&app, source.clone(), None);
+    let window = glister_ui_gtk::build_window(&app, source.clone(), None, None);
     window.set_default_size(1000, 700);
     window.present();
     let root = window.clone().upcast::<gtk::Widget>();

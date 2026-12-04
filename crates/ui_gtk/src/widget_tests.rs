@@ -31,9 +31,9 @@ use crate::{
     source::{
         Album, AlbumId, DateChange, DatesChanged, ExportFailure, ExportMetadata, ExportProgress,
         ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport, FolderScan,
-        FolderScanStep, ImportBatch, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange,
-        LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch, StoredDate,
-        TimelineItem,
+        FolderScanStep, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId,
+        LibraryChange, LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch,
+        StoredDate, TimelineItem,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -313,11 +313,13 @@ impl LibrarySource for SmallLibrary {
 
     fn scan_folder(
         &self,
-        folder: PathBuf,
+        from: ImportFrom,
         step: Box<dyn Fn(FolderScanStep)>,
         _cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<Option<FolderScan>, String>> {
-        self.scanned.borrow_mut().push(folder);
+        if let ImportFrom::Folder(folder) = from {
+            self.scanned.borrow_mut().push(folder);
+        }
         step(FolderScanStep::Listing { found: 3 });
         step(FolderScanStep::Comparing { done: 1, total: 2 });
         ready(Ok(Some(self.folder_scan.clone())))
@@ -325,6 +327,7 @@ impl LibrarySource for SmallLibrary {
 
     fn import_folder(
         &self,
+        _delete_from_device: bool,
         progress: Box<dyn Fn(FolderProgress)>,
         cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<FolderReport, String>> {
@@ -353,6 +356,7 @@ impl LibrarySource for SmallLibrary {
                 cancelled,
                 stopped: None,
                 elapsed: Duration::from_millis(1_500),
+                ..FolderReport::default()
             })
         })
     }
@@ -484,7 +488,8 @@ fn the_window_shows_a_recycled_window_of_tiles_in_every_style() {
     crate::style::install();
     let app = test_application();
     let items = generate_items(5000, 7);
-    let window = crate::main_window::build(&app, Rc::new(SmallLibrary::new(items)), None, None);
+    let window =
+        crate::main_window::build(&app, Rc::new(SmallLibrary::new(items)), None, None, None);
     window.set_default_size(1000, 700);
     window.present();
     run_for(Duration::from_millis(300));
@@ -751,8 +756,13 @@ fn people_window_of(
     crate::style::install();
     let app = test_application();
     let items = generate_items(20, 7);
-    let window =
-        crate::main_window::build(&app, Rc::new(SmallLibrary::new(items)), Some(people), None);
+    let window = crate::main_window::build(
+        &app,
+        Rc::new(SmallLibrary::new(items)),
+        Some(people),
+        None,
+        None,
+    );
     if let Some(width) = width {
         window.set_default_size(width, 700);
     }
@@ -1381,7 +1391,7 @@ fn the_blurred_fill_is_a_setting_on_by_default_even_without_people() {
     crate::style::install();
     let app = test_application();
     let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
-    let window = crate::main_window::build(&app, library.clone(), None, None);
+    let window = crate::main_window::build(&app, library.clone(), None, None, None);
     window.present();
     run_for(Duration::from_millis(200));
     WidgetExt::activate_action(&window, "win.settings", None).expect("settings");
@@ -1448,7 +1458,7 @@ fn a_box_drawn_before_the_shape_is_known_stays_on_its_face() {
 /// The main window over a small library without People, shown.
 fn small_window(library: Rc<SmallLibrary>) -> (gtk::ApplicationWindow, gtk::Widget) {
     crate::style::install();
-    let window = crate::main_window::build(&test_application(), library, None, None);
+    let window = crate::main_window::build(&test_application(), library, None, None, None);
     window.set_default_size(1000, 700);
     window.present();
     run_for(Duration::from_millis(200));

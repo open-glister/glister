@@ -50,7 +50,9 @@ use gtk::{gio, glib, prelude::*};
 use crate::{
     albums,
     collection_page::{Collection, CollectionPage},
-    date_dialog, export_dialog,
+    date_dialog,
+    device_source::{Device, DeviceId, DeviceSource},
+    export_dialog,
     folder_import_page::{self, FolderImportPage},
     frame_profile,
     glass::{GlassFrame, Pane},
@@ -67,7 +69,8 @@ use crate::{
     shortcuts::{self, Command, Scope},
     sidebar::{Destination, Sidebar},
     source::{
-        Album, AlbumId, ItemId, LibraryChange, LibrarySource, LocalFuture, MediaKind, TimelineItem,
+        Album, AlbumId, ImportFrom, ItemId, LibraryChange, LibrarySource, LocalFuture, MediaKind,
+        TimelineItem,
     },
     timeline_view::TimelineView,
     trash,
@@ -103,6 +106,8 @@ pub enum Page {
     Settings,
     Import,
     FolderImport,
+    /// The import page, from a device.
+    DeviceImport(DeviceId),
 }
 
 impl Page {
@@ -119,7 +124,7 @@ impl Page {
             Page::Group(_) => "group",
             Page::Settings => "settings",
             Page::Import => "import",
-            Page::FolderImport => "folder-import",
+            Page::FolderImport | Page::DeviceImport(_) => "folder-import",
         }
     }
 
@@ -149,6 +154,7 @@ impl Page {
             Page::Trash => Some(Destination::Trash),
             Page::Album(album) => Some(Destination::Album(album)),
             Page::Settings | Page::Import | Page::FolderImport => None,
+            Page::DeviceImport(device) => Some(Destination::Device(device)),
             Page::People | Page::Person(_) | Page::Group(_) => Some(Destination::People),
         }
     }
@@ -167,6 +173,11 @@ struct Navigation {
     people: Option<Rc<PeoplePages>>,
     import: Rc<ImportPage>,
     folder_import: Rc<FolderImportPage>,
+    /// The page the import page shows as: from a folder or a device.
+    folder_import_as: Cell<Page>,
+    /// The devices connected, if followed, and as last listed.
+    devices: Option<Rc<dyn DeviceSource>>,
+    listed_devices: RefCell<Vec<Device>>,
     viewer: Rc<Viewer>,
     /// The Photos timeline.
     photos: TimelineView,
@@ -298,9 +309,9 @@ impl Navigation {
                 self.import.opened();
                 "Import from Shotwell".to_owned()
             }
-            (Page::FolderImport, _) => {
+            (Page::FolderImport | Page::DeviceImport(_), _) => {
                 actions = self.folder_import.header_items();
-                "Import from Folder".to_owned()
+                self.folder_import.title()
             }
             (_, Some(people)) => {
                 people.open(page);
@@ -1453,44 +1464,119 @@ impl Navigation {
     }
 
     /// Imports `folder`, or a folder the user chooses. A library without a
-    /// folder to copy into is given one first. While a folder is read or
-    /// imported, shows it instead.
+    /// folder to copy into is given one first. While a folder or a device
+    /// is read or imported, shows it instead.
     fn import_folder(self: &Rc<Self>, folder: Option<PathBuf>) {
         if self.folder_import.busy() {
-            self.go(Page::FolderImport);
+            self.go(self.folder_import_as.get());
             return;
         }
         let parent = self.stack.root().and_downcast::<gtk::Window>();
-        let (source, notifications) = (self.source.clone(), self.notifications.clone());
         let navigation = Rc::downgrade(self);
+        let ready = self.library_folder_ready();
         glib::spawn_future_local(async move {
-            match source.library_folder().await {
-                Ok(Some(_)) => {}
-                Ok(None) => {
-                    let Some(root) =
-                        folder_import_page::choose_library_folder(parent.clone()).await
-                    else {
-                        return;
-                    };
-                    if let Err(error) = source.set_library_folder(root).await {
-                        notifications.show(&error);
-                        return;
-                    }
-                }
-                Err(error) => {
-                    notifications.show(&error);
-                    return;
-                }
+            if !ready.await {
+                return;
             }
             let folder = match folder {
                 Some(folder) => Some(folder),
                 None => folder_import_page::choose_folder(parent).await,
             };
-            if let (Some(folder), Some(navigation)) = (folder, navigation.upgrade()) {
+            if let (Some(folder), Some(navigation)) = (folder, navigation.upgrade())
+                && navigation.folder_import.scan(ImportFrom::Folder(folder))
+            {
+                navigation.folder_import_as.set(Page::FolderImport);
                 navigation.go(Page::FolderImport);
-                navigation.folder_import.scan(folder);
             }
         });
+    }
+
+    /// Imports from `device`, from its sidebar row, as
+    /// [`Self::import_folder`] imports a folder.
+    fn import_device(self: &Rc<Self>, device: DeviceId) {
+        if self.folder_import.busy() {
+            self.go_top(self.folder_import_as.get());
+            return;
+        }
+        let name = self
+            .listed_devices
+            .borrow()
+            .iter()
+            .find(|listed| listed.id == device)
+            .map(|listed| listed.name.clone());
+        let (Some(devices), Some(name)) = (self.devices.clone(), name) else {
+            return;
+        };
+        let notifications = self.notifications.clone();
+        let navigation = Rc::downgrade(self);
+        let ready = self.library_folder_ready();
+        glib::spawn_future_local(async move {
+            if !ready.await {
+                return;
+            }
+            let uri = match devices.open(device).await {
+                Ok(uri) => uri,
+                Err(error) => {
+                    notifications.show(&error);
+                    return;
+                }
+            };
+            // Another import may have started while the device mounted.
+            if let Some(navigation) = navigation.upgrade()
+                && navigation
+                    .folder_import
+                    .scan(ImportFrom::Device { name, uri })
+            {
+                let page = Page::DeviceImport(device);
+                navigation.folder_import_as.set(page);
+                navigation.go_top(page);
+            }
+        });
+    }
+
+    /// Completes with whether the library has a folder to copy imports
+    /// into, asking the user for one if it has none yet.
+    fn library_folder_ready(&self) -> LocalFuture<bool> {
+        let parent = self.stack.root().and_downcast::<gtk::Window>();
+        let (source, notifications) = (self.source.clone(), self.notifications.clone());
+        Box::pin(async move {
+            match source.library_folder().await {
+                Ok(Some(_)) => true,
+                Ok(None) => {
+                    let Some(root) = folder_import_page::choose_library_folder(parent).await else {
+                        return false;
+                    };
+                    match source.set_library_folder(root).await {
+                        Ok(()) => true,
+                        Err(error) => {
+                            notifications.show(&error);
+                            false
+                        }
+                    }
+                }
+                Err(error) => {
+                    notifications.show(&error);
+                    false
+                }
+            }
+        })
+    }
+
+    /// The devices connected changed: the sidebar lists them again.
+    fn devices_changed(&self) {
+        let Some(devices) = &self.devices else {
+            return;
+        };
+        let started = Instant::now();
+        let listed = devices.devices();
+        glister_profiler::profile!(
+            "devices: {} listed in {:.2}ms",
+            listed.len(),
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        self.sidebar.set_devices(&listed);
+        self.listed_devices.replace(listed);
+        self.sidebar.select(self.current.get().destination());
     }
 
     /// People was turned on or off, or deleted.
@@ -1594,6 +1680,7 @@ pub fn build(
     app: &gtk::Application,
     source: Rc<dyn LibrarySource>,
     people: Option<Rc<dyn PeopleSource>>,
+    devices: Option<Rc<dyn DeviceSource>>,
     origin: Option<glister_profiler::ProfileScope>,
 ) -> gtk::ApplicationWindow {
     let window = gtk::ApplicationWindow::new(app);
@@ -1687,6 +1774,9 @@ pub fn build(
         people: pages.clone(),
         import: Rc::clone(&import),
         folder_import: Rc::clone(&folder_import),
+        folder_import_as: Cell::new(Page::FolderImport),
+        devices: devices.clone(),
+        listed_devices: RefCell::default(),
         viewer: Rc::clone(&viewer),
         photos: view.clone(),
         items: Rc::clone(&items),
@@ -1926,6 +2016,7 @@ pub fn build(
                 Destination::Album(album) => navigation.go_top(Page::Album(album)),
                 Destination::NewAlbum => navigation.new_album(),
                 Destination::People => navigation.go_top(Page::People),
+                Destination::Device(device) => navigation.import_device(device),
             }
         }
     });
@@ -1952,6 +2043,23 @@ pub fn build(
     header.sidebar_toggle.connect_toggled(move |toggle| {
         sidebar_widget.set_visible(toggle.is_active());
     });
+    // The devices are listed once the window is up: asking the system
+    // for them takes a few round trips to its volume monitors.
+    if let Some(devices) = devices {
+        let weak = Rc::downgrade(&navigation);
+        glib::idle_add_local_full(glib::Priority::LOW, move || {
+            let changed = weak.clone();
+            devices.connect_changed(Box::new(move || {
+                if let Some(navigation) = changed.upgrade() {
+                    navigation.devices_changed();
+                }
+            }));
+            if let Some(navigation) = weak.upgrade() {
+                navigation.devices_changed();
+            }
+            glib::ControlFlow::Break
+        });
+    }
     // The window owns the navigation; the widgets' handlers refer to it
     // weakly.
     let weak = Rc::downgrade(&navigation);

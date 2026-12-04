@@ -33,10 +33,11 @@ use glister_shotwell_import::{ImportOptions, import_shotwell, survey_shotwell};
 use glister_ui_gtk::source::{
     Album, AlbumId, DateChange, DatesChanged, ExportFailure, ExportMetadata, ExportProgress,
     ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport, FolderScan,
-    FolderScanStep, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource,
-    LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch, StoredDate, TimelineItem,
+    FolderScanStep, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange,
+    LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch, StoredDate,
+    TimelineItem,
 };
-use gtk::{gdk, glib, prelude::*};
+use gtk::{gdk, gio, glib, prelude::*};
 
 use crate::{
     details::{item_details, timeline_item},
@@ -406,6 +407,12 @@ fn folder_report(
         cancelled: report.cancelled,
         stopped: report.stopped.clone(),
         elapsed,
+        deleted: count(report.deleted),
+        not_deleted: report.not_deleted.first().map(|error| FolderFailure {
+            count: count(report.not_deleted.len()),
+            reason: "could not be deleted from the device".to_owned(),
+            error: Some(error.clone()),
+        }),
     }
 }
 
@@ -879,7 +886,7 @@ impl LibrarySource for StoreSource {
 
     fn scan_folder(
         &self,
-        folder: PathBuf,
+        from: ImportFrom,
         step: Box<dyn Fn(FolderScanStep)>,
         cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<Option<FolderScan>, String>> {
@@ -890,7 +897,12 @@ impl LibrarySource for StoreSource {
         let (steps, stepped) = async_channel::bounded(1);
         // `steps` goes with the job: the channel closes once it is done.
         let scan = on_thread("glister-import", move || {
-            folder_import::scan(&library, &folder, &cancel, &|step| {
+            // Made here: even naming a device's file may ask its daemon.
+            let (source, device) = match from {
+                ImportFrom::Folder(folder) => (gio::File::for_path(folder), false),
+                ImportFrom::Device { uri, .. } => (gio::File::for_uri(&uri), true),
+            };
+            folder_import::scan(&library, &source, device, &cancel, &|step| {
                 let _ = steps.force_send(match step {
                     folder_import::ScanStep::Listing { found } => FolderScanStep::Listing {
                         found: count(found),
@@ -913,7 +925,7 @@ impl LibrarySource for StoreSource {
                 Ok(Ok(scan)) => scan,
                 Ok(Err(ImportError::Cancelled)) => return Ok(None),
                 Ok(Err(error)) => return Err(error.to_string()),
-                Err(_) => return Err("Cannot read the folder.".to_owned()),
+                Err(_) => return Err("Cannot read the folder or the device.".to_owned()),
             };
             glister_profiler::profile!(
                 "folder import: {} new files found in {:.1}ms",
@@ -928,6 +940,7 @@ impl LibrarySource for StoreSource {
 
     fn import_folder(
         &self,
+        delete_from_device: bool,
         progress: Box<dyn Fn(FolderProgress)>,
         cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<FolderReport, String>> {
@@ -936,6 +949,13 @@ impl LibrarySource for StoreSource {
                 "Read the folder again before importing it.".to_owned(),
             )));
         };
+        // A folder the user chose is only ever read.
+        if delete_from_device && !scan.device {
+            self.folder_scan.replace(Some(scan));
+            return Box::pin(std::future::ready(Err(
+                "Only a device's files can be deleted once imported.".to_owned(),
+            )));
+        }
         let started = Instant::now();
         let batch = now_unix();
         let library = self.library.clone();
@@ -946,6 +966,7 @@ impl LibrarySource for StoreSource {
                 &scan,
                 batch,
                 &folder_import::Disk,
+                delete_from_device,
                 &cancel,
                 &|done| {
                     let _ = steps.force_send(FolderProgress {

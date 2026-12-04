@@ -2,17 +2,20 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! The sidebar: the library's views, devices, albums, tags, and people.
-//! Photos, Favourites, Recently imported, No date, the Trash, the albums
-//! and People work; the other rows are placeholders for what the plan puts
-//! there. People shows only while it is on, and No date only while some
-//! item has no date: it is a list of work to do, which is done when it is
-//! empty, as Shotwell's "No Event".
+//! Photos, Favourites, Recently imported, No date, the Trash, the devices
+//! connected, the albums and People work; the other rows are placeholders
+//! for what the plan puts there. People shows only while it is on, and No
+//! date only while some item has no date: it is a list of work to do,
+//! which is done when it is empty, as Shotwell's "No Event".
 
 use std::{cell::RefCell, rc::Rc};
 
 use gtk::prelude::*;
 
-use crate::source::{Album, AlbumId};
+use crate::{
+    device_source::{Device, DeviceId, DeviceKind},
+    source::{Album, AlbumId},
+};
 
 /// The sidebar's width.
 pub const SIDEBAR_WIDTH: i32 = 210;
@@ -83,6 +86,8 @@ pub enum Destination {
     /// "New album": not a page, but what makes one.
     NewAlbum,
     People,
+    /// A device connected, to import from.
+    Device(DeviceId),
 }
 
 /// The sidebar, and the labels counting what the library holds.
@@ -95,6 +100,10 @@ pub struct Sidebar {
     recently_imported: Row,
     no_date: Row,
     trash: Row,
+    /// One row per device connected, above "No device connected", which
+    /// shows only without them.
+    devices: RefCell<Vec<(DeviceId, gtk::ListBoxRow)>>,
+    no_device: Row,
     /// One row per album, by name, above "New album".
     albums: RefCell<Vec<(AlbumId, gtk::ListBoxRow)>>,
     new_album: Row,
@@ -127,7 +136,7 @@ impl Sidebar {
         no_date.row.set_visible(false);
         let trash = row(&list, "user-trash-symbolic", "Trash", true);
         heading(&list, "Devices", None);
-        row(&list, "phone-symbolic", "No device connected", false);
+        let no_device = row(&list, "phone-symbolic", "No device connected", false);
         heading(&list, "Albums", None);
         let new_album = row(&list, "list-add-symbolic", "New album", true);
         heading(&list, "Tags", None);
@@ -152,6 +161,8 @@ impl Sidebar {
             recently_imported,
             no_date,
             trash,
+            devices: RefCell::default(),
+            no_device,
             albums: RefCell::default(),
             new_album,
             people_heading,
@@ -172,6 +183,28 @@ impl Sidebar {
             rows.push((album.id, row));
         }
         self.albums.replace(rows);
+    }
+
+    /// Lists `devices`, in their order, in place of those listed. The
+    /// window then marks where it is again ([`Self::select`]).
+    pub fn set_devices(&self, devices: &[Device]) {
+        for (_, row) in self.devices.take() {
+            self.list.remove(&row);
+        }
+        let mut rows = Vec::with_capacity(devices.len());
+        for device in devices {
+            let icon = match device.kind {
+                DeviceKind::Phone => "phone-symbolic",
+                DeviceKind::Camera => "camera-photo-symbolic",
+                DeviceKind::Drive => "drive-removable-media-symbolic",
+            };
+            let row = new_row(icon, &device.name, true).row;
+            row.set_tooltip_text(Some(&format!("Import from {}", device.name)));
+            self.list.insert(&row, self.no_device.row.index());
+            rows.push((device.id, row));
+        }
+        self.no_device.row.set_visible(rows.is_empty());
+        self.devices.replace(rows);
     }
 
     /// The row of `album`, if listed.
@@ -235,6 +268,12 @@ impl Sidebar {
                 .iter()
                 .find(|(_, album_row)| album_row == row)
                 .map(|(id, _)| *id);
+            let device = sidebar
+                .devices
+                .borrow()
+                .iter()
+                .find(|(_, device_row)| device_row == row)
+                .map(|(id, _)| *id);
             let destination = if *row == sidebar.photos.row {
                 Destination::Photos
             } else if *row == sidebar.favourites.row {
@@ -251,6 +290,8 @@ impl Sidebar {
                 Destination::NewAlbum
             } else if *row == sidebar.people.row {
                 Destination::People
+            } else if let Some(device) = device {
+                Destination::Device(device)
             } else {
                 return;
             };
@@ -268,6 +309,12 @@ impl Sidebar {
             Some(Destination::Trash) => Some(self.trash.row.clone()),
             Some(Destination::Album(album)) => self.album_row(album),
             Some(Destination::People) => Some(self.people.row.clone()),
+            Some(Destination::Device(device)) => self
+                .devices
+                .borrow()
+                .iter()
+                .find(|(id, _)| *id == device)
+                .map(|(_, row)| row.clone()),
             Some(Destination::NewAlbum) | None => None,
         };
         match row {
@@ -292,7 +339,88 @@ pub(crate) fn thousands(value: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::thousands;
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// The names of the shown rows that lead somewhere, under "Devices".
+    fn device_rows(sidebar: &Sidebar) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut child = sidebar.list.first_child();
+        let mut in_devices = false;
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            let Ok(row) = widget.downcast::<gtk::ListBoxRow>() else {
+                continue;
+            };
+            let labels: Vec<String> = {
+                let mut labels = Vec::new();
+                let mut stack = vec![row.clone().upcast::<gtk::Widget>()];
+                while let Some(widget) = stack.pop() {
+                    if let Ok(label) = widget.clone().downcast::<gtk::Label>() {
+                        labels.push(label.label().to_string());
+                    }
+                    let mut inner = widget.first_child();
+                    while let Some(current) = inner {
+                        inner = current.next_sibling();
+                        stack.push(current);
+                    }
+                }
+                labels
+            };
+            if !row.is_activatable() {
+                in_devices = labels.iter().any(|label| label == "Devices");
+                continue;
+            }
+            if in_devices && row.is_visible() {
+                let name = labels.into_iter().find(|label| !label.is_empty());
+                names.push(format!(
+                    "{}{}",
+                    name.unwrap_or_default(),
+                    if row.is_sensitive() { "" } else { " (off)" }
+                ));
+            }
+        }
+        names
+    }
+
+    fn device(id: u64, name: &str, kind: DeviceKind) -> Device {
+        Device {
+            id: DeviceId(id),
+            name: name.to_owned(),
+            kind,
+        }
+    }
+
+    #[gtk::test]
+    fn devices_come_and_go_as_rows_that_open_them() {
+        let sidebar = Rc::new(Sidebar::new(0));
+        assert_eq!(device_rows(&sidebar), ["No device connected (off)"]);
+        let activated = Rc::new(Cell::new(None));
+        sidebar.connect_activated({
+            let activated = Rc::clone(&activated);
+            move |destination| activated.set(Some(destination))
+        });
+
+        sidebar.set_devices(&[
+            device(1, "Pixel 9 Pro", DeviceKind::Phone),
+            device(2, "EOS_DIGITAL", DeviceKind::Drive),
+        ]);
+        assert_eq!(device_rows(&sidebar), ["Pixel 9 Pro", "EOS_DIGITAL"]);
+        let card = sidebar.devices.borrow()[1].1.clone();
+        sidebar.list.emit_by_name::<()>("row-activated", &[&card]);
+        assert_eq!(activated.get(), Some(Destination::Device(DeviceId(2))));
+        sidebar.select(Some(Destination::Device(DeviceId(2))));
+        assert_eq!(sidebar.list.selected_row(), Some(card));
+
+        // The phone is unplugged: its row goes, the card's stays.
+        sidebar.set_devices(&[device(2, "EOS_DIGITAL", DeviceKind::Drive)]);
+        assert_eq!(device_rows(&sidebar), ["EOS_DIGITAL"]);
+        sidebar.set_devices(&[]);
+        assert_eq!(device_rows(&sidebar), ["No device connected (off)"]);
+        sidebar.select(Some(Destination::Device(DeviceId(2))));
+        assert_eq!(sidebar.list.selected_row(), None);
+    }
 
     #[test]
     fn counts_group_thousands() {

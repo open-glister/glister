@@ -32,7 +32,7 @@ mod trash;
 
 pub use albums::AlbumSummary;
 pub use capture_times::{CaptureTimeChange, CaptureTimeChanged, CaptureTimeState};
-pub use content::SameSizeItem;
+pub use content::{SameSizeItem, SourceFileHash};
 pub use edits::{EditCounts, EditedFacts};
 pub use faces::{FaceStats, FaceToEmbed, UnscannedPhoto};
 pub use file_facts::{FileFacts, UnreadFile};
