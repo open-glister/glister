@@ -628,6 +628,7 @@ mod tests {
     fn the_report_says_each_outcome_once() {
         let report = ExportReport {
             exported: 1_204,
+            copies: Vec::new(),
             videos: 3,
             failed: vec![ExportFailure {
                 count: 2,

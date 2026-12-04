@@ -3,20 +3,27 @@
 
 //! Sharing the selection or the picture viewed ([`crate::share`]): what
 //! the selection's actions, the viewer's Share menu, Ctrl+C and a drag out
-//! of a timeline do. Each hands the originals the library knows; whether
-//! sharing applies (out of the Trash, no original missing) is decided
-//! before, where the actions are enabled.
+//! of a timeline do. Each hands the originals the library knows, but
+//! e-mail and "Open with…" with "Remove location" on, which hand copies
+//! made without it. Whether sharing applies (out of the Trash, no original
+//! missing) is decided before, where the actions are enabled.
 
-use std::{path::PathBuf, rc::Rc};
+use std::{
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, atomic::AtomicBool},
+};
 
-use gtk::{gdk, glib, prelude::*};
+use gtk::{gdk, gio, glib, prelude::*};
 
 use super::Navigation;
 use crate::{
     albums::items_text,
+    export_dialog::{progress_text, report_details},
+    import_page::counted,
     selection_actions::Action,
     share::{self, Share},
-    source::{ItemId, TimelineItem},
+    source::{ExportMetadata, ExportSettings, ItemId, MediaKind, TimelineItem},
     timeline_view::TimelineView,
 };
 
@@ -39,8 +46,19 @@ impl Navigation {
             .map(|files| share::content(&files))
     }
 
-    /// Shares `items` as `share` says; the note says what went wrong.
-    pub(super) fn share(self: &Rc<Self>, share: Share, items: Vec<TimelineItem>) {
+    /// Shares `items` as `share` says: e-mail and "Open with…" hand copies
+    /// without location when `remove_location`, the others the originals.
+    /// The note says what went wrong.
+    pub(super) fn share(
+        self: &Rc<Self>,
+        share: Share,
+        items: Vec<TimelineItem>,
+        remove_location: bool,
+    ) {
+        if remove_location && share.may_remove_location() {
+            self.share_copies(share, items);
+            return;
+        }
         let Some(files) = self.originals(&items) else {
             self.notifications
                 .show("The library does not know the files of these pictures.");
@@ -52,11 +70,22 @@ impl Navigation {
             match self.stack.clipboard().set_content(Some(&copied)) {
                 Ok(()) => self
                     .notifications
-                    .show(&format!("Copied {}.", items_text(&items))),
+                    .show(&format!("Copied the originals of {}.", items_text(&items))),
                 Err(error) => self.notifications.show(&format!("Cannot copy: {error}")),
             }
             return;
         }
+        self.hand_over(share, files, || {});
+    }
+
+    /// Hands `files` to the desktop as `share` says; if it refuses them,
+    /// notes why and runs `refused`.
+    fn hand_over(
+        self: &Rc<Self>,
+        share: Share,
+        files: Vec<PathBuf>,
+        refused: impl FnOnce() + 'static,
+    ) {
         let parent = self.stack.root().and_downcast::<gtk::Window>();
         let first = files[0].clone();
         let (asked, failure) = match share {
@@ -70,11 +99,126 @@ impl Navigation {
         };
         let navigation = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            if let (Err(error), Some(navigation)) = (asked.await, navigation.upgrade()) {
-                navigation
-                    .notifications
-                    .show(&format!("{failure}: {error}"));
+            if let Err(error) = asked.await {
+                refused();
+                if let Some(navigation) = navigation.upgrade() {
+                    navigation
+                        .notifications
+                        .show(&format!("{failure}: {error}"));
+                }
             }
         });
     }
+
+    /// Makes copies of the photos among `items` without their location,
+    /// off the main loop and in a new folder of their own, saying how far
+    /// it is, then hands them over as `share` says. Videos are left out:
+    /// their location cannot be removed.
+    fn share_copies(self: &Rc<Self>, share: Share, items: Vec<TimelineItem>) {
+        let photos: Vec<ItemId> = items
+            .iter()
+            .filter(|item| item.kind == MediaKind::Photo)
+            .map(|item| item.id)
+            .collect();
+        let videos = (items.len() - photos.len()) as u32;
+        let left_out = format!(
+            "{} left out: Glister cannot remove a video's location.",
+            counted(videos, "video", "videos")
+        );
+        if photos.is_empty() {
+            let them = if videos == 1 { "it" } else { "them" };
+            self.notifications.show(&format!(
+                "{left_out} Turn off Remove location to send {them}."
+            ));
+            return;
+        }
+        glister_profiler::profile!(
+            "share: {} for {} photos, without location",
+            share.name(),
+            photos.len()
+        );
+        self.notifications.show("Removing the location…");
+        let navigation = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let made = gio::spawn_blocking(|| {
+                share::new_copies_folder(&share::copies_root(), share::oldest_kept())
+            })
+            .await;
+            let Some(strong) = navigation.upgrade() else {
+                return;
+            };
+            let folder = match made {
+                Ok(Ok(folder)) => folder,
+                Ok(Err(error)) => {
+                    strong
+                        .notifications
+                        .show(&format!("Cannot make copies without location: {error}"));
+                    return;
+                }
+                Err(_) => return,
+            };
+            let notifications = strong.notifications.clone();
+            let copying = strong.source.export(
+                photos,
+                ExportSettings {
+                    long_edge: None,
+                    quality: share::COPY_QUALITY,
+                    metadata: ExportMetadata::WithoutLocation,
+                    folder: folder.clone(),
+                },
+                Box::new(move |done| {
+                    notifications.show(&format!("Removing the location: {}…", progress_text(done)));
+                }),
+                Arc::new(AtomicBool::new(false)),
+            );
+            drop(strong);
+            let report = copying.await;
+            let Some(navigation) = navigation.upgrade() else {
+                discard(folder);
+                return;
+            };
+            match report {
+                Ok(report) if !report.copies.is_empty() => {
+                    let made = counted(report.copies.len() as u32, "copy", "copies");
+                    let mut note = format!("Made {made} without location.");
+                    if videos > 0 {
+                        note = format!("{note} {left_out}");
+                    }
+                    let details = report_details(&report);
+                    if !details.is_empty() {
+                        note = format!("{note} {}", details.replace('\n', " "));
+                    }
+                    navigation.notifications.show(&note);
+                    navigation.hand_over(share, report.copies, move || discard(folder));
+                }
+                Ok(report) => {
+                    discard(folder);
+                    navigation.notifications.show(&format!(
+                        "Cannot make copies without location. {}",
+                        report_details(&report)
+                    ));
+                }
+                Err(error) => {
+                    discard(folder);
+                    navigation
+                        .notifications
+                        .show(&format!("Cannot make copies without location: {error}"));
+                }
+            }
+        });
+    }
+}
+
+/// Removes `folder`, copies made for a share nothing will read, away from
+/// the main loop.
+fn discard(folder: PathBuf) {
+    drop(gio::spawn_blocking(move || std::fs::remove_dir_all(folder)));
+}
+
+/// Removes the copies kept longer than [`share::COPIES_KEPT`], away from
+/// the main loop.
+pub(super) fn remove_old_copies() {
+    drop(gio::spawn_blocking(|| {
+        share::remove_copies_before(&share::copies_root(), share::oldest_kept());
+    }));
 }

@@ -144,7 +144,7 @@ pub const SECTIONS: &[Section] = &[
             ),
             row(Command::SelectAll, "Select all", &["<Control>a"]),
             row(Command::SelectNone, "Select none", &["<Shift><Control>a"]),
-            row(Command::Copy, "Copy the files", &["<Control>c"]),
+            row(Command::Copy, "Copy the original files", &["<Control>c"]),
             row(
                 Command::ChangeDate,
                 "Change date and time",

@@ -121,6 +121,8 @@ pub enum Failure {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     pub exported: usize,
+    /// The copies written, in the order of their photos.
+    pub copies: Vec<PathBuf>,
     /// Videos left out: Glister exports photos only.
     pub videos: usize,
     /// Each photo that failed: why, and the error.
@@ -267,7 +269,10 @@ pub fn export(
             break;
         }
         match export_one(photo, settings, storage, &cancellable) {
-            Ok(()) => report.exported += 1,
+            Ok(copy) => {
+                report.exported += 1;
+                report.copies.push(copy);
+            }
             Err(PhotoError::Failed(failure, error)) => report.failed.push((failure, error)),
             Err(PhotoError::DiskFull(error)) => {
                 report.stopped = Some(format!("The folder's disk is full: {error}."));
@@ -313,13 +318,13 @@ enum PhotoError {
     DiskFull(String),
 }
 
-/// Renders, encodes and writes the copy of `photo`.
+/// Renders, encodes and writes the copy of `photo`; where it went.
 fn export_one(
     photo: &Original,
     settings: &Settings,
     storage: &dyn Storage,
     cancellable: &gio::Cancellable,
-) -> Result<(), PhotoError> {
+) -> Result<PathBuf, PhotoError> {
     let image = match &photo.edited {
         Some(edited) => edited.decode_copy(&photo.path, cancellable, settings.long_edge),
         None => decode_copy(&photo.path, cancellable, settings.long_edge),
@@ -402,14 +407,14 @@ fn copy_name(original: &Path) -> OsString {
 }
 
 /// Writes `bytes` to a temporary file in `folder`, syncs it, then renames
-/// it to the first free name from `name`: `name`, `name-1`… It never
-/// replaces a file; a failure leaves nothing behind.
+/// it to the first free name from `name`: `name`, `name-1`…, which it
+/// returns. It never replaces a file; a failure leaves nothing behind.
 fn write_copy(
     folder: &Path,
     name: &OsString,
     bytes: &[u8],
     storage: &dyn Storage,
-) -> io::Result<()> {
+) -> io::Result<PathBuf> {
     const MAX_NAMES: u32 = 10_000;
     // 0666 less the umask, as for any file a program makes: the copy is
     // for sharing.
@@ -422,8 +427,9 @@ fn write_copy(
     file.sync_all()?;
     let mut temporary = temporary;
     for number in 0..MAX_NAMES {
-        match temporary.persist_noclobber(folder.join(candidate_name(name, number))) {
-            Ok(()) => return Ok(()),
+        let path = folder.join(candidate_name(name, number));
+        match temporary.persist_noclobber(&path) {
+            Ok(()) => return Ok(path),
             Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
                 temporary = error.path;
             }

@@ -1770,7 +1770,11 @@ impl Navigation {
             }
             Action::ChangeDate => self.change_dates(view.selected_items()),
             Action::Export => self.export(view.selected_items()),
-            Action::Share(share) => self.share(share, view.selected_items()),
+            Action::Share(share) => self.share(
+                share,
+                view.selected_items(),
+                self.selection.remove_location(),
+            ),
             Action::SelectAll => view.select_all(),
             Action::SelectNone => {
                 view.clear_selection();
@@ -2226,6 +2230,7 @@ fn follow_selection(view: &TimelineView, host: &gtk::Box, navigation: &Rc<Naviga
             return;
         };
         let menu = gtk::PopoverMenu::from_model(Some(&navigation.selection.menu));
+        navigation.selection.add_location_check(&menu);
         menu.set_has_arrow(false);
         menu.set_halign(gtk::Align::Start);
         menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
@@ -2406,6 +2411,7 @@ pub fn build_with(
         desktop,
     });
     window.insert_action_group(selection_actions::GROUP, Some(&navigation.selection.group));
+    share::remove_old_copies();
     navigation
         .actions
         .set_items(navigation.selection.header_items());
@@ -2622,9 +2628,9 @@ pub fn build_with(
         }
     });
     let weak = Rc::downgrade(&navigation);
-    viewer.connect_share(move |item, share| {
+    viewer.connect_share(move |item, share, remove_location| {
         if let Some(navigation) = weak.upgrade() {
-            navigation.share(share, vec![item]);
+            navigation.share(share, vec![item], remove_location);
         }
     });
     let weak = Rc::downgrade(&navigation);

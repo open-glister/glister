@@ -781,6 +781,38 @@ fn failures_are_reported_and_leave_nothing_behind() {
 }
 
 #[test]
+fn copies_to_share_keep_the_full_size_and_lose_the_location() {
+    // As "Remove location" in a Share menu asks for them.
+    let fixture = Fixture::new();
+    let originals = [
+        fixture.original("IMG_1.jpg", 64, 48),
+        fixture.original("2024/IMG_2.jpg", 80, 40),
+    ];
+    let before = tree(&fixture.originals);
+    let settings = Settings {
+        quality: 95,
+        ..fixture.settings(None, MetadataChoice::RemoveLocation)
+    };
+
+    let report = run(&originals, &settings);
+
+    assert_eq!(
+        report.copies,
+        [
+            fixture.copies.join("IMG_1.jpg"),
+            fixture.copies.join("IMG_2.jpg")
+        ]
+    );
+    for (copy, size) in report.copies.iter().zip([(64, 48), (80, 40)]) {
+        let read = read_photo_metadata(copy).expect("read");
+        assert_eq!(read.gps, None, "{}", copy.display());
+        assert_eq!((read.width, read.height), size);
+        assert!(read.captured.is_some(), "the rest stays");
+    }
+    assert_eq!(tree(&fixture.originals), before);
+}
+
+#[test]
 fn the_originals_come_from_the_library_in_the_order_asked() {
     let dir = tempfile::tempdir().expect("temporary folder");
     let root = dir.path().join("library");

@@ -4,21 +4,27 @@
 //! Sharing: a drag from a selected picture offers the selection's
 //! originals and leaves the selection as it was; Ctrl+C copies them, from
 //! the timeline or the viewer; "Send by email…", "Open with…" and "Set as
-//! wallpaper…" ask the desktop, here a stand-in that only records; and
-//! nothing in the Trash or whose original is missing is shared.
+//! wallpaper…" ask the desktop, here a stand-in that only records, the
+//! first two with copies without location while "Remove location" is on;
+//! and nothing in the Trash or whose original is missing is shared.
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
+};
 
 use gtk::{gdk, gio, glib, prelude::*};
 
 use super::{
     CTRL, NONE, SmallLibrary, choose_in_sidebar, click, controller, descendants, generate_items,
-    header_button, open_first_photo, photos, press_shortcut, run_for, selected, shown_timeline,
-    test_application, tile_centre, viewer_widget,
+    header_button, label_shown, open_first_photo, photos, press_shortcut, run_for, selected,
+    shown_timeline, test_application, tile_centre, viewer_widget,
 };
 use crate::{
-    share::Desktop,
-    source::{LocalFuture, MediaKind, TimelineItem},
+    share::{COPY_QUALITY, Desktop, copies_root},
+    source::{ExportMetadata, LocalFuture, MediaKind, TimelineItem},
     timeline_view::TimelineView,
 };
 
@@ -27,12 +33,19 @@ use crate::{
 pub(super) struct RecordingDesktop {
     /// Each request, by name, with its files.
     asked: RefCell<Vec<(&'static str, Vec<PathBuf>)>>,
+    /// Whether it refuses each request.
+    refuse: Cell<bool>,
 }
 
 impl RecordingDesktop {
     fn record(&self, what: &'static str, files: Vec<PathBuf>) -> LocalFuture<Result<(), String>> {
         self.asked.borrow_mut().push((what, files));
-        Box::pin(std::future::ready(Ok(())))
+        let answer = if self.refuse.get() {
+            Err("refused".to_owned())
+        } else {
+            Ok(())
+        };
+        Box::pin(std::future::ready(answer))
     }
 }
 
@@ -269,10 +282,54 @@ fn ctrl_c_copies_the_selected_files_or_the_one_viewed() {
     run_for(Duration::from_millis(50));
 }
 
+/// The visible Share menu under `root`, once `button` opened it.
+fn open_menu(root: &gtk::Widget, button: &gtk::Button) -> gtk::PopoverMenu {
+    button.emit_clicked();
+    run_for(Duration::from_millis(50));
+    descendants::<gtk::PopoverMenu>(root)
+        .into_iter()
+        .find(|menu| menu.is_visible())
+        .expect("the Share menu")
+}
+
+/// Whether a note shown starts with `text`.
+fn note_says(root: &gtk::Widget, text: &str) -> bool {
+    descendants::<gtk::Label>(root)
+        .iter()
+        .any(|label| label.is_drawable() && label.label().starts_with(text))
+}
+
+/// The "Remove location" check of `menu`.
+fn location_check(menu: &gtk::PopoverMenu) -> gtk::CheckButton {
+    descendants::<gtk::CheckButton>(menu.upcast_ref())
+        .into_iter()
+        .find(|check| check.label().as_deref() == Some("Remove location"))
+        .expect("the Remove location check")
+}
+
+/// Closes `menu`, as a click elsewhere does.
+fn close_menu(menu: &gtk::PopoverMenu) {
+    menu.popdown();
+    run_for(Duration::from_millis(50));
+}
+
+/// Where the stand-in library wrote the copy of `item`: in a folder of
+/// its own under the copies' root, which holds it.
+fn assert_copy_of(file: &Path, item: &TimelineItem) {
+    assert_eq!(
+        file.file_name(),
+        Some(std::ffi::OsStr::new(&format!("{}.jpg", item.id.0)))
+    );
+    let folder = file.parent().expect("its folder");
+    assert_eq!(folder.parent(), Some(copies_root().as_path()));
+    assert!(file.is_file(), "the copy waits for its reader");
+}
+
 #[gtk::test]
 fn the_share_actions_ask_the_desktop_for_what_they_suit() {
     let items = generate_items(20, 7);
-    let (window, root, desktop) = share_window(Rc::new(SmallLibrary::new(items)));
+    let library = Rc::new(SmallLibrary::new(items));
+    let (window, root, desktop) = share_window(Rc::clone(&library));
     let view = shown_timeline(&root);
     let items = view.items();
     let photo = photos(&view)[0] as usize;
@@ -283,68 +340,131 @@ fn the_share_actions_ask_the_desktop_for_what_they_suit() {
     // A disabled action does nothing, whatever GTK answers.
     let act = |name: &str| {
         let _ = WidgetExt::activate_action(&window, &format!("selection.{name}"), None);
-        run_for(Duration::from_millis(50));
+        run_for(Duration::from_millis(100));
     };
+    let asked = || desktop.asked.borrow_mut().drain(..).collect::<Vec<_>>();
 
+    // "Remove location" is on as the menu opens: e-mail and "Open with…"
+    // get full-size copies without it, the wallpaper the original.
     assert!(share_button(&root).is_none(), "nothing selected");
     click(&view, photo, NONE);
-    share_button(&root)
-        .expect("the Share button")
-        .emit_clicked();
-    run_for(Duration::from_millis(50));
-    let menu = descendants::<gtk::PopoverMenu>(&root)
-        .into_iter()
-        .find(|menu| menu.is_visible())
-        .expect("the Share menu");
-    menu.popdown();
-    run_for(Duration::from_millis(50));
+    let menu = open_menu(&root, &share_button(&root).expect("the Share button"));
+    assert!(location_check(&menu).is_active());
+    close_menu(&menu);
     for name in ["email", "open-with", "set-wallpaper"] {
         act(name);
     }
-    let one = vec![original(&items[photo])];
-    assert_eq!(
-        *desktop.asked.borrow(),
-        [
-            ("email", one.clone()),
-            ("open with", one.clone()),
-            ("wallpaper", one)
-        ]
-    );
+    let asked_now = asked();
+    let requests: Vec<&str> = asked_now.iter().map(|(what, _)| *what).collect();
+    assert_eq!(requests, ["email", "open with", "wallpaper"]);
+    assert_copy_of(&asked_now[0].1[0], &items[photo]);
+    assert_copy_of(&asked_now[1].1[0], &items[photo]);
+    assert_ne!(asked_now[0].1, asked_now[1].1, "each its own copies");
+    assert_eq!(asked_now[2].1, [original(&items[photo])]);
+    for (ids, settings) in library.exports.borrow().iter() {
+        assert_eq!(ids, &[items[photo].id]);
+        assert_eq!(
+            (settings.long_edge, settings.quality, settings.metadata),
+            (None, COPY_QUALITY, ExportMetadata::WithoutLocation)
+        );
+    }
+    assert_eq!(library.exports.borrow().len(), 2);
 
-    // A video is no wallpaper; several items open with nothing, but go
-    // by email together.
-    desktop.asked.borrow_mut().clear();
+    // A video's location cannot be removed: it is left out, and said so.
     click(&view, video, NONE);
     act("set-wallpaper");
     click(&view, photo, CTRL);
     act("open-with");
     act("email");
+    let asked_now = asked();
+    assert_eq!(asked_now.len(), 1);
+    assert_eq!(asked_now[0].0, "email");
+    assert_eq!(asked_now[0].1.len(), 1);
+    assert_copy_of(&asked_now[0].1[0], &items[photo]);
+    assert!(note_says(
+        &root,
+        "Made 1 copy without location. 1 video left out: Glister cannot remove a video's \
+         location."
+    ));
+    click(&view, video, NONE);
+    act("email");
+    assert!(asked().is_empty());
+    assert!(label_shown(
+        &root,
+        "1 video left out: Glister cannot remove a video's location. Turn off Remove location \
+         to send it."
+    ));
+
+    // Turned off, the originals go, videos included; the next menu has it
+    // on again.
+    click(&view, photo, CTRL);
+    let menu = open_menu(&root, &share_button(&root).expect("the Share button"));
+    location_check(&menu).set_active(false);
+    close_menu(&menu);
+    act("email");
     let (first, second) = (photo.min(video), photo.max(video));
     assert_eq!(
-        *desktop.asked.borrow(),
+        asked(),
         [(
             "email",
             vec![original(&items[first]), original(&items[second])]
         )]
     );
+    let menu = open_menu(&root, &share_button(&root).expect("the Share button"));
+    assert!(location_check(&menu).is_active());
+    close_menu(&menu);
+    act("email");
+    assert_eq!(asked()[0].1.len(), 1, "the photo's copy alone");
 
-    // The viewer's Share menu asks for the picture shown.
-    desktop.asked.borrow_mut().clear();
+    // The viewer's Share menu too: the wallpaper is the original, e-mail
+    // a copy.
     open_first_photo(&root);
-    viewer_share(&root)
-        .expect("the viewer's Share button")
-        .emit_clicked();
-    run_for(Duration::from_millis(50));
-    let menu = descendants::<gtk::PopoverMenu>(&viewer_widget(&root))
-        .into_iter()
-        .find(|menu| menu.is_visible())
-        .expect("the viewer's Share menu");
-    WidgetExt::activate_action(&menu, "viewer-share.set-wallpaper", None).expect("wallpaper");
-    run_for(Duration::from_millis(50));
-    assert_eq!(
-        *desktop.asked.borrow(),
-        [("wallpaper", vec![original(&items[photo])])]
+    let viewer = viewer_widget(&root);
+    let menu = open_menu(
+        &viewer,
+        &viewer_share(&root).expect("the viewer's Share button"),
     );
+    assert!(location_check(&menu).is_active());
+    WidgetExt::activate_action(&menu, "viewer-share.set-wallpaper", None).expect("wallpaper");
+    close_menu(&menu);
+    let menu = open_menu(
+        &viewer,
+        &viewer_share(&root).expect("the viewer's Share button"),
+    );
+    WidgetExt::activate_action(&menu, "viewer-share.email", None).expect("email");
+    close_menu(&menu);
+    run_for(Duration::from_millis(50));
+    let asked_now = asked();
+    assert_eq!(asked_now[0], ("wallpaper", vec![original(&items[photo])]));
+    assert_eq!(asked_now[1].0, "email");
+    assert_copy_of(&asked_now[1].1[0], &items[photo]);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn copies_the_desktop_refuses_are_removed_at_once() {
+    let items = generate_items(20, 7);
+    let (window, root, desktop) = share_window(Rc::new(SmallLibrary::new(items)));
+    let view = shown_timeline(&root);
+    let items = view.items();
+    let photo = photos(&view)[0] as usize;
+    desktop.refuse.set(true);
+    click(&view, photo, NONE);
+    WidgetExt::activate_action(&window, "selection.email", None).expect("email");
+    run_for(Duration::from_millis(200));
+    let asked = desktop.asked.borrow().clone();
+    assert_eq!(asked.len(), 1);
+    let copy = &asked[0].1[0];
+    assert_eq!(
+        copy.file_name(),
+        Some(std::ffi::OsStr::new(&format!("{}.jpg", items[photo].id.0)))
+    );
+    assert!(
+        !copy.parent().expect("its folder").exists(),
+        "nothing will read them"
+    );
+    assert!(label_shown(&root, "Cannot write an email: refused"));
     window.close();
     run_for(Duration::from_millis(50));
 }

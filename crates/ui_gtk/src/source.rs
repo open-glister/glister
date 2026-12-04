@@ -581,6 +581,8 @@ pub struct ExportFailure {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExportReport {
     pub exported: u32,
+    /// The copies written, in the order of their photos.
+    pub copies: Vec<PathBuf>,
     /// Videos left out: only photos are exported.
     pub videos: u32,
     /// The photos not exported, by reason.

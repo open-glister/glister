@@ -509,6 +509,17 @@ impl LibrarySource for SmallLibrary {
         cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<ExportReport, String>> {
         let total = items.len() as u32;
+        // A small file for each photo, into a folder that exists.
+        let copies: Vec<PathBuf> = items
+            .iter()
+            .filter(|id| {
+                self.items
+                    .iter()
+                    .any(|item| item.id == **id && item.kind == crate::source::MediaKind::Photo)
+            })
+            .map(|id| settings.folder.join(format!("{}.jpg", id.0)))
+            .filter(|copy| settings.folder.is_dir() && std::fs::write(copy, b"copy").is_ok())
+            .collect();
         self.exports.borrow_mut().push((items, settings));
         let gate = self.export_gate.clone();
         Box::pin(async move {
@@ -522,6 +533,7 @@ impl LibrarySource for SmallLibrary {
             let cancelled = cancel.load(Ordering::Relaxed);
             Ok(ExportReport {
                 exported: if cancelled { total / 2 } else { total },
+                copies,
                 videos: 0,
                 failed: vec![ExportFailure {
                     count: 1,
@@ -2336,7 +2348,7 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Add to album…",
             "Add to favourites",
             "Change date and time…",
-            "Copy",
+            "Copy originals",
             "Ctrl+A",
             "Ctrl+C",
             "Ctrl+D",
@@ -2345,6 +2357,7 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Export…",
             "F5",
             "Move to Trash",
+            "Remove location",
             "Select all",
             "Select none",
             "Send by email…",
@@ -2365,7 +2378,7 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Add to album…",
             "Add to favourites",
             "Change date and time…",
-            "Copy",
+            "Copy originals",
             "Ctrl+A",
             "Ctrl+C",
             "Ctrl+D",
@@ -2377,6 +2390,7 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Move to Trash",
             "Open",
             "Open with…",
+            "Remove location",
             "Select all",
             "Select none",
             "Send by email…",

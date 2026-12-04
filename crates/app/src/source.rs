@@ -531,6 +531,7 @@ fn export_report(report: &export::Report, elapsed: Duration) -> ExportReport {
         .collect();
     ExportReport {
         exported: count(report.exported),
+        copies: report.copies.clone(),
         videos: count(report.videos),
         failed,
         cancelled: report.cancelled,

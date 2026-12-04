@@ -232,7 +232,7 @@ pub struct Viewer {
 }
 
 /// Shares an item as asked.
-type ShareItem = Box<dyn Fn(TimelineItem, Share)>;
+type ShareItem = Box<dyn Fn(TimelineItem, Share, bool)>;
 
 /// Marks an item as a favourite, or no longer.
 type FavouriteCallback = Box<dyn Fn(ItemId, bool)>;
@@ -444,8 +444,8 @@ impl Viewer {
     }
 
     /// `callback` shares the item shown, as its Share menu or Ctrl+C
-    /// asks.
-    pub fn connect_share(&self, callback: impl Fn(TimelineItem, Share) + 'static) {
+    /// asks, and whether its "Remove location" is on.
+    pub fn connect_share(&self, callback: impl Fn(TimelineItem, Share, bool) + 'static) {
         self.share_item.replace(Some(Box::new(callback)));
     }
 
@@ -458,7 +458,7 @@ impl Viewer {
                 && let Some(item) = viewer.shown()
                 && let Some(share_item) = viewer.share_item.borrow().as_ref()
             {
-                share_item(item, share);
+                share_item(item, share, viewer.share.remove_location());
             }
         });
         let weak = Rc::downgrade(self);

@@ -4,29 +4,48 @@
 //! Sharing pictures with the rest of the desktop, without any service of
 //! our own: no upload, no sync, no public link.
 //!
-//! - Dragging a selected picture out of a timeline, or the picture out of
-//!   the viewer, and Copy (Ctrl+C) offer the originals as a list of files
-//!   (`text/uri-list`): Files copies them, a browser or a mail client
-//!   attaches them. Only a copy is offered, never a move, so a drop never
-//!   takes a file out of the library.
 //! - "Send by email…" opens a new message in the user's mail client with
-//!   the originals attached, through the Email portal.
-//! - "Open with…" asks which application to open the original with, every
+//!   the pictures attached, through the Email portal.
+//! - "Open with…" asks which application to open the picture with, every
 //!   time, through GTK's [`gtk::FileLauncher`] (the OpenURI portal).
-//! - "Set as wallpaper…" hands a photo to the Wallpaper portal, which
-//!   shows a preview to confirm.
+//! - Dragging a selected picture out of a timeline, or the picture out of
+//!   the viewer, and "Copy originals" (Ctrl+C) offer the originals as a
+//!   list of files (`text/uri-list`): Files copies them, a browser or a
+//!   mail client attaches them. Only a copy is offered, never a move, so a
+//!   drop never takes a file out of the library.
+//! - "Set as wallpaper…" hands a photo's original to the Wallpaper portal,
+//!   which shows a preview to confirm; it stays on this computer.
 //!
-//! What is shared is the original as it is on disk, its metadata and
-//! location included, without the edits made in Shotwell: a drag must name
-//! its files as it starts, before a copy could be rendered, and every way
-//! of sharing hands the same files. "Export…" makes edited copies, without
-//! the location by default. Items in the Trash, and those whose original
-//! is missing, cannot be shared.
+//! The Share menus' "Remove location" check, on each time a menu opens,
+//! applies to e-mail and "Open with…": those then get copies made as
+//! "Export…" makes them ([`COPY_QUALITY`], full size, the edits made in
+//! Shotwell rendered, no GPS position nor place name), in a folder of
+//! their own under [`copies_root`]. Glister cannot take the location
+//! alone out of a file, so the copies are re-encoded; built from the
+//! library's values, as Export's are, they carry nothing else of the
+//! original's metadata (maker notes, previews, a Motion Photo's clip).
+//! Videos are left out, with a note: Glister cannot take their location
+//! out. A drag, Ctrl+C and the wallpaper hand
+//! the originals, location included, and sit apart in the menus: a drag
+//! must name its files as it starts, before a copy could be made. Items in
+//! the Trash, and those whose original is missing, cannot be shared.
+//!
+//! The application that receives copies reads them when it likes: a mail
+//! client may attach them only once the message is sent. So they stay
+//! [`COPIES_KEPT`], and older ones are removed as the window opens and
+//! before each new set of copies; those the desktop refused go at once.
 //!
 //! The portals sit behind [`Desktop`], so tests hand a stand-in and never
 //! reach a real one. Printing is #36.
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    fs, io,
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::{Duration, SystemTime},
+};
 
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -46,8 +65,9 @@ pub enum Share {
 }
 
 impl Share {
-    /// Every way, in the menus' order.
-    pub const ALL: [Share; 4] = [Share::Copy, Share::Email, Share::OpenWith, Share::Wallpaper];
+    /// Every way, in the menus' order: those that may remove the location
+    /// first.
+    pub const ALL: [Share; 4] = [Share::Email, Share::OpenWith, Share::Copy, Share::Wallpaper];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -60,11 +80,18 @@ impl Share {
 
     pub fn label(self) -> &'static str {
         match self {
-            Share::Copy => "Copy",
+            Share::Copy => "Copy originals",
             Share::Email => "Send by email…",
             Share::OpenWith => "Open with…",
             Share::Wallpaper => "Set as wallpaper…",
         }
+    }
+
+    /// Whether "Remove location" applies to it: whether it hands files to
+    /// another application, which may send them on. Copying hands the
+    /// originals, as a drag does; the wallpaper stays on this computer.
+    pub fn may_remove_location(self) -> bool {
+        matches!(self, Share::Email | Share::OpenWith)
     }
 
     /// Whether it applies to `count` items, `single` the item while there
@@ -250,6 +277,88 @@ impl Desktop for Portals {
     }
 }
 
+/// The JPEG quality of the copies made without location: at full size,
+/// hard to tell from the original.
+pub const COPY_QUALITY: u8 = 95;
+
+/// How long copies made without location stay for the application that
+/// received them.
+pub const COPIES_KEPT: Duration = Duration::from_hours(24);
+
+/// Where copies made without location wait for the application that
+/// received them: a folder per set, private to the user, in the user's
+/// cache.
+pub fn copies_root() -> PathBuf {
+    glib::user_cache_dir().join("glister").join("shared")
+}
+
+/// The time before which copies made without location are removed:
+/// [`COPIES_KEPT`] ago.
+pub fn oldest_kept() -> SystemTime {
+    SystemTime::now()
+        .checked_sub(COPIES_KEPT)
+        .unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+/// Removes the sets of copies under `root` last changed before `cutoff`,
+/// then makes a new, empty folder for the next set and returns it. Blocks
+/// on the disk: for a worker thread.
+pub fn new_copies_folder(root: &Path, cutoff: SystemTime) -> io::Result<PathBuf> {
+    remove_copies_before(root, cutoff);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(root)?;
+    let folder = root.join(format!("copies-{}", glib::uuid_string_random()));
+    fs::DirBuilder::new().mode(0o700).create(&folder)?;
+    Ok(folder)
+}
+
+/// Removes the sets of copies under `root` last changed before `cutoff`;
+/// one that cannot be removed waits for the next time. Blocks on the disk.
+pub fn remove_copies_before(root: &Path, cutoff: SystemTime) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .is_ok_and(|modified| modified < cutoff);
+        if old && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The id of the "Remove location" check in a Share menu's model.
+const LOCATION_CHECK: &str = "remove-location";
+
+/// The place of the "Remove location" check in a Share menu: a widget
+/// added once the menu is built ([`add_location_check`]), since toggling
+/// one of the menu's own check items would close the menu.
+pub fn location_item() -> gio::MenuItem {
+    let item = gio::MenuItem::new(None, None);
+    item.set_attribute_value("custom", Some(&LOCATION_CHECK.to_variant()));
+    item
+}
+
+/// Adds the "Remove location" check to `menu`, on, as each time a menu
+/// opens; `remove` keeps its state. Shown while `shown`: while e-mail
+/// applies.
+pub fn add_location_check(menu: &gtk::PopoverMenu, remove: &Rc<Cell<bool>>, shown: bool) {
+    remove.set(true);
+    let check = gtk::CheckButton::with_label("Remove location");
+    check.set_active(true);
+    check.set_tooltip_text(Some(
+        "E-mail and Open with… get copies without the GPS position and place names",
+    ));
+    check.set_visible(shown);
+    let remove = Rc::clone(remove);
+    check.connect_toggled(move |check| remove.set(check.is_active()));
+    menu.add_child(&check, LOCATION_CHECK);
+}
+
 /// Called with the way to share chosen.
 type ShareCallback = Box<dyn Fn(Share)>;
 
@@ -281,6 +390,8 @@ pub struct ShareMenu {
     actions: Vec<(Share, gio::SimpleAction)>,
     /// What its entries run, once connected.
     act: Rc<RefCell<Option<ShareCallback>>>,
+    /// The "Remove location" check's state.
+    remove_location: Rc<Cell<bool>>,
 }
 
 impl Default for ShareMenu {
@@ -288,6 +399,9 @@ impl Default for ShareMenu {
         let act: Rc<RefCell<Option<ShareCallback>>> = Rc::default();
         let group = gio::SimpleActionGroup::new();
         let menu = gio::Menu::new();
+        let without_location = gio::Menu::new();
+        without_location.append_item(&location_item());
+        let originals = gio::Menu::new();
         let mut actions = Vec::new();
         for share in Share::ALL {
             let action = gio::SimpleAction::new(share.name(), None);
@@ -309,9 +423,15 @@ impl Default for ShareMenu {
             {
                 item.set_attribute_value("accel", Some(&accel.to_variant()));
             }
-            menu.append_item(&item);
+            if share.may_remove_location() {
+                without_location.append_item(&item);
+            } else {
+                originals.append_item(&item);
+            }
             actions.push((share, action));
         }
+        menu.append_section(None, &without_location);
+        menu.append_section(None, &originals);
         let button = gtk::Button::with_label(SHARE_LABEL);
         button.set_focus_on_click(false);
         button.set_visible(false);
@@ -321,16 +441,23 @@ impl Default for ShareMenu {
             group,
             actions,
             act,
+            remove_location: Rc::new(Cell::new(true)),
         }
     }
 }
 
 impl ShareMenu {
-    /// Opens the menu under its button.
+    /// Opens the menu under its button, "Remove location" on.
     pub fn popup(&self) -> gtk::PopoverMenu {
         let popover = popup_menu(self.menu.upcast_ref(), &self.button);
         popover.insert_action_group(VIEWER_GROUP, Some(&self.group));
+        add_location_check(&popover, &self.remove_location, self.applies(Share::Email));
         popover
+    }
+
+    /// Whether "Remove location" is on.
+    pub fn remove_location(&self) -> bool {
+        self.remove_location.get()
     }
 
     /// `act` runs with the entry chosen.
@@ -366,5 +493,39 @@ impl ShareMenu {
             act(share);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn each_set_of_copies_gets_a_private_folder_until_it_is_old() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let root = dir.path().join("shared");
+        let first = new_copies_folder(&root, SystemTime::UNIX_EPOCH).expect("a folder");
+        fs::write(first.join("IMG_1.jpg"), b"copy").expect("a copy");
+        let second = new_copies_folder(&root, SystemTime::UNIX_EPOCH).expect("another");
+        assert_ne!(first, second);
+        for folder in [&root, &first, &second] {
+            let mode = fs::metadata(folder).expect("metadata").permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{}", folder.display());
+        }
+        // A file beside them is not a set of copies.
+        fs::write(root.join("note"), b"keep").expect("a file");
+
+        // Newer than the cutoff, they stay.
+        remove_copies_before(&root, SystemTime::now() - Duration::from_mins(1));
+        assert!(first.join("IMG_1.jpg").is_file() && second.is_dir());
+        // Older, they go, as the next set is made.
+        let third =
+            new_copies_folder(&root, SystemTime::now() + Duration::from_mins(1)).expect("third");
+        assert!(!first.exists() && !second.exists());
+        assert!(third.is_dir() && root.join("note").is_file());
+        // A root not made yet is no error.
+        remove_copies_before(&dir.path().join("none"), SystemTime::now());
     }
 }
