@@ -2186,8 +2186,8 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
     // Done: what it did, and the way to what it imported.
     open_gate.send_blocking(()).expect("let the import finish");
     run_for(Duration::from_millis(100));
-    let report =
-        label_starting(&root, "Imported 2 photos and videos in 1.5 s.").expect("the report");
+    assert!(label_shown(&root, "Imported 2 photos and videos in 1.5 s."));
+    let report = label_starting(&root, "2 the library already held").expect("the report");
     for line in [
         "2 the library already held, or repeated in the folder, skipped.",
         "1 could not be read: Input/output error (os error 5).",

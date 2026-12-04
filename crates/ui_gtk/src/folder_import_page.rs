@@ -143,13 +143,18 @@ fn failure_text(failure: &FolderFailure) -> String {
     }
 }
 
-/// What an import did, in a few plain sentences.
-fn report_text(report: &FolderReport) -> String {
-    let mut lines = vec![format!(
+/// "Imported 245 photos and videos in 12.3 s."
+fn report_headline(report: &FolderReport) -> String {
+    format!(
         "Imported {} in {:.1} s.",
         counted(report.imported, "photo or video", "photos and videos"),
         report.elapsed.as_secs_f64()
-    )];
+    )
+}
+
+/// The rest of what an import did, one fact a line.
+fn report_details(report: &FolderReport) -> String {
+    let mut lines = Vec::new();
     if report.duplicates > 0 {
         lines.push(format!(
             "{} the library already held, or repeated in the folder, skipped.",
@@ -170,8 +175,11 @@ fn report_text(report: &FolderReport) -> String {
         lines.push(format!("The import stopped: {error}"));
     }
     if report.imported > 0 {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
         lines.push(
-            "\nTheir details fill in as Glister reads the copies, in the background.".to_owned(),
+            "Their details fill in as Glister reads the copies, in the background.".to_owned(),
         );
     }
     lines.join("\n")
@@ -325,8 +333,9 @@ impl FolderImportPage {
         self.cancel.set_sensitive(true);
         self.show_imported.set_visible(false);
         self.progress.set_visible(self.busy());
-        self.details
-            .set_visible(state == State::Ready && !self.details.label().is_empty());
+        self.details.set_visible(
+            matches!(state, State::Ready | State::Done) && !self.details.label().is_empty(),
+        );
         self.destination
             .set_visible(matches!(state, State::Ready | State::Importing));
     }
@@ -384,6 +393,7 @@ impl FolderImportPage {
                     page.details.set_label(&details_text(&scan));
                     page.show_state(State::Ready);
                     page.import.set_sensitive(scan.new > 0);
+                    page.destination.set_visible(scan.new > 0);
                 }
                 Ok(None) => {
                     page.summary.set_label("Cancelled.");
@@ -420,7 +430,8 @@ impl FolderImportPage {
         glib::spawn_future_local(async move {
             match import.await {
                 Ok(report) => {
-                    page.summary.set_label(&report_text(&report));
+                    page.summary.set_label(&report_headline(&report));
+                    page.details.set_label(&report_details(&report));
                     page.show_state(State::Done);
                     page.show_imported.set_visible(report.imported > 0);
                     page.notifications.show(&format!(
@@ -558,9 +569,12 @@ mod tests {
             elapsed: Duration::from_millis(12_340),
         };
         assert_eq!(
-            report_text(&report),
-            "Imported 245 photos and videos in 12.3 s.\n\
-             3 the library already held, or repeated in the folder, skipped.\n\
+            report_headline(&report),
+            "Imported 245 photos and videos in 12.3 s."
+        );
+        assert_eq!(
+            report_details(&report),
+            "3 the library already held, or repeated in the folder, skipped.\n\
              2 could not be read: Permission denied (os error 13).\n\
              Cancelled: the other files were not copied.\n\
              \nTheir details fill in as Glister reads the copies, in the background."
