@@ -464,8 +464,13 @@ impl OverviewPage {
 /// A grid of faces to select and correct. Only the faces in view have
 /// widgets and crops. The selection count and the actions on the
 /// selection go in the header ([`FaceGrid::header_items`]).
+///
+/// It fills its page, under the frosted header too, as the timeline does:
+/// the grid's top padding (style.css) is the header's inset, inside the
+/// scrolled content, so the faces start below the header and scroll under
+/// it.
 pub struct FaceGrid {
-    pub widget: gtk::Box,
+    pub widget: gtk::ScrolledWindow,
     /// "3 selected", while faces are.
     selected: gtk::Label,
     /// The actions on the selection.
@@ -554,24 +559,14 @@ impl FaceGrid {
                 .collect();
             context.open_photo(photos, item);
         });
-        let scroller = gtk::ScrolledWindow::new();
-        scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
-        scroller.set_vexpand(true);
-        scroller.set_child(Some(&view));
+        let widget = gtk::ScrolledWindow::new();
+        widget.set_hscrollbar_policy(gtk::PolicyType::Never);
+        widget.set_vexpand(true);
+        widget.set_child(Some(&view));
 
         let selected = gtk::Label::new(None);
         selected.add_css_class("selection-count");
         selected.set_visible(false);
-        let hint = gtk::Label::new(Some(
-            "Select faces to correct them in the header; double-click one to see its photo.",
-        ));
-        hint.add_css_class("face-hint");
-        hint.set_xalign(0.0);
-        hint.set_ellipsize(gtk::pango::EllipsizeMode::End);
-
-        let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        widget.append(&hint);
-        widget.append(&scroller);
         let grid = Self {
             widget,
             selected,
@@ -745,8 +740,6 @@ impl PersonPage {
         scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
         scroller.set_child(Some(&timeline));
         let grid = Rc::new(FaceGrid::new(context, true));
-        grid.widget.set_margin_top(top_inset as i32);
-        grid.widget.add_css_class("people-page");
         let widget = gtk::Stack::new();
         widget.add_named(&scroller, Some("photos"));
         widget.add_named(&grid.widget, Some("faces"));
@@ -1062,7 +1055,7 @@ fn merge_person(context: &Rc<PeopleContext>, anchor: &gtk::Widget, from: PersonI
 
 /// An unnamed group: name it, answer "Is this X?", or correct its faces.
 pub struct GroupPage {
-    pub widget: gtk::Box,
+    pub widget: gtk::ScrolledWindow,
     grid: Rc<FaceGrid>,
     /// "Is this X?", and its answers.
     question: gtk::Label,
@@ -1074,7 +1067,7 @@ pub struct GroupPage {
 }
 
 impl GroupPage {
-    fn new(context: &Rc<PeopleContext>, top_inset: i32) -> Rc<Self> {
+    fn new(context: &Rc<PeopleContext>) -> Rc<Self> {
         let grid = Rc::new(FaceGrid::new(context, false));
         let question = gtk::Label::new(None);
         question.add_css_class("suggestion-question");
@@ -1084,10 +1077,7 @@ impl GroupPage {
         let yes = action_button("Yes");
         yes.add_css_class("suggested-action");
         let no = action_button("No");
-        let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        widget.add_css_class("people-page");
-        widget.set_margin_top(top_inset);
-        widget.append(&grid.widget);
+        let widget = grid.widget.clone();
 
         let name = action_button("Name…");
         name.set_tooltip_text(Some("Name these faces, or those selected"));
@@ -1231,7 +1221,7 @@ impl PeoplePages {
         Rc::new(Self {
             overview: OverviewPage::new(top_inset as i32),
             person: PersonPage::new(&context, library, top_inset, timeline_controls),
-            group: GroupPage::new(&context, top_inset as i32),
+            group: GroupPage::new(&context),
             context,
             sidebar,
             items,

@@ -459,16 +459,19 @@ faceavatar {
     padding: 6px;
 }
 
+/* A grid of faces fills its page, under the header too: its top padding,
+   inside the scrolled content, is the header's inset, top_inset in
+   main_window.rs (HEADER_HEIGHT + HEADER_CLEARANCE). */
+.face-grid {
+    padding: 58px 24px 24px 24px;
+}
+
 .face-grid > child {
     border-radius: 12px;
 }
 
 .face-grid > child:selected {
     background-color: alpha(@glister_accent_bg_color, 0.35);
-}
-
-.face-hint {
-    color: alpha(@theme_fg_color, 0.62);
 }
 
 .selection-count,

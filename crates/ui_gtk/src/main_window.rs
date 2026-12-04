@@ -96,7 +96,7 @@ use crate::{
 };
 
 /// Space between the header and the first row beneath it.
-const HEADER_CLEARANCE: f32 = 8.0;
+pub(crate) const HEADER_CLEARANCE: f32 = 8.0;
 
 /// The date bubble's corner radius, as its CSS draws it.
 const BUBBLE_RADIUS: f32 = 8.0;

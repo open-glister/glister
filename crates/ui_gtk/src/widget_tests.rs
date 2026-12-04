@@ -1203,6 +1203,68 @@ fn a_main_face_chosen_on_a_persons_page_shows_on_their_card() {
     run_for(Duration::from_millis(50));
 }
 
+/// The shown grid of faces, and the window's frosted header.
+fn face_grid_and_header(root: &gtk::Widget) -> (gtk::GridView, gtk::Widget) {
+    let grid = descendants::<gtk::GridView>(root)
+        .into_iter()
+        .find(|grid| grid.is_drawable() && grid.has_css_class("face-grid"))
+        .expect("a grid of faces");
+    let header = descendants::<gtk::Widget>(root)
+        .into_iter()
+        .find(|widget| widget.is_drawable() && widget.has_css_class("glass-header"))
+        .expect("the header");
+    (grid, header)
+}
+
+/// Checks that the shown grid of faces fills its page under the header,
+/// as the timeline does: its scrolled window starts at the header's top,
+/// so the faces scroll under the glass, and its first row starts at the
+/// header's inset.
+fn assert_faces_under_the_header(root: &gtk::Widget, what: &str) {
+    let (grid, header) = face_grid_and_header(root);
+    let header = bounds_in(&header, root);
+    let scroller = grid
+        .parent()
+        .and_downcast::<gtk::ScrolledWindow>()
+        .expect("the grid scrolls");
+    assert!(
+        bounds_in(&scroller, root).y() <= header.y() + 0.5,
+        "{what}: the faces scroll under the header"
+    );
+    let first_row = descendants::<gtk::Box>(grid.upcast_ref())
+        .into_iter()
+        .filter(|cell| cell.is_drawable() && cell.has_css_class("face-cell"))
+        .filter_map(|cell| cell.parent())
+        .map(|child| bounds_in(&child, root).y())
+        .reduce(f32::min)
+        .expect("faces shown");
+    let inset = crate::header::HEADER_HEIGHT as f32 + crate::main_window::HEADER_CLEARANCE;
+    assert!(
+        (first_row - (header.y() + inset)).abs() < 0.5,
+        "{what}: the first row starts at the header's inset, not at {first_row}"
+    );
+}
+
+#[gtk::test]
+fn a_grid_of_faces_fills_its_page_under_the_header() {
+    let items = generate_items(20, 7);
+    let people = Rc::new(FakePeople::new(&items));
+    let (window, root) = people_window(Rc::clone(&people));
+    open_people(&root);
+    select_adas_second_face(&root);
+    assert_faces_under_the_header(&root, "a person's faces");
+
+    button_labelled(&root, "Back").expect("Back").emit_clicked();
+    run_for(Duration::from_millis(100));
+    button_labelled(&root, "Grace?")
+        .expect("Grace?")
+        .emit_clicked();
+    run_for(Duration::from_millis(150));
+    assert_faces_under_the_header(&root, "a group's faces");
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
 /// The bounds of `widget` in `root`'s coordinates.
 fn bounds_in(widget: &impl IsA<gtk::Widget>, root: &gtk::Widget) -> gtk::graphene::Rect {
     widget.compute_bounds(root).expect("bounds")

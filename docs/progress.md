@@ -867,6 +867,13 @@
   (another build running): the query takes 17 µs for 123 items among 50,000 in the scale test.
   Not measured: the page's first paint, and the one-time index build when a library upgrades.
   Not done: a change of time zone while the app runs (GLib keeps the zone it first read).
+- 2026-12-04: People grids of faces under the header (branch `people-ui`), no migration. A
+  person's Faces page and a group's page held the header's inset as a margin outside a box of a
+  hint line and the grid's scrolled window: a flat band under the glass, a fixed hint row, and
+  faces that never scrolled under the header. The grid's scrolled window now fills the page, and
+  its top padding (style.css, the header's inset) sits inside the scrolled content, as the
+  timeline's inset does; the hint line, a leftover of the in-window action bar, is gone. A widget
+  test checks both pages. The overview already scrolled under the header.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
