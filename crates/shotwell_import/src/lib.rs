@@ -399,25 +399,12 @@ fn mime_type(kind: MediaKind, file_format: Option<i64>, filename: &Path) -> &'st
             Some(11) => "image/svg+xml",
             _ => UNKNOWN,
         },
-        MediaKind::Video => {
-            let extension = filename
-                .extension()
-                .and_then(OsStr::to_str)
-                .map(str::to_ascii_lowercase);
-            match extension.as_deref() {
-                Some("mp4" | "m4v") => "video/mp4",
-                Some("mov" | "qt") => "video/quicktime",
-                Some("mkv") => "video/x-matroska",
-                Some("webm") => "video/webm",
-                Some("avi") => "video/x-msvideo",
-                Some("3gp") => "video/3gpp",
-                Some("mts" | "m2ts") => "video/mp2t",
-                Some("mpg" | "mpeg") => "video/mpeg",
-                Some("ogv") => "video/ogg",
-                Some("wmv") => "video/x-ms-wmv",
-                _ => UNKNOWN,
-            }
-        }
+        MediaKind::Video => filename
+            .extension()
+            .and_then(OsStr::to_str)
+            .and_then(glister_domain::media_format)
+            .filter(|(kind, _)| *kind == MediaKind::Video)
+            .map_or(UNKNOWN, |(_, mime_type)| mime_type),
     }
 }
 

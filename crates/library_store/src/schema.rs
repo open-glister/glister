@@ -423,3 +423,14 @@ imports AS (
 UPDATE media_items SET import_batch = imports.started
 FROM imports WHERE imports.id = media_items.id;
 "#;
+
+/// Migration 12: each item's content hash, for the imports' duplicates.
+pub(crate) const SCHEMA_V12_SQL: &str = r#"
+-- The SHA-256 of the file's bytes, once known (`glister_domain::ContentHash`).
+-- A folder import stores it with each copy it verified, and computes it for
+-- an item already in the library, Trash included, the first time a file of
+-- the same size is imported: an exact duplicate has the same size. Files
+-- are never modified in place, so it stays true.
+ALTER TABLE media_items
+    ADD COLUMN content_hash BLOB CHECK (content_hash IS NULL OR length(content_hash) = 32);
+"#;

@@ -48,6 +48,11 @@ impl RelativePath {
     }
 }
 
+/// The SHA-256 of a file's bytes: two files with the same hash hold the
+/// same content. An import compares it to skip what the library holds.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ContentHash(pub [u8; 32]);
+
 /// Pixel dimensions as stored in the file, before EXIF orientation is
 /// applied. Both are at least 1.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

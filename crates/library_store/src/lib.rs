@@ -17,6 +17,7 @@ use rusqlite::Connection;
 mod albums;
 mod capture_times;
 mod codec;
+mod content;
 mod edits;
 mod faces;
 mod file_facts;
@@ -31,6 +32,7 @@ mod trash;
 
 pub use albums::AlbumSummary;
 pub use capture_times::{CaptureTimeChange, CaptureTimeChanged, CaptureTimeState};
+pub use content::SameSizeItem;
 pub use edits::{EditCounts, EditedFacts};
 pub use faces::{FaceStats, FaceToEmbed, UnscannedPhoto};
 pub use file_facts::{FileFacts, UnreadFile};

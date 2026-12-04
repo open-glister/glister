@@ -8,15 +8,17 @@
 
 #![forbid(unsafe_code)]
 
+mod formats;
 mod id;
 mod item;
 mod organisation;
 mod time;
 
+pub use formats::media_format;
 pub use id::{AlbumId, EventId, MediaItemId, TagId};
 pub use item::{
-    CaptureFacts, CaptureModes, GeoPoint, MediaItem, MediaKind, Orientation, PixelSize,
-    RelativePath, TRASH_RETENTION_SECONDS, displayed_aspect_ratio,
+    CaptureFacts, CaptureModes, ContentHash, GeoPoint, MediaItem, MediaKind, Orientation,
+    PixelSize, RelativePath, TRASH_RETENTION_SECONDS, displayed_aspect_ratio,
 };
 pub use organisation::{Album, Event, Tag};
 pub use time::{CaptureTime, LocalDateTime, UtcOffset};

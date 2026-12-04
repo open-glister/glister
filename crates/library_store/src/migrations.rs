@@ -12,6 +12,7 @@ use crate::{
     schema::{
         SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
         SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL, SCHEMA_V10_SQL, SCHEMA_V11_SQL,
+        SCHEMA_V12_SQL,
     },
 };
 
@@ -77,9 +78,14 @@ const MIGRATIONS: &[Migration] = &[
         description: "which import brought each item in",
         sql: SCHEMA_V11_SQL,
     },
+    Migration {
+        version: 12,
+        description: "each item's content hash",
+        sql: SCHEMA_V12_SQL,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 11;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 12;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -635,5 +641,45 @@ mod tests {
             .collect::<rusqlite::Result<_>>()
             .expect("batches");
         assert_eq!(batches, [(1, 100), (2, 100), (3, 100), (4, 5000), (5, 100)]);
+    }
+
+    #[test]
+    fn a_version_11_library_keeps_its_items_without_a_content_hash() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 11).expect("version 11");
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
+                    imported_at_unix, import_batch, trashed_at_unix) \
+                    VALUES (1, 0, X'61', 10, 'image/jpeg', 100, 100, NULL), \
+                           (2, 1, X'62', 20, 'video/mp4', 100, 100, 500);",
+            )
+            .expect("insert");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let rows: Vec<(i64, i64, Option<Vec<u8>>)> = connection
+            .prepare("SELECT id, file_size, content_hash FROM media_items ORDER BY id")
+            .expect("prepare")
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .expect("query")
+            .collect::<rusqlite::Result<_>>()
+            .expect("rows");
+        assert_eq!(rows, [(1, 10, None), (2, 20, None)]);
+        assert!(
+            connection
+                .execute(
+                    "UPDATE media_items SET content_hash = X'00' WHERE id = 1",
+                    []
+                )
+                .is_err(),
+            "a hash is 32 bytes"
+        );
+        connection
+            .execute(
+                "UPDATE media_items SET content_hash = zeroblob(32) WHERE id = 1",
+                [],
+            )
+            .expect("a 32-byte hash");
     }
 }
