@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Favourites, the Trash, an album, a tag, the pictures without a date, or
-//! every picture by import: some of the library's pictures in the timeline
+//! Favourites, the Trash, an album, a tag, the pictures without a date,
+//! every picture by import, or what a search found: some of the library's pictures in the timeline
 //! layout, newest first. One page serves them all, as the person page
 //! serves every person; while the collection is empty, it says how to fill
 //! it instead.
@@ -40,6 +40,8 @@ pub enum Collection {
     NoDate,
     /// Every item, by import.
     RecentlyImported,
+    /// The items the header's search finds, out of the Trash.
+    Search,
 }
 
 impl Collection {
@@ -52,6 +54,7 @@ impl Collection {
             Collection::Tag(_) => "tag",
             Collection::NoDate => "no date",
             Collection::RecentlyImported => "recently imported",
+            Collection::Search => "search",
         }
     }
 
@@ -61,7 +64,8 @@ impl Collection {
             Collection::Favourites
             | Collection::Trash
             | Collection::Album(_)
-            | Collection::Tag(_) => Grouping::Month,
+            | Collection::Tag(_)
+            | Collection::Search => Grouping::Month,
         }
     }
 
@@ -78,7 +82,9 @@ impl Collection {
             ),
             Collection::NoDate => Some(by_import(items.iter().filter(|item| !item.dated))),
             Collection::RecentlyImported => Some(by_import(items.iter())),
-            Collection::Trash | Collection::Album(_) | Collection::Tag(_) => None,
+            Collection::Trash | Collection::Album(_) | Collection::Tag(_) | Collection::Search => {
+                None
+            }
         }
     }
 }
@@ -151,11 +157,17 @@ impl CollectionPage {
     /// [`Self::show`].
     pub fn open(&self, collection: Collection) {
         if self.shown.replace(Some(collection)) != Some(collection) {
-            self.timeline.set_items(Vec::new());
             self.timeline.set_grouping(collection.grouping());
-            self.scroller.vadjustment().set_value(0.0);
-            self.widget.set_visible_child_name("pictures");
+            self.start_over();
         }
+    }
+
+    /// Empties the page and scrolls it to its top, for pictures of another
+    /// kind than shown: another collection, or another search.
+    pub fn start_over(&self) {
+        self.timeline.set_items(Vec::new());
+        self.scroller.vadjustment().set_value(0.0);
+        self.widget.set_visible_child_name("pictures");
     }
 
     /// Shows `items`, the collection's pictures, or how to add some.
@@ -183,6 +195,11 @@ impl CollectionPage {
                 Some(Collection::RecentlyImported) => (
                     "Nothing imported yet",
                     "Photos and videos you import appear here, newest import first.",
+                ),
+                Some(Collection::Search) => (
+                    "Nothing found",
+                    "Search finds words in titles, comments, tags, albums, events, \
+                     cameras and file names, and dates such as 2019, 2019-07 or 2019-07-14.",
                 ),
                 _ => (
                     "No favourites yet",

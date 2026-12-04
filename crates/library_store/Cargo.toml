@@ -17,8 +17,11 @@ glister-domain = { path = "../domain" }
 glister-faces = { path = "../faces" }
 # Time zones, to compare a capture time without an offset with another.
 jiff = "1.1.0"
-# `array`: a set of item ids bound once, as `rarray(?)`.
-rusqlite = { version = "0.43.0", features = ["array", "bundled"] }
+# `array`: a set of item ids bound once, as `rarray(?)`. `functions`: the
+# search's folded text, made in Rust as SQLite reads each row.
+rusqlite = { version = "0.43.0", features = ["array", "bundled", "functions"] }
+# Search ignores accents: decomposed, their marks dropped.
+unicode-normalization = "0.1.25"
 
 [dev-dependencies]
 glister-faces = { path = "../faces", features = ["synthetic"] }

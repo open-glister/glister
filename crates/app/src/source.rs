@@ -1440,6 +1440,19 @@ impl LibrarySource for StoreSource {
         })
     }
 
+    fn search(&self, query: String) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        self.with_store("search", move |store| {
+            let started = Instant::now();
+            let found = store.search(&query)?;
+            glister_profiler::profile!(
+                "search: {} found in {:.2}ms",
+                found.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            Ok(found.into_iter().map(item_id).collect())
+        })
+    }
+
     fn delete_for_good(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>> {
         let items = media_items(&items);
         let cache = self.cache.clone();

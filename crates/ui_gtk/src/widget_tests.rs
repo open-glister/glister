@@ -72,6 +72,8 @@ struct SmallLibrary {
     change_gate: RefCell<Option<async_channel::Receiver<()>>>,
     /// Every deletion for good asked for, in order.
     deletions: RefCell<Vec<Vec<ItemId>>>,
+    /// Every search asked for, in order.
+    searches: RefCell<Vec<String>>,
     /// Items whose file cannot be deleted: they stay in the Trash.
     undeletable: RefCell<Vec<ItemId>>,
     /// The folder imports are copied into, once it has one.
@@ -118,6 +120,7 @@ impl SmallLibrary {
             changes: RefCell::default(),
             change_gate: RefCell::default(),
             deletions: RefCell::default(),
+            searches: RefCell::default(),
             undeletable: RefCell::default(),
             library_folder: RefCell::new(Some(PathBuf::from("/home/user/Pictures"))),
             folder_scan: FolderScan::default(),
@@ -485,6 +488,18 @@ impl LibrarySource for SmallLibrary {
 
     fn trash(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {
         Box::pin(std::future::ready(Ok(self.trash.items(&self.items))))
+    }
+
+    fn search(&self, query: String) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        self.searches.borrow_mut().push(query.clone());
+        let found = crate::demo::search(
+            &self.current.borrow(),
+            &self.albums,
+            &self.tags,
+            &self.trash,
+            &query,
+        );
+        ready(Ok(found))
     }
 
     fn delete_for_good(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>> {
@@ -1087,7 +1102,8 @@ fn assert_at_the_right(root: &gtk::Widget, control: &impl IsA<gtk::Widget>, what
 fn actions_sit_in_the_header_as_tall_as_the_toggle_groups() {
     let items = generate_items(20, 7);
     let people = Rc::new(FakePeople::new(&items));
-    let (window, root) = people_window(Rc::clone(&people));
+    // Wide enough for a face's first six actions beside the search field.
+    let (window, root) = people_window_of(Rc::clone(&people), Some(1600));
     let actions = header_actions(&root);
     assert!(
         actions
@@ -1540,11 +1556,12 @@ fn a_box_drawn_before_the_shape_is_known_stays_on_its_face() {
     run_for(Duration::from_millis(50));
 }
 
-/// The main window over a small library without People, shown.
+/// The main window over a small library without People, shown, wider
+/// than the header's minimum with a selection, so it keeps its size.
 fn small_window(library: Rc<SmallLibrary>) -> (gtk::ApplicationWindow, gtk::Widget) {
     crate::style::install();
     let window = crate::main_window::build(&test_application(), library, None, None, None);
-    window.set_default_size(1000, 700);
+    window.set_default_size(1100, 700);
     window.present();
     run_for(Duration::from_millis(200));
     let root = window.clone().upcast::<gtk::Widget>();
@@ -3006,9 +3023,13 @@ fn an_album_is_made_filled_renamed_and_deleted_without_its_pictures() {
             .iter()
             .any(|popover| popover.is_visible())
     };
-    descendants::<gtk::SearchEntry>(&root)
+    let chooser = descendants::<gtk::Popover>(&root)
         .into_iter()
-        .find(|entry| entry.is_drawable())
+        .find(|popover| popover.is_visible())
+        .expect("the chooser");
+    descendants::<gtk::SearchEntry>(chooser.upcast_ref())
+        .into_iter()
+        .next()
         .expect("the chooser's field")
         .emit_by_name::<()>("stop-search", &[]);
     run_for(Duration::from_millis(50));
@@ -4966,3 +4987,164 @@ fn tags_show_as_a_tree_and_the_inspector_lists_a_pictures_tags() {
 }
 
 mod video;
+
+/// The header's search field.
+fn search_field(root: &gtk::Widget) -> gtk::SearchEntry {
+    descendants::<gtk::SearchEntry>(root)
+        .into_iter()
+        .find(|entry| entry.placeholder_text().as_deref() == Some("Search…"))
+        .expect("the search field")
+}
+
+/// Types `text` into the search field, as one change, and waits past the
+/// pause it leaves for the next key.
+fn search_for(root: &gtk::Widget, text: &str) {
+    search_field(root).set_text(text);
+    run_for(Duration::from_millis(400));
+}
+
+/// Presses Esc in `entry`, through GTK's own key binding for it.
+fn press_escape_in(entry: &gtk::SearchEntry) -> bool {
+    let taken = entry
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .filter_map(|controller| controller.downcast::<gtk::ShortcutController>().ok())
+        .flat_map(|controller| {
+            (0..controller.n_items())
+                .filter_map(|position| controller.item(position).and_downcast::<gtk::Shortcut>())
+                .collect::<Vec<_>>()
+        })
+        .find(|shortcut| {
+            shortcut
+                .trigger()
+                .is_some_and(|trigger| trigger.to_str() == "Escape")
+        })
+        .and_then(|shortcut| shortcut.action())
+        .expect("the field's Esc")
+        .activate(gtk::ShortcutActionFlags::empty(), entry, None);
+    run_for(Duration::from_millis(300));
+    taken
+}
+
+#[gtk::test]
+fn typing_a_search_shows_what_it_finds_and_emptying_it_goes_back() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(40)));
+    let in_paris: Vec<ItemId> = library
+        .items
+        .iter()
+        .step_by(5)
+        .map(|item| item.id)
+        .collect();
+    let places = library.tags.create("Places", None, &[]).expect("Places");
+    library
+        .tags
+        .create("Paris", Some(places), &in_paris)
+        .expect("Paris");
+    let on_holiday: Vec<ItemId> = library.items[1..4].iter().map(|item| item.id).collect();
+    library
+        .albums
+        .create("Holidays".to_owned(), on_holiday.clone());
+    let (window, root) = small_window(Rc::clone(&library));
+    choose_in_sidebar(&root, "Holidays");
+    assert_eq!(header_title(&root), "Holidays");
+
+    // A tag finds its pictures, in the timeline's order, and so does the
+    // tag above it.
+    search_for(&root, "paris");
+    assert_eq!(header_title(&root), "Search");
+    assert_eq!(ids_of(&shown_timeline(&root)), in_paris);
+    search_for(&root, "PLACES");
+    assert_eq!(ids_of(&shown_timeline(&root)), in_paris);
+    // An album's name, a year, and every word at once.
+    search_for(&root, "holi");
+    assert_eq!(ids_of(&shown_timeline(&root)), on_holiday);
+    let year = library.items[0].captured_at.civil().year;
+    let that_year: Vec<ItemId> = library
+        .items
+        .iter()
+        .filter(|item| item.dated && item.captured_at.civil().year == year)
+        .map(|item| item.id)
+        .collect();
+    search_for(&root, &year.to_string());
+    assert_eq!(ids_of(&shown_timeline(&root)), that_year);
+    search_for(&root, &format!("{year} paris"));
+    assert_eq!(
+        ids_of(&shown_timeline(&root)),
+        that_year
+            .iter()
+            .copied()
+            .filter(|id| in_paris.contains(id))
+            .collect::<Vec<_>>()
+    );
+    // Finding nothing says what search looks at.
+    search_for(&root, "nothing-like-this");
+    assert!(label_shown(&root, "Nothing found"));
+
+    // The viewer opened from the results comes back to them.
+    search_for(&root, "paris");
+    open_first_photo(&root);
+    press_escape(&window);
+    assert_eq!(header_title(&root), "Search");
+    assert_eq!(search_field(&root).text(), "paris");
+
+    // An empty field goes back to the page searched from.
+    search_for(&root, "");
+    assert_eq!(header_title(&root), "Holidays");
+    assert_eq!(ids_of(&shown_timeline(&root)), on_holiday);
+
+    // Going elsewhere from the results leaves the search behind.
+    search_for(&root, "paris");
+    choose_in_sidebar(&root, "Photos");
+    assert_eq!(header_title(&root), "Photos");
+    assert_eq!(search_field(&root).text(), "");
+    assert_eq!(
+        library.searches.borrow().last().map(String::as_str),
+        Some("paris")
+    );
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn esc_in_the_search_field_empties_it_then_goes_back_as_elsewhere() {
+    let (window, root) = small_window(Rc::new(SmallLibrary::new(items_without_favourites(20))));
+    assert!(press_shortcut(&window, "<Control>comma"));
+    assert_eq!(header_title(&root), "Settings");
+    let field = search_field(&root);
+    search_for(&root, "photo");
+    assert_eq!(header_title(&root), "Search");
+    assert!(!ids_of(&shown_timeline(&root)).is_empty());
+
+    assert!(press_escape_in(&field));
+    assert_eq!(field.text(), "");
+    assert_eq!(header_title(&root), "Settings");
+
+    // Once empty, Esc goes back, and the page takes the keys again.
+    assert!(press_escape_in(&field));
+    assert_eq!(header_title(&root), "Photos");
+    assert_eq!(
+        GtkWindowExt::focus(&window),
+        Some(shown_timeline(&root).upcast::<gtk::Widget>())
+    );
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn ctrl_f_puts_the_keys_in_the_search_field() {
+    let (window, root) = small_window(Rc::new(SmallLibrary::new(items_without_favourites(20))));
+    let field = search_field(&root);
+    assert!(press_shortcut(&window, "<Control>f"));
+    assert!(
+        GtkWindowExt::focus(&window).is_some_and(|focus| focus.is_ancestor(&field)),
+        "the field has the keys"
+    );
+
+    // Over the viewer, which hides the header, it does nothing.
+    open_first_photo(&root);
+    assert!(!press_shortcut(&window, "<Control>f"));
+    press_escape(&window);
+    window.close();
+    run_for(Duration::from_millis(50));
+}

@@ -130,6 +130,22 @@ scrubber {
     padding-bottom: 0;
 }
 
+/* The search field: glass like the buttons, as tall as the toggle
+   groups. */
+.glass-header entry.search {
+    min-height: 28px;
+    background-image: none;
+    background-color: alpha(@theme_fg_color, 0.08);
+    border: none;
+    border-radius: 8px;
+    box-shadow: none;
+    color: @theme_fg_color;
+}
+
+.glass-header entry.search:hover {
+    background-color: alpha(@theme_fg_color, 0.12);
+}
+
 .glass-header .style-switch > button:hover {
     background-color: alpha(@theme_fg_color, 0.10);
 }

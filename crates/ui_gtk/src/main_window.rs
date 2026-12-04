@@ -29,6 +29,11 @@
 //! or dates, and Ctrl+Shift+Z redoes it ([`crate::undo`]); the note after
 //! such a change offers to undo it.
 //!
+//! The header's search field (Ctrl+F) shows what it finds as a page of its
+//! own, among the timeline's items, in place of the page shown, which back
+//! or an empty field returns to; Esc in the field empties it, then does
+//! what Esc does elsewhere.
+//!
 //! F5 plays a slideshow full screen: of the selection, or of the whole
 //! timeline shown (Photos, an album, Favourites, a person's photos) from
 //! the picture selected if any; in the viewer, of the items it goes
@@ -102,6 +107,8 @@ pub enum Page {
     Trash,
     Album(AlbumId),
     Tag(TagId),
+    /// What the header's search finds.
+    Search,
     People,
     Person(PersonId),
     Group(GroupId),
@@ -121,7 +128,8 @@ impl Page {
             | Page::NoDate
             | Page::Trash
             | Page::Album(_)
-            | Page::Tag(_) => "collection",
+            | Page::Tag(_)
+            | Page::Search => "collection",
             Page::People => "people",
             Page::Person(_) => "person",
             Page::Group(_) => "group",
@@ -144,6 +152,7 @@ impl Page {
             Page::Trash => Some(Collection::Trash),
             Page::Album(album) => Some(Collection::Album(album)),
             Page::Tag(tag) => Some(Collection::Tag(tag)),
+            Page::Search => Some(Collection::Search),
             _ => None,
         }
     }
@@ -158,7 +167,7 @@ impl Page {
             Page::Trash => Some(Destination::Trash),
             Page::Album(album) => Some(Destination::Album(album)),
             Page::Tag(tag) => Some(Destination::Tag(tag)),
-            Page::Settings | Page::Import | Page::FolderImport => None,
+            Page::Settings | Page::Import | Page::FolderImport | Page::Search => None,
             Page::DeviceImport(device) => Some(Destination::Device(device)),
             Page::People | Page::Person(_) | Page::Group(_) => Some(Destination::People),
         }
@@ -196,6 +205,10 @@ struct Navigation {
     albums: RefCell<Vec<Album>>,
     /// Every tag, as a tree, as last read.
     tags: RefCell<Vec<Tag>>,
+    /// The header's search field.
+    search: gtk::SearchEntry,
+    /// The query whose results the search's page shows, if any.
+    searched: RefCell<String>,
     selection: SelectionActions,
     /// The window's header, which the viewer's replaces while open.
     header: gtk::Widget,
@@ -293,6 +306,13 @@ impl Navigation {
         let started = Instant::now();
         self.current.set(page);
         self.history.borrow_mut().retain(|earlier| *earlier != page);
+        // The query lives while its results can be gone back to.
+        if page != Page::Search && !self.history.borrow().contains(&Page::Search) {
+            self.searched.take();
+            if !self.search.text().is_empty() {
+                self.search.set_text("");
+            }
+        }
         self.back.set_visible(!self.history.borrow().is_empty());
         let mut timeline = page == Page::Photos || page.collection().is_some();
         let mut actions = Vec::new();
@@ -308,7 +328,8 @@ impl Navigation {
                 | Page::NoDate
                 | Page::Trash
                 | Page::Album(_)
-                | Page::Tag(_),
+                | Page::Tag(_)
+                | Page::Search,
                 _,
             ) => self.collection_title(page),
             (Page::Settings, _) => "Settings".to_owned(),
@@ -376,6 +397,7 @@ impl Navigation {
             Page::Trash => "Trash".to_owned(),
             Page::RecentlyImported => "Recently imported".to_owned(),
             Page::NoDate => "No date".to_owned(),
+            Page::Search => "Search".to_owned(),
             _ => "Favourites".to_owned(),
         }
     }
@@ -445,8 +467,85 @@ impl Navigation {
             }
             Page::Album(album) => self.show_listed(page, self.source.album_items(album), started),
             Page::Tag(tag) => self.show_listed(page, self.source.tag_items(tag), started),
+            Page::Search => self.show_found(started),
             _ => {}
         }
+    }
+
+    /// The search field changed: what it finds shows in place of the page
+    /// shown, to which an empty field, or back, returns.
+    fn search_changed(self: &Rc<Self>) {
+        let searching = self.current.get() == Page::Search;
+        if !self.search.text().trim().is_empty() {
+            if searching {
+                self.refresh_collection();
+            } else {
+                self.go(Page::Search);
+            }
+        } else if searching {
+            let previous = self.history.borrow_mut().pop().unwrap_or(Page::Photos);
+            self.show(previous);
+        }
+    }
+
+    /// Esc in the search field: it empties the field, then, once empty,
+    /// does what Esc does elsewhere and gives the keys back to the page.
+    fn stop_search(self: &Rc<Self>) {
+        if !self.search.text().is_empty() {
+            self.search.set_text("");
+            return;
+        }
+        self.shortcut(Command::Back);
+        if let Some(view) = self.shown_timeline() {
+            view.grab_focus();
+        }
+    }
+
+    /// Shows what the search field's query finds, in the timeline's order,
+    /// if it is still the query and its page is still shown. Another
+    /// query's results start at the top; the same one's keep their place.
+    fn show_found(self: &Rc<Self>, started: Instant) {
+        let query = self.search.text().trim().to_owned();
+        let found = self.source.search(query.clone());
+        let navigation = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = found.await;
+            let Some(navigation) = navigation.upgrade() else {
+                return;
+            };
+            if navigation.current.get() != Page::Search || navigation.search.text().trim() != query
+            {
+                return;
+            }
+            let ids: HashSet<ItemId> = match result {
+                Ok(ids) => ids.into_iter().collect(),
+                Err(error) => {
+                    navigation.notifications.show(&error);
+                    return;
+                }
+            };
+            let items: Vec<TimelineItem> = navigation
+                .items
+                .borrow()
+                .iter()
+                .filter(|item| ids.contains(&item.id))
+                .cloned()
+                .collect();
+            let count = items.len();
+            if navigation.searched.replace(query.clone()) != query {
+                navigation.collection.start_over();
+            }
+            navigation.collection.show(items);
+            glister_profiler::profile!(
+                "search: {count} items shown in {:.2}ms",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            frame_profile::next_paint(
+                &navigation.stack,
+                started,
+                format!("search: {count} items first painted"),
+            );
+        });
     }
 
     /// Shows the items `listed` gives, those of the collection `page`, in
@@ -518,6 +617,10 @@ impl Navigation {
             Page::Album(album) => known.contains(album),
             _ => true,
         });
+        // A search may find albums by name.
+        if self.current.get() == Page::Search {
+            self.refresh_collection();
+        }
     }
 
     /// Reads the tags again, for the sidebar, the titles and the counts;
@@ -700,6 +803,10 @@ impl Navigation {
                 let name = self.album_name(album).unwrap_or_default();
                 let change = LibraryChange::AddToAlbum { album, items: ids };
                 self.store(change, move |navigation, added| {
+                    // A search may find the album by name.
+                    if navigation.current.get() == Page::Search {
+                        navigation.refresh_collection();
+                    }
                     if added.is_empty() {
                         navigation
                             .notifications
@@ -1037,7 +1144,7 @@ impl Navigation {
     /// inspector follow.
     fn tags_changed(self: &Rc<Self>) {
         glib::spawn_future_local(self.read_tags());
-        if let Page::Tag(_) = self.current.get() {
+        if let Page::Tag(_) | Page::Search = self.current.get() {
             self.refresh_collection();
         }
         self.viewer.tags_changed();
@@ -1500,6 +1607,10 @@ impl Navigation {
             }
             Command::ImportFolder if !viewing => {
                 self.import_folder(None);
+                true
+            }
+            Command::Search if !viewing => {
+                self.search.grab_focus();
                 true
             }
             Command::ToggleSidebar if !viewing => {
@@ -2164,6 +2275,8 @@ pub fn build(
         collection,
         albums: RefCell::default(),
         tags: RefCell::default(),
+        search: header.search.clone(),
+        searched: RefCell::default(),
         selection: SelectionActions::new({
             let weak = weak.clone();
             move |action| {
@@ -2358,6 +2471,18 @@ pub fn build(
     }
 
     open_on_activation(&view, Rc::downgrade(&navigation));
+    let weak = Rc::downgrade(&navigation);
+    header.search.connect_search_changed(move |_| {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.search_changed();
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
+    header.search.connect_stop_search(move |_| {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.stop_search();
+        }
+    });
     let weak = Rc::downgrade(&navigation);
     header.back.connect_clicked(move |_| {
         if let Some(navigation) = weak.upgrade() {

@@ -6,8 +6,8 @@
 //! view's actions ([`HeaderActions`]: the selection count, a person's or a
 //! group's corrections); at the right, the view's controls (Photos or
 //! Faces, the thumbnail style and size, the viewer's faces and ⓘ toggles),
-//! changes waiting to be stored, the main menu and the desktop's window
-//! buttons. It is also the handle that moves the window.
+//! the search field, changes waiting to be stored, the main menu and the
+//! desktop's window buttons. It is also the handle that moves the window.
 //!
 //! The view's controls and actions are as tall as the toggle groups; only
 //! the elements at the left and the menu and window buttons keep their own
@@ -32,6 +32,10 @@ const TILE_SIZE_MIN: f64 = 72.0;
 const TILE_SIZE_MAX: f64 = 360.0;
 const TILE_SIZE_STEP: f64 = 24.0;
 
+/// How long typing pauses before the search runs: enough to skip the
+/// letters typed in a row, short enough to feel live.
+const SEARCH_DELAY_MS: u32 = 150;
+
 /// The style the timeline opens with, as in mockup A.
 pub const DEFAULT_STYLE: TileStyle = TileStyle::Mosaic;
 
@@ -46,6 +50,8 @@ pub struct Header {
     pub view_controls: gtk::Box,
     /// The style and size of timeline thumbnails.
     pub timeline_controls: gtk::Box,
+    /// Searches the library (Ctrl+F); its results show as a page.
+    pub search: gtk::SearchEntry,
     /// Spins while changes wait to be stored.
     pub pending: gtk::Spinner,
     /// The style buttons, one per style.
@@ -199,6 +205,18 @@ impl Header {
         let actions = HeaderActions::default();
         let view_controls = view_controls();
         set_view_controls(&view_controls, &[timeline_controls.clone().upcast()]);
+        let search = gtk::SearchEntry::new();
+        search.set_placeholder_text(Some("Search…"));
+        search.set_tooltip_text(Some(
+            "Titles, comments, tags, albums, events, cameras, file names, or a date: \
+             2019, 2019-07, 2019-07-14",
+        ));
+        search.set_search_delay(SEARCH_DELAY_MS);
+        // Its natural width is the mockup's 210 px; it may narrow to a few
+        // letters, so it adds little to the header's minimum width, which
+        // is the window's.
+        search.set_width_chars(4);
+        search.set_valign(gtk::Align::Center);
         let pending = gtk::Spinner::new();
         pending.set_tooltip_text(Some("Storing changes"));
         pending.set_visible(false);
@@ -241,6 +259,7 @@ impl Header {
             &actions,
             &[
                 view_controls.upcast_ref(),
+                search.upcast_ref(),
                 pending.upcast_ref(),
                 menu.upcast_ref(),
                 window_controls(gtk::PackType::End).upcast_ref(),
@@ -254,6 +273,7 @@ impl Header {
             actions,
             view_controls,
             timeline_controls,
+            search,
             pending,
             styles,
             tile_size,

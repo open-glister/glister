@@ -11,7 +11,8 @@
 //! that scope's controller is made.
 //!
 //! The keys follow GNOME's conventions: Ctrl+? lists them, Ctrl+, opens
-//! the settings, F9 shows or hides the sidebar, F10 opens the main menu.
+//! the settings, Ctrl+F searches, F9 shows or hides the sidebar, F10 opens
+//! the main menu.
 //! The date's, the export's and Ctrl+T to tag are Shotwell's, as is Ctrl+I to import.
 
 use std::rc::Rc;
@@ -26,6 +27,7 @@ pub enum Command {
     Settings,
     ImportFolder,
     ToggleSidebar,
+    Search,
     Back,
     Undo,
     Redo,
@@ -119,6 +121,7 @@ pub const SECTIONS: &[Section] = &[
                 &["<Control>i"],
             ),
             row(Command::ToggleSidebar, "Show or hide the sidebar", &["F9"]),
+            row(Command::Search, "Search", &["<Control>f"]),
             row(
                 Command::Back,
                 "Clear the selection, else go back",

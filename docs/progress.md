@@ -643,6 +643,33 @@
   `viewer: video opened, first frame` paint landmark lands ~280 ms later still under Xvfb's
   software rendering. Not measured: the viewer on Wayland with the Radeon (no headless way to
   drive it here). Not done: the plan's scrub thumbnails; no volume control.
+- 2026-12-04: search (#12, branch `search`), no migration. A search field in the header, after
+  the view's controls (210 px when there is room, as in the mockup); Ctrl+F puts the keys in it,
+  Esc empties it, then does what Esc does elsewhere. Typing searches after a 150 ms pause; what it
+  finds shows as a "Search" page, the timeline's grid grouped by month, in place of the page shown,
+  to which an empty field or back returns. Words are split at spaces and each must match, ignoring
+  case and accents (NFKD, marks dropped), as a substring of the title, comment, camera make or
+  model, file name (not its folders), "photo" or "video", a capture mode's name, a tag's name or
+  one of its parents' (a picture tagged Paris under France is found by "fra"), an album's or an
+  event's name; a word `2019`, `2019-07` or
+  `2019-07-14` also matches the capture date. The Trash is left out. Nothing is stored: one query
+  over `media_items` calls a Rust SQL function per row; tag, album and event ids come from their
+  small name tables and are bound as arrays, so edits are seen at once. `NOT INDEXED` reads the
+  table in order: through the timeline's partial index SQLite looked each row up (30 ms instead
+  of 3). Measured (release, AC, balanced): the store, `examples/search_timing.rs`, 52,000
+  synthetic items with tags, albums and 5,266 events, load average 1.8: 13.0–14.1 ms median per
+  one-word query, 16.0 ms for "e" (46,609 found), 17.3 ms for two words. In the app, Xvfb with
+  software rendering over the 50,000-photo test library, cold thumbnails rendering meanwhile,
+  load average 2.0–4.3, 6 rounds of 7 queries each refined once (84 searches): store 20.3 ms
+  median (16.0–29.1), results shown 27.1 ms, results first painted 45.7 ms median, 60.6 p90,
+  105 max (the first search of the session); the page itself first paints in 34.0 ms median.
+  The header's minimum width with a selection grows from about 980 to 1,075 px, and at the default
+  width a face's sixth action folds into "More actions": the widget tests run 100 px wider.
+  Not done: places (only coordinates are stored), night, portrait and screenshot modes (the reader
+  never sets them; their names are searched once it does), people. The demo's search is a rough
+  stand-in (no accents, no titles). Open: the painted results' tail exceeds 50 ms under Xvfb; a
+  stored folded column or an FTS5 trigram table kept by triggers (migration v16) would bring the
+  store's part to a few ms.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

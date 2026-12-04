@@ -3,7 +3,7 @@
 
 //! What the user interface needs from a library: the timeline rows, the
 //! facts the hover card shows, thumbnails, full pictures, albums, tags, the
-//! Trash, and the user's changes to favourites, albums, tags and the Trash. The
+//! Trash, search, and the user's changes to favourites, albums, tags and the Trash. The
 //! application implements [`LibrarySource`] over the library store, the
 //! thumbnail cache and the originals;
 //! `glister --demo` runs the interface over a synthetic library.
@@ -676,6 +676,13 @@ pub trait LibrarySource {
 
     /// The items in the Trash, newest first, as the timeline orders them.
     fn trash(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>>;
+
+    /// The items out of the Trash that match `query`, in no particular
+    /// order. Each word must match, ignoring case and accents, the item's
+    /// title, comment, camera, file name, kind or capture modes, the path
+    /// of one of its tags, the name of one of its albums or of its event,
+    /// or, for a date (2019, 2019-07, 2019-07-14), its capture date.
+    fn search(&self, query: String) -> LocalFuture<Result<Vec<ItemId>, String>>;
 
     /// Deletes for good those of `items` that are in the Trash: their
     /// files, then the library's records of them. Completes with the items

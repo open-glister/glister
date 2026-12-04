@@ -31,8 +31,10 @@ use crate::source::{
     StoredDate, Tag, TagId, TimelineItem,
 };
 
+mod memory_search;
 mod memory_tags;
 
+pub(crate) use memory_search::search;
 pub(crate) use memory_tags::MemoryTags;
 
 /// How many items the demo library holds.
@@ -912,6 +914,12 @@ impl LibrarySource for DemoSource {
         // Nothing is in the Trash before the library is generated.
         let library = self.items.get().map_or(&[][..], Vec::as_slice);
         Box::pin(std::future::ready(Ok(self.trash.items(library))))
+    }
+
+    fn search(&self, query: String) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let items = self.items.get().map(Vec::as_slice).unwrap_or_default();
+        let found = search(items, &self.albums, &self.tags, &self.trash, &query);
+        Box::pin(std::future::ready(Ok(found)))
     }
 
     fn delete_for_good(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>> {

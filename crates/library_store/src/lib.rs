@@ -26,6 +26,7 @@ mod migrations;
 mod organisation;
 mod people;
 mod schema;
+mod search;
 mod shotwell;
 mod shotwell_edits;
 mod sidecars;
@@ -41,6 +42,7 @@ pub use file_facts::{FileFacts, UnreadFile};
 pub use items::{MonthCount, TimelineEntry};
 pub use organisation::EventSummary;
 pub use people::{FaceDetails, FaceInPhoto, GroupSummary, PersonSummary};
+pub use search::fold;
 pub use shotwell::{
     ShotwellBatch, ShotwellEvent, ShotwellItem, ShotwellMergeCounts, ShotwellSourceId, ShotwellTag,
 };
@@ -188,6 +190,7 @@ impl LibraryStore {
         )?;
         // `rarray(?)`: a set of ids bound as one parameter.
         rusqlite::vtab::array::load_module(&connection)?;
+        search::register(&connection)?;
         // The face scanner writes through a connection of its own. A
         // transaction that reads before it writes would fail if the other
         // connection committed in between: take the write lock up front,

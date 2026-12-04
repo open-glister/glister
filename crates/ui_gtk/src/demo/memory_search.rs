@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! Search over the memory library of the demo and the tests, by the
+//! library's rules as far as its items have the facts: every word must
+//! match, ignoring case, the item's camera, its kind ("photo", "video"),
+//! the path of one of its tags or the name of one of its albums, or, for a
+//! date (2019, 2019-07, 2019-07-14), its capture date. The Trash is left
+//! out. Its names are plain ASCII: accents are not folded.
+
+use std::collections::HashSet;
+
+use super::{MemoryAlbums, MemoryTags, MemoryTrash, camera_for};
+use crate::source::{ItemId, MediaKind, TimelineItem};
+
+/// The items of `library` out of `trash` that match `query`.
+pub(crate) fn search(
+    library: &[TimelineItem],
+    albums: &MemoryAlbums,
+    tags: &MemoryTags,
+    trash: &MemoryTrash,
+    query: &str,
+) -> Vec<ItemId> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let paths = tags.lowercase_paths();
+    let listed = albums.albums();
+    // Per word, the items one of their tags or albums gives it.
+    let named: Vec<HashSet<ItemId>> = words
+        .iter()
+        .map(|word| {
+            let tagged = paths
+                .iter()
+                .filter(|(_, path)| path.contains(word.as_str()))
+                .flat_map(|(tag, _)| tags.items(*tag));
+            let in_albums = listed
+                .iter()
+                .filter(|album| album.name.to_lowercase().contains(word.as_str()))
+                .flat_map(|album| albums.items(album.id));
+            tagged.chain(in_albums).collect()
+        })
+        .collect();
+    let trashed: HashSet<ItemId> = trash.items(library).iter().map(|item| item.id).collect();
+    library
+        .iter()
+        .filter(|item| !trashed.contains(&item.id))
+        .filter(|item| {
+            let civil = item.captured_at.civil();
+            let date = format!("{:04}-{:02}-{:02}", civil.year, civil.month, civil.day);
+            let camera = camera_for(civil.year).0.to_lowercase();
+            let kind = match item.kind {
+                MediaKind::Photo => "photo",
+                MediaKind::Video { .. } => "video",
+            };
+            words.iter().zip(&named).all(|(word, named)| {
+                let is_date = matches!(word.len(), 4 | 7 | 10)
+                    && word
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || byte == b'-');
+                named.contains(&item.id)
+                    || camera.contains(word.as_str())
+                    || kind.contains(word.as_str())
+                    || (is_date && item.dated && date.starts_with(word.as_str()))
+            })
+        })
+        .map(|item| item.id)
+        .collect()
+}

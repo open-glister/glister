@@ -76,6 +76,26 @@ impl MemoryTags {
             .collect()
     }
 
+    /// Every tag with its path from the top, its names in lower case and
+    /// one per line: "places\nparis".
+    pub fn lowercase_paths(&self) -> Vec<(TagId, String)> {
+        let tags = self.tags.borrow();
+        tags.iter()
+            .map(|(id, parent, name)| {
+                let mut path = vec![name.to_lowercase()];
+                let mut parent = *parent;
+                while let Some((_, above, name)) =
+                    parent.and_then(|parent| tags.iter().find(|(id, _, _)| *id == parent))
+                {
+                    path.push(name.to_lowercase());
+                    parent = *above;
+                }
+                path.reverse();
+                (*id, path.join("\n"))
+            })
+            .collect()
+    }
+
     /// How many items have `tag` or one under it.
     pub fn tagged_count(&self, tag: TagId) -> u32 {
         self.subtree_items(tag).len() as u32
