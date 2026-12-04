@@ -1707,6 +1707,11 @@ fn clicks_select_one_toggle_with_ctrl_and_extend_with_shift() {
     assert_eq!(selected(&view), [2]);
     click(&view, 4, NONE);
     assert_eq!(selected(&view), [4]);
+    // Clicking the only selected picture again deselects it.
+    click(&view, 4, NONE);
+    assert!(selected(&view).is_empty());
+    click(&view, 4, NONE);
+    assert_eq!(selected(&view), [4]);
     click(&view, 1, CTRL);
     click(&view, 6, CTRL);
     assert_eq!(selected(&view), [1, 4, 6]);
@@ -1734,6 +1739,18 @@ fn clicks_select_one_toggle_with_ctrl_and_extend_with_shift() {
     press_escape(&window);
     assert!(!viewer_shown(&root));
     assert_eq!(selected(&view), [2, 3, 4, 9, 10, 11]);
+
+    // Double-clicking the only selected picture opens it and leaves it
+    // selected: the first press deselects, the second restores.
+    click(&view, 5, NONE);
+    let (x, y) = tile_centre(&view, 5);
+    gesture.emit_by_name::<()>("pressed", &[&1i32, &f64::from(x), &f64::from(y)]);
+    assert!(selected(&view).is_empty());
+    gesture.emit_by_name::<()>("pressed", &[&2i32, &f64::from(x), &f64::from(y)]);
+    run_for(Duration::from_millis(100));
+    assert!(viewer_shown(&root));
+    press_escape(&window);
+    assert_eq!(selected(&view), [5]);
     window.close();
     run_for(Duration::from_millis(50));
 }

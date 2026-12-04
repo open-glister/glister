@@ -64,6 +64,20 @@ impl Selection {
         self.anchor = Some(item.id);
     }
 
+    /// A plain click on the item at `index`: only it is selected, unless it
+    /// already is the only one selected, which deselects it.
+    pub fn click(&mut self, items: &[TimelineItem], index: u32) {
+        let Some(item) = items.get(index as usize) else {
+            return;
+        };
+        if self.single() == Some(item.id) {
+            self.clear();
+            self.anchor = Some(item.id);
+        } else {
+            self.select_only(items, index);
+        }
+    }
+
     /// Ctrl+click on the item at `index`: selects it, or deselects it.
     pub fn toggle(&mut self, items: &[TimelineItem], index: u32) {
         let Some(item) = items.get(index as usize) else {
@@ -180,6 +194,13 @@ mod tests {
         assert_eq!(selected(&selection, &items), [2, 5, 7]);
         selection.toggle(&items, 5);
         assert_eq!(selected(&selection, &items), [2, 7]);
+        // A plain click narrows to one; on the only one selected, deselects it.
+        selection.click(&items, 7);
+        assert_eq!(selected(&selection, &items), [7]);
+        selection.click(&items, 7);
+        assert!(selection.is_empty());
+        selection.click(&items, 7);
+        assert_eq!(selected(&selection, &items), [7]);
         assert_eq!(selection.len(), 2);
         selection.clear();
         assert!(selection.is_empty());

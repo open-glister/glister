@@ -1193,7 +1193,7 @@ impl TimelineView {
             match (shift, ctrl) {
                 (true, add) => state.selection.select_to(&state.items, index, add),
                 (false, true) => state.selection.toggle(&state.items, index),
-                (false, false) => state.selection.select_only(&state.items, index),
+                (false, false) => state.selection.click(&state.items, index),
             }
         } else if let Some(section) = header.and_then(|header| state.sections.get(header as usize))
         {
