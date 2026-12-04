@@ -8,9 +8,11 @@
 //! Pinned items (the selection count, a group's suggestion) always show.
 //! Buttons show in order while they fit; when the window is too narrow,
 //! the last ones move to the "More actions" menu, which takes the place of
-//! the first of them, so the first buttons, the most used, stay in sight. Nothing is clipped: the minimum width holds
-//! the pinned items and the menu; only then does the title shorten. Hidden
-//! items take no part.
+//! the first of them, so the first buttons, the most used, stay in sight.
+//! A group of linked buttons moves as one, never split. Nothing is
+//! clipped: the minimum width holds the pinned items, the separators and
+//! the menu; only then does the title shorten. Hidden items take no part,
+//! and a separator shows only between two items shown, before the menu.
 //!
 //! Every button here is as tall as the toggle groups: the stylesheet sizes
 //! `.header-actions` and the view's controls once for all of them.
@@ -29,15 +31,91 @@ pub enum HeaderItem {
     Pinned(gtk::Widget),
     /// Shown while it fits, else in the "More actions" menu.
     Button(gtk::Button),
+    /// Buttons linked in a box ([`linked`]): shown together while they
+    /// fit, else all in the menu.
+    Group(gtk::Box),
+    /// Sets apart the items that act on different things.
+    Separator(gtk::Separator),
 }
 
 impl HeaderItem {
-    fn widget(&self) -> &gtk::Widget {
+    pub fn widget(&self) -> &gtk::Widget {
         match self {
             HeaderItem::Pinned(widget) => widget,
             HeaderItem::Button(button) => button.upcast_ref(),
+            HeaderItem::Group(group) => group.upcast_ref(),
+            HeaderItem::Separator(separator) => separator.upcast_ref(),
         }
     }
+
+    /// Whether it may move to the "More actions" menu.
+    fn folds(&self) -> bool {
+        matches!(self, HeaderItem::Button(_) | HeaderItem::Group(_))
+    }
+
+    /// A separator between the items before it and those after it.
+    pub fn separator() -> Self {
+        HeaderItem::Separator(gtk::Separator::new(gtk::Orientation::Vertical))
+    }
+}
+
+/// `buttons` side by side as one group, as GTK links them.
+pub fn linked(buttons: &[&gtk::Button]) -> gtk::Box {
+    let group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    group.add_css_class("linked");
+    for button in buttons {
+        group.append(*button);
+    }
+    group
+}
+
+/// A button that opens a menu, labelled `label` with a down arrow, as
+/// GTK's menu buttons are: it pops its menu up itself
+/// ([`crate::share::popup_menu`]), so that it folds as any button does.
+pub fn menu_button(label: &str) -> gtk::Button {
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    content.append(&gtk::Label::new(Some(label)));
+    content.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
+    let button = gtk::Button::new();
+    button.set_child(Some(&content));
+    button
+}
+
+/// The text of `button`: its label, or that of a [`menu_button`].
+fn text(button: &gtk::Button) -> glib::GString {
+    button
+        .label()
+        .or_else(|| {
+            button
+                .child()
+                .and_then(|content| content.first_child())
+                .and_downcast::<gtk::Label>()
+                .map(|label| label.label())
+        })
+        .unwrap_or_default()
+}
+
+/// The items to lay out: those shown, each separator only between two
+/// others.
+fn shown(items: &[HeaderItem]) -> Vec<&HeaderItem> {
+    let mut shown: Vec<&HeaderItem> = Vec::new();
+    for item in items.iter().filter(|item| item.widget().is_visible()) {
+        if matches!(item, HeaderItem::Separator(_))
+            && shown
+                .last()
+                .is_none_or(|last| matches!(last, HeaderItem::Separator(_)))
+        {
+            continue;
+        }
+        shown.push(item);
+    }
+    if shown
+        .last()
+        .is_some_and(|last| matches!(last, HeaderItem::Separator(_)))
+    {
+        shown.pop();
+    }
+    shown
 }
 
 mod imp {
@@ -96,10 +174,7 @@ mod imp {
     impl WidgetImpl for HeaderActions {
         fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             let items = self.items.borrow();
-            let shown: Vec<&HeaderItem> = items
-                .iter()
-                .filter(|item| item.widget().is_visible())
-                .collect();
+            let shown = shown(&items);
             if orientation == gtk::Orientation::Vertical {
                 let (minimum, natural) = shown
                     .iter()
@@ -115,13 +190,10 @@ mod imp {
             let natural = row_width(shown.iter().map(|item| natural_width(item.widget())));
             let mut pinned: Vec<i32> = shown
                 .iter()
-                .filter(|item| matches!(item, HeaderItem::Pinned(_)))
+                .filter(|item| !item.folds())
                 .map(|item| natural_width(item.widget()))
                 .collect();
-            if shown
-                .iter()
-                .any(|item| matches!(item, HeaderItem::Button(_)))
-            {
+            if shown.iter().any(|item| item.folds()) {
                 pinned.push(natural_width(self.more.upcast_ref()));
             }
             let minimum = row_width(pinned.into_iter()).min(natural);
@@ -130,25 +202,27 @@ mod imp {
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
             let items = self.items.borrow();
-            let shown: Vec<&HeaderItem> = items
-                .iter()
-                .filter(|item| item.widget().is_visible())
-                .collect();
+            // Separators left out stay out of sight.
+            for item in items.iter() {
+                if let HeaderItem::Separator(separator) = item {
+                    separator.set_child_visible(false);
+                }
+            }
+            let shown = shown(&items);
             let all = row_width(shown.iter().map(|item| natural_width(item.widget())));
             let mut fits = vec![true; shown.len()];
             if all > width {
-                // What is left for the buttons once the pinned items and the
-                // menu have their room; the first buttons that fit take it.
+                // What is left for the buttons once the pinned items, the
+                // separators and the menu have their room; the first
+                // buttons that fit take it.
                 let mut room = width - natural_width(self.more.upcast_ref());
-                for item in &shown {
-                    if let HeaderItem::Pinned(widget) = item {
-                        room -= natural_width(widget) + SPACING;
-                    }
+                for item in shown.iter().filter(|item| !item.folds()) {
+                    room -= natural_width(item.widget()) + SPACING;
                 }
                 let mut full = false;
                 for (index, item) in shown.iter().enumerate() {
-                    if let HeaderItem::Button(button) = item {
-                        let needed = natural_width(button.upcast_ref()) + SPACING;
+                    if item.folds() {
+                        let needed = natural_width(item.widget()) + SPACING;
                         full |= needed > room;
                         if full {
                             fits[index] = false;
@@ -158,12 +232,14 @@ mod imp {
                     }
                 }
             }
-            // The menu takes the place of the first button that does not fit.
+            // The menu takes the place of the first button that does not
+            // fit; a separator after it would set nothing apart.
             let mut row: Vec<&gtk::Widget> = Vec::new();
             let mut collapsed = false;
             for (item, fits) in shown.iter().zip(&fits) {
-                item.widget().set_child_visible(*fits);
-                if *fits {
+                let fits = *fits && !(collapsed && matches!(item, HeaderItem::Separator(_)));
+                item.widget().set_child_visible(fits);
+                if fits {
                     row.push(item.widget());
                 } else if !collapsed {
                     collapsed = true;
@@ -218,21 +294,36 @@ impl HeaderActions {
         while let Some(child) = imp.menu.first_child() {
             imp.menu.remove(&child);
         }
+        let mut folded: Vec<gtk::Button> = Vec::new();
         for item in imp.items.borrow().iter() {
-            let HeaderItem::Button(button) = item else {
-                continue;
-            };
-            if !button.is_visible() || button.is_child_visible() {
+            if !item.folds() || !item.widget().is_visible() || item.widget().is_child_visible() {
                 continue;
             }
-            let entry = gtk::Button::with_label(&button.label().unwrap_or_default());
+            match item {
+                HeaderItem::Button(button) => folded.push(button.clone()),
+                HeaderItem::Group(group) => {
+                    let mut child = group.first_child();
+                    while let Some(current) = child {
+                        child = current.next_sibling();
+                        if let Ok(button) = current.downcast::<gtk::Button>()
+                            && button.is_visible()
+                        {
+                            folded.push(button);
+                        }
+                    }
+                }
+                HeaderItem::Pinned(_) | HeaderItem::Separator(_) => {}
+            }
+        }
+        for button in folded {
+            let entry = gtk::Button::with_label(&text(&button));
             entry.add_css_class("flat");
             entry.set_tooltip_text(button.tooltip_text().as_deref());
             if let Some(label) = entry.child().and_downcast::<gtk::Label>() {
                 label.set_xalign(0.0);
             }
             // Weak: the menu button owns this entry.
-            let (more, button) = (imp.more.downgrade(), button.clone());
+            let more = imp.more.downgrade();
             entry.connect_clicked(move |_| {
                 if let Some(more) = more.upgrade() {
                     more.popdown();
@@ -251,12 +342,19 @@ impl HeaderActions {
 }
 
 /// Where a popover for `button` should point: the button, or the "More
-/// actions" menu while the button is in it.
+/// actions" menu while the button, or its group, is in it.
 pub fn anchor(button: &gtk::Button) -> gtk::Widget {
-    match button.parent().and_downcast::<HeaderActions>() {
-        Some(actions) if !button.is_child_visible() => actions.imp().more.clone().upcast(),
-        _ => button.clone().upcast(),
+    let mut item: gtk::Widget = button.clone().upcast();
+    while let Some(parent) = item.parent() {
+        if let Some(actions) = parent.downcast_ref::<HeaderActions>() {
+            if !item.is_child_visible() {
+                return actions.imp().more.clone().upcast();
+            }
+            break;
+        }
+        item = parent;
     }
+    button.clone().upcast()
 }
 
 fn natural_width(widget: &gtk::Widget) -> i32 {

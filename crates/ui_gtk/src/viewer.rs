@@ -17,7 +17,7 @@
 //! them or draw a missed face; it is toggled from the header, or opened
 //! directly from a face.
 //!
-//! The header's heart, centred with "Change date and time…", marks the
+//! The header's heart, centred with "Change date…", marks the
 //! item as a favourite or not; its filled or outlined shape says which it
 //! is. Its Share menu, and a drag of the fitted picture, share the item
 //! ([`crate::share`]), unless it is in the Trash or its original missing.
@@ -217,7 +217,7 @@ pub struct Viewer {
     closing: RefCell<Option<Box<dyn Fn()>>>,
     /// Goes back one level: Esc and the back button.
     back: RefCell<Option<Box<dyn Fn()>>>,
-    /// Opens "Change date and time…" for the item shown.
+    /// Opens "Change date…" for the item shown.
     change_date: RefCell<Option<ItemCallback>>,
     /// Opens "Export…" for the item shown.
     export: RefCell<Option<ItemCallback>>,
@@ -269,7 +269,7 @@ impl Viewer {
         let heart = gtk::Button::from_icon_name("glister-heart-outline-symbolic");
         heart.add_css_class("flat");
         heart.set_focus_on_click(false);
-        let change_date = gtk::Button::with_label("Change date and time…");
+        let change_date = gtk::Button::with_label("Change date…");
         change_date.set_focus_on_click(false);
         let export = gtk::Button::with_label("Export…");
         export.set_focus_on_click(false);
@@ -433,7 +433,7 @@ impl Viewer {
         self.back.replace(Some(Box::new(callback)));
     }
 
-    /// `callback` opens "Change date and time…" for the item shown.
+    /// `callback` opens "Change date…" for the item shown.
     pub fn connect_change_date(&self, callback: impl Fn(TimelineItem) + 'static) {
         self.change_date.replace(Some(Box::new(callback)));
     }

@@ -307,6 +307,22 @@ impl LibraryStore {
             .execute("UPDATE preferences SET play_videos_on_hover = ?1", [on])?;
         Ok(())
     }
+
+    /// Whether a person's page opens on their faces rather than their
+    /// photos, as last chosen. Off in a new library.
+    pub fn person_page_faces(&self) -> StoreResult<bool> {
+        Ok(self
+            .connection
+            .query_row("SELECT person_page_faces FROM preferences", [], |row| {
+                row.get(0)
+            })?)
+    }
+
+    pub fn set_person_page_faces(&mut self, on: bool) -> StoreResult<()> {
+        self.connection
+            .execute("UPDATE preferences SET person_page_faces = ?1", [on])?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

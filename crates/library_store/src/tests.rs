@@ -101,6 +101,14 @@ fn videos_play_on_hover_until_turned_off() {
 }
 
 #[test]
+fn a_persons_page_opens_on_the_view_last_chosen() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    assert_eq!(store.person_page_faces(), Ok(false));
+    store.set_person_page_faces(true).expect("stored");
+    assert_eq!(store.person_page_faces(), Ok(true));
+}
+
+#[test]
 fn a_library_file_uses_wal_and_reopens() {
     let folder = std::env::temp_dir().join(format!("glister-store-{}", std::process::id()));
     let path = folder.join("nested").join("library.sqlite");

@@ -476,6 +476,8 @@ pub struct DemoSource {
     play_videos_on_hover: Cell<bool>,
     /// Made from the items' gaps once they are generated.
     events: std::cell::OnceCell<MemoryEvents>,
+    /// Whether a person's page opens on their faces, for this run only.
+    person_page_faces: Cell<bool>,
     albums: MemoryAlbums,
     tags: MemoryTags,
     trash: MemoryTrash,
@@ -718,6 +720,7 @@ impl DemoSource {
             export_tags: Cell::new(false),
             play_videos_on_hover: Cell::new(true),
             events: std::cell::OnceCell::new(),
+            person_page_faces: Cell::new(false),
             albums: MemoryAlbums::default(),
             tags: demo_tags(),
             trash: MemoryTrash::default(),
@@ -868,6 +871,15 @@ impl LibrarySource for DemoSource {
 
     fn set_play_videos_on_hover(&self, on: bool) -> LocalFuture<Result<(), String>> {
         self.play_videos_on_hover.set(on);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn person_page_faces(&self) -> LocalFuture<Result<bool, String>> {
+        Box::pin(std::future::ready(Ok(self.person_page_faces.get())))
+    }
+
+    fn set_person_page_faces(&self, on: bool) -> LocalFuture<Result<(), String>> {
+        self.person_page_faces.set(on);
         Box::pin(std::future::ready(Ok(())))
     }
 

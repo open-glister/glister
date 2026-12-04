@@ -17,7 +17,7 @@
 //! The timeline shown (Photos, Favourites, an album, or a person's photos)
 //! has the window's selection actions ([`SelectionActions`]): in the header
 //! while something is selected, and in the menu of a secondary click on a
-//! picture. "Change date and time…" and the favourite's heart also work on
+//! picture. "Change date…" and the favourite's heart also work on
 //! the picture the viewer shows, from its header, Ctrl+Shift+D or Ctrl+D.
 //! "Add tag…" (Ctrl+T) also tags the picture the viewer shows.
 //! The selection, or the picture viewed, can be shared: dragged out,
@@ -231,6 +231,8 @@ struct Navigation {
     /// The header's slot for the page's controls.
     view_controls: gtk::Box,
     timeline_controls: gtk::Box,
+    /// The thumbnail style switch, shown with a timeline.
+    style_switch: gtk::Box,
     sidebar: Rc<Sidebar>,
     people: Option<Rc<PeoplePages>>,
     import: Rc<ImportPage>,
@@ -287,7 +289,7 @@ struct Navigation {
     enabled: Cell<bool>,
     source: Rc<dyn LibrarySource>,
     notifications: Notifications,
-    /// How "Change date and time…" opens: as last used.
+    /// How "Change date…" opens: as last used.
     date_mode: Rc<Cell<date_dialog::Mode>>,
     /// The size, quality and folder "Export…" last used.
     export_choices: Rc<RefCell<export_dialog::Choices>>,
@@ -381,12 +383,12 @@ impl Navigation {
             }
         }
         self.back.set_visible(!self.history.borrow().is_empty());
-        let mut timeline = page == Page::Photos || page.collection().is_some();
+        let mut style = page == Page::Photos || page.collection().is_some();
         let collection = self.collection_of(page);
         let mut actions = Vec::new();
         // A person's Photos/Faces switch comes first, then the thumbnail
-        // controls, the most permanent, next to the menu. With a person's
-        // faces those hide and the switch moves right (maintainer's choice).
+        // controls, the most permanent, next to the menu. With faces, the
+        // size alone shows: it sizes the faces.
         let mut controls: Vec<gtk::Widget> = Vec::new();
         let title = match (page, &self.people) {
             (Page::Photos, _) => "Photos".to_owned(),
@@ -422,9 +424,12 @@ impl Navigation {
                         actions = people.person.header_items(self.selection.header_items());
                         controls.push(people.person.view_switch());
                         controls.push(self.timeline_controls.clone().upcast());
-                        timeline = !people.person.showing_faces();
+                        style = !people.person.showing_faces();
                     }
-                    Page::Group(_) => actions = people.group.header_items(),
+                    Page::Group(_) => {
+                        actions = people.group.header_items();
+                        controls.push(self.timeline_controls.clone().upcast());
+                    }
                     _ => {}
                 }
                 people.title(page)
@@ -443,7 +448,7 @@ impl Navigation {
         self.actions.set_items(actions);
         set_view_controls(&self.view_controls, &controls);
         self.title.set_label(&title);
-        self.timeline_controls.set_visible(timeline);
+        self.style_switch.set_visible(style);
         self.stack.set_visible_child_name(page.name());
         self.sidebar.select(page.destination());
         glister_profiler::profile!(
@@ -2170,7 +2175,7 @@ impl Navigation {
         );
     }
 
-    /// Opens "Change date and time…" for `items`, in timeline order, then
+    /// Opens "Change date…" for `items`, in timeline order, then
     /// changes them as the user chose. The timeline then reloads, with the
     /// selection kept, and the viewer shows the new date.
     fn change_dates(self: &Rc<Self>, items: Vec<TimelineItem>) {
@@ -2706,7 +2711,7 @@ pub fn build_with(
             Rc::clone(&sidebar),
             Rc::clone(&items),
             top_inset,
-            header.timeline_controls.clone().upcast(),
+            header.style_switch.clone().upcast(),
         )
     });
     let import = ImportPage::new(source.clone(), &notifications, top_inset as i32);
@@ -2721,6 +2726,7 @@ pub fn build_with(
         actions: header.actions.clone(),
         view_controls: header.view_controls.clone(),
         timeline_controls: header.timeline_controls.clone(),
+        style_switch: header.style_switch.clone(),
         sidebar: Rc::clone(&sidebar),
         people: pages.clone(),
         import: Rc::clone(&import),
@@ -3064,9 +3070,13 @@ pub fn build_with(
             }
         });
     }
+    let people = navigation.people.as_ref().map(Rc::downgrade);
     header.tile_size.connect_value_changed(move |scale| {
         for view in &timelines {
             view.set_tile_size(scale.value() as f32);
+        }
+        if let Some(people) = people.as_ref().and_then(|people| people.upgrade()) {
+            people.set_tile_size(scale.value());
         }
     });
     let sidebar_widget = sidebar.widget.clone();

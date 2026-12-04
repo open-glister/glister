@@ -16,6 +16,7 @@ use crate::{
         SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL, SCHEMA_V10_SQL, SCHEMA_V11_SQL,
         SCHEMA_V12_SQL, SCHEMA_V13_SQL, SCHEMA_V14_SQL, SCHEMA_V15_SQL, SCHEMA_V16_SQL,
         SCHEMA_V17_SQL, SCHEMA_V18_SQL, SCHEMA_V19_SQL, SCHEMA_V20_SQL, SCHEMA_V21_SQL,
+        SCHEMA_V22_SQL,
     },
     shotwell::shotwell_levels,
 };
@@ -156,9 +157,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V21_SQL,
         then: None,
     },
+    Migration {
+        version: 22,
+        description: "preferences: a person's page on their faces",
+        sql: SCHEMA_V22_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 21;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 22;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -709,6 +716,21 @@ mod tests {
             })
             .expect("the preference");
         assert!(on);
+    }
+
+    #[test]
+    fn a_version_21_library_upgrades_with_a_persons_page_on_their_photos() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 21).expect("version 21");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let faces: bool = connection
+            .query_row("SELECT person_page_faces FROM preferences", [], |row| {
+                row.get(0)
+            })
+            .expect("the preference");
+        assert!(!faces);
     }
 
     #[test]

@@ -30,7 +30,7 @@ use crate::{
 pub const HEADER_HEIGHT: i32 = 50;
 
 /// The tile sizes the slider spans, and its steps.
-const TILE_SIZE_MIN: f64 = 72.0;
+pub const TILE_SIZE_MIN: f64 = 72.0;
 const TILE_SIZE_MAX: f64 = 360.0;
 const TILE_SIZE_STEP: f64 = 24.0;
 
@@ -46,8 +46,11 @@ pub struct Header {
     pub actions: HeaderActions,
     /// The page's controls, at the right ([`set_view_controls`]).
     pub view_controls: gtk::Box,
-    /// The style and size of timeline thumbnails.
+    /// The style and size of timeline thumbnails; the size alone sizes
+    /// the faces of a grid of faces.
     pub timeline_controls: gtk::Box,
+    /// The style switch, shown with a timeline.
+    pub style_switch: gtk::Box,
     /// Searches the library (Ctrl+F); its results show as a page.
     pub search: SearchField,
     /// Spins while changes wait to be stored.
@@ -264,6 +267,7 @@ impl Header {
             actions,
             view_controls,
             timeline_controls,
+            style_switch: switch,
             search,
             pending,
             styles,

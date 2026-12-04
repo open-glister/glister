@@ -41,6 +41,7 @@ use crate::{
 };
 
 mod events;
+mod header;
 mod hidden;
 mod hover_preview;
 mod missing;
@@ -70,6 +71,7 @@ struct SmallLibrary {
     blurred_fill: Cell<bool>,
     export_tags: Cell<bool>,
     play_videos_on_hover: Cell<bool>,
+    person_page_faces: Cell<bool>,
     shotwell: Option<ShotwellLibrary>,
     shotwell_items: Vec<TimelineItem>,
     /// Each timeline after the first, as it changes.
@@ -148,6 +150,7 @@ impl SmallLibrary {
             blurred_fill: Cell::new(true),
             export_tags: Cell::new(false),
             play_videos_on_hover: Cell::new(true),
+            person_page_faces: Cell::new(false),
             shotwell: None,
             shotwell_items: Vec::new(),
             reloads: async_channel::unbounded(),
@@ -295,6 +298,15 @@ impl LibrarySource for SmallLibrary {
 
     fn set_play_videos_on_hover(&self, on: bool) -> LocalFuture<Result<(), String>> {
         self.play_videos_on_hover.set(on);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn person_page_faces(&self) -> LocalFuture<Result<bool, String>> {
+        Box::pin(std::future::ready(Ok(self.person_page_faces.get())))
+    }
+
+    fn set_person_page_faces(&self, on: bool) -> LocalFuture<Result<(), String>> {
+        self.person_page_faces.set(on);
         Box::pin(std::future::ready(Ok(())))
     }
 
@@ -1028,16 +1040,19 @@ fn people_window_of(
     people: Rc<FakePeople>,
     width: Option<i32>,
 ) -> (gtk::ApplicationWindow, gtk::Widget) {
+    let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
+    people_window_with(people, library, width)
+}
+
+/// The same over `library`.
+fn people_window_with(
+    people: Rc<FakePeople>,
+    library: Rc<SmallLibrary>,
+    width: Option<i32>,
+) -> (gtk::ApplicationWindow, gtk::Widget) {
     crate::style::install();
     let app = test_application();
-    let items = generate_items(20, 7);
-    let window = crate::main_window::build(
-        &app,
-        Rc::new(SmallLibrary::new(items)),
-        Some(people),
-        None,
-        None,
-    );
+    let window = crate::main_window::build(&app, library, Some(people), None, None);
     if let Some(width) = width {
         window.set_default_size(width, 700);
     }
@@ -1077,7 +1092,42 @@ fn header_actions(root: &gtk::Widget) -> HeaderActions {
 fn header_button(root: &gtk::Widget, text: &str) -> Option<gtk::Button> {
     descendants::<gtk::Button>(header_actions(root).upcast_ref())
         .into_iter()
-        .find(|button| button.is_visible() && button.label().as_deref() == Some(text))
+        .find(|button| {
+            button.is_visible()
+                && (button.label().as_deref() == Some(text)
+                    || descendants::<gtk::Label>(button.upcast_ref())
+                        .iter()
+                        .any(|label| label.label() == text))
+        })
+}
+
+/// The entry labelled `text` of the open `menu`.
+fn menu_entry(menu: &gtk::PopoverMenu, text: &str) -> gtk::Widget {
+    descendants::<gtk::Widget>(menu.upcast_ref())
+        .into_iter()
+        .find(|entry| {
+            entry.type_().name() == "GtkModelButton"
+                && descendants::<gtk::Label>(entry)
+                    .iter()
+                    .any(|label| label.label() == text)
+        })
+        .expect(text)
+}
+
+/// The menu shown under `root`.
+fn open_menu_under(root: &gtk::Widget) -> gtk::PopoverMenu {
+    descendants::<gtk::PopoverMenu>(root)
+        .into_iter()
+        .find(|menu| menu.is_visible())
+        .expect("a menu")
+}
+
+/// Chooses `entry`, "To album…" or "Tag…", in the header's Add menu.
+fn add_from_header(root: &gtk::Widget, entry: &str) {
+    header_button(root, "Add").expect("Add").emit_clicked();
+    run_for(Duration::from_millis(50));
+    menu_entry(&open_menu_under(root), entry).emit_by_name::<()>("clicked", &[]);
+    run_for(Duration::from_millis(50));
 }
 
 /// Opens Ada's faces and selects the second.
@@ -1136,7 +1186,7 @@ fn people_shows_everyone_and_opens_a_person_and_a_group() {
 
     button_labelled(&root, "Ada").expect("Ada").emit_clicked();
     run_for(Duration::from_millis(150));
-    assert!(label_shown(&root, "Rename…"));
+    assert!(header_button(&root, "Rename…").is_some());
     let timelines = descendants::<TimelineView>(&root);
     let theirs = timelines
         .iter()
@@ -1404,8 +1454,9 @@ fn assert_at_the_right(root: &gtk::Widget, control: &impl IsA<gtk::Widget>, what
 fn actions_sit_in_the_header_as_tall_as_the_toggle_groups() {
     let items = generate_items(20, 7);
     let people = Rc::new(FakePeople::new(&items));
-    // Wide enough for a face's first six actions beside the search field:
-    // at the default width the sixth folds into "More actions".
+    // Wide enough for a face's first actions beside the thumbnail size and
+    // the search field: at the default width all but Confirm fold into
+    // "More actions".
     let (window, root) = people_window_of(Rc::clone(&people), Some(1600));
     let actions = header_actions(&root);
     assert!(
@@ -1447,7 +1498,7 @@ fn actions_sit_in_the_header_as_tall_as_the_toggle_groups() {
     open_people(&root);
     select_adas_second_face(&root);
     let actions = header_actions(&root);
-    for text in ["Confirm", "Not them", "Use as main face"] {
+    for text in ["Confirm", "Not them", "Move to…"] {
         let button = header_button(&root, text).expect(text);
         assert!(button.is_drawable(), "{text} shown in the header");
     }
@@ -1549,7 +1600,7 @@ fn view_controls_sit_at_the_right_and_only_actions_are_centred() {
     assert_at_the_right(&root, &toggle_labelled(&root, "Faces"), "Faces");
     assert!(
         switch_at(&root, "Faces") > photos_at,
-        "with the thumbnail controls hidden, the switch moves right"
+        "with the style hidden, the switch moves right"
     );
     let confirm = header_button(&root, "Confirm").expect("Confirm");
     assert!(
@@ -1557,11 +1608,12 @@ fn view_controls_sit_at_the_right_and_only_actions_are_centred() {
         "Confirm centred"
     );
     assert!(
-        !descendants::<gtk::Scale>(view_controls(&root).upcast_ref())
+        !descendants::<gtk::ToggleButton>(view_controls(&root).upcast_ref())
             .iter()
-            .any(|scale| scale.is_drawable()),
-        "no thumbnail size for faces"
+            .any(|toggle| toggle.is_drawable() && toggle.label().as_deref() == Some("Mosaic")),
+        "no thumbnail style for faces"
     );
+    assert_at_the_right(&root, &scale(&root), "the size slider, for the faces");
 
     // The viewer.
     toggle_labelled(&root, "Photos").set_active(true);
@@ -1581,7 +1633,7 @@ fn view_controls_sit_at_the_right_and_only_actions_are_centred() {
 fn a_narrow_window_folds_the_last_actions_into_a_menu() {
     let items = generate_items(20, 7);
     let people = Rc::new(FakePeople::new(&items));
-    let (window, root) = people_window_of(Rc::clone(&people), Some(640));
+    let (window, root) = people_window(Rc::clone(&people));
     open_people(&root);
     select_adas_second_face(&root);
     let actions = header_actions(&root);
@@ -1725,9 +1777,10 @@ fn esc_goes_back_one_level_at_a_time() {
     open_first_photo(&root);
     press_escape(&window);
     assert!(!viewer_shown(&root));
-    assert!(label_shown(&root, "Rename…"), "back on Ada's page");
+    assert_eq!(header_title(&root), "Ada", "back on Ada's page");
     press_escape(&window);
-    assert!(label_shown(&root, "Ada") && !label_shown(&root, "Rename…"));
+    assert_eq!(header_title(&root), "People");
+    assert!(label_shown(&root, "Ada"));
     press_escape(&window);
     assert!(label_shown(&root, "Ada"), "the overview is a top level");
 
@@ -2382,9 +2435,9 @@ fn ctrl_a_selects_all_and_esc_clears_the_selection_before_going_back() {
     click(&photos, 0, NONE);
     press_escape(&window);
     assert!(selected(&photos).is_empty());
-    assert!(label_shown(&root, "Rename…"), "still on Ada's page");
+    assert_eq!(header_title(&root), "Ada", "still on Ada's page");
     press_escape(&window);
-    assert!(!label_shown(&root, "Rename…"), "back to everyone");
+    assert_eq!(header_title(&root), "People", "back to everyone");
     window.close();
     run_for(Duration::from_millis(50));
 }
@@ -2422,18 +2475,35 @@ fn the_header_counts_the_selection_and_offers_its_actions() {
     let view = shown_timeline(&root);
     let actions = header_actions(&root);
     let shown = |text: &str| label_shown(actions.upcast_ref(), text);
-    assert!(header_button(&root, "Open").is_none(), "nothing selected");
+    let faces = || {
+        descendants::<gtk::Button>(actions.upcast_ref())
+            .into_iter()
+            .find(|button| {
+                button.is_drawable()
+                    && button.tooltip_text().as_deref() == Some("Faces in this photo")
+            })
+    };
+    assert!(
+        header_button(&root, "Change date…").is_none(),
+        "nothing selected"
+    );
 
     let photo = photos(&view)[0] as usize;
     click(&view, photo, NONE);
     assert!(shown("1 selected"));
-    assert!(header_button(&root, "Open").is_some());
-    assert!(header_button(&root, "Faces in this photo…").is_some());
+    // A double click opens it: the header has no Open.
+    assert!(header_button(&root, "Open").is_none());
+    let icon = faces().expect("the faces icon");
+    assert_eq!(icon.icon_name().as_deref(), Some("auth-face-symbolic"));
     let next = (0..20).find(|&index| index != photo).expect("another");
     click(&view, next, CTRL);
     assert!(shown("2 selected"));
-    assert!(header_button(&root, "Open").is_none(), "Open is for one");
-    assert!(header_button(&root, "Change date and time…").is_some());
+    assert!(faces().is_none(), "faces are for one photo");
+    assert!(header_button(&root, "Change date…").is_some());
+    assert!(header_button(&root, "Change date and time…").is_none());
+    assert!(header_button(&root, "Add to album…").is_none(), "under Add");
+    assert!(header_button(&root, "Add tag…").is_none(), "under Add");
+    assert!(header_button(&root, "Add").is_some());
 
     // The clear button empties it; the view's options stay at the right.
     descendants::<gtk::Button>(actions.upcast_ref())
@@ -2495,7 +2565,7 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Add tag…",
             "Add to album…",
             "Add to favourites",
-            "Change date and time…",
+            "Change date…",
             "Copy originals",
             "Ctrl+A",
             "Ctrl+C",
@@ -2526,7 +2596,7 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Add tag…",
             "Add to album…",
             "Add to favourites",
-            "Change date and time…",
+            "Change date…",
             "Copy originals",
             "Ctrl+A",
             "Ctrl+C",
@@ -2902,7 +2972,7 @@ fn an_empty_library_without_shotwells_says_where_it_looked() {
     window.close();
 }
 
-/// The "Change date and time…" dialog shown over `parent`.
+/// The "Change date…" dialog shown over `parent`.
 fn date_dialog(parent: &gtk::ApplicationWindow) -> Option<gtk::Window> {
     gtk::Window::list_toplevels()
         .into_iter()
@@ -3155,7 +3225,7 @@ fn the_viewer_sets_the_date_and_time_of_its_picture() {
     assert!(date_dialog(&window).is_none());
     assert!(library.date_changes.borrow().is_empty());
 
-    click_button(&root, "Change date and time…");
+    click_button(&root, "Change date…");
     let dialog = date_dialog(&window)
         .expect("the dialog")
         .upcast::<gtk::Widget>();
@@ -3423,9 +3493,7 @@ fn an_album_is_made_filled_renamed_and_deleted_without_its_pictures() {
     ];
     click(&view, photos[0] as usize, NONE);
     click(&view, photos[1] as usize, CTRL);
-    let add = header_button(&root, "Add to album…").expect("Add to album");
-    add.emit_clicked();
-    run_for(Duration::from_millis(50));
+    add_from_header(&root, "To album…");
     // Esc in its search field closes the chooser.
     let chooser_open = || {
         descendants::<gtk::Popover>(&root)
@@ -3443,8 +3511,7 @@ fn an_album_is_made_filled_renamed_and_deleted_without_its_pictures() {
         .emit_by_name::<()>("stop-search", &[]);
     run_for(Duration::from_millis(50));
     assert!(!chooser_open());
-    add.emit_clicked();
-    run_for(Duration::from_millis(50));
+    add_from_header(&root, "To album…");
     answer_popover(&root, "trip");
     assert_eq!(
         library.changes.borrow().last(),
@@ -3455,15 +3522,11 @@ fn an_album_is_made_filled_renamed_and_deleted_without_its_pictures() {
     );
     assert!(label_shown(&root, "Added 2 photos to “Trip”."));
     // The note counts what was added: here, nothing new.
-    add.emit_clicked();
-    run_for(Duration::from_millis(50));
+    add_from_header(&root, "To album…");
     answer_popover(&root, "Trip");
     assert!(label_shown(&root, "Already in “Trip”."));
     click(&view, photos[0] as usize, NONE);
-    header_button(&root, "Add to album…")
-        .expect("Add to album")
-        .emit_clicked();
-    run_for(Duration::from_millis(50));
+    add_from_header(&root, "To album…");
     answer_popover(&root, "Beach");
     assert_eq!(library.albums.items(AlbumId(2)), [ids[0]]);
     assert_eq!(sidebar_albums(&root), ["Beach", "Trip"]);
@@ -4126,10 +4189,7 @@ fn the_notes_undo_button_undoes_what_it_reports() {
     ];
     click(&view, pictures[0] as usize, NONE);
     click(&view, pictures[1] as usize, CTRL);
-    header_button(&root, "Add to album…")
-        .expect("Add to album")
-        .emit_clicked();
-    run_for(Duration::from_millis(50));
+    add_from_header(&root, "To album…");
     answer_popover(&root, "Trip");
     assert!(label_shown(&root, "Added 2 photos to “Trip”."));
     assert_eq!(library.albums.items(trip), ids);
@@ -5263,12 +5323,9 @@ fn a_tag_is_given_listed_renamed_and_deleted_without_its_pictures() {
     assert_eq!(sidebar_tags(&root), [("Trip".to_owned(), 0)]);
     assert_eq!(library.tags.items(trip), ids[..2]);
 
-    // "Add tag…" in the header finds it, whatever its case.
+    // The header's "Add", "Tag…" finds it, whatever its case.
     click(&view, photos[2] as usize, NONE);
-    header_button(&root, "Add tag…")
-        .expect("Add tag")
-        .emit_clicked();
-    run_for(Duration::from_millis(50));
+    add_from_header(&root, "Tag…");
     answer_popover(&root, "trip");
     assert_eq!(
         library.changes.borrow().last(),

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! "Change date and time…", for one item or a selection: one small dialog.
+//! "Change date…", for one item or a selection: one small dialog.
 //!
 //! The first item, in timeline order, is the reference the fields show.
 //! There are three ways to change the items:

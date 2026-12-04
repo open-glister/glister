@@ -25,7 +25,7 @@ use gtk::{gio, glib, prelude::*};
 
 use crate::{
     face_avatar::FaceAvatar,
-    header_actions::{self, HeaderItem},
+    header_actions::{self, HeaderItem, linked},
     main_window::Page,
     name_chooser::{self, Choice},
     notifications::Notifications,
@@ -35,13 +35,25 @@ use crate::{
     },
     sidebar::Sidebar,
     source::{ItemId, LibrarySource, LocalFuture, TimelineItem},
-    timeline_view::TimelineView,
+    timeline_view::{DEFAULT_TILE_SIZE, TimelineView},
 };
 
 /// A card's face, in the overview.
 const CARD_FACE: i32 = 128;
-/// A face in a grid of faces.
+/// A face in a grid of faces, with the thumbnail slider at its default.
 const GRID_FACE: i32 = 96;
+/// The same, with the slider at its smallest.
+const GRID_FACE_MIN: i32 = 64;
+
+/// The faces' size in a grid of faces for the thumbnail slider at
+/// `tile_size`: from [`GRID_FACE_MIN`] at the slider's smallest, through
+/// [`GRID_FACE`] at its default, to 200 at its largest, within the
+/// 256-pixel crops.
+pub fn grid_face(tile_size: f64) -> i32 {
+    let (smallest, default) = (crate::header::TILE_SIZE_MIN, f64::from(DEFAULT_TILE_SIZE));
+    let rate = f64::from(GRID_FACE - GRID_FACE_MIN) / (default - smallest);
+    (f64::from(GRID_FACE_MIN) + (tile_size - smallest) * rate).round() as i32
+}
 
 /// "1 photo", "2 photos".
 pub fn count(value: u64, one: &str, many: &str) -> String {
@@ -471,10 +483,13 @@ impl OverviewPage {
 /// it.
 pub struct FaceGrid {
     pub widget: gtk::ScrolledWindow,
+    view: gtk::GridView,
+    /// The faces' size, which the thumbnail slider sets ([`grid_face`]).
+    face_size: Rc<Cell<i32>>,
     /// "3 selected", while faces are.
     selected: gtk::Label,
     /// The actions on the selection.
-    actions: RefCell<Vec<gtk::Button>>,
+    actions: RefCell<Vec<HeaderItem>>,
     /// Whether the grid is shown, and with it its count and actions.
     active: Rc<Cell<bool>>,
     store: gio::ListStore,
@@ -488,13 +503,15 @@ impl FaceGrid {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let selection = gtk::MultiSelection::new(Some(store.clone()));
         let factory = gtk::SignalListItemFactory::new();
-        factory.connect_setup(|_, item| {
+        let face_size = Rc::new(Cell::new(GRID_FACE));
+        let size = Rc::clone(&face_size);
+        factory.connect_setup(move |_, item| {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
                 return;
             };
             let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
             content.add_css_class("face-cell");
-            content.append(&FaceAvatar::new(GRID_FACE));
+            content.append(&FaceAvatar::new(size.get()));
             let caption = gtk::Label::new(None);
             caption.add_css_class("card-subtitle");
             content.append(&caption);
@@ -571,6 +588,8 @@ impl FaceGrid {
         selected.set_visible(false);
         let grid = Self {
             widget,
+            view,
+            face_size,
             selected,
             actions: RefCell::default(),
             active: Rc::default(),
@@ -585,30 +604,24 @@ impl FaceGrid {
         grid
     }
 
-    /// Adds an action on the selection.
-    fn action(&self, button: &gtk::Button) {
-        button.set_visible(self.active.get());
-        self.actions.borrow_mut().push(button.clone());
+    /// Adds an action on the selection: a button or a linked group.
+    fn action(&self, item: HeaderItem) {
+        item.widget().set_visible(self.active.get());
+        self.actions.borrow_mut().push(item);
     }
 
     /// The count and the actions, for the header.
     fn header_items(&self) -> Vec<HeaderItem> {
         std::iter::once(HeaderItem::Pinned(self.selected.clone().upcast()))
-            .chain(
-                self.actions
-                    .borrow()
-                    .iter()
-                    .cloned()
-                    .map(HeaderItem::Button),
-            )
+            .chain(self.actions.borrow().iter().cloned())
             .collect()
     }
 
     /// Shows or hides the count and the actions with the grid.
     fn set_active(&self, active: bool) {
         self.active.set(active);
-        for button in self.actions.borrow().iter() {
-            button.set_visible(active);
+        for item in self.actions.borrow().iter() {
+            item.widget().set_visible(active);
         }
         show_count(&self.selected, active, self.selection.selection().size());
     }
@@ -694,6 +707,25 @@ impl FaceGrid {
         self.selection.unselect_all();
         self.store.remove_all();
     }
+
+    /// Shows the faces `size` pixels wide: those made so far, each in its
+    /// cell, and those to come.
+    fn set_face_size(&self, size: i32) {
+        if self.face_size.replace(size) == size {
+            return;
+        }
+        let mut cell = self.view.first_child();
+        while let Some(current) = cell {
+            cell = current.next_sibling();
+            if let Some(avatar) = current
+                .first_child()
+                .and_then(|content| content.first_child())
+                .and_downcast::<FaceAvatar>()
+            {
+                avatar.set_size_request(size, size);
+            }
+        }
+    }
 }
 
 /// "3 selected" while the grid is `active` and faces are selected.
@@ -727,8 +759,9 @@ fn ids(faces: &[FaceInfo]) -> Vec<crate::people_source::FaceId> {
     faces.iter().map(|face| face.face.id).collect()
 }
 
-/// "Not a face" and "Ignore", on the grid's selection.
-fn common_actions(context: &Rc<PeopleContext>, grid: &Rc<FaceGrid>) {
+/// "Not a face" and "Ignore", on the grid's selection, for the page to
+/// place.
+fn common_actions(context: &Rc<PeopleContext>, grid: &Rc<FaceGrid>) -> [gtk::Button; 2] {
     let not_face = action_button("Not a face");
     not_face.connect_clicked(on_selection(context, grid, |context, faces| {
         let done = format!(
@@ -746,8 +779,7 @@ fn common_actions(context: &Rc<PeopleContext>, grid: &Rc<FaceGrid>) {
         );
         context.change(PeopleChange::Ignore(ids(&faces)), done, |_| {});
     }));
-    grid.action(&not_face);
-    grid.action(&ignore);
+    [not_face, ignore]
 }
 
 /// A person: their photos in the timeline layout, or their faces to
@@ -758,16 +790,22 @@ pub struct PersonPage {
     grid: Rc<FaceGrid>,
     /// Photos or faces.
     switch: gtk::Box,
+    photos_toggle: gtk::ToggleButton,
     faces_toggle: gtk::ToggleButton,
+    /// Whether the page opens on the faces, as last chosen and stored.
+    faces_last: Cell<bool>,
+    library: Rc<dyn LibrarySource>,
     rename: gtk::Button,
     merge: gtk::Button,
     hide: gtk::Button,
+    /// Rename, Merge and Hide, linked.
+    person_actions: gtk::Box,
     /// "Use automatic main face", shown with the faces while the user's
     /// choice stands.
     automatic: gtk::Button,
     cover_chosen: Cell<bool>,
-    /// The header's timeline controls, shown with the photos.
-    timeline_controls: gtk::Widget,
+    /// The header's thumbnail style switch, shown with the photos.
+    style_switch: gtk::Widget,
     person: Cell<Option<PersonId>>,
 }
 
@@ -776,9 +814,9 @@ impl PersonPage {
         context: &Rc<PeopleContext>,
         library: Rc<dyn LibrarySource>,
         top_inset: f32,
-        timeline_controls: gtk::Widget,
+        style_switch: gtk::Widget,
     ) -> Rc<Self> {
-        let timeline = TimelineView::new(library, top_inset, None);
+        let timeline = TimelineView::new(Rc::clone(&library), top_inset, None);
         let scroller = gtk::ScrolledWindow::new();
         scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
         scroller.set_child(Some(&timeline));
@@ -801,6 +839,7 @@ impl PersonPage {
         let merge = action_button("Merge…");
         merge.set_tooltip_text(Some("Merge into someone else"));
         let hide = action_button("Hide");
+        let person_actions = linked(&[&rename, &merge, &hide]);
         let automatic = action_button("Use automatic main face");
         automatic.set_visible(false);
 
@@ -809,20 +848,50 @@ impl PersonPage {
             timeline,
             grid,
             switch,
+            photos_toggle,
             faces_toggle,
+            faces_last: Cell::new(false),
+            library,
             rename,
             merge,
             hide,
+            person_actions,
             automatic,
             cover_chosen: Cell::new(false),
-            timeline_controls,
+            style_switch,
             person: Cell::new(None),
         });
 
+        let read = page.library.person_page_faces();
         let weak = Rc::downgrade(&page);
+        let weak_context = Rc::downgrade(context);
+        glib::spawn_future_local(async move {
+            let faces = read.await;
+            let (Some(page), Some(context)) = (weak.upgrade(), weak_context.upgrade()) else {
+                return;
+            };
+            match faces {
+                Ok(faces) => page.faces_last.set(faces),
+                Err(error) => context.notifications.show(&error),
+            }
+        });
+        let weak = Rc::downgrade(&page);
+        let weak_context = Rc::downgrade(context);
         page.faces_toggle.connect_toggled(move |toggle| {
-            if let Some(page) = weak.upgrade() {
-                page.show_faces(toggle.is_active());
+            let Some(page) = weak.upgrade() else {
+                return;
+            };
+            let faces = toggle.is_active();
+            page.show_faces(faces);
+            // The next page opens on the view chosen.
+            if page.faces_last.replace(faces) != faces {
+                let stored = page.library.set_person_page_faces(faces);
+                let context = weak_context.clone();
+                glib::spawn_future_local(async move {
+                    if let (Err(error), Some(context)) = (stored.await, context.upgrade()) {
+                        context.notifications.show(&error);
+                    }
+                });
             }
         });
         let weak = Rc::downgrade(&page);
@@ -879,6 +948,7 @@ impl PersonPage {
     fn add_face_actions(self: &Rc<Self>, context: &Rc<PeopleContext>) {
         let grid = &self.grid;
         let confirm = action_button("Confirm");
+        confirm.add_css_class("suggested-action");
         confirm.set_tooltip_text(Some("Yes, these faces are this person"));
         let not_them = action_button("Not them");
         not_them.set_tooltip_text(Some("These faces are someone else, or a stranger"));
@@ -920,16 +990,17 @@ impl PersonPage {
                 }
             });
         }));
-        grid.action(&confirm);
-        grid.action(&not_them);
-        grid.action(&move_to);
-        common_actions(context, grid);
+        let [not_face, ignore] = common_actions(context, grid);
+        grid.action(HeaderItem::Button(confirm));
+        grid.action(HeaderItem::Group(linked(&[&not_them, &not_face, &ignore])));
+        grid.action(HeaderItem::Button(move_to));
         self.add_main_face_actions(context);
     }
 
     /// "Use as main face" on one selected face, and back to automatic.
     fn add_main_face_actions(self: &Rc<Self>, context: &Rc<PeopleContext>) {
         let choose = action_button("Use as main face");
+        choose.add_css_class("suggested-action");
         choose.set_tooltip_text(Some("Show this face for them in People"));
         let page = Rc::downgrade(self);
         let weak_context = Rc::downgrade(context);
@@ -963,20 +1034,21 @@ impl PersonPage {
                 context.change(change, done, |_| {});
             }
         });
-        self.grid.action(&choose);
+        self.grid.action(HeaderItem::Button(choose));
     }
 
     /// The page's actions, for the header: those on the selected photos or
-    /// faces, whichever are shown, then those on the person. `photos` are
-    /// the photos' selection items, which show while photos are selected.
+    /// faces, whichever are shown, then, set apart, those on the person.
+    /// `photos` are the photos' selection items, which show while photos
+    /// are selected.
     pub fn header_items(&self, photos: Vec<HeaderItem>) -> Vec<HeaderItem> {
         let mut items = photos;
         items.extend(self.grid.header_items());
-        items.extend(
-            [&self.automatic, &self.rename, &self.merge, &self.hide]
-                .into_iter()
-                .map(|button| HeaderItem::Button(button.clone())),
-        );
+        items.extend([
+            HeaderItem::separator(),
+            HeaderItem::Button(self.automatic.clone()),
+            HeaderItem::Group(self.person_actions.clone()),
+        ]);
         items
     }
 
@@ -988,20 +1060,26 @@ impl PersonPage {
     fn show_faces(&self, faces: bool) {
         self.widget
             .set_visible_child_name(if faces { "faces" } else { "photos" });
-        self.timeline_controls.set_visible(!faces);
+        self.style_switch.set_visible(!faces);
         self.grid.set_active(faces);
         self.automatic.set_visible(faces && self.cover_chosen.get());
     }
 
-    /// Opens on `person`, showing their photos. `summary` is what the
-    /// overview read of them.
+    /// Opens on `person`, showing their photos or their faces, as last
+    /// chosen. `summary` is what the overview read of them.
     fn open(&self, person: PersonId, summary: Option<&Person>) {
         if self.person.replace(Some(person)) != Some(person) {
             self.timeline.set_items(Vec::new());
             self.grid.clear();
         }
-        self.faces_toggle.set_active(false);
-        self.show_faces(false);
+        let faces = self.faces_last.get();
+        // Activating one toggle of the switch deactivates the other.
+        if faces {
+            self.faces_toggle.set_active(true);
+        } else {
+            self.photos_toggle.set_active(true);
+        }
+        self.show_faces(faces);
         self.show_state(summary);
     }
 
@@ -1181,7 +1259,9 @@ impl GroupPage {
                 }
             });
         }
-        common_actions(context, &page.grid);
+        let [not_face, ignore] = common_actions(context, &page.grid);
+        page.grid
+            .action(HeaderItem::Group(linked(&[&not_face, &ignore])));
         page.grid.set_active(true);
         page
     }
@@ -1259,11 +1339,11 @@ impl PeoplePages {
         sidebar: Rc<Sidebar>,
         items: Rc<RefCell<Vec<TimelineItem>>>,
         top_inset: f32,
-        timeline_controls: gtk::Widget,
+        style_switch: gtk::Widget,
     ) -> Rc<Self> {
         Rc::new(Self {
             overview: OverviewPage::new(top_inset as i32),
-            person: PersonPage::new(&context, library, top_inset, timeline_controls),
+            person: PersonPage::new(&context, library, top_inset, style_switch),
             group: GroupPage::new(&context, top_inset),
             context,
             sidebar,
@@ -1385,6 +1465,14 @@ impl PeoplePages {
             .into_iter()
             .map(|grid| &**grid)
             .find(|grid| grid.widget.is_mapped())
+    }
+
+    /// Sizes the faces of the grids for the thumbnail slider at
+    /// `tile_size`.
+    pub fn set_tile_size(&self, tile_size: f64) {
+        let size = grid_face(tile_size);
+        self.person.grid.set_face_size(size);
+        self.group.grid.set_face_size(size);
     }
 
     /// The page's title in the header.

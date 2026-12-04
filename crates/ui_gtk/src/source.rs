@@ -702,6 +702,12 @@ pub trait LibrarySource {
 
     fn set_play_videos_on_hover(&self, on: bool) -> LocalFuture<Result<(), String>>;
 
+    /// Whether a person's page opens on their faces rather than their
+    /// photos, as last chosen.
+    fn person_page_faces(&self) -> LocalFuture<Result<bool, String>>;
+
+    fn set_person_page_faces(&self, on: bool) -> LocalFuture<Result<(), String>>;
+
     /// Whether there is a Shotwell library on this computer, and what it
     /// holds.
     fn shotwell(&self) -> LocalFuture<Result<ShotwellSearch, String>>;

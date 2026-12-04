@@ -13,7 +13,8 @@
 //!
 //! Each action is a window action, `selection.<name>`, enabled while it
 //! applies to the selection: the menu hides the others, and so does the
-//! header; the ways to share sit together under the header's Share menu.
+//! header; the ways to share sit together under the header's Share menu,
+//! and adding to an album or a tag under its Add menu.
 //! To add an action: a variant here, with its name, label, place
 //! in the header and when it applies, then what it does in the main
 //! window (`Navigation::act`).
@@ -63,11 +64,14 @@ enum InHeader {
     /// A button with the action's label; it folds into "More actions"
     /// when the header is too narrow.
     Label,
-    /// An icon with the label as tooltip, always shown.
+    /// An icon with the header's label as tooltip, always shown.
     Icon(&'static str),
     /// In the Share menu, whose button, among those with a label, shows
     /// while one of them applies: while copying does.
     Share,
+    /// In the Add menu, whose button, among those with a label, shows
+    /// while one of them applies.
+    Add,
 }
 
 /// The menu's section of the actions on the selection itself: their icons
@@ -163,7 +167,7 @@ impl Action {
             Action::Open => "Open",
             Action::Faces => "Faces in this photo…",
             Action::Slideshow => "Slideshow",
-            Action::ChangeDate => "Change date and time…",
+            Action::ChangeDate => "Change date…",
             Action::Export => "Export…",
             Action::Share(share) => share.label(),
             Action::AddFavourite => "Add to favourites",
@@ -181,6 +185,16 @@ impl Action {
             Action::RemoveFromLibrary => "Remove from library…",
             Action::SelectAll => "Select all",
             Action::SelectNone => "Select none",
+        }
+    }
+
+    /// The action's label in the header, as a tooltip or in its Add menu.
+    fn header_label(self) -> &'static str {
+        match self {
+            Action::Faces => "Faces in this photo",
+            Action::AddToAlbum => "To album…",
+            Action::AddTag => "Tag…",
+            _ => self.label(),
         }
     }
 
@@ -217,17 +231,18 @@ impl Action {
     /// selected item is a favourite, then filled.
     fn in_header(self) -> InHeader {
         match self {
-            Action::Open
-            | Action::Faces
-            | Action::ChangeDate
+            Action::ChangeDate
             | Action::Export
-            | Action::AddToAlbum
             | Action::RemoveFromAlbum
-            | Action::AddTag
             | Action::RemoveTag
             | Action::Restore
             | Action::DeleteForGood
             | Action::RemoveFromLibrary => InHeader::Label,
+            Action::AddToAlbum | Action::AddTag => InHeader::Add,
+            // The viewer's faces toggle shows the same icon.
+            Action::Faces => InHeader::Icon("auth-face-symbolic"),
+            // A double click opens a picture; the menu offers it too.
+            Action::Open => InHeader::No,
             Action::AddFavourite => InHeader::Icon("glister-heart-outline-symbolic"),
             Action::RemoveFavourite => InHeader::Icon("glister-heart-filled-symbolic"),
             Action::MoveToTrash => InHeader::Icon("user-trash-symbolic"),
@@ -329,6 +344,14 @@ impl SelectionActions {
         let (without_location, originals) = (gio::Menu::new(), gio::Menu::new());
         share_menu.append_section(None, &without_location);
         share_menu.append_section(None, &originals);
+        // The header's Add menu, and its button.
+        let add_menu = gio::Menu::new();
+        let add = crate::header_actions::menu_button("Add");
+        let entries = add_menu.clone();
+        add.connect_clicked(move |button| {
+            crate::share::popup_menu(entries.upcast_ref(), button);
+        });
+        add.set_visible(false);
         for (position, action) in Action::ALL.into_iter().enumerate() {
             let simple = gio::SimpleAction::new(action.name(), None);
             simple.set_enabled(false);
@@ -379,10 +402,22 @@ impl SelectionActions {
                     buttons.push((action, button));
                     continue;
                 }
+                InHeader::Add => {
+                    let entry = gio::MenuItem::new(Some(action.header_label()), Some(&detailed));
+                    if let Some(accel) = action.accel() {
+                        entry.set_attribute_value("accel", Some(&accel.to_variant()));
+                    }
+                    add_menu.append_item(&entry);
+                    buttons.push((action, add.clone()));
+                    continue;
+                }
                 InHeader::Label => gtk::Button::with_label(action.label()),
                 InHeader::Icon(icon) => {
                     let button = gtk::Button::from_icon_name(icon);
-                    button.set_tooltip_text(Some(action.label()));
+                    button.set_tooltip_text(Some(action.header_label()));
+                    button.update_property(&[gtk::accessible::Property::Label(
+                        action.header_label(),
+                    )]);
                     button.add_css_class("flat");
                     button
                 }
@@ -419,8 +454,9 @@ impl SelectionActions {
 
     /// The header's items: the count and its icon (clearing it), the
     /// other icons (the favourite's heart), then the actions with a label,
-    /// the Share menu's among them.
-    /// Each shows only while something is selected and the action applies.
+    /// the Share and Add menus' among them.
+    /// Each shows only while something is selected and one of its actions
+    /// applies.
     pub fn header_items(&self) -> Vec<HeaderItem> {
         let icons = |of_selection: bool| {
             self.buttons
@@ -431,15 +467,21 @@ impl SelectionActions {
                 })
                 .map(|(_, button)| HeaderItem::Pinned(button.clone().upcast()))
         };
-        let labelled = self
-            .buttons
-            .iter()
-            .filter(|(action, _)| matches!(action.in_header(), InHeader::Label | InHeader::Share))
-            .map(|(_, button)| HeaderItem::Button(button.clone()));
+        // A menu's button once, though each of its entries has it.
+        let mut labelled: Vec<gtk::Button> = Vec::new();
+        for (action, button) in &self.buttons {
+            if matches!(
+                action.in_header(),
+                InHeader::Label | InHeader::Share | InHeader::Add
+            ) && !labelled.contains(button)
+            {
+                labelled.push(button.clone());
+            }
+        }
         std::iter::once(HeaderItem::Pinned(self.count.clone().upcast()))
             .chain(icons(true))
             .chain(icons(false))
-            .chain(labelled)
+            .chain(labelled.into_iter().map(HeaderItem::Button))
             .collect()
     }
 
@@ -461,8 +503,13 @@ impl SelectionActions {
         let count = selected.map_or(0, |selected| selected.count);
         self.count.set_label(&format!("{count} selected"));
         self.count.set_visible(count > 0);
-        for (action, button) in &self.buttons {
-            button.set_visible(count > 0 && selected.is_some_and(|s| action.applies(s)));
+        let applies = |action: &Action| count > 0 && selected.is_some_and(|s| action.applies(s));
+        for (_, button) in &self.buttons {
+            let shown = self
+                .buttons
+                .iter()
+                .any(|(action, other)| other == button && applies(action));
+            button.set_visible(shown);
         }
     }
 

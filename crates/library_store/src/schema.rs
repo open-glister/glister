@@ -639,3 +639,10 @@ UPDATE shotwell_items SET hidden = ((shotwell_kind = 0 AND flags & 1 <> 0) OR ra
 UPDATE media_items SET hidden = 1
 WHERE id IN (SELECT item_id FROM shotwell_items WHERE hidden = 1);
 "#;
+
+/// Migration 22: whether a person's page opens on their faces.
+pub(crate) const SCHEMA_V22_SQL: &str = r#"
+-- 1 when a person's page opens on their faces, as the user last chose;
+-- 0 (the default) for their photos.
+ALTER TABLE preferences ADD COLUMN person_page_faces INTEGER NOT NULL DEFAULT 0 CHECK (person_page_faces IN (0, 1));
+"#;

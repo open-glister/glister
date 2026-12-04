@@ -947,6 +947,15 @@
   Open: a correction still loads the whole face set (about 0.1 s at 27k faces); while the user
   keeps correcting faster than a recompute, recomputes are dropped and the machine's guesses
   update only once they pause.
+- 2026-12-04: header review (#64, branch `header`). Photos: no Open in the header (double click,
+  menu), "Change date…", one "Add" dropdown (To album…, Tag…, Ctrl+T unchanged), "Faces in this
+  photo" as the viewer's `auth-face-symbolic` icon. Faces: Confirm and Use as main face in the
+  accent; Not them / Not a face / Ignore and Rename / Merge / Hide as linked groups, a separator
+  before the person's actions. `HeaderActions` folds a linked group whole, never split. The
+  thumbnail slider stays on faces (style switch hidden) and sizes face circles 64-200 px (96 at
+  the default), on a person's and a group's faces. A person's page opens on the view last chosen,
+  stored in schema v22 (`preferences.person_page_faces`). In Xvfb's fonts the slider on Faces
+  leaves room for Confirm only at 1440 px; the rest folds.
 
 - 2026-12-03 (branch scroll-perf): scrolling re-measured on AC (balanced, idle, load average
   1.3–2.1 before each run, same harness, 2 runs each), median fps: default window 96–99 in every

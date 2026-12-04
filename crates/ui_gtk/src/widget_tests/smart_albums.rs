@@ -10,10 +10,10 @@ use std::{rc::Rc, time::Duration};
 use gtk::prelude::*;
 
 use super::{
-    NONE, SmallLibrary, answer_popover, choose_in_sidebar, click, descendants, dialog_button,
-    header_button, header_title, ids_of, items_without_favourites, label_shown, press_shortcut,
-    run_for, search_field, search_for, shown_timeline, sidebar_albums, sidebar_rows_with_icon,
-    small_window,
+    NONE, SmallLibrary, add_from_header, answer_popover, choose_in_sidebar, click, descendants,
+    dialog_button, header_button, header_title, ids_of, items_without_favourites, label_shown,
+    press_shortcut, run_for, search_field, search_for, shown_timeline, sidebar_albums,
+    sidebar_rows_with_icon, small_window,
 };
 use crate::source::{Album, AlbumId, ItemId, LibraryChange};
 
@@ -93,10 +93,7 @@ fn a_search_is_saved_as_a_smart_album_that_shows_what_it_finds_now() {
     let view = shown_timeline(&root);
     click(&view, 0, NONE);
     assert!(header_button(&root, "Remove from album").is_none());
-    header_button(&root, "Add to album…")
-        .expect("Add to another album")
-        .emit_clicked();
-    run_for(Duration::from_millis(50));
+    add_from_header(&root, "To album…");
     let chooser = open_popover(&root);
     assert!(label_shown(chooser.upcast_ref(), "Trip"));
     assert!(!label_shown(chooser.upcast_ref(), "Paris trips"));
