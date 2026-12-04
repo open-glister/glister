@@ -145,6 +145,8 @@ pub struct Viewer {
     back: RefCell<Option<Box<dyn Fn()>>>,
     /// Opens "Change date and time…" for the item shown.
     change_date: RefCell<Option<ItemCallback>>,
+    /// Opens "Export…" for the item shown.
+    export: RefCell<Option<ItemCallback>>,
     /// Marks an item as a favourite, or not.
     favourite: RefCell<Option<FavouriteCallback>>,
 }
@@ -186,10 +188,13 @@ impl Viewer {
         heart.set_focus_on_click(false);
         let change_date = gtk::Button::with_label("Change date and time…");
         change_date.set_focus_on_click(false);
+        let export = gtk::Button::with_label("Export…");
+        export.set_focus_on_click(false);
         let actions = HeaderActions::default();
         actions.set_items(vec![
             HeaderItem::Pinned(heart.clone().upcast()),
             HeaderItem::Button(change_date.clone()),
+            HeaderItem::Button(export.clone()),
         ]);
         let header = bar(
             &[
@@ -285,6 +290,7 @@ impl Viewer {
             closing: RefCell::default(),
             back: RefCell::default(),
             change_date: RefCell::default(),
+            export: RefCell::default(),
             favourite: RefCell::default(),
         });
         viewer.connect_controls(&back);
@@ -295,6 +301,15 @@ impl Viewer {
                 && let Some(change_date) = viewer.change_date.borrow().as_ref()
             {
                 change_date(item);
+            }
+        });
+        let weak = Rc::downgrade(&viewer);
+        export.connect_clicked(move |_| {
+            if let Some(viewer) = weak.upgrade()
+                && let Some(item) = viewer.current()
+                && let Some(export) = viewer.export.borrow().as_ref()
+            {
+                export(item);
             }
         });
         viewer
@@ -313,6 +328,11 @@ impl Viewer {
     /// `callback` opens "Change date and time…" for the item shown.
     pub fn connect_change_date(&self, callback: impl Fn(TimelineItem) + 'static) {
         self.change_date.replace(Some(Box::new(callback)));
+    }
+
+    /// `callback` opens "Export…" for the item shown.
+    pub fn connect_export(&self, callback: impl Fn(TimelineItem) + 'static) {
+        self.export.replace(Some(Box::new(callback)));
     }
 
     /// `callback` marks an item as a favourite, or not: the heart and

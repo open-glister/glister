@@ -28,10 +28,11 @@ use crate::{
         PeopleSource, Person, PersonId, ScanStatus,
     },
     source::{
-        Album, AlbumId, DateChange, DatesChanged, FolderFailure, FolderProgress, FolderReport,
-        FolderScan, FolderScanStep, ImportBatch, ImportReport, ImportStep, ItemDetails, ItemId,
-        LibraryChange, LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch,
-        StoredDate, TimelineItem,
+        Album, AlbumId, DateChange, DatesChanged, ExportFailure, ExportMetadata, ExportProgress,
+        ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport, FolderScan,
+        FolderScanStep, ImportBatch, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange,
+        LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch, StoredDate,
+        TimelineItem,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -79,6 +80,11 @@ struct SmallLibrary {
     /// A folder import copies half its files, then waits for a message
     /// here, when set; cancelled meanwhile, it stops there.
     folder_gate: Option<async_channel::Receiver<()>>,
+    /// Every export asked for, in order.
+    exports: RefCell<Vec<(Vec<ItemId>, ExportSettings)>>,
+    /// An export makes half its copies, then waits for a message here,
+    /// when set; cancelled meanwhile, it stops there.
+    export_gate: Option<async_channel::Receiver<()>>,
 }
 
 impl SmallLibrary {
@@ -105,6 +111,8 @@ impl SmallLibrary {
             folder_scan: FolderScan::default(),
             scanned: RefCell::default(),
             folder_gate: None,
+            exports: RefCell::default(),
+            export_gate: None,
         }
     }
 }
@@ -329,6 +337,40 @@ impl LibrarySource for SmallLibrary {
                 cancelled,
                 stopped: None,
                 elapsed: Duration::from_millis(1_500),
+            })
+        })
+    }
+
+    fn export(
+        &self,
+        items: Vec<ItemId>,
+        settings: ExportSettings,
+        progress: Box<dyn Fn(ExportProgress)>,
+        cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<ExportReport, String>> {
+        let total = items.len() as u32;
+        self.exports.borrow_mut().push((items, settings));
+        let gate = self.export_gate.clone();
+        Box::pin(async move {
+            progress(ExportProgress {
+                done: total / 2,
+                total,
+            });
+            if let Some(gate) = gate {
+                let _ = gate.recv().await;
+            }
+            let cancelled = cancel.load(Ordering::Relaxed);
+            Ok(ExportReport {
+                exported: if cancelled { total / 2 } else { total },
+                videos: 0,
+                failed: vec![ExportFailure {
+                    count: 1,
+                    reason: "could not be read".to_owned(),
+                    error: "Input/output error (os error 5)".to_owned(),
+                }],
+                cancelled,
+                stopped: None,
+                elapsed: Duration::from_millis(800),
             })
         })
     }
@@ -1884,10 +1926,12 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Add to favourites",
             "Change date and time…",
             "Ctrl+D",
+            "Export…",
             "Move to Trash",
             "Select all",
             "Select none",
-            "Shift+Ctrl+D"
+            "Shift+Ctrl+D",
+            "Shift+Ctrl+E"
         ]
     );
 
@@ -1901,12 +1945,14 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Add to favourites",
             "Change date and time…",
             "Ctrl+D",
+            "Export…",
             "Faces in this photo…",
             "Move to Trash",
             "Open",
             "Select all",
             "Select none",
-            "Shift+Ctrl+D"
+            "Shift+Ctrl+D",
+            "Shift+Ctrl+E"
         ]
     );
 
@@ -3783,6 +3829,253 @@ fn an_undone_move_to_the_trash_comes_back_to_recently_imported() {
 
     assert_eq!(ids_of(&view), before);
     assert_eq!(sidebar_count(&root, "Trash"), "");
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// The "Export…" dialog shown over `parent`.
+fn export_dialog(parent: &gtk::ApplicationWindow) -> Option<gtk::Window> {
+    gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|window| window.downcast::<gtk::Window>().ok())
+        .find(|window| {
+            window.is_visible()
+                && window
+                    .title()
+                    .is_some_and(|title| title.starts_with("Export"))
+                && window.transient_for().as_ref() == Some(parent.upcast_ref())
+        })
+}
+
+/// The export dialog's widgets the tests set and read.
+struct ExportForm {
+    sizes: gtk::DropDown,
+    custom_edge: gtk::SpinButton,
+    quality: gtk::Scale,
+    remove_location: gtk::CheckButton,
+    remove_all: gtk::CheckButton,
+    folder: gtk::Button,
+}
+
+fn export_form(dialog: &gtk::Window) -> ExportForm {
+    let root = dialog.upcast_ref::<gtk::Widget>();
+    let check = |text: &str| {
+        descendants::<gtk::CheckButton>(root)
+            .into_iter()
+            .find(|check| check.label().as_deref() == Some(text))
+            .expect("the box")
+    };
+    ExportForm {
+        sizes: descendants(root).into_iter().next().expect("the sizes"),
+        custom_edge: descendants(root).into_iter().next().expect("the edge"),
+        quality: descendants(root).into_iter().next().expect("the quality"),
+        remove_location: check("Remove location"),
+        remove_all: check("Remove all metadata"),
+        folder: descendants::<gtk::Button>(root)
+            .into_iter()
+            .find(|button| {
+                descendants::<gtk::Image>(button.upcast_ref())
+                    .iter()
+                    .any(|image| image.icon_name().as_deref() == Some("folder-symbolic"))
+            })
+            .expect("the folder"),
+    }
+}
+
+#[gtk::test]
+fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
+    let (open_gate, gate) = async_channel::bounded(1);
+    let mut library = SmallLibrary::new(generate_items(20, 7));
+    library.export_gate = Some(gate);
+    let library = Rc::new(library);
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let photos = photos(&view);
+    click(&view, photos[0] as usize, NONE);
+    click(&view, photos[1] as usize, CTRL);
+    assert!(header_button(&root, "Export…").is_some());
+    let chosen: Vec<ItemId> = selected(&view)
+        .iter()
+        .map(|&index| view.items()[index].id)
+        .collect();
+
+    // It opens with the private defaults, and the folder is Pictures.
+    assert!(press_shortcut(&window, "<Shift><Control>e"));
+    let dialog = export_dialog(&window).expect("the dialog");
+    assert_eq!(dialog.title().as_deref(), Some("Export 2 Photos"));
+    let form = export_form(&dialog);
+    assert_eq!(form.sizes.selected(), 1, "2048 pixels");
+    assert!(!form.custom_edge.is_visible());
+    assert_eq!(form.quality.value(), 90.0);
+    assert!(form.remove_location.is_active() && form.remove_location.is_sensitive());
+    assert!(!form.remove_all.is_active());
+    let pictures = crate::export_dialog::Choices::default().folder();
+    assert_eq!(
+        form.folder.tooltip_text().as_deref(),
+        Some(pictures.display().to_string().as_str())
+    );
+
+    // Removing everything removes the location, which can no longer be
+    // kept; unticked, the location stays removed.
+    form.remove_all.set_active(true);
+    assert!(form.remove_location.is_active() && !form.remove_location.is_sensitive());
+    form.remove_all.set_active(false);
+    assert!(form.remove_location.is_active() && form.remove_location.is_sensitive());
+
+    // A custom size, a lower quality, then Export.
+    form.sizes.set_selected(3);
+    assert!(form.custom_edge.is_visible());
+    form.custom_edge.set_value(1000.0);
+    form.quality.set_value(80.0);
+    click_button(dialog.upcast_ref(), "Export");
+    assert_eq!(
+        *library.exports.borrow(),
+        [(
+            chosen,
+            ExportSettings {
+                long_edge: Some(1000),
+                quality: 80,
+                metadata: ExportMetadata::WithoutLocation,
+                folder: pictures.clone(),
+            }
+        )]
+    );
+
+    // Its progress shows; Cancel stops it after the current photo.
+    let progress = shown_progress(dialog.upcast_ref());
+    assert_eq!(progress.text().as_deref(), Some("1 of 2"));
+    assert!((progress.fraction() - 0.5).abs() < 1e-9);
+    assert!(button_labelled(dialog.upcast_ref(), "Export").is_none());
+    let cancel = button_labelled(dialog.upcast_ref(), "Cancel").expect("Cancel");
+    cancel.emit_clicked();
+    run_for(Duration::from_millis(50));
+    assert!(!cancel.is_sensitive());
+    assert!(label_shown(
+        dialog.upcast_ref(),
+        "Stopping after the current photo…"
+    ));
+    assert!(export_dialog(&window).is_some(), "it stays to report");
+
+    // Done: what it did, in the dialog and in a notification.
+    open_gate.send_blocking(()).expect("let the export finish");
+    run_for(Duration::from_millis(100));
+    let name = pictures.file_name().map_or_else(
+        || pictures.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let headline = format!("Exported 1 photo to {name}.");
+    assert!(label_shown(dialog.upcast_ref(), &headline));
+    assert!(label_shown(
+        dialog.upcast_ref(),
+        "1 could not be read: Input/output error (os error 5).\n\
+         Cancelled: the other photos were not exported."
+    ));
+    assert!(label_shown(&root, &headline), "the notification");
+    assert!(!progress.is_drawable());
+    click_button(dialog.upcast_ref(), "Close");
+    assert!(export_dialog(&window).is_none());
+
+    // From the menu, it opens as last used, but removing the location
+    // again.
+    WidgetExt::activate_action(&window, "selection.export", None).expect("export");
+    run_for(Duration::from_millis(50));
+    let dialog = export_dialog(&window).expect("the dialog");
+    let form = export_form(&dialog);
+    assert_eq!(form.sizes.selected(), 3);
+    assert_eq!(form.custom_edge.value(), 1000.0);
+    assert_eq!(form.quality.value(), 80.0);
+    assert!(form.remove_location.is_active() && !form.remove_all.is_active());
+    click_button(dialog.upcast_ref(), "Cancel");
+    assert!(export_dialog(&window).is_none());
+    assert_eq!(library.exports.borrow().len(), 1);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn the_viewer_exports_its_picture_and_videos_alone_cannot_be() {
+    let items = generate_items(20, 7);
+    let library = Rc::new(SmallLibrary::new(items.clone()));
+    let (window, root) = small_window(Rc::clone(&library));
+    open_first_photo(&root);
+    let photo = items
+        .iter()
+        .find(|item| item.kind == crate::source::MediaKind::Photo)
+        .expect("a photo")
+        .id;
+
+    // Ctrl+Shift+E opens the dialog there too; Esc closes it.
+    assert!(press_shortcut(&window, "<Shift><Control>e"));
+    let dialog = export_dialog(&window).expect("the dialog");
+    assert_eq!(dialog.title().as_deref(), Some("Export Photo"));
+    dialog.activate_action("window.close", None).expect("Esc");
+    run_for(Duration::from_millis(50));
+    assert!(export_dialog(&window).is_none());
+
+    // Its header's Export… exports the picture, without all metadata.
+    click_button(&root, "Export…");
+    let dialog = export_dialog(&window).expect("the dialog");
+    export_form(&dialog).remove_all.set_active(true);
+    click_button(dialog.upcast_ref(), "Export");
+    let exports = library.exports.borrow().clone();
+    assert_eq!(exports.len(), 1);
+    assert_eq!(exports[0].0, [photo]);
+    assert_eq!(exports[0].1.metadata, ExportMetadata::Nothing);
+    assert_eq!(exports[0].1.long_edge, Some(2048));
+    click_button(dialog.upcast_ref(), "Close");
+    press_escape(&window);
+    assert!(!viewer_shown(&root));
+
+    // A video alone: nothing to export, and the dialog says why.
+    let view = shown_timeline(&root);
+    let video = view
+        .items()
+        .iter()
+        .position(|item| item.kind != crate::source::MediaKind::Photo)
+        .expect("a video");
+    click(&view, video, NONE);
+    assert!(press_shortcut(&window, "<Shift><Control>e"));
+    let dialog = export_dialog(&window).expect("the dialog");
+    let note = label_starting(dialog.upcast_ref(), "JPEG copies").expect("the note");
+    assert!(
+        note.ends_with("1 video left out: Glister exports photos only."),
+        "{note}"
+    );
+    assert!(
+        !button_labelled(dialog.upcast_ref(), "Export")
+            .expect("Export")
+            .is_sensitive()
+    );
+    click_button(dialog.upcast_ref(), "Cancel");
+    assert_eq!(library.exports.borrow().len(), 1);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_closed_export_dialog_is_freed() {
+    let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    click(&view, photos(&view)[0] as usize, NONE);
+    // Closed by Cancel, then after exporting.
+    for export in [false, true] {
+        assert!(press_shortcut(&window, "<Shift><Control>e"));
+        let dialog = export_dialog(&window).expect("the dialog");
+        let form = export_form(&dialog);
+        let (dialog_ref, sizes_ref) = (dialog.downgrade(), form.sizes.downgrade());
+        if export {
+            click_button(dialog.upcast_ref(), "Export");
+            click_button(dialog.upcast_ref(), "Close");
+        } else {
+            click_button(dialog.upcast_ref(), "Cancel");
+        }
+        drop((dialog, form));
+        run_for(Duration::from_millis(100));
+        assert!(dialog_ref.upgrade().is_none(), "export: {export}");
+        assert!(sizes_ref.upgrade().is_none(), "export: {export}");
+    }
+    assert_eq!(library.exports.borrow().len(), 1);
     window.close();
     run_for(Duration::from_millis(50));
 }

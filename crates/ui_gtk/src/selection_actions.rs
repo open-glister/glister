@@ -3,9 +3,10 @@
 
 //! What can be done with the selection of the timeline shown: one list,
 //! [`Action::ALL`], which feeds both the header (while something is
-//! selected) and the pictures' context menu: open, mark as favourites,
-//! add to an album or take out of the album shown, move to the Trash (or,
-//! in the Trash, restore or delete for good), select.
+//! selected) and the pictures' context menu: open, change the date,
+//! export copies, mark as favourites, add to an album or take out of the
+//! album shown, move to the Trash (or, in the Trash, restore or delete
+//! for good), select.
 //!
 //! Each action is a window action, `selection.<name>`, enabled while it
 //! applies to the selection: the menu hides the others, and so does the
@@ -28,6 +29,7 @@ pub enum Action {
     Open,
     Faces,
     ChangeDate,
+    Export,
     AddFavourite,
     RemoveFavourite,
     AddToAlbum,
@@ -73,10 +75,11 @@ pub struct Selected {
 
 impl Action {
     /// Every action, in the menu's order; the header keeps it.
-    pub const ALL: [Action; 12] = [
+    pub const ALL: [Action; 13] = [
         Action::Open,
         Action::Faces,
         Action::ChangeDate,
+        Action::Export,
         Action::AddFavourite,
         Action::RemoveFavourite,
         Action::AddToAlbum,
@@ -93,6 +96,7 @@ impl Action {
             Action::Open => "open",
             Action::Faces => "faces",
             Action::ChangeDate => "change-date",
+            Action::Export => "export",
             Action::AddFavourite => "add-favourite",
             Action::RemoveFavourite => "remove-favourite",
             Action::AddToAlbum => "add-to-album",
@@ -110,6 +114,7 @@ impl Action {
             Action::Open => "Open",
             Action::Faces => "Faces in this photo…",
             Action::ChangeDate => "Change date and time…",
+            Action::Export => "Export…",
             Action::AddFavourite => "Add to favourites",
             Action::RemoveFavourite => "Remove from favourites",
             Action::AddToAlbum => "Add to album…",
@@ -126,7 +131,7 @@ impl Action {
     /// Trash, then the selection itself.
     fn section(self) -> u8 {
         match self {
-            Action::Open | Action::Faces | Action::ChangeDate => 0,
+            Action::Open | Action::Faces | Action::ChangeDate | Action::Export => 0,
             Action::AddFavourite
             | Action::RemoveFavourite
             | Action::AddToAlbum
@@ -143,6 +148,7 @@ impl Action {
             Action::Open
             | Action::Faces
             | Action::ChangeDate
+            | Action::Export
             | Action::AddToAlbum
             | Action::RemoveFromAlbum
             | Action::Restore
@@ -156,10 +162,12 @@ impl Action {
     }
 
     /// The window's shortcut for the action, which the menu shows. The
-    /// date's is Shotwell's, for its "Adjust Date and Time".
+    /// date's and the export's are Shotwell's, for its "Adjust Date and
+    /// Time" and "Export".
     pub fn accel(self) -> Option<&'static str> {
         match self {
             Action::ChangeDate => Some("<Control><Shift>d"),
+            Action::Export => Some("<Control><Shift>e"),
             // GNOME's shortcut to bookmark.
             Action::AddFavourite | Action::RemoveFavourite => Some("<Control>d"),
             _ => None,
@@ -181,7 +189,7 @@ impl Action {
                         .as_ref()
                         .is_some_and(|item| item.kind == MediaKind::Photo)
             }
-            Action::ChangeDate => organised,
+            Action::ChangeDate | Action::Export => organised,
             Action::AddFavourite => organised && selected.favourites < selected.count,
             Action::RemoveFavourite => organised && selected.favourites == selected.count,
             Action::AddToAlbum | Action::MoveToTrash => organised,
@@ -364,6 +372,7 @@ mod tests {
                 Open,
                 Faces,
                 ChangeDate,
+                Export,
                 AddFavourite,
                 AddToAlbum,
                 MoveToTrash,
@@ -377,6 +386,7 @@ mod tests {
             [
                 Open,
                 ChangeDate,
+                Export,
                 AddFavourite,
                 AddToAlbum,
                 MoveToTrash,
@@ -389,6 +399,7 @@ mod tests {
             [
                 Open,
                 ChangeDate,
+                Export,
                 AddFavourite,
                 AddToAlbum,
                 MoveToTrash,
@@ -400,6 +411,7 @@ mod tests {
             applying(&selected(3, None, true)),
             [
                 ChangeDate,
+                Export,
                 AddFavourite,
                 AddToAlbum,
                 MoveToTrash,
@@ -411,6 +423,7 @@ mod tests {
             applying(&selected(10, None, true)),
             [
                 ChangeDate,
+                Export,
                 AddFavourite,
                 AddToAlbum,
                 MoveToTrash,

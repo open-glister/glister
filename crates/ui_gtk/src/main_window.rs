@@ -42,7 +42,7 @@ use gtk::{gio, glib, prelude::*};
 use crate::{
     albums,
     collection_page::{Collection, CollectionPage},
-    date_dialog,
+    date_dialog, export_dialog,
     folder_import_page::{self, FolderImportPage},
     frame_profile,
     glass::{GlassFrame, Pane},
@@ -185,6 +185,8 @@ struct Navigation {
     notifications: Notifications,
     /// How "Change date and time…" opens: as last used.
     date_mode: Rc<Cell<date_dialog::Mode>>,
+    /// The size, quality and folder "Export…" last used.
+    export_choices: Rc<RefCell<export_dialog::Choices>>,
     /// The changes Ctrl+Z undoes and Ctrl+Shift+Z redoes.
     undo_history: RefCell<History>,
     /// Those changes, and undo and redo, one at a time in the order asked.
@@ -1116,6 +1118,7 @@ impl Navigation {
                 }
             }
             Action::ChangeDate => self.change_dates(view.selected_items()),
+            Action::Export => self.export(view.selected_items()),
             Action::SelectAll => view.select_all(),
             Action::SelectNone => {
                 view.clear_selection();
@@ -1134,6 +1137,21 @@ impl Navigation {
             Action::Restore => self.restore(view.selected_items()),
             Action::DeleteForGood => self.delete_for_good(view.selected_items(), false),
         }
+    }
+
+    /// Opens "Export…" for `items`, in timeline order.
+    fn export(self: &Rc<Self>, items: Vec<TimelineItem>) {
+        let Some(window) = self.stack.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        glister_profiler::profile!("export: dialog opened for {} items", items.len());
+        export_dialog::open(
+            &window,
+            Rc::clone(&self.source),
+            &self.notifications,
+            items,
+            Rc::clone(&self.export_choices),
+        );
     }
 
     /// Opens "Change date and time…" for `items`, in timeline order, then
@@ -1590,6 +1608,7 @@ pub fn build(
         source: source.clone(),
         notifications: notifications.clone(),
         date_mode: Rc::default(),
+        export_choices: Rc::default(),
         undo_history: RefCell::default(),
         writes: Rc::default(),
     });
@@ -1763,6 +1782,12 @@ pub fn build(
         }
     });
     let weak = Rc::downgrade(&navigation);
+    viewer.connect_export(move |item| {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.export(vec![item]);
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
     viewer.connect_closing(move || {
         if let Some(navigation) = weak.upgrade() {
             navigation.viewer_closing();
@@ -1783,31 +1808,34 @@ pub fn build(
             glib::Propagation::Stop
         })),
     ));
-    // Ctrl+Shift+D changes the date of the picture the viewer shows, else
-    // of the selection.
-    let weak = Rc::downgrade(&navigation);
-    shortcuts.add_shortcut(gtk::Shortcut::new(
-        Action::ChangeDate
-            .accel()
-            .and_then(gtk::ShortcutTrigger::parse_string),
-        Some(gtk::CallbackAction::new(move |_, _| {
-            let Some(navigation) = weak.upgrade() else {
-                return glib::Propagation::Proceed;
-            };
-            if let Some(item) = navigation
-                .viewer
-                .current()
-                .filter(|_| navigation.viewer.is_open())
-            {
-                navigation.change_dates(vec![item]);
-                glib::Propagation::Stop
-            } else if navigation.selection.activate(Action::ChangeDate) {
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        })),
-    ));
+    // Ctrl+Shift+D changes the date, and Ctrl+Shift+E exports, the
+    // picture the viewer shows, else the selection.
+    for action in [Action::ChangeDate, Action::Export] {
+        let weak = Rc::downgrade(&navigation);
+        shortcuts.add_shortcut(gtk::Shortcut::new(
+            action.accel().and_then(gtk::ShortcutTrigger::parse_string),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                let Some(navigation) = weak.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
+                if let Some(item) = navigation
+                    .viewer
+                    .current()
+                    .filter(|_| navigation.viewer.is_open())
+                {
+                    match action {
+                        Action::Export => navigation.export(vec![item]),
+                        _ => navigation.change_dates(vec![item]),
+                    }
+                    glib::Propagation::Stop
+                } else if navigation.selection.activate(action) {
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            })),
+        ));
+    }
     window.add_controller(shortcuts);
     // Ctrl+A selects every picture of the timeline shown. It comes before
     // whatever has focus, as the sidebar's list would take it, except for

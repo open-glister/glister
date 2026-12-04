@@ -394,6 +394,64 @@ pub struct FolderFailure {
     pub error: Option<String>,
 }
 
+/// What exported copies keep of the photos' metadata.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExportMetadata {
+    /// The capture date and time, the camera and exposure, the title, the
+    /// comment and the location.
+    Everything,
+    /// The same without the location: the default.
+    #[default]
+    WithoutLocation,
+    /// None at all.
+    Nothing,
+}
+
+/// How to export copies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportSettings {
+    /// The copies' long edge at most, in pixels; `None` keeps the
+    /// original's size. Never larger than the original.
+    pub long_edge: Option<u32>,
+    /// JPEG quality, 1 to 100.
+    pub quality: u8,
+    pub metadata: ExportMetadata,
+    /// Where the copies go.
+    pub folder: PathBuf,
+}
+
+/// How far an export is: `done` of `total` photos.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExportProgress {
+    pub done: u32,
+    pub total: u32,
+}
+
+/// Photos an export could not copy, for one reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportFailure {
+    pub count: u32,
+    /// What happened to them: "could not be read".
+    pub reason: String,
+    /// The error for the first of them.
+    pub error: String,
+}
+
+/// What an export did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExportReport {
+    pub exported: u32,
+    /// Videos left out: only photos are exported.
+    pub videos: u32,
+    /// The photos not exported, by reason.
+    pub failed: Vec<ExportFailure>,
+    /// Whether the user stopped it before its last photo.
+    pub cancelled: bool,
+    /// Why it stopped before its last photo: a full disk.
+    pub stopped: Option<String>,
+    pub elapsed: Duration,
+}
+
 /// The library as the user interface sees it.
 pub trait LibrarySource {
     /// Every item on the timeline, newest first. The first call completes
@@ -481,6 +539,19 @@ pub trait LibrarySource {
         progress: Box<dyn Fn(FolderProgress)>,
         cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<FolderReport, String>>;
+
+    /// Exports copies of the photos among `items`, in their order, as
+    /// `settings` says; videos are left out. `progress` is told how far it
+    /// is. Once `cancel` is set, it stops after the current photo and
+    /// keeps the copies made. The originals, their sidecars and the
+    /// library stay as they are.
+    fn export(
+        &self,
+        items: Vec<ItemId>,
+        settings: ExportSettings,
+        progress: Box<dyn Fn(ExportProgress)>,
+        cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<ExportReport, String>>;
 
     /// Every album, by name.
     fn albums(&self) -> LocalFuture<Result<Vec<Album>, String>>;

@@ -31,15 +31,16 @@ use glister_media::{
 };
 use glister_shotwell_import::{ImportOptions, import_shotwell, survey_shotwell};
 use glister_ui_gtk::source::{
-    Album, AlbumId, DateChange, DatesChanged, FolderFailure, FolderProgress, FolderReport,
-    FolderScan, FolderScanStep, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange,
-    LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch, StoredDate,
-    TimelineItem,
+    Album, AlbumId, DateChange, DatesChanged, ExportFailure, ExportMetadata, ExportProgress,
+    ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport, FolderScan,
+    FolderScanStep, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource,
+    LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch, StoredDate, TimelineItem,
 };
 use gtk::{gdk, glib, prelude::*};
 
 use crate::{
     details::{item_details, timeline_item},
+    export,
     folder_import::{self, Failure, ImportError},
     import,
     library::{Indexer, Library, Opened},
@@ -330,21 +331,20 @@ fn import_found_shotwell(
     })
 }
 
-/// Runs `job` on a thread of its own: a folder import's reading and
-/// copying wait on the disks and on the library thread. Its result arrives
-/// on the returned channel, which closes without one if the thread could
-/// not start.
-fn on_import_thread<T: Send + 'static>(
+/// Runs `job` on a thread of its own named `name`: a folder import's
+/// reading and copying, or an export, wait on the disks and on the library
+/// thread. Its result arrives on the returned channel, which closes
+/// without one if the thread could not start.
+fn on_thread<T: Send + 'static>(
+    name: &str,
     job: impl FnOnce() -> T + Send + 'static,
 ) -> async_channel::Receiver<T> {
     let (reply, result) = async_channel::bounded(1);
-    let spawned = thread::Builder::new()
-        .name("glister-import".to_owned())
-        .spawn(move || {
-            let _ = reply.send_blocking(job());
-        });
+    let spawned = thread::Builder::new().name(name.to_owned()).spawn(move || {
+        let _ = reply.send_blocking(job());
+    });
     if let Err(error) = spawned {
-        eprintln!("glister: cannot start the folder import: {error}");
+        eprintln!("glister: cannot start {name}: {error}");
     }
     result
 }
@@ -403,6 +403,43 @@ fn folder_report(
         duplicates: count(scan.in_library + scan.repeated + report.duplicates),
         failed,
         unsupported: count(scan.unsupported),
+        cancelled: report.cancelled,
+        stopped: report.stopped.clone(),
+        elapsed,
+    }
+}
+
+/// What the interface shows of an export's report: its failures by
+/// reason, each with the first error.
+fn export_report(report: &export::Report, elapsed: Duration) -> ExportReport {
+    let reasons = [
+        (export::Failure::Read, "could not be read"),
+        (export::Failure::Encode, "could not be made into a JPEG"),
+        (
+            export::Failure::Write,
+            "could not be written into the folder",
+        ),
+    ];
+    let failed = reasons
+        .into_iter()
+        .filter_map(|(failure, reason)| {
+            let error = report
+                .failed
+                .iter()
+                .find(|(failed, _)| *failed == failure)?
+                .1
+                .clone();
+            Some(ExportFailure {
+                count: count(report.failed(failure)),
+                reason: reason.to_owned(),
+                error,
+            })
+        })
+        .collect();
+    ExportReport {
+        exported: count(report.exported),
+        videos: count(report.videos),
+        failed,
         cancelled: report.cancelled,
         stopped: report.stopped.clone(),
         elapsed,
@@ -829,7 +866,9 @@ impl LibrarySource for StoreSource {
 
     fn set_library_folder(&self, folder: PathBuf) -> LocalFuture<Result<(), String>> {
         let library = self.library.clone();
-        let set = on_import_thread(move || folder_import::set_library_folder(&library, folder));
+        let set = on_thread("glister-import", move || {
+            folder_import::set_library_folder(&library, folder)
+        });
         Box::pin(async move {
             set.recv()
                 .await
@@ -850,7 +889,7 @@ impl LibrarySource for StoreSource {
         // Only the last step matters: a newer one replaces one not shown.
         let (steps, stepped) = async_channel::bounded(1);
         // `steps` goes with the job: the channel closes once it is done.
-        let scan = on_import_thread(move || {
+        let scan = on_thread("glister-import", move || {
             folder_import::scan(&library, &folder, &cancel, &|step| {
                 let _ = steps.force_send(match step {
                     folder_import::ScanStep::Listing { found } => FolderScanStep::Listing {
@@ -901,7 +940,7 @@ impl LibrarySource for StoreSource {
         let batch = now_unix();
         let library = self.library.clone();
         let (steps, stepped) = async_channel::bounded(1);
-        let import = on_import_thread(move || {
+        let import = on_thread("glister-import", move || {
             let report = folder_import::import(
                 &library,
                 &scan,
@@ -963,6 +1002,63 @@ impl LibrarySource for StoreSource {
                 }
             }
             Ok(folder_report(&scan, &report, elapsed))
+        })
+    }
+
+    fn export(
+        &self,
+        items: Vec<ItemId>,
+        settings: ExportSettings,
+        progress: Box<dyn Fn(ExportProgress)>,
+        cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<ExportReport, String>> {
+        let started = Instant::now();
+        let library = self.library.clone();
+        let ids = media_items(&items);
+        let settings = export::Settings {
+            long_edge: settings.long_edge,
+            quality: settings.quality,
+            metadata: match settings.metadata {
+                ExportMetadata::Everything => export::MetadataChoice::KeepLocation,
+                ExportMetadata::WithoutLocation => export::MetadataChoice::RemoveLocation,
+                ExportMetadata::Nothing => export::MetadataChoice::RemoveAll,
+            },
+            folder: settings.folder,
+        };
+        // Only the last step matters: a newer one replaces one not shown.
+        let (steps, stepped) = async_channel::bounded(1);
+        // `steps` goes with the job: the channel closes once it is done.
+        let job = on_thread("glister-export", move || {
+            let originals = export::originals(&library, ids)?;
+            export::export(
+                &originals,
+                &settings,
+                &folder_import::Disk,
+                &cancel,
+                &|done| {
+                    let _ = steps.force_send(ExportProgress {
+                        done: count(done.done),
+                        total: count(done.total),
+                    });
+                },
+            )
+        });
+        Box::pin(async move {
+            while let Ok(next) = stepped.recv().await {
+                progress(next);
+            }
+            let report = job
+                .recv()
+                .await
+                .map_err(|_| "Cannot export.".to_owned())?
+                .map_err(|error| error.to_string())?;
+            let elapsed = started.elapsed();
+            glister_profiler::profile!(
+                "export: {} copies made in {:.1}ms",
+                report.exported,
+                elapsed.as_secs_f64() * 1000.0
+            );
+            Ok(export_report(&report, elapsed))
         })
     }
 

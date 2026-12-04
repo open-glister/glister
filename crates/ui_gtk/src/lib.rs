@@ -12,6 +12,7 @@ mod albums;
 mod collection_page;
 mod date_dialog;
 pub mod demo;
+mod export_dialog;
 mod face_avatar;
 mod faces_mode;
 mod folder_import_page;

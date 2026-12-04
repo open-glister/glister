@@ -25,9 +25,9 @@ use gtk::{gdk, glib, prelude::*};
 
 use crate::source::{
     Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, DateChange, DatesChanged,
-    FolderProgress, FolderReport, FolderScan, FolderScanStep, ImportBatch, ImportReport,
-    ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture,
-    MediaKind, ShotwellSearch, StoredDate, TimelineItem,
+    ExportProgress, ExportReport, ExportSettings, FolderProgress, FolderReport, FolderScan,
+    FolderScanStep, ImportBatch, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange,
+    LibrarySource, LocalDateTime, LocalFuture, MediaKind, ShotwellSearch, StoredDate, TimelineItem,
 };
 
 /// How many items the demo library holds.
@@ -785,6 +785,18 @@ impl LibrarySource for DemoSource {
     ) -> LocalFuture<Result<FolderReport, String>> {
         Box::pin(std::future::ready(Err(
             "The demo library imports nothing.".to_owned()
+        )))
+    }
+
+    fn export(
+        &self,
+        _items: Vec<ItemId>,
+        _settings: ExportSettings,
+        _progress: Box<dyn Fn(ExportProgress)>,
+        _cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<ExportReport, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library has no files to export.".to_owned(),
         )))
     }
 
