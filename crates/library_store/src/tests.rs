@@ -2051,7 +2051,7 @@ fn deleting_an_album_keeps_its_items_and_its_id_is_never_reused() {
     // A change to the deleted album fails and changes nothing.
     for result in [
         store.rename_album(first, "Again"),
-        store.delete_album(first),
+        store.delete_album(first).map(|_| ()),
         store.add_to_album(first, &ids).map(|_| ()),
         store.remove_from_album(first, &ids).map(|_| ()),
     ] {
@@ -2273,4 +2273,149 @@ fn a_sidecar_glister_wrote_never_overrides_a_newer_shotwell_correction() {
     let due = store.sidecars_due().expect("due");
     assert_eq!(due.len(), 1);
     assert_eq!(Some(due[0].captured), newer);
+}
+
+/// Deletes `items` for good, as emptying the Trash does.
+fn delete_for_good(store: &mut LibraryStore, items: &[MediaItemId]) {
+    store.move_to_trash(items, NOV_28_2026).expect("trash");
+    let deleted = store.delete_from_trash(items, |_, _| true).expect("delete");
+    assert_eq!(deleted.len(), items.len());
+}
+
+fn item_count(store: &LibraryStore) -> i64 {
+    store
+        .connection
+        .query_row("SELECT COUNT(*) FROM media_items", [], |row| row.get(0))
+        .expect("count")
+}
+
+#[test]
+fn restoring_capture_times_puts_each_item_back_exactly_then_forward_again() {
+    let (mut store, ids) = dated_photos();
+    // One time already corrected in Shotwell, besides its location, with
+    // a newer build's bit.
+    let newer_bit = EditedFacts::from_bits(1 << 20);
+    let marks = EditedFacts::CAPTURE_TIME
+        .union(EditedFacts::LOCATION)
+        .union(newer_bit);
+    store
+        .connection
+        .execute(
+            "UPDATE media_items SET edited = ?2 WHERE id = ?1",
+            params![ids[1].get(), marks.bits()],
+        )
+        .expect("mark");
+    let before: Vec<_> = ids.iter().map(|id| item_of(&store, *id)).collect();
+    let edited_before: Vec<_> = ids.iter().map(|id| store.edited_facts(*id)).collect();
+
+    let changed = store
+        .change_capture_times(&ids, CaptureTimeChange::Year(1950))
+        .expect("change");
+    let after: Vec<_> = ids.iter().map(|id| item_of(&store, *id)).collect();
+    let edited_after: Vec<_> = ids.iter().map(|id| store.edited_facts(*id)).collect();
+    let undo: Vec<CaptureTimeState> = changed.iter().map(CaptureTimeChanged::before).collect();
+    let redo: Vec<CaptureTimeState> = changed.iter().map(CaptureTimeChanged::after).collect();
+
+    // Undone: as before, the undated item back on its import time.
+    let mut restored = store.restore_capture_times(&undo).expect("undo");
+    restored.sort_by_key(|(id, _)| ids.iter().position(|known| known == id));
+    assert_eq!(
+        restored,
+        [
+            (ids[0], wall_clock(2012, 3, 12, 18, 30)),
+            (ids[1], wall_clock(2012, 3, 12, 9, 0)),
+            (ids[2], wall_clock(2014, 6, 1, 12, 0)),
+        ]
+    );
+    let items: Vec<_> = ids.iter().map(|id| item_of(&store, *id)).collect();
+    let edited: Vec<_> = ids.iter().map(|id| store.edited_facts(*id)).collect();
+    assert_eq!((items, edited), (before, edited_before));
+
+    // Redone: as the change left them.
+    assert_eq!(store.restore_capture_times(&redo).expect("redo").len(), 3);
+    let items: Vec<_> = ids.iter().map(|id| item_of(&store, *id)).collect();
+    let edited: Vec<_> = ids.iter().map(|id| store.edited_facts(*id)).collect();
+    assert_eq!((items, edited), (after, edited_after));
+}
+
+#[test]
+fn restoring_capture_times_skips_deleted_items_and_recreates_none() {
+    let (mut store, ids) = dated_photos();
+    let changed = store
+        .change_capture_times(&ids, CaptureTimeChange::Year(1950))
+        .expect("change");
+    let undo: Vec<CaptureTimeState> = changed.iter().map(CaptureTimeChanged::before).collect();
+    delete_for_good(&mut store, &ids[..2]);
+
+    let restored = store.restore_capture_times(&undo).expect("undo");
+
+    assert_eq!(restored, [(ids[2], wall_clock(2014, 6, 1, 12, 0))]);
+    assert_eq!(item_count(&store), 1);
+    assert_eq!(store.item(ids[0]), Ok(None));
+    assert_eq!(store.restore_capture_times(&[]), Ok(Vec::new()));
+}
+
+#[test]
+fn restoring_thousands_of_capture_times_is_one_quick_change() {
+    let items: Vec<MediaItem> = (0..5000)
+        .map(|index| photo(&format!("{index}.jpg"), Some(NOV_28_2026 + index * 60)))
+        .collect();
+    let (mut store, ids) = store_with(&items);
+    let months_before = store.month_counts().expect("months");
+    let changed = store
+        .change_capture_times(&ids, CaptureTimeChange::Year(1990))
+        .expect("change");
+    let undo: Vec<CaptureTimeState> = changed.iter().map(CaptureTimeChanged::before).collect();
+
+    let started = std::time::Instant::now();
+    let restored = store.restore_capture_times(&undo).expect("undo");
+    let elapsed = started.elapsed();
+
+    assert_eq!(restored.len(), 5000);
+    assert_eq!(store.month_counts(), Ok(months_before));
+    assert_eq!(store.edit_counts().expect("counts").capture_time, 0);
+    // Generous for a debug build on a loaded machine.
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+}
+
+#[test]
+fn a_deleted_album_comes_back_with_its_id_and_the_items_still_there() {
+    let items: Vec<MediaItem> = (0..4)
+        .map(|index| photo(&format!("{index}.jpg"), Some(NOV_28_2026 + index)))
+        .collect();
+    let (mut store, ids) = store_with(&items);
+    let trip = store.create_album(&album("Trip"), &ids).expect("create");
+    let other = store
+        .create_album(&album("Other"), &ids[..1])
+        .expect("create");
+    store.move_to_trash(&ids[3..], NOV_28_2026).expect("trash");
+
+    let mut held = store.delete_album(trip).expect("delete");
+    held.sort_unstable();
+    // The item in the Trash was in it too.
+    assert_eq!(held, ids);
+    assert_eq!(store.album_items(other), Ok(vec![ids[0]]));
+    delete_for_good(&mut store, &ids[2..3]);
+
+    let mut restored = store
+        .restore_album(trip, &album("Trip"), &held)
+        .expect("restore");
+
+    restored.sort_unstable();
+    assert_eq!(restored, [ids[0], ids[1], ids[3]]);
+    assert_eq!(store.album_items(trip), Ok(vec![ids[1], ids[0]]));
+    store.restore_from_trash(&ids[3..]).expect("restore");
+    assert_eq!(store.album_items(trip), Ok(vec![ids[3], ids[1], ids[0]]));
+    assert_eq!(item_count(&store), 3);
+    // Restored once only; a new album still gets a new id.
+    assert!(store.restore_album(trip, &album("Trip"), &[]).is_err());
+    let names: Vec<String> = store
+        .albums()
+        .expect("albums")
+        .into_iter()
+        .map(|album| album.name)
+        .collect();
+    assert_eq!(names, ["Other", "Trip"]);
+    let new = store.create_album(&album("New"), &[]).expect("create");
+    assert!(new.get() > other.get());
 }

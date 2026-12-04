@@ -30,7 +30,7 @@ mod sidecars;
 mod trash;
 
 pub use albums::AlbumSummary;
-pub use capture_times::{CaptureTimeChange, CaptureTimeChanged};
+pub use capture_times::{CaptureTimeChange, CaptureTimeChanged, CaptureTimeState};
 pub use edits::{EditCounts, EditedFacts};
 pub use faces::{FaceStats, FaceToEmbed, UnscannedPhoto};
 pub use file_facts::{FileFacts, UnreadFile};

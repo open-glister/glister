@@ -12,6 +12,11 @@
 //! offset stays as it was, and an item without one keeps none. The whole
 //! set is written in one transaction, by two statements however many
 //! items it holds.
+//!
+//! Each change reports what every item held before and after it
+//! ([`CaptureTimeChanged::before`], [`CaptureTimeChanged::after`]), and
+//! [`LibraryStore::restore_capture_times`] puts either back exactly: that
+//! is how a change is undone and redone.
 
 use std::{collections::HashMap, rc::Rc};
 
@@ -25,6 +30,11 @@ use crate::{
     EditedFacts, LibraryStore, StoreError, StoreResult,
     codec::{captured_from_db, id_from_db},
 };
+
+/// The marks a capture time set in Glister gets, and the only ones
+/// [`LibraryStore::restore_capture_times`] restores.
+const CAPTURE_TIME_MARKS: EditedFacts =
+    EditedFacts::CAPTURE_TIME.union(EditedFacts::CAPTURE_TIME_IN_GLISTER);
 
 /// How the capture times of a set of items change.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -51,6 +61,38 @@ pub struct CaptureTimeChanged {
     /// `None`: the item had no capture time, and showed its import time.
     pub previous: Option<CaptureTime>,
     pub previous_edited: EditedFacts,
+}
+
+impl CaptureTimeChanged {
+    /// The item as it was before the change.
+    pub fn before(&self) -> CaptureTimeState {
+        CaptureTimeState {
+            id: self.id,
+            captured: self.previous,
+            edited: self.previous_edited,
+        }
+    }
+
+    /// The item as the change left it.
+    pub fn after(&self) -> CaptureTimeState {
+        CaptureTimeState {
+            id: self.id,
+            captured: Some(self.captured),
+            edited: self.previous_edited.union(CAPTURE_TIME_MARKS),
+        }
+    }
+}
+
+/// An item's capture time and the marks saying who set it: what undoing
+/// or redoing a change of capture time puts back.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CaptureTimeState {
+    pub id: MediaItemId,
+    /// `None`: no capture time; the item shows its import time.
+    pub captured: Option<CaptureTime>,
+    /// Only [`EditedFacts::CAPTURE_TIME`] and
+    /// [`EditedFacts::CAPTURE_TIME_IN_GLISTER`] count.
+    pub edited: EditedFacts,
 }
 
 /// The years SQLite's date functions handle.
@@ -112,7 +154,7 @@ impl LibraryStore {
             return Err(StoreError::YearOutOfRange(year));
         }
         let ids: Rc<Vec<Value>> = Rc::new(ids.iter().map(|id| Value::from(id.get())).collect());
-        let marks = EditedFacts::CAPTURE_TIME.union(EditedFacts::CAPTURE_TIME_IN_GLISTER);
+        let marks = CAPTURE_TIME_MARKS;
         let transaction = self.connection.transaction()?;
         let parameter = match change {
             CaptureTimeChange::Set(time) => time.seconds(),
@@ -177,4 +219,69 @@ impl LibraryStore {
         transaction.commit()?;
         Ok(changed)
     }
+
+    /// Gives each item of `states` that still exists exactly that capture
+    /// time, UTC offset and capture-time marks; its other marks stay. Ids
+    /// of items that no longer exist are skipped: nothing is recreated.
+    /// One transaction, one statement, however many items. Returns each
+    /// item restored with its time on the timeline, in no particular
+    /// order.
+    pub fn restore_capture_times(
+        &mut self,
+        states: &[CaptureTimeState],
+    ) -> StoreResult<Vec<(MediaItemId, LocalDateTime)>> {
+        let transaction = self.connection.transaction()?;
+        let restored = {
+            // The states go in as one JSON array of
+            // `[id, captured_local, captured_utc_offset, edited]` rows,
+            // which `json_each` walks: one statement for the whole set.
+            let mut update = transaction.prepare(
+                "UPDATE media_items SET \
+                    captured_local = state.value ->> 1, \
+                    captured_utc_offset = state.value ->> 2, \
+                    edited = (edited & ~?2) | ((state.value ->> 3) & ?2) \
+                 FROM json_each(?1) AS state \
+                 WHERE media_items.id = state.value ->> 0 \
+                 RETURNING media_items.id, COALESCE(captured_local, imported_at_unix)",
+            )?;
+            update
+                .query_map(
+                    params![states_json(states), CAPTURE_TIME_MARKS.bits()],
+                    |row| {
+                        Ok((
+                            id_from_db(row, 0, MediaItemId::new)?,
+                            LocalDateTime::from_seconds(row.get(1)?),
+                        ))
+                    },
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        transaction.commit()?;
+        Ok(restored)
+    }
+}
+
+/// `states` as a JSON array of `[id, captured_local, captured_utc_offset,
+/// edited]` rows, `null` where there is no value. Only numbers: nothing
+/// needs escaping.
+fn states_json(states: &[CaptureTimeState]) -> String {
+    let number = |value: Option<i64>| value.map_or("null".to_owned(), |value| value.to_string());
+    let rows: Vec<String> = states
+        .iter()
+        .map(|state| {
+            let local = state.captured.map(|captured| captured.local.seconds());
+            let offset = state
+                .captured
+                .and_then(|captured| captured.utc_offset)
+                .map(|offset| i64::from(offset.seconds()));
+            format!(
+                "[{},{},{},{}]",
+                state.id.get(),
+                number(local),
+                number(offset),
+                state.edited.bits()
+            )
+        })
+        .collect();
+    format!("[{}]", rows.join(","))
 }

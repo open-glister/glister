@@ -721,7 +721,7 @@ impl LibrarySource for StoreSource {
                     return album_gone();
                 };
                 self.with_store("delete the album", move |store| {
-                    store.delete_album(album).map(|()| Vec::new())
+                    store.delete_album(album).map(ids)
                 })
             }
             LibraryChange::MoveToTrash(items) => {

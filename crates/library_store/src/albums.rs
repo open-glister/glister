@@ -5,7 +5,9 @@
 //! only; deleting one never deletes its items.
 //!
 //! Each change is one call over a set of items, in one transaction, and
-//! returns the items it changed, so that it can be undone exactly.
+//! returns the items it changed, so that it can be undone exactly. A
+//! deleted album comes back with its id, name and items
+//! ([`LibraryStore::restore_album`]).
 
 use glister_domain::{Album, AlbumId, MediaItemId};
 use rusqlite::{Transaction, params};
@@ -79,15 +81,41 @@ impl LibraryStore {
         Ok(())
     }
 
-    /// Deletes `album`. Its items stay in the library.
-    pub fn delete_album(&mut self, album: AlbumId) -> StoreResult<()> {
-        let changed = self
-            .connection
-            .execute("DELETE FROM albums WHERE id = ?1", [album.get()])?;
-        if changed == 0 {
-            return Err(StoreError::UnknownAlbum(album));
-        }
-        Ok(())
+    /// Deletes `album`. Its items stay in the library. Returns the items
+    /// it held, those in the Trash included, in no particular order.
+    pub fn delete_album(&mut self, album: AlbumId) -> StoreResult<Vec<MediaItemId>> {
+        let transaction = self.connection.transaction()?;
+        check_album(&transaction, album)?;
+        let held = {
+            let mut statement = transaction
+                .prepare_cached("DELETE FROM album_items WHERE album_id = ?1 RETURNING item_id")?;
+            statement
+                .query_map([album.get()], |row| id_from_db(row, 0, MediaItemId::new))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        transaction.execute("DELETE FROM albums WHERE id = ?1", [album.get()])?;
+        transaction.commit()?;
+        Ok(held)
+    }
+
+    /// Brings back the deleted album `id`, named as `album`, holding those
+    /// of `items` still in the library, in one transaction: what undoes
+    /// its deletion. Ids are never reused, so `id` is free unless the album
+    /// was restored already, which fails. Returns the items it holds.
+    pub fn restore_album(
+        &mut self,
+        id: AlbumId,
+        album: &Album,
+        items: &[MediaItemId],
+    ) -> StoreResult<Vec<MediaItemId>> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO albums (id, name) VALUES (?1, ?2)",
+            params![id.get(), album.name],
+        )?;
+        let added = add_items(&transaction, id, items)?;
+        transaction.commit()?;
+        Ok(added)
     }
 
     /// Adds `items` to `album`. Returns those that were not in it yet.
