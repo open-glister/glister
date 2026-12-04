@@ -20,6 +20,7 @@ fn item(index: u64, kind: MediaKind) -> MediaItem {
         mime_type: "image/jpeg".to_owned(),
         captured: None,
         imported_at_unix: index as i64,
+        import_batch: index as i64,
         pixel_size: PixelSize::new(4000, 3000),
         orientation: Orientation::Normal,
         video_duration: None,

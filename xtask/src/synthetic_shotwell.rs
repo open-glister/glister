@@ -10,8 +10,8 @@
 //! From the library's `manifest.json`: every photo and video, with the
 //! dimensions, orientation, capture time, location, title and comment
 //! Shotwell reads; events split where more than four hours pass between
-//! two shots, as Shotwell does; a handful of tags; and some favourites,
-//! five-star, rejected and hidden items.
+//! two shots, as Shotwell does, each imported in one go; a handful of tags;
+//! and some favourites, five-star, rejected and hidden items.
 //!
 //! Some values were then corrected in Shotwell without writing them to the
 //! files, as Shotwell does by default: capture times moved (and undated
@@ -213,8 +213,11 @@ fn build(
     let mut shotwell = SyntheticShotwellLibrary::default();
     let mut tag_members: Vec<Vec<String>> = vec![Vec::new(); TAGS.len()];
     let mut previous = None;
+    // Each event was imported in one go, a day after its first shot.
+    let mut import_id = 0;
     for (time, item) in shots {
         if previous.is_none_or(|previous| time - previous > EVENT_GAP_SECONDS) {
+            import_id = time + IMPORT_DELAY_SECONDS;
             let id = shotwell.events.len() as i64 + 1;
             shotwell.events.push(SyntheticEvent {
                 id,
@@ -245,6 +248,7 @@ fn build(
                 exposure_time,
                 event_id: event.id,
                 time_created: time + IMPORT_DELAY_SECONDS,
+                import_id,
                 flags: if one_in(item.number, 1, 40) {
                     flags::video::FLAGGED
                 } else {
@@ -296,6 +300,7 @@ fn build(
                 original_orientation: i64::from(item.orientation),
                 event_id: event.id,
                 time_created: time + IMPORT_DELAY_SECONDS,
+                import_id,
                 flags: photo_flags,
                 rating,
                 file_format: match item.format.as_str() {

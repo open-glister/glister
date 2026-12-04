@@ -25,6 +25,7 @@ fn photo(path: &str) -> MediaItem {
         mime_type: "image/jpeg".to_owned(),
         captured: None,
         imported_at_unix: 0,
+        import_batch: 0,
         pixel_size: PixelSize::new(4000, 3000),
         orientation: Orientation::Normal,
         video_duration: None,

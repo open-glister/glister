@@ -353,6 +353,44 @@ fn a_second_import_updates_instead_of_duplicating() {
 }
 
 #[test]
+fn each_item_keeps_shotwells_import_or_else_its_own_import_time() {
+    let scratch = Scratch::new("imports");
+    let mut library = SyntheticShotwellLibrary::default();
+    for (id, import_id) in [
+        (1, 1_600_000_000),
+        (2, 1_600_000_000),
+        (3, 1_700_000_000),
+        (4, 0),
+    ] {
+        library.photos.push(SyntheticPhoto {
+            import_id,
+            time_created: 1_700_000_000 + id,
+            ..SyntheticPhoto::new(id, in_root(&format!("{id}.jpg")))
+        });
+    }
+    library.videos.push(SyntheticVideo {
+        import_id: 1_700_000_000,
+        ..SyntheticVideo::new(1, in_root("clip.mp4"))
+    });
+    let mut store = LibraryStore::open_in_memory().expect("store");
+
+    import(&scratch.shotwell(&library), &mut store);
+
+    let batch = |path: &str| item_at(&store, path).import_batch;
+    assert_eq!(
+        [
+            batch("1.jpg"),
+            batch("2.jpg"),
+            batch("3.jpg"),
+            batch("clip.mp4")
+        ],
+        [1_600_000_000, 1_600_000_000, 1_700_000_000, 1_700_000_000]
+    );
+    // No import id (Shotwell's 0): its own import time.
+    assert_eq!(batch("4.jpg"), 1_700_000_004);
+}
+
+#[test]
 fn the_shotwell_database_is_never_written() {
     // `?`, `#` and `%` in the folder name exercise the URI escaping.
     let scratch = Scratch::new("read only ?#%");

@@ -125,6 +125,7 @@ mod tests {
             mime_type: "image/jpeg".to_owned(),
             captured: None,
             imported_at_unix: 1_700_000_000,
+            import_batch: 1_700_000_000,
             pixel_size: PixelSize::new(4080, 3072),
             orientation: Orientation::Rotate90,
             video_duration: None,

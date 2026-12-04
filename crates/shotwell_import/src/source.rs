@@ -32,6 +32,10 @@ pub(crate) struct SourceItem {
     pub transformations: Option<String>,
     /// Import time, Unix seconds.
     pub time_created: Option<i64>,
+    /// The import the row came in with: the Unix second it started
+    /// (`ImportID.generate`, PhotoTable.vala); 0 (`ImportID.INVALID`) or
+    /// NULL when unknown.
+    pub import_id: Option<i64>,
     pub flags: i64,
     pub rating: i64,
     /// `PhotoFileFormat.serialize()` code.
@@ -134,7 +138,7 @@ fn read_copy(path: &Path) -> rusqlite::Result<ShotwellLibrary> {
         "SELECT p.id, p.filename, p.width, p.height, p.filesize, p.exposure_time, \
                 p.orientation, p.event_id, p.transformations, p.time_created, p.flags, \
                 p.rating, p.file_format, p.title, p.comment, p.has_gps, p.gps_lat, p.gps_lon, \
-                NULL, b.filepath \
+                NULL, b.filepath, p.import_id \
          FROM PhotoTable AS p LEFT JOIN BackingPhotoTable AS b ON b.id = p.editable_id",
     )?;
     items.extend(read_items(
@@ -142,7 +146,7 @@ fn read_copy(path: &Path) -> rusqlite::Result<ShotwellLibrary> {
         MediaKind::Video,
         "SELECT id, filename, width, height, filesize, exposure_time, NULL, event_id, \
                 NULL, time_created, flags, rating, NULL, title, comment, \
-                NULL, NULL, NULL, clip_duration, NULL \
+                NULL, NULL, NULL, clip_duration, NULL, import_id \
          FROM VideoTable",
     )?);
     let events = transaction
@@ -216,6 +220,7 @@ fn item_from_row(row: &Row<'_>, kind: MediaKind) -> rusqlite::Result<SourceItem>
         event_id: row.get(7)?,
         transformations: row.get(8)?,
         time_created: row.get(9)?,
+        import_id: row.get(20)?,
         flags: row.get::<_, Option<i64>>(10)?.unwrap_or(0),
         rating: row.get::<_, Option<i64>>(11)?.unwrap_or(0),
         file_format: row.get(12)?,

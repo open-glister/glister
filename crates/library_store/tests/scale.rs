@@ -43,6 +43,7 @@ fn synthetic_item(index: usize) -> MediaItem {
         .to_owned(),
         captured,
         imported_at_unix: local + 86_400,
+        import_batch: local + 86_400,
         pixel_size: PixelSize::new(4000, 3000),
         orientation: if index.is_multiple_of(7) {
             Orientation::Rotate90

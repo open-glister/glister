@@ -28,6 +28,7 @@ fn photo(path: &str) -> MediaItem {
             utc_offset: None,
         }),
         imported_at_unix: 1_800_000_000,
+        import_batch: 1_800_000_000,
         pixel_size: PixelSize::new(4000, 3000),
         orientation: Orientation::Normal,
         video_duration: None,

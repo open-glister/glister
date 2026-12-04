@@ -242,7 +242,7 @@ fn merge_items(
             trashed_at_unix = CASE WHEN (?4 IS NOT NULL) = ?8 THEN trashed_at_unix \
                                    WHEN ?4 IS NULL THEN NULL \
                                    ELSE COALESCE(trashed_at_unix, ?4) END, \
-            event_id = ?5, orientation = ?6 \
+            event_id = ?5, orientation = ?6, import_batch = ?9 \
          WHERE id = ?1",
     )?;
     let mut stored = transaction.prepare(concat!(
@@ -309,6 +309,7 @@ fn merge_items(
                     item.orientation.exif(),
                     was_favourite,
                     was_trashed,
+                    item.import_batch,
                 ])?;
                 let (read, described, edited) = stored.query_row([id], |row| {
                     let (described, edited) = described_from_row(row, 1)?;

@@ -33,6 +33,11 @@ pub struct TimelineEntry {
     pub aspect_ratio: f32,
     pub video_duration: Option<Duration>,
     pub favourite: bool,
+    /// Whether the item has a capture time; without one, `time` is its
+    /// import time.
+    pub dated: bool,
+    /// [`MediaItem::import_batch`].
+    pub import_batch: i64,
 }
 
 /// How many photos and videos the timeline holds for one month.
@@ -48,7 +53,8 @@ pub struct MonthCount {
 /// The ORDER BY and WHERE repeat the `media_items_timeline` index exactly,
 /// so SQLite walks the index instead of sorting.
 pub(crate) const TIMELINE_SQL: &str = "SELECT id, COALESCE(captured_local, imported_at_unix), kind, width, height, \
-            orientation, video_duration_ms, favourite, relative_path \
+            orientation, video_duration_ms, favourite, relative_path, \
+            captured_local IS NOT NULL, import_batch \
      FROM media_items \
      WHERE trashed_at_unix IS NULL \
      ORDER BY COALESCE(captured_local, imported_at_unix) DESC, id DESC";
@@ -66,6 +72,8 @@ pub(crate) fn timeline_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Timeli
         video_duration: duration_from_db(row, 6)?,
         favourite: row.get(7)?,
         path: path_from_db(row, 8)?,
+        dated: row.get(9)?,
+        import_batch: row.get(10)?,
     })
 }
 

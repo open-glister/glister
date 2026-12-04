@@ -11,7 +11,7 @@ use crate::{
     StoreError, StoreResult,
     schema::{
         SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
-        SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL, SCHEMA_V10_SQL,
+        SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL, SCHEMA_V10_SQL, SCHEMA_V11_SQL,
     },
 };
 
@@ -72,9 +72,14 @@ const MIGRATIONS: &[Migration] = &[
         description: "what each item's XMP sidecar holds",
         sql: SCHEMA_V10_SQL,
     },
+    Migration {
+        version: 11,
+        description: "which import brought each item in",
+        sql: SCHEMA_V11_SQL,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 10;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 11;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -600,5 +605,35 @@ mod tests {
             apply_pending(&mut connection),
             Err(StoreError::UnversionedDatabaseNotEmpty)
         );
+    }
+
+    #[test]
+    fn a_version_10_library_takes_each_run_of_imports_for_one() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 10).expect("version 10");
+        // Two runs: 100 to 1,300 (no gap over 10 minutes), then 5,000.
+        // Ids out of import order, as a Shotwell import may leave them.
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
+                    imported_at_unix) VALUES
+                    (1, 0, X'61', 10, 'image/jpeg', 700),
+                    (2, 0, X'62', 10, 'image/jpeg', 100),
+                    (3, 0, X'63', 10, 'image/jpeg', 1300),
+                    (4, 0, X'64', 10, 'image/jpeg', 5000),
+                    (5, 0, X'65', 10, 'image/jpeg', 100);",
+            )
+            .expect("insert");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let batches: Vec<(i64, i64)> = connection
+            .prepare("SELECT id, import_batch FROM media_items ORDER BY id")
+            .expect("prepare")
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("query")
+            .collect::<rusqlite::Result<_>>()
+            .expect("batches");
+        assert_eq!(batches, [(1, 100), (2, 100), (3, 100), (4, 5000), (5, 100)]);
     }
 }

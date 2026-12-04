@@ -390,3 +390,36 @@ pub(crate) const SCHEMA_V10_SQL: &str = r#"
 ALTER TABLE media_items ADD COLUMN sidecar_captured_local INTEGER;
 ALTER TABLE media_items ADD COLUMN sidecar_captured_utc_offset INTEGER;
 "#;
+
+/// Migration 11: which import brought each item in.
+pub(crate) const SCHEMA_V11_SQL: &str = r#"
+-- The import that brought the item in, named by the Unix second it
+-- started: items imported together share it. A Shotwell import uses
+-- Shotwell's own import id, which is that second (ImportID.generate).
+-- The default only serves this migration: every insert sets it.
+ALTER TABLE media_items ADD COLUMN import_batch INTEGER NOT NULL DEFAULT 0;
+
+-- Items imported before this version, all from Shotwell, lack it. Until a
+-- new Shotwell import sets Shotwell's ids, each run of items imported less
+-- than 10 minutes after the one before (Shotwell sets an item's import
+-- time as it adds it) is taken for one import, started at its first
+-- item's import time.
+WITH gaps AS (
+    SELECT id, imported_at_unix,
+           COALESCE(imported_at_unix - LAG(imported_at_unix) OVER in_order > 600, 1)
+               AS starts_import
+    FROM media_items
+    WINDOW in_order AS (ORDER BY imported_at_unix, id)
+),
+numbered AS (
+    SELECT id, imported_at_unix,
+           SUM(starts_import) OVER (ORDER BY imported_at_unix, id) AS import_number
+    FROM gaps
+),
+imports AS (
+    SELECT id, MIN(imported_at_unix) OVER (PARTITION BY import_number) AS started
+    FROM numbered
+)
+UPDATE media_items SET import_batch = imports.started
+FROM imports WHERE imports.id = media_items.id;
+"#;

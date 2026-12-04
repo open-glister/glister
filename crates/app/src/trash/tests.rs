@@ -53,6 +53,7 @@ impl Library {
             mime_type: "image/jpeg".to_owned(),
             captured: None,
             imported_at_unix: 0,
+            import_batch: 0,
             pixel_size: PixelSize::new(4, 3),
             orientation: Orientation::Normal,
             video_duration: None,

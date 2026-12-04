@@ -144,6 +144,8 @@ pub struct SyntheticPhoto {
     pub event_id: i64,
     pub transformations: Option<String>,
     pub time_created: i64,
+    /// The import's id: the Unix second it started.
+    pub import_id: i64,
     pub flags: i64,
     pub rating: i64,
     /// `PhotoFileFormat` code: 0 JPEG, 2 PNG, 3 TIFF, 4 BMP, ...
@@ -172,6 +174,7 @@ impl SyntheticPhoto {
             event_id: -1,
             transformations: None,
             time_created: 1_718_539_200,
+            import_id: 1_718_539_200,
             flags: 0,
             rating: 0,
             file_format: 0,
@@ -198,6 +201,8 @@ pub struct SyntheticVideo {
     /// `-1` for none, as in Shotwell.
     pub event_id: i64,
     pub time_created: i64,
+    /// The import's id: the Unix second it started.
+    pub import_id: i64,
     pub flags: i64,
     pub rating: i64,
     pub title: Option<String>,
@@ -218,6 +223,7 @@ impl SyntheticVideo {
             exposure_time: Some(1_718_452_800),
             event_id: -1,
             time_created: 1_718_539_200,
+            import_id: 1_718_539_200,
             flags: 0,
             rating: 0,
             title: None,
@@ -309,7 +315,7 @@ pub fn write_synthetic_shotwell_db(
                 photo.exposure_time,
                 photo.orientation,
                 photo.original_orientation,
-                photo.time_created,
+                photo.import_id,
                 photo.event_id,
                 photo.transformations,
                 photo.time_created,
@@ -340,7 +346,7 @@ pub fn write_synthetic_shotwell_db(
                 video.filesize,
                 video.time_created,
                 video.exposure_time,
-                video.time_created,
+                video.import_id,
                 video.event_id,
                 video.time_created,
                 video.rating,

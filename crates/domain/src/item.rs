@@ -224,6 +224,9 @@ pub struct MediaItem {
     pub captured: Option<CaptureTime>,
     /// When the item entered the library, in Unix seconds.
     pub imported_at_unix: i64,
+    /// The import that brought the item in, named by the Unix second it
+    /// started: items imported together share it.
+    pub import_batch: i64,
     pub pixel_size: Option<PixelSize>,
     pub orientation: Orientation,
     pub video_duration: Option<Duration>,
@@ -273,6 +276,7 @@ mod tests {
             mime_type: "image/jpeg".to_owned(),
             captured: None,
             imported_at_unix: 1_800_000_000,
+            import_batch: 1_800_000_000,
             pixel_size: PixelSize::new(4080, 3072),
             orientation: Orientation::Normal,
             video_duration: None,

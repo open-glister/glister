@@ -31,6 +31,7 @@ fn photo(path: &str, captured_local: Option<i64>) -> MediaItem {
             utc_offset: None,
         }),
         imported_at_unix: NOV_28_2026 + 10 * DAY,
+        import_batch: NOV_28_2026 + 10 * DAY,
         pixel_size: PixelSize::new(4000, 3000),
         orientation: Orientation::Normal,
         video_duration: None,
@@ -118,6 +119,7 @@ fn an_item_round_trips_every_field() {
             local: LocalDateTime::from_seconds(NOV_28_2026 + 14 * 3600 + 15 * 60),
             utc_offset: UtcOffset::from_seconds(3600),
         }),
+        import_batch: NOV_28_2026 + 9 * DAY,
         orientation: Orientation::Rotate270,
         favourite: true,
         trashed_at_unix: Some(NOV_28_2026 + 20 * DAY),
@@ -635,14 +637,22 @@ fn reusing_a_shotwell_id_preserves_each_photos_import_metadata() {
     // Start with an edited photo in a library from before path-keyed mappings.
     let mut connection = Connection::open_in_memory().expect("open");
     migrations::apply_through(&mut connection, 2).expect("version 2");
-    let old = codec::insert_item(&connection, &photo("old.jpg", None)).expect("old photo");
+    // As that version's columns: today's insert would name later ones.
+    connection
+        .execute(
+            "INSERT INTO media_items (kind, relative_path, file_size, mime_type, \
+                imported_at_unix) VALUES (0, CAST('old.jpg' AS BLOB), 10, 'image/jpeg', 0)",
+            [],
+        )
+        .expect("old photo");
+    let old = connection.last_insert_rowid();
     connection
         .execute(
             "INSERT INTO shotwell_items (shotwell_kind, shotwell_id, item_id, shotwell_path, \
          flags, rating, transformations, editable_path) \
          VALUES (0, 1, ?1, CAST('/shotwell/old.jpg' AS BLOB), 0, 0, 'old crop', \
                  CAST('/shotwell/old-edit.jpg' AS BLOB))",
-            [old.get()],
+            [old],
         )
         .expect("old edits");
     let mut store = LibraryStore::from_connection(connection).expect("upgrade");
@@ -1250,6 +1260,56 @@ fn a_photo_taken_abroad_keeps_its_offset_whatever_zone_shotwell_read_it_in() {
         assert_eq!(item.captured, file.captured);
         assert_eq!(store.edited_facts(a), Ok(EditedFacts::empty()));
     }
+}
+
+#[test]
+fn timeline_and_trash_entries_say_whether_dated_and_from_which_import() {
+    let mut undated = photo("undated.jpg", None);
+    undated.import_batch = NOV_28_2026 + 9 * DAY;
+    let mut trashed = photo("trashed.jpg", None);
+    trashed.trashed_at_unix = Some(NOV_28_2026 + 11 * DAY);
+    let (store, ids) = store_with(&[photo("dated.jpg", Some(NOV_28_2026)), undated, trashed]);
+
+    let timeline = store.timeline().expect("timeline");
+    let trash = store.trash().expect("trash");
+
+    let summary: Vec<_> = timeline
+        .iter()
+        .chain(&trash)
+        .map(|entry| (entry.id, entry.dated, entry.import_batch))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (ids[1], false, NOV_28_2026 + 9 * DAY),
+            (ids[0], true, NOV_28_2026 + 10 * DAY),
+            (ids[2], false, NOV_28_2026 + 10 * DAY),
+        ]
+    );
+}
+
+#[test]
+fn a_reimport_takes_shotwells_import_of_each_item() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    store
+        .merge_shotwell(&shotwell_batch(), Path::new("/shotwell"))
+        .expect("first merge");
+    let mut again = shotwell_batch();
+    for shotwell in &mut again.items {
+        shotwell.item.import_batch = NOV_28_2026 + 2 * DAY;
+    }
+
+    store
+        .merge_shotwell(&again, Path::new("/shotwell"))
+        .expect("second merge");
+
+    let batches: Vec<i64> = store
+        .timeline()
+        .expect("timeline")
+        .iter()
+        .map(|entry| entry.import_batch)
+        .collect();
+    assert_eq!(batches, [NOV_28_2026 + 2 * DAY; 2]);
 }
 
 #[test]

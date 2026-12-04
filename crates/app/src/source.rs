@@ -832,6 +832,7 @@ mod tests {
                 utc_offset: None,
             }),
             imported_at_unix: 1_800_000_000,
+            import_batch: 1_800_000_000,
             pixel_size: glister_domain::PixelSize::new(4000, 3000),
             orientation: glister_domain::Orientation::Normal,
             video_duration: None,

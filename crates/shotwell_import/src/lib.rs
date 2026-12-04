@@ -325,6 +325,12 @@ fn convert(
                 utc_offset: None,
             }),
         imported_at_unix: source.time_created.unwrap_or(now_unix),
+        // Shotwell's import, else the row's own import time.
+        import_batch: source
+            .import_id
+            .filter(|id| *id > 0)
+            .or(source.time_created)
+            .unwrap_or(now_unix),
         pixel_size: source.width.zip(source.height).and_then(|(width, height)| {
             PixelSize::new(u32::try_from(width).ok()?, u32::try_from(height).ok()?)
         }),
