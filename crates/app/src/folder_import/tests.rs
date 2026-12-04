@@ -532,6 +532,41 @@ fn a_failing_disk_fails_each_file_and_leaves_nothing() {
     assert_eq!(fixture.items(), []);
 }
 
+/// A disk that cannot sync a folder once a copy is renamed in it.
+struct Unsyncable;
+
+impl Storage for Unsyncable {
+    fn available(&self, folder: &Path) -> io::Result<u64> {
+        Disk.available(folder)
+    }
+
+    fn write(&self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
+        file.write_all(bytes)
+    }
+
+    fn sync_folder(&self, _folder: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Other))
+    }
+}
+
+#[test]
+fn a_copy_placed_but_not_stored_is_removed_with_its_sidecar() {
+    let fixture = Fixture::new();
+    let summer = fixture.root.join("2024/07/14");
+    let left = photo(SUMMER, 60);
+    // A copy an earlier import placed but did not store: found, it stays.
+    write(&summer.join("IMG_2.jpg"), &left);
+    write(&fixture.card.join("IMG_1.jpg"), &photo(SUMMER, 10));
+    write(&fixture.card.join("IMG_1.jpg.xmp"), b"<x:xmpmeta/>");
+    write(&fixture.card.join("IMG_2.jpg"), &left);
+
+    let report = fixture.import_with(&Unsyncable).expect("import");
+
+    assert_eq!((report.imported, report.failed(Failure::Write)), (0, 2));
+    assert_eq!(names(&summer), ["IMG_2.jpg"]);
+    assert_eq!(fixture.items(), []);
+}
+
 #[test]
 fn a_full_disk_refuses_the_import_before_any_copy() {
     let fixture = Fixture::new();

@@ -33,6 +33,11 @@ pub trait Storage: Sync {
 
     /// Writes all of `bytes` at the end of `file`.
     fn write(&self, file: &mut File, bytes: &[u8]) -> io::Result<()>;
+
+    /// Syncs the entries of `folder`, where copies were just renamed.
+    fn sync_folder(&self, folder: &Path) -> io::Result<()> {
+        sync_folder(folder)
+    }
 }
 
 /// The computer's own disks.

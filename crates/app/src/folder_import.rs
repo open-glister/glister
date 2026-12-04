@@ -630,27 +630,48 @@ impl Run<'_> {
             Placed::Copied { path, sidecar } => (path, sidecar, false),
             Placed::Found { path, sidecar } => (path, sidecar, true),
         };
-        copy::sync_folder(&folder).map_err(write_failed)?;
-        let relative = RelativePath::new(day.as_path().join(path.file_name().unwrap_or(name)))
-            .ok_or_else(|| Stop::Failed(Failure::Write, "no name for the copy".to_owned()))?;
-        let item = self.item(file, &facts, relative.clone(), length);
-        let stored = on_library(self.library, move |opened| {
-            opened.store.insert_imported(&[(item, hash)])
-        });
-        if let Err(error) = stored {
-            // The item is not stored: nothing it placed may stay.
-            if sidecar {
-                let _ = fs::remove_file(sidecar_path(&path));
+        let item = |relative| self.item(file, &facts, relative, length);
+        let relative = match self.store(&folder, &day, &path, item, hash) {
+            Ok(relative) => relative,
+            Err(stop) => {
+                // The item is not stored: nothing this import placed may
+                // stay. A file it found there stays, as it was.
+                if sidecar {
+                    let _ = fs::remove_file(sidecar_path(&path));
+                }
+                if !found {
+                    let _ = fs::remove_file(&path);
+                }
+                return Err(stop);
             }
-            if !found {
-                let _ = fs::remove_file(&path);
-            }
-            return Err(Stop::Library(error.to_string()));
-        }
+        };
         if let Some(taken) = self.folders.get_mut(&day) {
             taken.insert(relative);
         }
         Ok(Outcome::Imported)
+    }
+
+    /// Syncs `folder`, where the copy now lies at `path`, then stores its
+    /// item, made by `item` from its path under the library folder.
+    fn store(
+        &self,
+        folder: &Path,
+        day: &RelativePath,
+        path: &Path,
+        item: impl FnOnce(RelativePath) -> MediaItem,
+        hash: ContentHash,
+    ) -> Result<RelativePath, Stop> {
+        self.storage.sync_folder(folder).map_err(write_failed)?;
+        let relative = path
+            .file_name()
+            .and_then(|name| RelativePath::new(day.as_path().join(name)))
+            .ok_or_else(|| Stop::Failed(Failure::Write, "no name for the copy".to_owned()))?;
+        let item = item(relative.clone());
+        on_library(self.library, move |opened| {
+            opened.store.insert_imported(&[(item, hash)])
+        })
+        .map_err(|error| Stop::Library(error.to_string()))?;
+        Ok(relative)
     }
 
     /// The day folder of `file`, made if missing, with the copies a crash
