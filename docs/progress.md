@@ -841,11 +841,12 @@
   Glister cannot remove a video's location."): sending them with their location under a checked
   box would leak the one thing asked to be removed, and turning the check off sends them. Copies
   stay 24 hours, as a mail client may read its attachments only when the message goes; older ones
-  are removed as the window opens and before each new set, and those the desktop refused at once.
-  "Copy originals" (Ctrl+C, renamed from "Copy") and "Set as wallpaper…" sit in a section of their
-  own below and hand the originals, as a drag does; the wallpaper stays on this computer. Export
-  reports the copies it wrote (`ExportReport::copies`). Not measured: the time to make full-size
-  copies of a large selection.
+  are removed as the window opens and before each new set, and those the desktop refused at once;
+  the cleanup looks only into a real folder of the user's, removes only folders named as its sets,
+  file by file, and follows no link. "Copy originals" (Ctrl+C, renamed from "Copy") and "Set as
+  wallpaper…" sit in a section of their own below and hand the originals, as a drag does; the
+  wallpaper stays on this computer. Export reports the copies it wrote (`ExportReport::copies`).
+  Not measured: the time to make full-size copies of a large selection.
 
 - 2026-12-04: "On this day" (#23, branch `onthisday`). Schema v19 adds the partial expression
   index `media_items_month_day` (`strftime('%m-%d', captured_local, 'unixepoch')`, dated items
