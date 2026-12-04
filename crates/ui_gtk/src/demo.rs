@@ -730,9 +730,15 @@ impl LibrarySource for DemoSource {
         Box::pin(std::future::ready(details))
     }
 
-    fn thumbnail(&self, id: ItemId, edge: u32) -> LocalFuture<Option<gdk::Texture>> {
+    /// A painting: the demo's items have no file, so none is missing.
+    fn thumbnail(
+        &self,
+        id: ItemId,
+        edge: u32,
+    ) -> LocalFuture<Result<gdk::Texture, crate::source::NoThumbnail>> {
+        let unavailable = crate::source::NoThumbnail::Unavailable;
         let Some(item) = self.item(id) else {
-            return Box::pin(std::future::ready(None));
+            return Box::pin(std::future::ready(Err(unavailable)));
         };
         let (reply, texture) = async_channel::bounded(1);
         self.queue.push(Job {
@@ -741,13 +747,16 @@ impl LibrarySource for DemoSource {
             edge,
             reply,
         });
-        Box::pin(async move { texture.recv().await.ok() })
+        Box::pin(async move { texture.recv().await.map_err(|_| unavailable) })
     }
 
     /// A larger painting, as a photo would be.
     fn picture(&self, id: ItemId) -> LocalFuture<Option<gdk::Texture>> {
         match self.item(id) {
-            Some(_) => self.thumbnail(id, DEMO_PICTURE_EDGE),
+            Some(_) => {
+                let painting = self.thumbnail(id, DEMO_PICTURE_EDGE);
+                Box::pin(async move { painting.await.ok() })
+            }
             None => Box::pin(std::future::ready(None)),
         }
     }

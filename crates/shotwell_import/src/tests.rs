@@ -167,6 +167,8 @@ fn an_import_maps_items_events_and_tags() {
             skipped_outside_root: 1,
             events_without_items: 1,
             with_edits: 1,
+            // No file exists under ROOT.
+            missing: 4,
             merged: ShotwellMergeCounts {
                 items_inserted: 4,
                 events_inserted: 2,
@@ -316,6 +318,46 @@ fn flags_and_ratings_follow_shotwell() {
     assert_eq!(favourites, [true; 4]);
     assert!(!item_at(&store, "p7.jpg").favourite);
     assert!(!item_at(&store, "p5.jpg").favourite);
+}
+
+#[test]
+fn an_import_counts_the_files_not_on_disk_and_imports_them_all_the_same() {
+    let scratch = Scratch::new("missing");
+    let root = scratch.0.join("Pictures");
+    std::fs::create_dir_all(root.join("2024")).expect("folders");
+    let path = |name: &str| root.join(name).to_string_lossy().into_owned();
+    std::fs::write(root.join("2024/here.jpg"), b"photo").expect("a file");
+    std::fs::write(root.join("clip.mp4"), b"video").expect("a file");
+    let library = SyntheticShotwellLibrary {
+        photos: vec![
+            SyntheticPhoto::new(1, path("2024/here.jpg")),
+            SyntheticPhoto::new(2, path("2024/gone.jpg")),
+            // Its whole folder is gone.
+            SyntheticPhoto::new(3, path("2023/gone.jpg")),
+        ],
+        videos: vec![
+            SyntheticVideo::new(1, path("clip.mp4")),
+            SyntheticVideo::new(2, path("gone.mp4")),
+        ],
+        ..SyntheticShotwellLibrary::default()
+    };
+    let shotwell = scratch.shotwell(&library);
+    let mut store = LibraryStore::open_in_memory().expect("store");
+
+    let summary = import_shotwell(
+        &shotwell,
+        &mut store,
+        &ImportOptions {
+            library_root: root.clone(),
+            ..options()
+        },
+    )
+    .expect("import");
+
+    assert_eq!(summary.missing, 3);
+    assert_eq!(summary.offline, 0, "Shotwell did not know");
+    assert_eq!(summary.merged.items_inserted, 5);
+    assert_eq!(all_items(&store).len(), 5);
 }
 
 #[test]

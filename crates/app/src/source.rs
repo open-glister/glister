@@ -13,6 +13,7 @@
 use std::{
     cell::RefCell,
     collections::HashMap,
+    io,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
     sync::{Arc, atomic::AtomicBool},
@@ -35,8 +36,8 @@ use glister_ui_gtk::source::{
     Album, AlbumId, DateChange, DatesChanged, DeletedTag, ExportFailure, ExportMetadata,
     ExportProgress, ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport,
     FolderScan, FolderScanStep, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId,
-    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch,
-    StoredDate, Tag, TagId, TimelineItem,
+    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail, ShotwellLibrary,
+    ShotwellSearch, StoredDate, Tag, TagId, TimelineItem,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -362,6 +363,7 @@ fn import_found_shotwell(
         added: merged.items_inserted,
         updated: merged.items_updated,
         outside: summary.skipped_outside_root,
+        missing: summary.missing,
         events: merged.events_inserted + merged.events_updated,
         tags: summary.tags_read,
         elapsed: started.elapsed(),
@@ -733,10 +735,10 @@ impl LibrarySource for StoreSource {
         Box::pin(async move { details.recv().await.ok().flatten() })
     }
 
-    fn thumbnail(&self, id: ItemId, edge: u32) -> LocalFuture<Option<gdk::Texture>> {
+    fn thumbnail(&self, id: ItemId, edge: u32) -> LocalFuture<Result<gdk::Texture, NoThumbnail>> {
         let files = self.files.borrow();
         let Some(file) = files.get(&id) else {
-            return Box::pin(std::future::ready(None));
+            return Box::pin(std::future::ready(Err(NoThumbnail::Unavailable)));
         };
         let size = short_edge(edge, file.aspect_ratio);
         let ticket = match &file.edited {
@@ -756,10 +758,19 @@ impl LibrarySource for StoreSource {
             ticket,
             waiting: Rc::clone(&self.waiting),
         };
+        let path = file.path.clone();
         Box::pin(async move {
             let outcome = outcome.recv().await;
             drop(pending);
-            outcome.ok()?.ok().map(padded_texture)
+            match outcome {
+                Ok(Ok(thumbnail)) => Ok(padded_texture(thumbnail)),
+                // The pool reads the file's state first: a file that is
+                // not there fails at once, before any decode.
+                Ok(Err(ThumbnailError::Io(error))) if error.kind() == io::ErrorKind::NotFound => {
+                    Err(NoThumbnail::Missing(path))
+                }
+                _ => Err(NoThumbnail::Unavailable),
+            }
         })
     }
 

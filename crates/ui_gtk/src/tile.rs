@@ -45,6 +45,8 @@ mod imp {
         pub(super) selected: Cell<bool>,
         /// The heart in the picture's corner while it is a favourite.
         pub(super) heart: OnceCell<gtk::Image>,
+        /// The icon in the middle while the original is missing.
+        pub(super) missing: OnceCell<gtk::Image>,
     }
 
     #[glib::object_subclass]
@@ -76,6 +78,11 @@ mod imp {
             heart.set_visible(false);
             heart.set_parent(&*self.obj());
             let _ = self.heart.set(heart);
+            let missing = gtk::Image::from_icon_name("image-missing-symbolic");
+            missing.add_css_class("missing-badge");
+            missing.set_visible(false);
+            missing.set_parent(&*self.obj());
+            let _ = self.missing.set(missing);
         }
 
         fn dispose(&self) {
@@ -87,6 +94,9 @@ mod imp {
             }
             if let Some(heart) = self.heart.get() {
                 heart.unparent();
+            }
+            if let Some(missing) = self.missing.get() {
+                missing.unparent();
             }
         }
     }
@@ -123,6 +133,13 @@ mod imp {
                     (picture.y + picture.height).round() as i32 - BADGE_INSET - natural.height();
                 allocate_at(heart, x, y, natural.width(), natural.height());
             }
+            // In the middle of the tile, which shows it whatever the style.
+            if let Some(missing) = self.missing.get().filter(|missing| missing.is_visible()) {
+                let (_, natural) = missing.preferred_size();
+                let x = (width - natural.width()) / 2;
+                let y = (height - natural.height()) / 2;
+                allocate_at(missing, x, y, natural.width(), natural.height());
+            }
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
@@ -158,6 +175,9 @@ mod imp {
             }
             if let Some(heart) = self.heart.get() {
                 tile.snapshot_child(heart, snapshot);
+            }
+            if let Some(missing) = self.missing.get() {
+                tile.snapshot_child(missing, snapshot);
             }
         }
     }
@@ -205,6 +225,7 @@ impl Tile {
             }
         }
         self.set_favourite(item.favourite);
+        self.set_missing(false);
         self.queue_draw();
     }
 
@@ -220,6 +241,22 @@ impl Tile {
 
     pub fn is_favourite(&self) -> bool {
         self.imp().heart.get().is_some_and(gtk::Image::is_visible)
+    }
+
+    /// Shows that the item's original is missing, an icon in the middle
+    /// and a tooltip that says so, or not.
+    pub fn set_missing(&self, missing: bool) {
+        if let Some(icon) = self.imp().missing.get()
+            && icon.is_visible() != missing
+        {
+            icon.set_visible(missing);
+            self.set_tooltip_text(missing.then_some("Original file not found"));
+            self.queue_allocate();
+        }
+    }
+
+    pub fn is_missing(&self) -> bool {
+        self.imp().missing.get().is_some_and(gtk::Image::is_visible)
     }
 
     pub fn id(&self) -> Option<ItemId> {

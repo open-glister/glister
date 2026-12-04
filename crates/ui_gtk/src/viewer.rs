@@ -25,6 +25,9 @@
 //! A video plays as it is shown, under its controls, which come and go
 //! with the header ([`crate::video_player`]); leaving it stops it.
 //!
+//! An item whose original is missing shows where it was expected instead
+//! of a picture ([`MissingOriginal`]); a slideshow skips it.
+//!
 //! The header's Slideshow, or F5, plays the items full screen from the one
 //! shown ([`crate::slideshow`]); it can also open straight into one. Each
 //! picture stays [`slideshow::INTERVAL`], then cross-fades into the next
@@ -36,6 +39,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
+    path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -50,12 +54,13 @@ use crate::{
     header_actions::{HeaderActions, HeaderItem},
     item_facts::ItemFacts,
     layout::TileStyle,
+    missing_original::MissingOriginal,
     notifications::Notifications,
     people_pages::PeopleContext,
     picture_view::PictureView,
     shortcuts::{self, Command, Scope},
     slideshow::{self, Controls, Slideshow},
-    source::{ItemId, LibrarySource, LocalDateTime, MediaKind, TimelineItem},
+    source::{ItemId, LibrarySource, LocalDateTime, MediaKind, NoThumbnail, TimelineItem},
     thumbnails::{self, ThumbnailCache},
     tile::Tile,
     timeline_view::TimelineView,
@@ -145,17 +150,24 @@ struct State {
     pending: Option<Pending>,
     /// The slideshow playing, if one is.
     slideshow: Option<Slideshow>,
+    /// The items whose original is missing, with where it was expected.
+    missing: HashMap<ItemId, PathBuf>,
 }
 
 impl State {
     /// The index `delta` items away from the item shown, if there is one
-    /// there; a slideshow loops, so there always is.
+    /// there; a slideshow loops, so there always is, unless the item is
+    /// alone or every other original is missing: it skips the items whose
+    /// original is.
     fn neighbour(&self, delta: isize) -> Option<usize> {
         let count = self.items.len();
         if self.slideshow.is_some() && count > 0 {
-            let index = (self.index as isize + delta).rem_euclid(count as isize) as usize;
             // A lone item is not its own neighbour.
-            return (index != self.index).then_some(index);
+            return (1..count as isize).find_map(|step| {
+                let index = (self.index as isize + delta * step).rem_euclid(count as isize);
+                let index = index as usize;
+                (!self.missing.contains_key(&self.items[index].id)).then_some(index)
+            });
         }
         self.index
             .checked_add_signed(delta)
@@ -185,6 +197,8 @@ pub struct Viewer {
     /// Starts a slideshow from the item shown.
     slideshow_button: gtk::Button,
     controls: Controls,
+    /// In place of a picture whose original is missing.
+    missing: MissingOriginal,
     notifications: Notifications,
     faces: Option<Rc<FacesMode>>,
     /// Whether People is on.
@@ -303,6 +317,14 @@ impl Viewer {
         let widget = GlassFrame::new(&picture);
         widget.add_css_class("viewer");
         widget.add_pane(&header, Pane::Frosted { corner_radius: 0.0 });
+        // Under the other panes, which may cover it in a narrow window.
+        let missing = MissingOriginal::default();
+        widget.add_pane(
+            &missing.widget,
+            Pane::Frosted {
+                corner_radius: INSPECTOR_RADIUS,
+            },
+        );
         for (pane, radius) in [
             (strip.upcast_ref::<gtk::Widget>(), FILMSTRIP_RADIUS),
             (inspector.upcast_ref(), INSPECTOR_RADIUS),
@@ -340,6 +362,7 @@ impl Viewer {
             video,
             slideshow_button,
             controls,
+            missing,
             notifications: notifications.clone(),
             people_on: Cell::new(false),
             thumbnails: RefCell::new(ThumbnailCache::with_budget(THUMBNAIL_BUDGET)),
@@ -855,6 +878,7 @@ impl Viewer {
         // picture fades out in place.
         let in_place = self.end_slideshow();
         self.faces_button.set_active(false);
+        self.missing.show(None);
         self.end_hide_timer();
         self.header.set_visible(false);
         self.set_filmstrip(false);
@@ -902,6 +926,7 @@ impl Viewer {
         let mut state = self.state.borrow_mut();
         state.items = Vec::new();
         state.pictures.clear();
+        state.missing.clear();
         for (_, task) in state.decoding.drain() {
             task.abort();
         }
@@ -1003,6 +1028,7 @@ impl Viewer {
         self.show_title(&item);
         self.show_favourite(item.favourite);
         self.update_faces_button();
+        self.show_missing(item.id);
 
         let playing = self.state.borrow().slideshow.is_some();
         let show = |aspect: f32, texture: Option<gdk::Texture>| {
@@ -1194,12 +1220,60 @@ impl Viewer {
         let thumbnail = self.source.thumbnail(id, edge);
         let weak = Rc::downgrade(self);
         let task = glib::spawn_future_local(async move {
-            let texture = thumbnail.await;
+            let thumbnail = thumbnail.await;
             if let Some(viewer) = weak.upgrade() {
-                viewer.thumbnail_arrived(id, edge, texture);
+                match thumbnail {
+                    Ok(texture) => viewer.thumbnail_arrived(id, edge, Some(texture)),
+                    Err(NoThumbnail::Missing(path)) => viewer.original_missing(id, edge, path),
+                    Err(NoThumbnail::Unavailable) => viewer.thumbnail_arrived(id, edge, None),
+                }
             }
         });
         state.thumbnail_requests.insert((id, edge), task);
+    }
+
+    /// The original of `id` is missing, expected at `path`: said in place
+    /// of its picture and on its filmstrip slot. A slideshow moves past
+    /// it, and decodes the neighbour after it instead.
+    fn original_missing(self: &Rc<Self>, id: ItemId, edge: u32, path: PathBuf) {
+        self.thumbnail_arrived(id, edge, None);
+        for slot in &self.filmstrip.borrow().slots {
+            if slot.id() == Some(id) {
+                slot.set_missing(true);
+            }
+        }
+        let (current, playing, due) = {
+            let mut state = self.state.borrow_mut();
+            state.missing.insert(id, path);
+            let slideshow = state.slideshow.as_ref();
+            (
+                state.items.get(state.index).map(|item| item.id) == Some(id),
+                slideshow.is_some(),
+                slideshow.is_some_and(|slideshow| slideshow.due),
+            )
+        };
+        if current {
+            self.show_missing(id);
+        }
+        if !playing {
+            return;
+        }
+        if current {
+            self.step(1);
+        } else if due {
+            self.advance();
+        } else {
+            self.keep_near();
+            self.prefetch();
+        }
+    }
+
+    /// Says where the original of `id` was expected, if it is missing;
+    /// else hides the message.
+    fn show_missing(&self, id: ItemId) {
+        let state = self.state.borrow();
+        self.missing
+            .show(state.missing.get(&id).map(PathBuf::as_path));
     }
 
     fn thumbnail_arrived(&self, id: ItemId, edge: u32, texture: Option<gdk::Texture>) {

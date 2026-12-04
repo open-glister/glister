@@ -27,6 +27,7 @@ mod import_page;
 mod item_facts;
 pub mod layout;
 mod main_window;
+mod missing_original;
 mod name_chooser;
 mod notifications;
 mod people_pages;

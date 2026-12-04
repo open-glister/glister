@@ -112,6 +112,14 @@ fn report_text(report: &ImportReport) -> String {
             thousands(report.outside as usize)
         ));
     }
+    if report.missing > 0 {
+        // A line of its own: in a library moved by hand, most can be.
+        text.push_str(&format!(
+            "\n\n{} of {} not found: they stay in the library, marked missing.",
+            thousands(report.missing as usize),
+            counted(report.added + report.updated, "original", "originals"),
+        ));
+    }
     text.push_str(if report.shotwell_unchanged {
         "\n\nShotwell's library is unchanged: same size, date and checksum as before."
     } else {
@@ -369,6 +377,7 @@ mod tests {
             added: 2,
             updated: 1_000,
             outside: 3,
+            missing: 1_001,
             events: 4,
             tags: 0,
             elapsed: Duration::from_millis(420),
@@ -379,7 +388,8 @@ mod tests {
             text.starts_with(
                 "Imported 1,002 photos and videos, 4 events and 0 tags in 0.4 s. 1,000 of them, \
                  imported before, were brought up to date. 3 outside the library's folder were \
-                 left out."
+                 left out.\n\n1,001 of 1,002 originals not found: they stay in the library, \
+                 marked missing."
             ),
             "{text}"
         );

@@ -32,12 +32,14 @@ use crate::{
         Album, AlbumId, DateChange, DatesChanged, DeletedTag, ExportFailure, ExportMetadata,
         ExportProgress, ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport,
         FolderScan, FolderScanStep, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails,
-        ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary,
-        ShotwellSearch, StoredDate, Tag, TagId, TimelineItem,
+        ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
+        ShotwellLibrary, ShotwellSearch, StoredDate, Tag, TagId, TimelineItem,
     },
     tile::Tile,
     timeline_view::TimelineView,
 };
+
+mod missing;
 
 /// A library whose timeline arrives at once, and changes only with a
 /// Shotwell import, which brings in `shotwell_items`, or a change of
@@ -49,6 +51,10 @@ struct SmallLibrary {
     date_changes: RefCell<Vec<(Vec<ItemId>, DateChange)>>,
     /// Every set of dates put back, in order.
     restored_dates: RefCell<Vec<Vec<StoredDate>>>,
+    /// The items whose original is missing, with where it was expected.
+    missing: RefCell<std::collections::HashMap<ItemId, PathBuf>>,
+    /// How many thumbnails were asked for.
+    thumbnails_asked: Cell<usize>,
     delivered: Cell<bool>,
     details_delay: Cell<Option<async_channel::Receiver<()>>>,
     blurred_fill: Cell<bool>,
@@ -105,6 +111,8 @@ impl SmallLibrary {
             current: RefCell::new(items.clone()),
             date_changes: RefCell::default(),
             restored_dates: RefCell::default(),
+            missing: RefCell::default(),
+            thumbnails_asked: Cell::new(0),
             items,
             delivered: Cell::new(false),
             details_delay: Cell::new(None),
@@ -177,8 +185,12 @@ impl LibrarySource for SmallLibrary {
         })
     }
 
-    fn thumbnail(&self, _id: ItemId, _edge: u32) -> LocalFuture<Option<gdk::Texture>> {
-        Box::pin(std::future::ready(None))
+    fn thumbnail(&self, id: ItemId, _edge: u32) -> LocalFuture<Result<gdk::Texture, NoThumbnail>> {
+        self.thumbnails_asked.set(self.thumbnails_asked.get() + 1);
+        ready(Err(match self.missing.borrow().get(&id) {
+            Some(path) => NoThumbnail::Missing(path.clone()),
+            None => NoThumbnail::Unavailable,
+        }))
     }
 
     fn picture(&self, id: ItemId) -> LocalFuture<Option<gdk::Texture>> {
@@ -324,6 +336,7 @@ impl LibrarySource for SmallLibrary {
                 added,
                 updated: 0,
                 outside: 0,
+                missing: 0,
                 events: 2,
                 tags: 1,
                 elapsed: Duration::from_millis(300),

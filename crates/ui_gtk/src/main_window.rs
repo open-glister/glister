@@ -53,6 +53,8 @@ use std::{
 
 use gtk::{gio, glib, prelude::*};
 
+mod missing;
+
 use crate::{
     albums,
     collection_page::{Collection, CollectionPage},
@@ -2477,6 +2479,7 @@ pub fn build(
     }
 
     open_on_activation(&view, Rc::downgrade(&navigation));
+    missing::follow(&window, &navigation);
     let weak = Rc::downgrade(&navigation);
     header.search.entry().connect_search_changed(move |_| {
         if let Some(navigation) = weak.upgrade() {

@@ -674,6 +674,16 @@
   stored folded column or an FTS5 trigram table kept by triggers (migration v16) would bring the
   store's part to a few ms.
 
+- 2026-12-04: missing originals (#25, branch `missing`), no migration. A Shotwell import keeps
+  every item whose file is not on disk, with all its metadata (nothing skipped them: the import
+  reads only Shotwell's database), and its report counts them on a line of its own ("N of M
+  originals not found"), one stat per item in the import pass. The thumbnail pool's failed stat
+  is the detection (no extra stat on the UI thread): a tile then shows a centred symbolic icon
+  and the tooltip "Original file not found"; the viewer shows that message with the file name
+  and its folder (selectable, not focusable, so the arrows keep navigating); a slideshow skips
+  missing items. Tiles without a thumbnail are asked again when the timeline changes and when
+  the window comes back to the front, so a file put back shows without a restart. Export
+  already reported a missing original as not exported ("could not be read").
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
@@ -702,7 +712,6 @@
 ## Known limits (declined at review, M0 scope)
 - A Shotwell re-import brings back a tag deleted in Glister, with all its Shotwell links: no
   deletion marker is kept. Accepted by the maintainer for his test phase (2026-12-04).
-- A thumbnail that failed once (file missing, drive unmounted) stays blank until restart.
 - A running window does not see a Shotwell import made by another `glister` process.
 - Importing a database onto itself (`--import-shotwell` pointing at Glister's own database).
 

@@ -42,7 +42,7 @@ use crate::{
     },
     selection::Selection,
     shortcuts::{self, Command, Scope},
-    source::{ItemId, LibrarySource, LocalDateTime, TimelineItem},
+    source::{ItemId, LibrarySource, LocalDateTime, NoThumbnail, TimelineItem},
     thumbnails::{self, ThumbnailCache},
     tile::Tile,
 };
@@ -165,8 +165,12 @@ struct State {
     /// The thumbnails being fetched, by item and size: those of the tiles
     /// in view, then the next screenful's.
     requests: HashMap<(ItemId, u32), Request>,
-    /// Items the source has no thumbnail for, not to ask again.
+    /// Items the source has no thumbnail for, not to ask again until new
+    /// items are set: a file put back then shows.
     no_thumbnail: HashSet<ItemId>,
+    /// Items whose original the source last found missing. Their tiles
+    /// say so, still while they are asked again.
+    missing: HashSet<ItemId>,
     /// Where the next layout puts the content's top, when new items
     /// replaced the ones the current layout was made for.
     pending_anchor: Option<Anchor>,
@@ -602,6 +606,7 @@ impl TimelineView {
         state.pending_anchor =
             kept_place.map(|(anchor, index)| anchor.moved_to(index as u32, &state.sections));
         state.selection.retain(&items);
+        state.no_thumbnail.clear();
         state.items = items;
         state.layout = None;
         glister_profiler::profile!(
@@ -727,6 +732,24 @@ impl TimelineView {
             ),
             texture,
         ))
+    }
+
+    /// Asks again for the thumbnails the source had none for, those of
+    /// the tiles in view first: a file put back since then shows. Costs
+    /// nothing when every thumbnail came.
+    pub fn ask_again(&self) {
+        let mut state = self.imp().state.borrow_mut();
+        if state.no_thumbnail.is_empty() {
+            return;
+        }
+        let none = std::mem::take(&mut state.no_thumbnail);
+        for tile in state.tiles.values() {
+            if tile.id().is_some_and(|id| none.contains(&id)) {
+                tile.want(tile.edge());
+            }
+        }
+        drop(state);
+        self.queue_allocate();
     }
 
     /// Scrolls the tile of `id` into the middle of the view, unless it is
@@ -980,6 +1003,7 @@ impl TimelineView {
                             });
                             tile.set_child_visible(true);
                             tile.bind(item, style);
+                            tile.set_missing(state.missing.contains(&item.id));
                             tile
                         });
                         tile.set_selected(state.selection.contains(item.id));
@@ -1041,9 +1065,9 @@ impl TimelineView {
                 let thumbnail = source.thumbnail(id, edge);
                 let view = self.downgrade();
                 let task = glib::spawn_future_local(async move {
-                    let texture = thumbnail.await;
+                    let thumbnail = thumbnail.await;
                     if let Some(view) = view.upgrade() {
-                        view.thumbnail_arrived(id, edge, texture);
+                        view.thumbnail_arrived(id, edge, thumbnail);
                     }
                 });
                 entry.insert(Request { index, task });
@@ -1052,17 +1076,29 @@ impl TimelineView {
     }
 
     /// Keep the thumbnail of `id` at `edge`, and show it on its tile if
-    /// that still wants it.
-    fn thumbnail_arrived(&self, id: ItemId, edge: u32, texture: Option<gdk::Texture>) {
+    /// that still wants it; or why there is none.
+    fn thumbnail_arrived(
+        &self,
+        id: ItemId,
+        edge: u32,
+        thumbnail: Result<gdk::Texture, NoThumbnail>,
+    ) {
         let imp = self.imp();
         let mut state = imp.state.borrow_mut();
-        match &texture {
-            Some(texture) => imp
-                .thumbnails
-                .borrow_mut()
-                .insert(id, edge, texture.clone()),
-            None => {
+        match &thumbnail {
+            Ok(texture) => {
+                imp.thumbnails
+                    .borrow_mut()
+                    .insert(id, edge, texture.clone());
+                state.missing.remove(&id);
+            }
+            Err(why) => {
                 state.no_thumbnail.insert(id);
+                if matches!(why, NoThumbnail::Missing(_)) {
+                    state.missing.insert(id);
+                } else {
+                    state.missing.remove(&id);
+                }
             }
         }
         let Some(request) = state.requests.remove(&(id, edge)) else {
@@ -1072,7 +1108,8 @@ impl TimelineView {
             && tile.id() == Some(id)
             && tile.edge() == edge
         {
-            tile.show_thumbnail(texture);
+            tile.set_missing(state.missing.contains(&id));
+            tile.show_thumbnail(thumbnail.ok());
         }
         self.mark_screen_complete(&state);
     }

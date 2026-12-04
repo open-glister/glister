@@ -284,6 +284,13 @@ tile.selected {
     -gtk-icon-shadow: 0 0 3px alpha(black, 0.9);
 }
 
+/* A tile whose original is missing (tile.rs): an icon on the tile's own
+   neutral fill, in the theme's text colour. */
+.missing-badge {
+    color: alpha(@theme_fg_color, 0.55);
+    -gtk-icon-size: 24px;
+}
+
 /* A frosted popover (glass.rs) draws its glass itself, card and arrow as
    one shape, in these colours: CSS cannot draw that shape. */
 @define-color glister_popover_veil alpha(@theme_bg_color, 0.62);
@@ -506,6 +513,28 @@ faceavatar {
     border-radius: 14px;
     background-color: alpha(@theme_bg_color, 0.62);
     border: 1px solid alpha(@theme_fg_color, 0.10);
+}
+
+/* In place of a picture whose original is missing (missing_original.rs). */
+.viewer-message {
+    padding: 18px 24px;
+    border-radius: 14px;
+    background-color: alpha(@theme_bg_color, 0.62);
+    border: 1px solid alpha(@theme_fg_color, 0.10);
+}
+
+.viewer-message image {
+    color: alpha(@theme_fg_color, 0.55);
+    -gtk-icon-size: 48px;
+}
+
+.viewer-message-title {
+    font-weight: bold;
+    font-size: 1.15em;
+}
+
+.viewer-message-folder {
+    color: alpha(@theme_fg_color, 0.62);
 }
 
 .viewer-pill {

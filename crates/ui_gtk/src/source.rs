@@ -288,6 +288,17 @@ pub struct TimelineItem {
     pub import: ImportBatch,
 }
 
+/// Why an item has no thumbnail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoThumbnail {
+    /// Its original is not where the library expects it, at this path:
+    /// moved or deleted outside Glister. The item stays in the library.
+    Missing(PathBuf),
+    /// None can be made: the original cannot be read or decoded, or the
+    /// item is gone.
+    Unavailable,
+}
+
 /// What a capture-mode badge says about how the item was taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BadgeKind {
@@ -373,6 +384,9 @@ pub struct ImportReport {
     pub updated: u32,
     /// Items whose file lies outside the library's folder: not imported.
     pub outside: u32,
+    /// Items imported whose file is not on disk: they stay in the
+    /// library, shown missing.
+    pub missing: u32,
     pub events: u32,
     pub tags: u32,
     pub elapsed: Duration,
@@ -531,11 +545,11 @@ pub trait LibrarySource {
     fn details(&self, id: ItemId) -> LocalFuture<Option<ItemDetails>>;
 
     /// A thumbnail of `id` whose longer edge is about `edge` device
-    /// pixels, or `None` if none can be made. Dropping the future cancels
-    /// the request: an implementation should skip the work for a request
+    /// pixels, or why none can be made. Dropping the future cancels the
+    /// request: an implementation should skip the work for a request
     /// nobody waits on any more, because fast scrolling abandons most of
     /// them.
-    fn thumbnail(&self, id: ItemId, edge: u32) -> LocalFuture<Option<gdk::Texture>>;
+    fn thumbnail(&self, id: ItemId, edge: u32) -> LocalFuture<Result<gdk::Texture, NoThumbnail>>;
 
     /// The photo `id` at full resolution, decoded from the original, or
     /// for a video its poster frame at the video's own size; `None` if it

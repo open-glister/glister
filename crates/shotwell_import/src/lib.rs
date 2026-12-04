@@ -124,6 +124,10 @@ pub struct ImportSummary {
     pub hidden: u32,
     pub offline: u32,
     pub with_edits: u32,
+    /// Among the items inside the library root: how many have no file on
+    /// disk now, whatever Shotwell's offline flag says. They are imported
+    /// all the same.
+    pub missing: u32,
     pub merged: ShotwellMergeCounts,
 }
 
@@ -238,6 +242,9 @@ pub fn import_shotwell(
             summary.skipped_outside_root += 1;
             continue;
         };
+        // One stat per item, in the pass that reads them: an error other
+        // than "not found" (a folder that cannot be read) is not counted.
+        summary.missing += u32::from(matches!(source.filename.try_exists(), Ok(false)));
         let item = convert(source, path, options, now_unix, &mut summary);
         items.push(item);
     }
