@@ -42,6 +42,7 @@ use crate::{
     notifications::Notifications,
     people_pages::PeopleContext,
     picture_view::PictureView,
+    shortcuts::{self, Command, Scope},
     source::{ItemId, LibrarySource, LocalDateTime, MediaKind, TimelineItem},
     thumbnails::{self, ThumbnailCache},
     tile::Tile,
@@ -463,24 +464,21 @@ impl Viewer {
             });
         }
 
-        let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, key, _, modifiers| {
+        let keys = shortcuts::controller(Scope::Viewer, move |command| {
             let Some(viewer) = weak.upgrade() else {
-                return glib::Propagation::Proceed;
+                return false;
             };
-            if !modifiers.is_empty() {
-                return glib::Propagation::Proceed;
-            }
             let last = viewer.state.borrow().items.len().saturating_sub(1);
-            match key {
-                gdk::Key::Left | gdk::Key::Page_Up => viewer.step(-1),
-                gdk::Key::Right | gdk::Key::Page_Down => viewer.step(1),
-                gdk::Key::Home => viewer.go_to(0),
-                gdk::Key::End => viewer.go_to(last),
-                _ => return glib::Propagation::Proceed,
+            match command {
+                Command::Previous => viewer.step(-1),
+                Command::Next => viewer.step(1),
+                Command::First => viewer.go_to(0),
+                Command::Last => viewer.go_to(last),
+                // The window's and the timeline's own.
+                _ => return false,
             }
-            glib::Propagation::Stop
+            true
         });
         self.widget.add_controller(keys);
 

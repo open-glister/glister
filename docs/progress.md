@@ -456,6 +456,18 @@
   photo at a time. Not done: tags (the tags branch had not landed), other formats, keeping the
   original's ICC profile, altitude (not stored), Shotwell edits, removing a temporary copy a
   crash left.
+- 2026-12-04: keyboard shortcuts (#17, branch `shortcuts`), no migration. One table
+  (`ui_gtk/src/shortcuts.rs`) registers every shortcut and is what the "Keyboard Shortcuts"
+  window lists (Ctrl+?, and the main menu); widget tests check that the window, the timelines
+  and the viewer register exactly its keys. New, GNOME's conventions: Ctrl+? the list, Ctrl+,
+  Settings, Ctrl+I import from a folder (Shotwell's), F9 the sidebar, F10 the main menu,
+  Ctrl+Q quit, Shift+Ctrl+A select none. The main menu and the pictures' menu show the keys.
+  GtkShortcutsWindow and GtkShortcutLabel are deprecated since GTK 4.18: the list is a small
+  dialog with GTK's own key labels. Not added: F11 full screen (no such action yet; the
+  slideshow may bring it), F2 to rename an album or a person, keys for Restore, Add to album,
+  Faces, the ⓘ toggle and People's corrections (no GNOME convention; menus and Tab reach them).
+  ISO_Enter no longer opens a picture (no common layout sends it; Return and the keypad's Enter
+  do).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

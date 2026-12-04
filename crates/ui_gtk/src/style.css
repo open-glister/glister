@@ -456,6 +456,17 @@ faceavatar {
     border: 1px solid alpha(@theme_fg_color, 0.08);
 }
 
+/* A key in the Keyboard Shortcuts window (shortcuts.rs), as a key cap. */
+.keycap {
+    min-width: 14px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 0.9em;
+    background-color: alpha(@theme_fg_color, 0.05);
+    border: 1px solid alpha(@theme_fg_color, 0.16);
+    box-shadow: inset 0 -2px alpha(@theme_fg_color, 0.08);
+}
+
 /* The viewer's frosted panes (viewer.rs): the filmstrip, the inspector,
    and the pills over the picture. Their radii match their panes. */
 .filmstrip {

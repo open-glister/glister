@@ -27,6 +27,9 @@
 //! Ctrl+Z undoes the last change to favourites, albums, the Trash or
 //! dates, and Ctrl+Shift+Z redoes it ([`crate::undo`]); the note after
 //! such a change offers to undo it.
+//!
+//! Every shortcut is a row of [`crate::shortcuts`]' table, which the
+//! window's "Keyboard Shortcuts" (Ctrl+?, and the main menu) lists.
 
 use std::{
     cell::{Cell, RefCell},
@@ -56,6 +59,7 @@ use crate::{
     scrubber::YearScrubber,
     selection_actions::{self, Action, Selected, SelectionActions},
     settings_page::SettingsPage,
+    shortcuts::{self, Command, Scope},
     sidebar::{Destination, Sidebar},
     source::{
         Album, AlbumId, ItemId, LibraryChange, LibrarySource, LocalFuture, MediaKind, TimelineItem,
@@ -172,6 +176,9 @@ struct Navigation {
     selection: SelectionActions,
     /// The window's header, which the viewer's replaces while open.
     header: gtk::Widget,
+    /// The header's main menu and sidebar toggle, for F10 and F9.
+    main_menu: gtk::MenuButton,
+    sidebar_toggle: gtk::ToggleButton,
     /// The sidebar and the pages, out of focus's reach while the viewer
     /// is open.
     content: gtk::Widget,
@@ -1101,6 +1108,90 @@ impl Navigation {
             .is_some_and(|view| view.clear_selection())
     }
 
+    /// Runs the window's shortcut for `command`: whether it was taken.
+    /// The picture's shortcuts act on the picture the viewer shows, else
+    /// on the selection.
+    fn shortcut(self: &Rc<Self>, command: Command) -> bool {
+        let viewing = self.viewer.is_open();
+        let viewed = self.viewer.current().filter(|_| viewing);
+        let window = self.stack.root().and_downcast::<gtk::Window>();
+        match command {
+            Command::ShowShortcuts => {
+                if let Some(window) = window {
+                    shortcuts::show(&window);
+                }
+                true
+            }
+            Command::Quit => {
+                if let Some(window) = window {
+                    window.close();
+                }
+                true
+            }
+            // The main menu's and the sidebar's: the viewer hides them.
+            Command::MainMenu if !viewing => {
+                self.main_menu.popup();
+                true
+            }
+            Command::Settings if !viewing => {
+                self.go(Page::Settings);
+                true
+            }
+            Command::ImportFolder if !viewing => {
+                self.import_folder(None);
+                true
+            }
+            Command::ToggleSidebar if !viewing => {
+                self.sidebar_toggle
+                    .set_active(!self.sidebar_toggle.is_active());
+                true
+            }
+            Command::Back => {
+                if !self.clear_selection() {
+                    self.back();
+                }
+                true
+            }
+            Command::Undo => {
+                self.undo_or_redo(Direction::Undo);
+                true
+            }
+            Command::Redo => {
+                self.undo_or_redo(Direction::Redo);
+                true
+            }
+            Command::SelectAll => self.selection.activate(Action::SelectAll),
+            Command::SelectNone => self.selection.activate(Action::SelectNone),
+            Command::ChangeDate => match viewed {
+                Some(item) => {
+                    self.change_dates(vec![item]);
+                    true
+                }
+                None => self.selection.activate(Action::ChangeDate),
+            },
+            Command::Export => match viewed {
+                Some(item) => {
+                    self.export(vec![item]);
+                    true
+                }
+                None => self.selection.activate(Action::Export),
+            },
+            Command::Favourite if viewing => self.viewer.toggle_favourite(),
+            Command::Favourite => {
+                self.selection.activate(Action::AddFavourite)
+                    || self.selection.activate(Action::RemoveFavourite)
+            }
+            Command::Delete if viewing => self.delete_shown(),
+            Command::Delete => {
+                self.selection.activate(Action::MoveToTrash)
+                    || self.selection.activate(Action::DeleteForGood)
+            }
+            // The main menu's over the viewer, and the timeline's and the
+            // viewer's own.
+            _ => false,
+        }
+    }
+
     /// Does `action` on the selection of the timeline shown.
     fn act(self: &Rc<Self>, action: Action) {
         let Some(view) = self.shown_timeline() else {
@@ -1427,15 +1518,6 @@ fn merge(items: &mut Vec<TimelineItem>, added: &[TimelineItem]) {
     items.sort_by_key(|item| Reverse((item.captured_at, item.id)));
 }
 
-/// Whether the focus of `window` is in a text field, where shortcuts that
-/// edit text (Ctrl+A, Delete) belong to the field.
-fn typing(window: &gtk::Widget) -> bool {
-    window
-        .root()
-        .and_then(|root| root.focus())
-        .is_some_and(|focus| focus.is::<gtk::Editable>())
-}
-
 /// Opens the viewer on an item of `view` when it is activated.
 fn open_on_activation(view: &TimelineView, navigation: Weak<Navigation>) {
     view.connect_item_activated(move |view, index| {
@@ -1600,6 +1682,8 @@ pub fn build(
             }
         }),
         header: header.widget.clone().upcast(),
+        main_menu: header.menu.clone(),
+        sidebar_toggle: header.sidebar_toggle.clone(),
         content: pages_and_sidebar.clone().upcast(),
         return_focus: RefCell::default(),
         current: Cell::new(Page::Photos),
@@ -1706,7 +1790,16 @@ pub fn build(
             }
         })
         .build();
-    window.add_action_entries([open_settings, open_import, import_folder, import_from]);
+    let show_shortcuts = gio::ActionEntry::builder("shortcuts")
+        .activate(|window: &gtk::ApplicationWindow, _, _| shortcuts::show(window.upcast_ref()))
+        .build();
+    window.add_action_entries([
+        open_settings,
+        open_import,
+        import_folder,
+        import_from,
+        show_shortcuts,
+    ]);
     let weak = Rc::downgrade(&navigation);
     import.connect_show_photos(move || {
         if let Some(navigation) = weak.upgrade() {
@@ -1793,143 +1886,14 @@ pub fn build(
             navigation.viewer_closing();
         }
     });
-    // Esc clears the selection, else goes back, after whatever has focus:
-    // a popover, a dialog or an entry takes it first.
-    let weak = Rc::downgrade(&navigation);
-    let shortcuts = gtk::ShortcutController::new();
-    shortcuts.add_shortcut(gtk::Shortcut::new(
-        gtk::ShortcutTrigger::parse_string("Escape"),
-        Some(gtk::CallbackAction::new(move |_, _| {
-            if let Some(navigation) = weak.upgrade()
-                && !navigation.clear_selection()
-            {
-                navigation.back();
-            }
-            glib::Propagation::Stop
-        })),
-    ));
-    // Ctrl+Shift+D changes the date, and Ctrl+Shift+E exports, the
-    // picture the viewer shows, else the selection.
-    for action in [Action::ChangeDate, Action::Export] {
+    // The window's shortcuts ([`shortcuts::SECTIONS`]).
+    for scope in [Scope::Window, Scope::WindowAfterFocus] {
         let weak = Rc::downgrade(&navigation);
-        shortcuts.add_shortcut(gtk::Shortcut::new(
-            action.accel().and_then(gtk::ShortcutTrigger::parse_string),
-            Some(gtk::CallbackAction::new(move |_, _| {
-                let Some(navigation) = weak.upgrade() else {
-                    return glib::Propagation::Proceed;
-                };
-                if let Some(item) = navigation
-                    .viewer
-                    .current()
-                    .filter(|_| navigation.viewer.is_open())
-                {
-                    match action {
-                        Action::Export => navigation.export(vec![item]),
-                        _ => navigation.change_dates(vec![item]),
-                    }
-                    glib::Propagation::Stop
-                } else if navigation.selection.activate(action) {
-                    glib::Propagation::Stop
-                } else {
-                    glib::Propagation::Proceed
-                }
-            })),
-        ));
+        window.add_controller(shortcuts::controller(scope, move |command| {
+            weak.upgrade()
+                .is_some_and(|navigation| navigation.shortcut(command))
+        }));
     }
-    window.add_controller(shortcuts);
-    // Ctrl+A selects every picture of the timeline shown. It comes before
-    // whatever has focus, as the sidebar's list would take it, except for
-    // a text field, where it selects the text.
-    let weak = Rc::downgrade(&navigation);
-    let select_all = gtk::ShortcutController::new();
-    select_all.set_propagation_phase(gtk::PropagationPhase::Capture);
-    select_all.add_shortcut(gtk::Shortcut::new(
-        gtk::ShortcutTrigger::parse_string("<Control>a"),
-        Some(gtk::CallbackAction::new(move |window, _| {
-            match weak.upgrade() {
-                Some(navigation)
-                    if !typing(window) && navigation.selection.activate(Action::SelectAll) =>
-                {
-                    glib::Propagation::Stop
-                }
-                _ => glib::Propagation::Proceed,
-            }
-        })),
-    ));
-    window.add_controller(select_all);
-    // Ctrl+D adds the selection, or the picture viewed, to the favourites,
-    // or removes it once all of it is: GNOME's shortcut to bookmark.
-    let weak = Rc::downgrade(&navigation);
-    let favourite = gtk::ShortcutController::new();
-    favourite.set_propagation_phase(gtk::PropagationPhase::Capture);
-    favourite.add_shortcut(gtk::Shortcut::new(
-        gtk::ShortcutTrigger::parse_string("<Control>d"),
-        Some(gtk::CallbackAction::new(move |window, _| {
-            let Some(navigation) = weak.upgrade().filter(|_| !typing(window)) else {
-                return glib::Propagation::Proceed;
-            };
-            let done = if navigation.viewer.is_open() {
-                navigation.viewer.toggle_favourite()
-            } else {
-                navigation.selection.activate(Action::AddFavourite)
-                    || navigation.selection.activate(Action::RemoveFavourite)
-            };
-            if done {
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        })),
-    ));
-    window.add_controller(favourite);
-    // Delete moves the selection, or the picture viewed, to the Trash; in
-    // the Trash, it deletes them for good, once confirmed.
-    let weak = Rc::downgrade(&navigation);
-    let delete = gtk::ShortcutController::new();
-    delete.set_propagation_phase(gtk::PropagationPhase::Capture);
-    delete.add_shortcut(gtk::Shortcut::new(
-        gtk::ShortcutTrigger::parse_string("Delete"),
-        Some(gtk::CallbackAction::new(move |window, _| {
-            let Some(navigation) = weak.upgrade().filter(|_| !typing(window)) else {
-                return glib::Propagation::Proceed;
-            };
-            let done = if navigation.viewer.is_open() {
-                navigation.delete_shown()
-            } else {
-                navigation.selection.activate(Action::MoveToTrash)
-                    || navigation.selection.activate(Action::DeleteForGood)
-            };
-            if done {
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        })),
-    ));
-    window.add_controller(delete);
-    // Ctrl+Z undoes the last change, and Ctrl+Shift+Z redoes the last one
-    // undone, except in a text field, which undoes its own typing.
-    let history_keys = gtk::ShortcutController::new();
-    history_keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    for (trigger, direction) in [
-        ("<Control>z", Direction::Undo),
-        ("<Control><Shift>z", Direction::Redo),
-    ] {
-        let weak = Rc::downgrade(&navigation);
-        history_keys.add_shortcut(gtk::Shortcut::new(
-            gtk::ShortcutTrigger::parse_string(trigger),
-            Some(gtk::CallbackAction::new(move |window, _| {
-                match weak.upgrade().filter(|_| !typing(window)) {
-                    Some(navigation) => {
-                        navigation.undo_or_redo(direction);
-                        glib::Propagation::Stop
-                    }
-                    None => glib::Propagation::Proceed,
-                }
-            })),
-        ));
-    }
-    window.add_controller(history_keys);
     let weak = Rc::downgrade(&navigation);
     sidebar.connect_activated(move |destination| {
         if let Some(navigation) = weak.upgrade() {

@@ -35,6 +35,7 @@ mod scrubber;
 mod selection;
 mod selection_actions;
 mod settings_page;
+mod shortcuts;
 mod sidebar;
 pub mod source;
 mod style;

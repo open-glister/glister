@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use gtk::{gdk, glib, glib::translate::IntoGlib, prelude::*};
+use gtk::{gdk, glib, prelude::*};
 
 use crate::{
     demo::{MemoryAlbums, MemoryTrash, details_for, generate_items},
@@ -27,6 +27,7 @@ use crate::{
         FaceBox, FaceId, FaceInfo, FaceRef, Group, GroupId, PeopleChange, PeopleOverview,
         PeopleSource, Person, PersonId, ScanStatus,
     },
+    shortcuts::{self, Scope},
     source::{
         Album, AlbumId, DateChange, DatesChanged, ExportFailure, ExportMetadata, ExportProgress,
         ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport, FolderScan,
@@ -1631,6 +1632,40 @@ fn press_shortcut(window: &gtk::ApplicationWindow, trigger: &str) -> bool {
     taken
 }
 
+/// The shortcuts of `widget`'s own controllers, not GTK's.
+fn own_shortcuts(widget: &gtk::Widget) -> Vec<gtk::Shortcut> {
+    widget
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .filter_map(|controller| controller.downcast::<gtk::ShortcutController>().ok())
+        .filter(|controller| {
+            !controller
+                .name()
+                .is_some_and(|name| name.starts_with("gtk-"))
+        })
+        .flat_map(|controller| {
+            (0..controller.n_items())
+                .filter_map(|position| controller.item(position).and_downcast::<gtk::Shortcut>())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Runs `widget`'s own shortcut for `trigger`: whether it was taken.
+fn press_own_shortcut(widget: &gtk::Widget, trigger: &str) -> bool {
+    own_shortcuts(widget)
+        .into_iter()
+        .find(|shortcut| {
+            shortcut
+                .trigger()
+                .is_some_and(|shortcut| shortcut.to_str() == trigger)
+        })
+        .and_then(|shortcut| shortcut.action())
+        .expect("the widget's shortcut")
+        .activate(gtk::ShortcutActionFlags::empty(), widget, None)
+}
+
 const CTRL: gdk::ModifierType = gdk::ModifierType::CONTROL_MASK;
 const SHIFT: gdk::ModifierType = gdk::ModifierType::SHIFT_MASK;
 const NONE: gdk::ModifierType = gdk::ModifierType::empty();
@@ -1785,11 +1820,10 @@ fn ctrl_a_selects_all_and_esc_clears_the_selection_before_going_back() {
                 .and_downcast::<gtk::ShortcutController>()
         })
         .find(|controller| {
-            controller
-                .item(0)
-                .and_downcast::<gtk::Shortcut>()
-                .and_then(|shortcut| shortcut.trigger())
-                .is_some_and(|trigger| trigger.to_str() == "<Control>a")
+            (0..controller.n_items())
+                .filter_map(|position| controller.item(position).and_downcast::<gtk::Shortcut>())
+                .filter_map(|shortcut| shortcut.trigger())
+                .any(|trigger| trigger.to_str() == "<Control>a")
         })
         .expect("the Ctrl+A shortcut");
     assert_eq!(
@@ -1925,11 +1959,14 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Add to album…",
             "Add to favourites",
             "Change date and time…",
+            "Ctrl+A",
             "Ctrl+D",
+            "Delete",
             "Export…",
             "Move to Trash",
             "Select all",
             "Select none",
+            "Shift+Ctrl+A",
             "Shift+Ctrl+D",
             "Shift+Ctrl+E"
         ]
@@ -1944,30 +1981,24 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Add to album…",
             "Add to favourites",
             "Change date and time…",
+            "Ctrl+A",
             "Ctrl+D",
+            "Delete",
             "Export…",
             "Faces in this photo…",
             "Move to Trash",
             "Open",
             "Select all",
             "Select none",
+            "Shift+Ctrl+A",
             "Shift+Ctrl+D",
             "Shift+Ctrl+E"
         ]
     );
 
     // The menu key opens it on the picture last clicked.
-    let keys = controller::<gtk::EventControllerKey>(&view, |_| true);
-    let taken = keys.emit_by_name::<bool>(
-        "key-pressed",
-        &[
-            &gdk::Key::Menu.into_glib(),
-            &0u32,
-            &gdk::ModifierType::empty(),
-        ],
-    );
+    assert!(press_own_shortcut(view.upcast_ref(), "Menu|<Shift>F10"));
     run_for(Duration::from_millis(100));
-    assert!(taken);
     assert!(menu_entries(&root).contains(&"Faces in this photo…".to_owned()));
 
     // Its entries act on the selection.
@@ -2173,7 +2204,12 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
     let (window, root) = small_window(Rc::clone(&library));
     assert_eq!(
         main_menu(&root),
-        ["Import from Folder…", "Import from Shotwell…", "Settings"]
+        [
+            "Import from Folder…",
+            "Import from Shotwell…",
+            "Settings",
+            "Keyboard Shortcuts"
+        ]
     );
 
     // The folder is read, then what it holds is said, with where the
@@ -4076,6 +4112,251 @@ fn a_closed_export_dialog_is_freed() {
         assert!(sizes_ref.upgrade().is_none(), "export: {export}");
     }
     assert_eq!(library.exports.borrow().len(), 1);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// The triggers `shortcuts`, sorted.
+fn triggers_of(shortcuts: &[gtk::Shortcut]) -> Vec<String> {
+    let mut triggers: Vec<String> = shortcuts
+        .iter()
+        .filter_map(|shortcut| shortcut.trigger())
+        .map(|trigger| trigger.to_str().to_string())
+        .collect();
+    triggers.sort();
+    triggers
+}
+
+/// The triggers of the table's rows in `scopes`, sorted.
+fn table_triggers(scopes: &[Scope]) -> Vec<String> {
+    let mut triggers: Vec<String> = shortcuts::all()
+        .filter(|shortcut| scopes.contains(&shortcut.command.scope()))
+        .map(|shortcut| {
+            shortcuts::trigger(shortcut.keys)
+                .expect("valid keys")
+                .to_str()
+                .to_string()
+        })
+        .collect();
+    triggers.sort();
+    triggers
+}
+
+#[gtk::test]
+fn the_shortcuts_listed_are_exactly_the_ones_registered() {
+    // The table itself: every key is one GTK reads, and no command or key
+    // comes twice.
+    let mut commands = Vec::new();
+    let mut keys = Vec::new();
+    for shortcut in shortcuts::all() {
+        assert!(
+            !commands.contains(&shortcut.command),
+            "{:?}",
+            shortcut.command
+        );
+        commands.push(shortcut.command);
+        for key in shortcut.keys {
+            assert!(gtk::accelerator_parse(*key).is_some(), "{key}");
+            assert!(!keys.contains(key), "{key}");
+            keys.push(*key);
+        }
+    }
+
+    let items = generate_items(20, 7);
+    let (window, root) = people_window(Rc::new(FakePeople::new(&items)));
+    let mut timelines = 0;
+    let mut viewers = 0;
+    for widget in descendants::<gtk::Widget>(&root) {
+        let own = own_shortcuts(&widget);
+        if own.is_empty() {
+            continue;
+        }
+        let registered = triggers_of(&own);
+        if widget == root {
+            assert_eq!(
+                registered,
+                table_triggers(&[Scope::Window, Scope::WindowAfterFocus])
+            );
+        } else if widget.is::<TimelineView>() {
+            timelines += 1;
+            assert_eq!(registered, table_triggers(&[Scope::Timeline]));
+        } else if widget.is::<crate::glass::GlassFrame>() {
+            viewers += 1;
+            assert_eq!(registered, table_triggers(&[Scope::Viewer]));
+        } else if widget.type_().name() == "GtkModelButton" {
+            // A menu entry's key, which the table gives.
+            for trigger in registered {
+                assert!(
+                    table_triggers(&[Scope::Window]).contains(&trigger),
+                    "{trigger}"
+                );
+            }
+        } else {
+            assert!(
+                registered.is_empty(),
+                "{} has keys outside the table: {registered:?}",
+                widget.type_().name()
+            );
+        }
+    }
+    // Photos, the collections and a person's photos; one viewer.
+    assert_eq!(timelines, 3);
+    assert_eq!(viewers, 1);
+
+    // The window's keys come before the widget with the focus, except
+    // Esc, which an open menu takes first.
+    let controllers = window.observe_controllers();
+    for controller in controllers
+        .iter::<glib::Object>()
+        .flatten()
+        .filter_map(|controller| controller.downcast::<gtk::ShortcutController>().ok())
+        .filter(|controller| controller.name().is_none())
+    {
+        let escape = controller
+            .item(0)
+            .and_downcast::<gtk::Shortcut>()
+            .and_then(|shortcut| shortcut.trigger())
+            .is_some_and(|trigger| trigger.to_str() == "Escape");
+        let phase = if escape {
+            gtk::PropagationPhase::Bubble
+        } else {
+            gtk::PropagationPhase::Capture
+        };
+        assert_eq!(controller.propagation_phase(), phase);
+    }
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// The "Keyboard Shortcuts" window shown over `parent`.
+fn shortcuts_window(parent: &gtk::ApplicationWindow) -> Option<gtk::Window> {
+    gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|window| window.downcast::<gtk::Window>().ok())
+        .find(|window| {
+            window.is_visible()
+                && window.title().as_deref() == Some("Keyboard Shortcuts")
+                && window.transient_for().as_ref() == Some(parent.upcast_ref())
+        })
+}
+
+#[gtk::test]
+fn ctrl_question_lists_every_shortcut_and_esc_closes_the_list() {
+    let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(20, 7))));
+    assert!(press_shortcut(&window, "<Control>question"));
+    let list = shortcuts_window(&window).expect("the list");
+    let list_root = list.clone().upcast::<gtk::Widget>();
+    for section in shortcuts::SECTIONS {
+        assert!(label_shown(&list_root, section.title), "{}", section.title);
+        for shortcut in section.shortcuts {
+            assert!(
+                label_shown(&list_root, shortcut.title),
+                "{}",
+                shortcut.title
+            );
+        }
+    }
+    for key in ["Ctrl+?", "Shift+Ctrl+D", "Escape", "Page Up"] {
+        assert!(label_shown(&list_root, key), "{key}");
+    }
+    let list_ref = list.downgrade();
+    assert!(press_own_shortcut(&list_root, "Escape"));
+    drop((list, list_root));
+    run_for(Duration::from_millis(100));
+    assert!(list_ref.upgrade().is_none(), "closed and freed");
+
+    // The main menu opens it too.
+    assert!(main_menu(&root).contains(&"Keyboard Shortcuts".to_owned()));
+    WidgetExt::activate_action(&window, "win.shortcuts", None).expect("the menu's entry");
+    run_for(Duration::from_millis(50));
+    shortcuts_window(&window).expect("the list").close();
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn the_new_shortcuts_reach_the_settings_sidebar_menu_and_selection() {
+    let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(20, 7))));
+    let view = shown_timeline(&root);
+
+    assert!(press_shortcut(&window, "<Control>a"));
+    assert_eq!(selected(&view).len(), view.items().len());
+    assert!(press_shortcut(&window, "<Shift><Control>a"));
+    assert!(selected(&view).is_empty());
+    assert!(
+        !press_shortcut(&window, "<Shift><Control>a"),
+        "nothing selected"
+    );
+
+    let sidebar = descendants::<gtk::ToggleButton>(&root)
+        .into_iter()
+        .find(|toggle| toggle.tooltip_text().as_deref() == Some("Sidebar"))
+        .expect("the sidebar toggle");
+    assert!(press_shortcut(&window, "F9"));
+    assert!(!sidebar.is_active());
+    assert!(press_shortcut(&window, "F9"));
+    assert!(sidebar.is_active());
+
+    assert!(press_shortcut(&window, "F10"));
+    assert!(
+        descendants::<gtk::PopoverMenu>(&root)
+            .iter()
+            .any(|menu| menu.is_visible()),
+        "the main menu"
+    );
+    press_escape(&window);
+
+    assert!(press_shortcut(&window, "<Control>comma"));
+    assert_eq!(header_title(&root), "Settings");
+    press_escape(&window);
+    assert_eq!(header_title(&root), "Photos");
+
+    // Over the viewer, which hides them, the main menu's and the sidebar's
+    // keys do nothing.
+    open_first_photo(&root);
+    assert!(!press_shortcut(&window, "F9"));
+    assert!(!press_shortcut(&window, "<Control>comma"));
+    press_escape(&window);
+
+    assert!(press_shortcut(&window, "<Control>q"));
+    assert!(!window.is_visible());
+    run_for(Duration::from_millis(50));
+}
+
+/// The title the viewer shows.
+fn viewer_title(root: &gtk::Widget) -> String {
+    descendants::<gtk::Label>(root)
+        .into_iter()
+        .find(|label| label.has_css_class("header-title") && label.is_drawable())
+        .expect("the viewer's title")
+        .label()
+        .to_string()
+}
+
+#[gtk::test]
+fn the_viewers_keys_move_through_the_pictures() {
+    let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(20, 7))));
+    open_first_photo(&root);
+    let frame = descendants::<crate::glass::GlassFrame>(&root)
+        .into_iter()
+        .find(|frame| !own_shortcuts(frame.upcast_ref()).is_empty())
+        .expect("the viewer")
+        .upcast::<gtk::Widget>();
+    let first = viewer_title(&root);
+    assert!(press_own_shortcut(&frame, "Right|Page_Down"));
+    run_for(Duration::from_millis(50));
+    let second = viewer_title(&root);
+    assert_ne!(second, first);
+    assert!(press_own_shortcut(&frame, "End"));
+    run_for(Duration::from_millis(50));
+    assert_ne!(viewer_title(&root), second);
+    assert!(press_own_shortcut(&frame, "Home"));
+    run_for(Duration::from_millis(50));
+    assert_eq!(viewer_title(&root), first);
+    assert!(press_own_shortcut(&frame, "Right|Page_Down"));
+    assert!(press_own_shortcut(&frame, "Left|Page_Up"));
+    run_for(Duration::from_millis(50));
+    assert_eq!(viewer_title(&root), first);
     window.close();
     run_for(Duration::from_millis(50));
 }

@@ -18,6 +18,7 @@ use gtk::{gio, glib, prelude::*};
 
 use crate::{
     header_actions::HeaderItem,
+    shortcuts::{self, Command},
     source::{MediaKind, TimelineItem},
 };
 
@@ -161,17 +162,18 @@ impl Action {
         }
     }
 
-    /// The window's shortcut for the action, which the menu shows. The
-    /// date's and the export's are Shotwell's, for its "Adjust Date and
-    /// Time" and "Export".
+    /// The window's shortcut for the action, which the menu shows.
     pub fn accel(self) -> Option<&'static str> {
-        match self {
-            Action::ChangeDate => Some("<Control><Shift>d"),
-            Action::Export => Some("<Control><Shift>e"),
-            // GNOME's shortcut to bookmark.
-            Action::AddFavourite | Action::RemoveFavourite => Some("<Control>d"),
-            _ => None,
-        }
+        let command = match self {
+            Action::ChangeDate => Command::ChangeDate,
+            Action::Export => Command::Export,
+            Action::AddFavourite | Action::RemoveFavourite => Command::Favourite,
+            Action::MoveToTrash | Action::DeleteForGood => Command::Delete,
+            Action::SelectAll => Command::SelectAll,
+            Action::SelectNone => Command::SelectNone,
+            _ => return None,
+        };
+        shortcuts::accel(command)
     }
 
     /// Whether the action applies to `selected`. In the Trash, a picture

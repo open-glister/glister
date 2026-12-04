@@ -17,7 +17,12 @@
 
 use gtk::prelude::*;
 
-use crate::{header_actions::HeaderActions, layout::TileStyle, timeline_view::DEFAULT_TILE_SIZE};
+use crate::{
+    header_actions::HeaderActions,
+    layout::TileStyle,
+    shortcuts::{self, Command},
+    timeline_view::DEFAULT_TILE_SIZE,
+};
 
 /// The header's height.
 pub const HEADER_HEIGHT: i32 = 50;
@@ -46,6 +51,8 @@ pub struct Header {
     /// The style buttons, one per style.
     pub styles: Vec<(TileStyle, gtk::ToggleButton)>,
     pub tile_size: gtk::Scale,
+    /// The main menu, which F10 opens.
+    pub menu: gtk::MenuButton,
 }
 
 /// The desktop's window buttons for one side of the header, following
@@ -197,9 +204,26 @@ impl Header {
         pending.set_visible(false);
 
         let menu_model = gtk::gio::Menu::new();
-        menu_model.append(Some("Import from Folder…"), Some("win.import-folder"));
-        menu_model.append(Some("Import from Shotwell…"), Some("win.import-shotwell"));
-        menu_model.append(Some("Settings"), Some("win.settings"));
+        for (label, action, command) in [
+            (
+                "Import from Folder…",
+                "win.import-folder",
+                Some(Command::ImportFolder),
+            ),
+            ("Import from Shotwell…", "win.import-shotwell", None),
+            ("Settings", "win.settings", Some(Command::Settings)),
+            (
+                "Keyboard Shortcuts",
+                "win.shortcuts",
+                Some(Command::ShowShortcuts),
+            ),
+        ] {
+            let item = gtk::gio::MenuItem::new(Some(label), Some(action));
+            if let Some(accel) = command.and_then(shortcuts::accel) {
+                item.set_attribute_value("accel", Some(&accel.to_variant()));
+            }
+            menu_model.append_item(&item);
+        }
         let menu = gtk::MenuButton::new();
         menu.set_icon_name("open-menu-symbolic");
         menu.set_tooltip_text(Some("Main menu"));
@@ -233,6 +257,7 @@ impl Header {
             pending,
             styles,
             tile_size,
+            menu,
         }
     }
 }

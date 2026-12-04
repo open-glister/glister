@@ -41,6 +41,7 @@ use crate::{
         TileStyle, YearMark,
     },
     selection::Selection,
+    shortcuts::{self, Command, Scope},
     source::{ItemId, LibrarySource, LocalDateTime, TimelineItem},
     thumbnails::{self, ThumbnailCache},
     tile::Tile,
@@ -456,28 +457,23 @@ mod imp {
             });
             view.add_controller(menu_click);
 
-            let keys = gtk::EventControllerKey::new();
             let weak = view.downgrade();
-            keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let keys = shortcuts::controller(Scope::Timeline, move |command| {
                 let Some(view) = weak.upgrade() else {
-                    return glib::Propagation::Proceed;
+                    return false;
                 };
                 let state = view.imp().state.borrow();
                 let Some(index) = state.hovered.or(state.current) else {
-                    return glib::Propagation::Proceed;
+                    return false;
                 };
                 drop(state);
-                match key {
-                    gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => {
-                        view.activate_item(index);
-                    }
-                    gdk::Key::Menu => view.menu_on(index),
-                    gdk::Key::F10 if modifiers.contains(gdk::ModifierType::SHIFT_MASK) => {
-                        view.menu_on(index);
-                    }
-                    _ => return glib::Propagation::Proceed,
+                match command {
+                    Command::Open => view.activate_item(index),
+                    Command::ContextMenu => view.menu_on(index),
+                    // The window's and the viewer's own.
+                    _ => return false,
                 }
-                glib::Propagation::Stop
+                true
             });
             view.add_controller(keys);
         }
