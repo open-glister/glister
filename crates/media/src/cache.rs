@@ -5,10 +5,11 @@
 //!
 //! One JPEG per item at `<root>/v2/<2 hex>/<16 hex>.jpg`, named by a stable
 //! 64-bit FNV-1a hash of the caller's item key. An `APP15` segment records
-//! the key itself and the source fingerprint (size and modification time)
-//! the thumbnail was made from; a lookup whose key or fingerprint differs is
-//! a miss, and the new render replaces the file. One file per item means an
-//! edited original never leaves an orphan behind.
+//! the key itself and the source fingerprint (size and modification time,
+//! and the digest of the edits rendered, if any) the thumbnail was made
+//! from; a lookup whose key or fingerprint differs is a miss, and the new
+//! render replaces the file. One file per item means an edited original
+//! never leaves an orphan behind.
 //!
 //! Writes go to a temporary file in the same directory, then are renamed
 //! over the target, so readers see the old or the new thumbnail, never a
@@ -35,6 +36,9 @@ pub struct SourceFingerprint {
     pub size: u64,
     /// Modification time in nanoseconds since the Unix epoch.
     pub mtime_ns: i64,
+    /// The digest of the edits rendered over the file, if any
+    /// ([`crate::Edited`]): edits made since give another one.
+    pub edits: Option<u64>,
 }
 
 impl SourceFingerprint {
@@ -46,6 +50,7 @@ impl SourceFingerprint {
                 .mtime()
                 .saturating_mul(1_000_000_000)
                 .saturating_add(metadata.mtime_nsec()),
+            edits: None,
         })
     }
 }
@@ -136,13 +141,19 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
     })
 }
 
-/// `APP15` payload: signature, size, mtime, key.
+/// `APP15` payload: signature, size, mtime, key, then, for a render with
+/// edits only, a NUL and their digest (so that the thumbnails made before
+/// edits were rendered stay valid).
 fn header(key: &str, fingerprint: SourceFingerprint) -> Vec<u8> {
-    let mut header = Vec::with_capacity(HEADER_SIGNATURE.len() + 16 + key.len());
+    let mut header = Vec::with_capacity(HEADER_SIGNATURE.len() + 25 + key.len());
     header.extend_from_slice(HEADER_SIGNATURE);
     header.extend_from_slice(&fingerprint.size.to_be_bytes());
     header.extend_from_slice(&fingerprint.mtime_ns.to_be_bytes());
     header.extend_from_slice(key.as_bytes());
+    if let Some(edits) = fingerprint.edits {
+        header.push(0);
+        header.extend_from_slice(&edits.to_be_bytes());
+    }
     header
 }
 
@@ -173,6 +184,7 @@ mod tests {
     const FINGERPRINT: SourceFingerprint = SourceFingerprint {
         size: 1234,
         mtime_ns: 1_700_000_000_123_456_789,
+        edits: None,
     };
 
     fn image() -> Thumbnail {
@@ -215,6 +227,20 @@ mod tests {
         };
         assert!(cache.load("item-1", resized).is_none());
         assert!(cache.load("item-1", touched).is_none());
+        // So do edits rendered over it, or other edits.
+        let edited = SourceFingerprint {
+            edits: Some(7),
+            ..FINGERPRINT
+        };
+        assert!(cache.load("item-1", edited).is_none());
+        cache.store("item-1", edited, &image()).expect("store");
+        assert!(cache.load("item-1", edited).is_some());
+        assert!(cache.load("item-1", FINGERPRINT).is_none());
+        let edited_again = SourceFingerprint {
+            edits: Some(8),
+            ..FINGERPRINT
+        };
+        assert!(cache.load("item-1", edited_again).is_none());
 
         // The new render replaces the old file in place.
         cache.store("item-1", touched, &image()).expect("store");

@@ -101,6 +101,69 @@ fn renders_oriented_then_reads_back_from_the_cache() {
 }
 
 #[test]
+fn renders_shotwell_edits_and_again_when_they_change() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let source = dir.path().join("photo.jpg");
+    // The file says Rotate90; Shotwell's orientation wins for its edits.
+    photo(&source, 640, 480, Orientation::Rotate90);
+    let cache = ThumbnailCache::new(dir.path().join("cache"));
+    let (pool, results) = ThumbnailPool::new(cache.clone(), config(1, 16));
+    let thumbnail = |edited: Option<Edited>| {
+        let ticket = match edited {
+            Some(edited) => pool.request_edited("photo", &source, Arc::new(edited), 1000),
+            None => pool.request("photo", &source, MediaKind::Photo, 1000),
+        };
+        let result = receive(&results);
+        assert_eq!(result.id, ticket.id());
+        result.outcome.expect("thumbnail")
+    };
+    let crop = "[crop]\nleft=0\ntop=0\nright=319\nbottom=479\n";
+    let cropped = Edited::from_shotwell(crop, Orientation::Rotate270).expect("edits");
+    assert_eq!(cropped.displayed_size(640, 480), (480, 320));
+
+    // The stored pixels' red left half, turned a quarter counter-clockwise.
+    let image = thumbnail(Some(cropped.clone()));
+    assert_eq!((image.width, image.height), (480, 320));
+    assert!(
+        image
+            .pixels
+            .chunks_exact(4)
+            .all(|p| p[0] > 150 && p[2] < 100),
+        "all red"
+    );
+    // Cached with the edits' digest, and read back with the same edits.
+    let stored = SourceFingerprint {
+        edits: Some(cropped.digest()),
+        ..SourceFingerprint::of(&source).expect("stat")
+    };
+    assert!(cache.load("photo", stored).is_some());
+    let again = thumbnail(Some(cropped));
+    assert_eq!((again.width, again.height), (480, 320));
+
+    // Other edits: rendered again, now grey.
+    let grey = Edited::from_shotwell(
+        &format!("{crop}[adjustments]\nsaturation=-16\n"),
+        Orientation::Rotate270,
+    )
+    .expect("edits");
+    let image = thumbnail(Some(grey));
+    assert_eq!((image.width, image.height), (480, 320));
+    let pixel = &image.pixels[4 * 1000..4 * 1000 + 3];
+    assert!(pixel[0].abs_diff(pixel[2]) < 3, "grey {pixel:?}");
+
+    // No edits any more: the original, oriented by its file.
+    let image = thumbnail(None);
+    assert_eq!((image.width, image.height), (448, 597));
+    assert!(
+        Edited::from_shotwell(
+            "[crop]\nleft=-1\ntop=-1\nright=-1\nbottom=-1\n",
+            Orientation::Normal
+        )
+        .is_none()
+    );
+}
+
+#[test]
 fn dropped_tickets_get_no_result() {
     let dir = tempfile::tempdir().expect("temp dir");
     let source = dir.path().join("photo.jpg");
@@ -167,6 +230,7 @@ fn full_queues_drop_cancelled_then_oldest() {
             source: PathBuf::new(),
             kind: MediaKind::Photo,
             size: 1,
+            edited: None,
             cancellable: gio::Cancellable::new(),
         })
     };

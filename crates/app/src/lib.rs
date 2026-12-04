@@ -17,6 +17,7 @@ pub mod library;
 pub mod people;
 pub mod people_source;
 mod pictures;
+mod shotwell_edits;
 pub mod sidecars;
 pub mod source;
 pub mod trash;

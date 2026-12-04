@@ -516,7 +516,7 @@ fn shotwell_photo(id: i64, path: &str) -> ShotwellItem {
     }
 }
 
-fn shotwell_batch() -> ShotwellBatch {
+pub(crate) fn shotwell_batch() -> ShotwellBatch {
     let mut edited = shotwell_photo(2, "b.jpg");
     edited.transformations = Some("[adjustments]\nexposure=0.5\n".to_owned());
     ShotwellBatch {

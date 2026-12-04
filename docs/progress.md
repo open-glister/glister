@@ -542,6 +542,35 @@
   browser and per-row "N new" counts. Untested on real hardware: any MTP or PTP device, the
   passphrase prompt of an encrypted drive, the VolumeMonitor's listing time. Device rows skip
   AVCHD under `PRIVATE/` on cards (Import from Folder reads it).
+- 2026-12-04: Shotwell's edits rendered (#29, branch `shotwell-edits`), no migration: the
+  `transformations` text was already kept verbatim and replaced by each re-import. New crate
+  `shotwell_edits`, a port of Shotwell 0.32.15's own code (LGPL-2.1-or-later notices kept:
+  `ColorTransformation.vala`, `_transformation.c`, `util/image.vala`, `Photo.vala`, `Box.vala`,
+  `PhotoTable.vala`, `KeyValueMap.vala`): red-eye, straightening, crop and the eight colour
+  adjustments, in Shotwell's order (stored pixels, red-eye, straighten, crop, Shotwell's
+  orientation, scale, adjustments last) and with its single-precision arithmetic, clamping and
+  truncation; the bundle's order is libgee's HashMap order, checked with a small Vala program.
+  The text is read as GLib and Shotwell read it (decimals through `g_ascii_strtod`, so a value
+  written under a decimal-comma locale reads back as Shotwell shows it); what Shotwell would
+  assert on or refuse is left out and logged at import with the Shotwell id only. Thumbnails,
+  the viewer and exported copies show the edited photo; the timeline uses its edited aspect
+  ratio; the original is only read. A thumbnail's cache header records a digest of the edits
+  (unedited thumbnails stay valid), so changed edits are rendered again. Edited photos decode
+  in glycin without their orientation (no JPEG fast path). Deviations: straightening samples
+  bilinearly where Cairo uses its `BEST` filter, scaling is Lanczos 3 where Shotwell's is
+  bilinear. Tests: reference pixels per adjustment worked out from the Vala formulas and
+  checked by an independent float32 evaluation, geometry, malformed texts, and a synthetic
+  Shotwell library imported then shown (timeline, thumbnail, viewer). No reference render
+  from Shotwell itself: it has no non-interactive render or export. Measured (release
+  example `shotwell_edits_cost`, 24 MP JPEG, AC, balanced, load average 3.3-5.4 from other
+  agents' builds): viewer 159 ms unedited, 318 ms edited (straighten 60, straighten and crop
+  78, adjustments on 21 MP 41); a 672 px copy 119 ms unedited (fast path), 304 ms edited.
+  On a 52,000-item store with 5,200 edited photos, the edits query takes 3 ms and reading
+  them 22 ms (about 4 µs each), on the library thread, per timeline read. Not done: rotations
+  made in Shotwell without other edits (the file's orientation still shows), copies an
+  external editor wrote, face boxes on photos cropped or straightened in Shotwell (drawn in
+  the original's frame), a running window seeing edits changed by a re-import before the
+  next timeline read.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

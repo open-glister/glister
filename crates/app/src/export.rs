@@ -6,8 +6,8 @@
 //!
 //! Each copy is rendered again from its original (see
 //! [`glister_media::export`]): oriented, in sRGB, fitted to the long edge
-//! chosen, never upscaled, at the JPEG quality chosen. Edits made in
-//! Shotwell (#29) are not rendered yet: a copy shows the original's pixels.
+//! chosen, never upscaled, at the JPEG quality chosen, with the edits made
+//! in Shotwell rendered over it (#29).
 //!
 //! A copy's metadata is built from what the library holds, its edits
 //! included (a capture time set in Glister), never copied from the file.
@@ -25,11 +25,15 @@ use std::{
     fmt, fs, io,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use glister_domain::{MediaItem, MediaItemId, MediaKind};
 use glister_media::{
+    Edited,
     export::{CopyMetadata, decode_copy, encode_copy},
     fit_long_edge,
     metadata::{CaptureTime, GpsPosition},
@@ -40,6 +44,7 @@ use jiff::{Timestamp, tz::Offset};
 use crate::{
     folder_import::{Storage, candidate_name},
     library::Library,
+    shotwell_edits,
 };
 
 #[cfg(test)]
@@ -84,6 +89,8 @@ pub struct Settings {
 pub struct Original {
     pub path: PathBuf,
     pub item: MediaItem,
+    /// The edits made in Shotwell, rendered over the copy.
+    pub edited: Option<Arc<Edited>>,
 }
 
 /// How far an export is: `done` of `total` photos.
@@ -158,7 +165,8 @@ impl fmt::Display for ExportError {
 }
 
 /// The originals of `ids` that the library holds, in the order of `ids`,
-/// read in one query on the library thread.
+/// with the edits made in Shotwell, read in two queries on the library
+/// thread.
 pub fn originals(library: &Library, ids: Vec<MediaItemId>) -> Result<Vec<Original>, ExportError> {
     let read = library
         .run(move |opened| {
@@ -177,10 +185,13 @@ pub fn originals(library: &Library, ids: Vec<MediaItemId>) -> Result<Vec<Origina
                 .map(|(index, id)| (*id, index))
                 .collect();
             items.sort_by_key(|(id, _)| order.get(id).copied());
+            let mut edited =
+                shotwell_edits::read(&opened.store).map_err(|error| error.to_string())?;
             Ok(items
                 .into_iter()
-                .map(|(_, item)| Original {
+                .map(|(id, item)| Original {
                     path: item.path.resolve(&root),
+                    edited: edited.remove(&id).map(|photo| photo.edited),
                     item,
                 })
                 .collect())
@@ -212,7 +223,7 @@ pub fn export(
         .collect();
     let needed = photos
         .iter()
-        .map(|photo| estimated_size(&photo.item, settings))
+        .map(|photo| estimated_size(photo, settings))
         .sum::<u64>();
     let available = storage
         .available(folder)
@@ -256,16 +267,21 @@ pub fn export(
     Ok(report)
 }
 
-/// What the copy of `item` may take on the disk: one byte per pixel up
+/// What the copy of `photo` may take on the disk: one byte per pixel up
 /// to quality 94 and three from 95 up, more than photos take at those
 /// qualities; the file's own size when its pixel size is unknown.
-fn estimated_size(item: &MediaItem, settings: &Settings) -> u64 {
+fn estimated_size(photo: &Original, settings: &Settings) -> u64 {
+    let item = &photo.item;
     let Some(size) = item.pixel_size else {
         return item.file_size;
     };
-    let (width, height) = match settings.long_edge {
-        Some(edge) => fit_long_edge(size.width(), size.height(), edge),
+    let (width, height) = match &photo.edited {
+        Some(edited) => edited.displayed_size(size.width(), size.height()),
         None => (size.width(), size.height()),
+    };
+    let (width, height) = match settings.long_edge {
+        Some(edge) => fit_long_edge(width, height, edge),
+        None => (width, height),
     };
     let bytes_per_pixel = if settings.quality >= 95 { 3 } else { 1 };
     u64::from(width) * u64::from(height) * bytes_per_pixel
@@ -285,8 +301,11 @@ fn export_one(
     storage: &dyn Storage,
     cancellable: &gio::Cancellable,
 ) -> Result<(), PhotoError> {
-    let image = decode_copy(&photo.path, cancellable, settings.long_edge)
-        .map_err(|error| PhotoError::Failed(Failure::Read, error.to_string()))?;
+    let image = match &photo.edited {
+        Some(edited) => edited.decode_copy(&photo.path, cancellable, settings.long_edge),
+        None => decode_copy(&photo.path, cancellable, settings.long_edge),
+    }
+    .map_err(|error| PhotoError::Failed(Failure::Read, error.to_string()))?;
     let metadata = copy_metadata(&photo.item, settings.metadata);
     let bytes = encode_copy(&image, settings.quality, metadata.as_ref())
         .map_err(|error| PhotoError::Failed(Failure::Encode, error.to_string()))?;

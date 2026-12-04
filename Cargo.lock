@@ -992,6 +992,7 @@ dependencies = [
  "flate2",
  "futures-lite",
  "gio",
+ "glister-shotwell-edits",
  "glycin",
  "gstreamer",
  "gstreamer-app",
@@ -1028,11 +1029,16 @@ name = "glister-profiler"
 version = "0.1.0-alpha.1"
 
 [[package]]
+name = "glister-shotwell-edits"
+version = "0.1.0-alpha.1"
+
+[[package]]
 name = "glister-shotwell-import"
 version = "0.1.0-alpha.1"
 dependencies = [
  "glister-domain",
  "glister-library-store",
+ "glister-shotwell-edits",
  "jiff",
  "rusqlite",
  "tempfile",

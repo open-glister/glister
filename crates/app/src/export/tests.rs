@@ -256,6 +256,7 @@ impl Fixture {
                 Orientation::Normal,
             ),
             path,
+            edited: None,
         }
     }
 
@@ -378,6 +379,7 @@ fn a_copy_is_upright_with_orientation_one() {
     let original = Original {
         path,
         item: library_item("turned.jpg", 400, 200, Orientation::Rotate90),
+        edited: None,
     };
 
     let report = run(
@@ -398,6 +400,44 @@ fn a_copy_is_upright_with_orientation_one() {
     let ((top_red, top_blue), (bottom_red, bottom_blue)) = (pixel(25, 10), pixel(25, 90));
     assert!(top_red > 150 && top_blue < 80, "red on top");
     assert!(bottom_blue > 150 && bottom_red < 80, "blue below");
+}
+
+#[test]
+fn a_copy_shows_the_edits_made_in_shotwell() {
+    let fixture = Fixture::new();
+    let path = fixture.originals.join("edited.jpg");
+    fs::write(
+        &path,
+        located_original(400, 200, metadata::Orientation::Rotate90),
+    )
+    .expect("write");
+    // Cropped to the stored pixels' red left half, made grey.
+    let edited = glister_media::Edited::from_shotwell(
+        "[crop]\nleft=0\ntop=0\nright=199\nbottom=199\n[adjustments]\nsaturation=-16\n",
+        metadata::Orientation::Rotate90,
+    )
+    .expect("edits");
+    let original = Original {
+        path,
+        item: library_item("edited.jpg", 400, 200, Orientation::Rotate90),
+        edited: Some(std::sync::Arc::new(edited)),
+    };
+
+    let report = run(
+        &[original],
+        &fixture.settings(Some(100), MetadataChoice::KeepLocation),
+    );
+
+    assert_eq!(report.exported, 1);
+    let copy = fixture.copies.join("edited.jpg");
+    let pixels = decode_photo(&copy, &gio::Cancellable::new()).expect("decode");
+    assert_eq!((pixels.width, pixels.height), (100, 100));
+    let middle = (50 * 100 + 50) * 3;
+    let pixel = &pixels.pixels[middle..middle + 3];
+    assert!(
+        pixel.iter().all(|channel| channel.abs_diff(pixel[0]) < 6) && pixel[0] > 60,
+        "grey {pixel:?}"
+    );
 }
 
 #[test]
@@ -678,6 +718,7 @@ fn failures_are_reported_and_leave_nothing_behind() {
     let missing = Original {
         path: fixture.originals.join("gone.jpg"),
         item: library_item("gone.jpg", 64, 48, Orientation::Normal),
+        edited: None,
     };
     let video = Original {
         path: fixture.originals.join("clip.mp4"),
@@ -685,6 +726,7 @@ fn failures_are_reported_and_leave_nothing_behind() {
             kind: MediaKind::Video,
             ..library_item("clip.mp4", 64, 48, Orientation::Normal)
         },
+        edited: None,
     };
     let settings = fixture.settings(None, MetadataChoice::RemoveLocation);
     let cancel = AtomicBool::new(false);

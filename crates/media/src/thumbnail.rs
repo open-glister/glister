@@ -214,7 +214,7 @@ pub(crate) fn decode_in_sandbox(
     cancellable: &gio::Cancellable,
     fit: Option<Fit>,
 ) -> Result<Thumbnail, ThumbnailError> {
-    let frame = decode_frame(path, cancellable, fit, PACKED_FORMATS)?;
+    let frame = decode_frame(path, cancellable, fit, PACKED_FORMATS, true)?;
     let (width, height) = (frame.width(), frame.height());
     let rgb = packed_rgb(&frame)?;
     Ok(match fit {
@@ -227,6 +227,20 @@ pub(crate) fn decode_in_sandbox(
             height,
             pixels: rgb.into_owned(),
         },
+    })
+}
+
+/// An original's stored pixels at full size, in sRGB, without its
+/// orientation: what Shotwell's edits apply to ([`crate::Edited`]).
+pub(crate) fn decode_stored(
+    path: &Path,
+    cancellable: &gio::Cancellable,
+) -> Result<Thumbnail, ThumbnailError> {
+    let frame = decode_frame(path, cancellable, None, PACKED_FORMATS, false)?;
+    Ok(Thumbnail {
+        width: frame.width(),
+        height: frame.height(),
+        pixels: packed_rgb(&frame)?.into_owned(),
     })
 }
 
@@ -258,7 +272,8 @@ pub enum PictureFormat {
 }
 
 /// An original decoded at full size for display: rows of `stride` bytes
-/// in `format`, in the memory the decoder filled, never copied.
+/// in `format`, in the memory the decoder filled, never copied (unless
+/// edits were rendered over it).
 #[derive(Clone, Debug)]
 pub struct Picture {
     pub width: u32,
@@ -284,6 +299,7 @@ pub fn decode_picture(
         cancellable,
         None,
         MemoryFormatSelection::R8g8b8.union(MemoryFormatSelection::R8g8b8a8Premultiplied),
+        true,
     )?;
     let format = match frame.memory_format() {
         MemoryFormat::R8g8b8 => PictureFormat::Rgb8,
@@ -303,17 +319,19 @@ pub fn decode_picture(
     })
 }
 
-/// Oriented sRGB frame of an untrusted original, decoded in a glycin
-/// sandbox, in one of `formats`. `fit` is a size hint some loaders honour
-/// (SVG, some HEIF); most decode full size anyway.
+/// The sRGB frame of an untrusted original, decoded in a glycin sandbox,
+/// in one of `formats`, `upright` (oriented) or as stored. `fit` is a size
+/// hint some loaders honour (SVG, some HEIF); most decode full size anyway.
 fn decode_frame(
     path: &Path,
     cancellable: &gio::Cancellable,
     fit: Option<Fit>,
     formats: MemoryFormatSelection,
+    upright: bool,
 ) -> Result<glycin::Frame, ThumbnailError> {
     let mut loader = Loader::new(gio::File::for_path(path));
     loader
+        .apply_transformations(upright)
         // Glycin's own loop thread; the default would pick the GTK main
         // context once the application runs one.
         .main_context_selector(MainContextSelector::Managed)

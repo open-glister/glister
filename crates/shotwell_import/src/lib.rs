@@ -27,9 +27,12 @@
 //! - Hidden (deprecated flag, or a rejected rating) and offline: Glister has
 //!   no such states. The items are imported as usual and counted; Shotwell's
 //!   raw flags and rating are kept with the mapping.
-//! - Edits: the `transformations` text, and the path of the copy an external
-//!   editor wrote, are kept verbatim, not interpreted. The original file is
-//!   the one imported.
+//! - Edits: the `transformations` text (red-eye, straightening, crop,
+//!   colour adjustments) is kept verbatim, and rendered over the photo
+//!   wherever it is shown (`glister_shotwell_edits`); a part that cannot be
+//!   read is logged here, with the photo's Shotwell id, and left out. The
+//!   path of the copy an external editor wrote is kept, not used. The
+//!   original file is the one imported, and is never written.
 
 #![forbid(unsafe_code)]
 
@@ -303,6 +306,15 @@ fn convert(
         .transformations
         .as_deref()
         .is_some_and(|text| !text.trim().is_empty());
+    if let Some(text) = source.transformations.as_deref() {
+        let (_, problems) = glister_shotwell_edits::Edits::from_shotwell(text);
+        for problem in problems {
+            eprintln!(
+                "glister: Shotwell photo {}: edits partly left out: {problem}",
+                source.source.id
+            );
+        }
+    }
     summary.trashed += u32::from(trashed);
     summary.offline += u32::from(offline);
     summary.favourites += u32::from(favourite);

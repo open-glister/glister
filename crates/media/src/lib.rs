@@ -11,11 +11,14 @@
 //!   poster frames (GStreamer), backed by the on-disk [`ThumbnailCache`].
 //! - [`export`]: exported copies, decoded as thumbnails are and encoded as
 //!   JPEG with only the metadata given.
+//! - [`Edited`]: photos shown with the edits Shotwell stores for them, in
+//!   thumbnails, the viewer and exported copies.
 //!
 //! Nothing here touches GTK: thumbnails are RGB8 buffers, handed out padded
 //! to RGBX8 for the UI to turn into textures.
 
 mod cache;
+mod edited;
 pub mod export;
 mod jpeg;
 pub mod metadata;
@@ -29,6 +32,7 @@ pub mod synthetic;
 mod tests;
 
 pub use cache::{SourceFingerprint, ThumbnailCache};
+pub use edited::Edited;
 pub use pool::{MediaKind, PoolConfig, ThumbnailPool, ThumbnailResult, ThumbnailTicket};
 pub use thumbnail::{
     PaddedThumbnail, Picture, PictureFormat, THUMBNAIL_SHORT_EDGE, Thumbnail, ThumbnailError,

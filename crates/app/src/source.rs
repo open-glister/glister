@@ -26,7 +26,7 @@ use glister_library_store::{
     CaptureTimeChange, CaptureTimeState, EditedFacts, LibraryStore, StoreResult, TimelineEntry,
 };
 use glister_media::{
-    PaddedThumbnail, PoolConfig, Thumbnail, ThumbnailCache, ThumbnailError, ThumbnailPool,
+    Edited, PaddedThumbnail, PoolConfig, Thumbnail, ThumbnailCache, ThumbnailError, ThumbnailPool,
     ThumbnailTicket,
 };
 use glister_shotwell_import::{ImportOptions, import_shotwell, survey_shotwell};
@@ -48,6 +48,7 @@ use crate::{
     now_unix,
     people_source::StorePeople,
     pictures::Pictures,
+    shotwell_edits::{self, EditedPhoto},
     sidecars::SidecarWriter,
     trash,
 };
@@ -70,6 +71,8 @@ pub(crate) struct ThumbnailFile {
     pub(crate) path: PathBuf,
     kind: glister_media::MediaKind,
     aspect_ratio: f32,
+    /// The edits made in Shotwell, rendered over the photo.
+    edited: Option<Arc<Edited>>,
 }
 
 type Outcome = Result<PaddedThumbnail, ThumbnailError>;
@@ -210,8 +213,10 @@ fn read_timeline(opened: &mut Opened) -> TimelineRead {
         .store
         .timeline()
         .map_err(|error| format!("Cannot read the timeline: {error}"))?;
+    let edited = shotwell_edits::read(&opened.store)
+        .map_err(|error| format!("Cannot read the edits made in Shotwell: {error}"))?;
     let queried_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let read = with_files(&entries, &root);
+    let read = with_files(&entries, &root, edited);
     glister_profiler::profile!(
         "library: timeline read in {:.1}ms, {queried_ms:.1}ms of it querying",
         started.elapsed().as_secs_f64() * 1000.0
@@ -227,20 +232,27 @@ fn read_trash(opened: &mut Opened) -> TimelineRead {
         .store
         .trash()
         .map_err(|error| format!("Cannot read the Trash: {error}"))?;
-    Ok(with_files(&entries, &root))
+    let edited = shotwell_edits::read(&opened.store)
+        .map_err(|error| format!("Cannot read the edits made in Shotwell: {error}"))?;
+    Ok(with_files(&entries, &root, edited))
 }
 
 /// The interface's items for `entries`, and what their thumbnails are made
-/// from, under the library's `root`.
+/// from, under the library's `root`, the `edited` photos shown edited.
 fn with_files(
     entries: &[TimelineEntry],
     root: &Path,
+    mut edited: HashMap<MediaItemId, EditedPhoto>,
 ) -> (Vec<TimelineItem>, HashMap<ItemId, ThumbnailFile>) {
     let mut files = HashMap::with_capacity(entries.len());
     let items = entries
         .iter()
         .map(|entry| {
-            let item = timeline_item(entry);
+            let mut item = timeline_item(entry);
+            let edited = edited.remove(&entry.id);
+            if let Some(aspect_ratio) = edited.as_ref().and_then(|photo| photo.aspect_ratio) {
+                item.aspect_ratio = aspect_ratio;
+            }
             files.insert(
                 item.id,
                 ThumbnailFile {
@@ -249,7 +261,8 @@ fn with_files(
                         MediaKind::Photo => glister_media::MediaKind::Photo,
                         MediaKind::Video => glister_media::MediaKind::Video,
                     },
-                    aspect_ratio: entry.aspect_ratio,
+                    aspect_ratio: item.aspect_ratio,
+                    edited: edited.map(|photo| photo.edited),
                 },
             );
             item
@@ -639,12 +652,18 @@ impl LibrarySource for StoreSource {
         let Some(file) = files.get(&id) else {
             return Box::pin(std::future::ready(None));
         };
-        let ticket = self.pool.request(
-            thumbnail_key(id),
-            file.path.clone(),
-            file.kind,
-            short_edge(edge, file.aspect_ratio),
-        );
+        let size = short_edge(edge, file.aspect_ratio);
+        let ticket = match &file.edited {
+            Some(edited) => self.pool.request_edited(
+                thumbnail_key(id),
+                file.path.clone(),
+                Arc::clone(edited),
+                size,
+            ),
+            None => self
+                .pool
+                .request(thumbnail_key(id), file.path.clone(), file.kind, size),
+        };
         let (sender, outcome) = async_channel::bounded(1);
         self.waiting.borrow_mut().insert(ticket.id(), sender);
         let pending = Pending {
@@ -660,9 +679,9 @@ impl LibrarySource for StoreSource {
 
     fn picture(&self, id: ItemId) -> LocalFuture<Option<gdk::Texture>> {
         match self.files.borrow().get(&id) {
-            Some(file) if file.kind == glister_media::MediaKind::Photo => {
-                self.pictures.picture(file.path.clone())
-            }
+            Some(file) if file.kind == glister_media::MediaKind::Photo => self
+                .pictures
+                .picture(file.path.clone(), file.edited.clone()),
             _ => Box::pin(std::future::ready(None)),
         }
     }

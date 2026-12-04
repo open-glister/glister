@@ -2,7 +2,8 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! Pictures at full resolution for the viewer, decoded from the originals
-//! (glycin, sandboxed) on threads of their own, never on the GTK thread.
+//! (glycin, sandboxed) on threads of their own, never on the GTK thread,
+//! with the edits made in Shotwell rendered over them.
 //!
 //! The viewer asks for the picture shown first, then its neighbours, and
 //! drops the requests for pictures it moved away from. A dropped request
@@ -17,7 +18,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use gtk::gio::{self, prelude::CancellableExt};
 use gtk::{gdk, prelude::*};
 
-use glister_media::{Picture, PictureFormat, ThumbnailError};
+use glister_media::{Edited, Picture, PictureFormat, ThumbnailError};
 use glister_ui_gtk::source::LocalFuture;
 
 /// Decoding threads: the picture shown and one neighbour at once. A full
@@ -27,6 +28,8 @@ const THREADS: usize = 2;
 
 struct Request {
     path: PathBuf,
+    /// The edits made in Shotwell, rendered over the picture.
+    edited: Option<Arc<Edited>>,
     cancellable: gio::Cancellable,
     reply: async_channel::Sender<Option<Picture>>,
 }
@@ -83,9 +86,13 @@ impl Pictures {
         Self { shared }
     }
 
-    /// The photo at `path` at full resolution, as a texture. Dropping the
-    /// future cancels the decode.
-    pub fn picture(&self, path: PathBuf) -> LocalFuture<Option<gdk::Texture>> {
+    /// The photo at `path` at full resolution, with Shotwell's `edited`
+    /// if any, as a texture. Dropping the future cancels the decode.
+    pub fn picture(
+        &self,
+        path: PathBuf,
+        edited: Option<Arc<Edited>>,
+    ) -> LocalFuture<Option<gdk::Texture>> {
         let (reply, receiver) = async_channel::bounded(1);
         let cancellable = gio::Cancellable::new();
         self.shared
@@ -95,6 +102,7 @@ impl Pictures {
             .requests
             .push_back(Request {
                 path,
+                edited,
                 cancellable: cancellable.clone(),
                 reply,
             });
@@ -130,12 +138,21 @@ impl Drop for CancelOnDrop {
 
 fn decode(request: &Request) -> Option<Picture> {
     let started = std::time::Instant::now();
-    match glister_media::decode_picture(&request.path, &request.cancellable) {
+    let decoded = match &request.edited {
+        Some(edited) => edited.decode_picture(&request.path, &request.cancellable),
+        None => glister_media::decode_picture(&request.path, &request.cancellable),
+    };
+    match decoded {
         Ok(picture) => {
             glister_profiler::profile!(
-                "viewer: {}x{} picture decoded in {:.1}ms",
+                "viewer: {}x{} picture decoded{} in {:.1}ms",
                 picture.width,
                 picture.height,
+                if request.edited.is_some() {
+                    " with the edits made in Shotwell"
+                } else {
+                    ""
+                },
                 started.elapsed().as_secs_f64() * 1000.0
             );
             Some(picture)

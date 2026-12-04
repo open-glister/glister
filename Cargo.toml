@@ -9,6 +9,7 @@ members = [
   "crates/metadata_writer",
   "crates/places",
   "crates/profiler",
+  "crates/shotwell_edits",
   "crates/shotwell_import",
   "crates/ui_gtk",
   "xtask",

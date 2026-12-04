@@ -18,6 +18,8 @@ synthetic = []
 [dependencies]
 glister-domain = { path = "../domain" }
 glister-library-store = { path = "../library_store" }
+# Reads Shotwell's edits, to report those it cannot render.
+glister-shotwell-edits = { path = "../shotwell_edits" }
 jiff = "1.1.0"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 # The private copy of Shotwell's database that the import reads.

@@ -27,6 +27,7 @@ mod organisation;
 mod people;
 mod schema;
 mod shotwell;
+mod shotwell_edits;
 mod sidecars;
 mod trash;
 
@@ -42,6 +43,7 @@ pub use people::{FaceDetails, FaceInPhoto, GroupSummary, PersonSummary};
 pub use shotwell::{
     ShotwellBatch, ShotwellEvent, ShotwellItem, ShotwellMergeCounts, ShotwellSourceId, ShotwellTag,
 };
+pub use shotwell_edits::ShotwellEdits;
 pub use sidecars::{SidecarChange, SidecarDue};
 
 pub type StoreResult<T> = Result<T, StoreError>;

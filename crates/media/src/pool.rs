@@ -38,6 +38,7 @@ use std::thread::JoinHandle;
 use gio::prelude::CancellableExt;
 
 use crate::cache::{SourceFingerprint, ThumbnailCache};
+use crate::edited::Edited;
 use crate::thumbnail::{self, PaddedThumbnail, Thumbnail, ThumbnailError};
 use crate::video;
 
@@ -119,6 +120,8 @@ struct Request {
     kind: MediaKind,
     /// Requested short edge in physical pixels.
     size: u32,
+    /// Shotwell's edits, rendered over the photo.
+    edited: Option<Arc<Edited>>,
     /// Cancelled when the ticket is dropped; also aborts glycin.
     cancellable: gio::Cancellable,
 }
@@ -126,6 +129,14 @@ struct Request {
 impl Request {
     fn is_cancelled(&self) -> bool {
         self.cancellable.is_cancelled()
+    }
+
+    /// What the thumbnail is made from: the source file, and the edits.
+    fn fingerprint(&self) -> std::io::Result<SourceFingerprint> {
+        Ok(SourceFingerprint {
+            edits: self.edited.as_deref().map(Edited::digest),
+            ..SourceFingerprint::of(&self.source)?
+        })
     }
 }
 
@@ -227,7 +238,7 @@ impl Shared {
     }
 
     fn read(&self, request: Arc<Request>) -> bool {
-        let fingerprint = match SourceFingerprint::of(&request.source) {
+        let fingerprint = match request.fingerprint() {
             Ok(fingerprint) => fingerprint,
             Err(error) => return self.deliver(&request, Err(error.into())),
         };
@@ -241,7 +252,7 @@ impl Shared {
     }
 
     fn render(&self, request: Arc<Request>) -> bool {
-        let fingerprint = match SourceFingerprint::of(&request.source) {
+        let fingerprint = match request.fingerprint() {
             Ok(fingerprint) => fingerprint,
             Err(error) => return self.deliver(&request, Err(error.into())),
         };
@@ -249,9 +260,16 @@ impl Shared {
         if let Some(image) = self.cache.load(&request.key, fingerprint) {
             return self.deliver(&request, Ok(image));
         }
-        let rendered = match request.kind {
-            MediaKind::Photo => thumbnail::render_photo(&request.source, &request.cancellable),
-            MediaKind::Video => video::render_poster(&request.source, &request.cancellable),
+        let rendered = match (request.kind, &request.edited) {
+            (MediaKind::Photo, Some(edited)) => edited.render(
+                &request.source,
+                &request.cancellable,
+                Some(thumbnail::Fit::ShortEdge(thumbnail::THUMBNAIL_SHORT_EDGE)),
+            ),
+            (MediaKind::Photo, None) => {
+                thumbnail::render_photo(&request.source, &request.cancellable)
+            }
+            (MediaKind::Video, _) => video::render_poster(&request.source, &request.cancellable),
         };
         match rendered {
             Ok(image) => {
@@ -325,12 +343,42 @@ impl ThumbnailPool {
         kind: MediaKind,
         size: u32,
     ) -> ThumbnailTicket {
+        self.enqueue(key.into(), source.into(), kind, size, None)
+    }
+
+    /// [`Self::request`] for a photo shown with Shotwell's `edited`: its
+    /// cached thumbnail is made again when they change.
+    pub fn request_edited(
+        &self,
+        key: impl Into<String>,
+        source: impl Into<PathBuf>,
+        edited: Arc<Edited>,
+        size: u32,
+    ) -> ThumbnailTicket {
+        self.enqueue(
+            key.into(),
+            source.into(),
+            MediaKind::Photo,
+            size,
+            Some(edited),
+        )
+    }
+
+    fn enqueue(
+        &self,
+        key: String,
+        source: PathBuf,
+        kind: MediaKind,
+        size: u32,
+        edited: Option<Arc<Edited>>,
+    ) -> ThumbnailTicket {
         let request = Arc::new(Request {
             id: self.shared.next_id.fetch_add(1, Ordering::Relaxed),
-            key: key.into(),
-            source: source.into(),
+            key,
+            source,
             kind,
             size: size.max(1),
+            edited,
             cancellable: gio::Cancellable::new(),
         });
         self.shared.enqueue(Stage::Read, Arc::clone(&request));

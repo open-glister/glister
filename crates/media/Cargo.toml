@@ -22,6 +22,8 @@ fast_image_resize = "6.2"
 # Blocks a worker thread on glycin's async API; glycin already depends on it.
 futures-lite = "2.7"
 gio = "0.22"
+# Shotwell's stored edits, rendered over its photos.
+glister-shotwell-edits = { path = "../shotwell_edits" }
 # Sandboxed decoding of originals: they are untrusted input.
 glycin = "4.0.5"
 gstreamer = "0.25"
