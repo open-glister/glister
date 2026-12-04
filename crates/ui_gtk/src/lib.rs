@@ -26,6 +26,7 @@ mod hover_card;
 mod import_page;
 mod item_facts;
 pub mod layout;
+mod library_settings;
 mod main_window;
 mod missing_original;
 mod name_chooser;

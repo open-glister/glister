@@ -31,9 +31,10 @@ use crate::{
     source::{
         Album, AlbumId, DateChange, DatesChanged, DeletedTag, ExportFailure, ExportMetadata,
         ExportProgress, ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport,
-        FolderScan, FolderScanStep, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails,
-        ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
-        ShotwellLibrary, ShotwellSearch, StoredDate, Tag, TagId, TimelineItem,
+        FolderScan, FolderScanStep, FoundFiles, ImportBatch, ImportFrom, ImportReport, ImportStep,
+        ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
+        OrganiseProgress, OrganiseReport, ShotwellLibrary, ShotwellSearch, StoredDate, Tag, TagId,
+        TimelineItem,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -84,6 +85,13 @@ struct SmallLibrary {
     undeletable: RefCell<Vec<ItemId>>,
     /// The folder imports are copied into, once it has one.
     library_folder: RefCell<Option<PathBuf>>,
+    /// Whether the library keeps its files organised.
+    keep_organised: Cell<bool>,
+    /// Each run of organising asked for: whether the library was kept
+    /// organised then.
+    organised: RefCell<Vec<bool>>,
+    /// How many times the library folder was searched for new files.
+    searched: Cell<usize>,
     /// What every folder read holds.
     folder_scan: FolderScan,
     /// Every folder read, in order.
@@ -131,6 +139,9 @@ impl SmallLibrary {
             searches: RefCell::default(),
             undeletable: RefCell::default(),
             library_folder: RefCell::new(Some(PathBuf::from("/home/user/Pictures"))),
+            keep_organised: Cell::new(false),
+            organised: RefCell::default(),
+            searched: Cell::new(0),
             folder_scan: FolderScan::default(),
             scanned: RefCell::default(),
             folder_gate: None,
@@ -352,6 +363,51 @@ impl LibrarySource for SmallLibrary {
     fn set_library_folder(&self, folder: PathBuf) -> LocalFuture<Result<(), String>> {
         self.library_folder.replace(Some(folder));
         ready(Ok(()))
+    }
+
+    fn add_found_files(
+        &self,
+        step: Box<dyn Fn(FolderScanStep)>,
+        _cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<Option<FoundFiles>, String>> {
+        self.searched.set(self.searched.get() + 1);
+        step(FolderScanStep::Listing { found: 2 });
+        ready(Ok(Some(FoundFiles {
+            added: 2,
+            in_library: 1,
+            ..FoundFiles::default()
+        })))
+    }
+
+    fn keep_organised(&self) -> LocalFuture<Result<bool, String>> {
+        ready(Ok(self.keep_organised.get()))
+    }
+
+    fn set_keep_organised(&self, on: bool) -> LocalFuture<Result<(), String>> {
+        self.keep_organised.set(on);
+        ready(Ok(()))
+    }
+
+    fn organise(
+        &self,
+        progress: Box<dyn Fn(OrganiseProgress)>,
+        _pause: Arc<AtomicBool>,
+        _stop: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<OrganiseReport, String>> {
+        let keep = self.keep_organised.get();
+        self.organised.borrow_mut().push(keep);
+        if !keep {
+            return ready(Ok(OrganiseReport::default()));
+        }
+        progress(OrganiseProgress {
+            done: 0,
+            total: 3,
+            moved: 0,
+        });
+        ready(Ok(OrganiseReport {
+            moved: 3,
+            ..OrganiseReport::default()
+        }))
     }
 
     fn scan_folder(
@@ -1551,6 +1607,77 @@ fn tags_in_exported_copies_are_a_setting_off_by_default() {
     run_for(Duration::from_millis(100));
     assert!(library.export_tags.get(), "stored");
     assert!(switch.state());
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+fn check_labelled(root: &gtk::Widget, text: &str) -> gtk::CheckButton {
+    descendants::<gtk::CheckButton>(root)
+        .into_iter()
+        .find(|check| check.is_drawable() && check.label().as_deref() == Some(text))
+        .expect("the check button")
+}
+
+#[gtk::test]
+fn the_library_keeps_its_files_organised_only_once_confirmed() {
+    crate::style::install();
+    let app = test_application();
+    let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
+    let window = crate::main_window::build(&app, library.clone(), None, None, None);
+    window.present();
+    run_for(Duration::from_millis(200));
+    // The moves an interrupted run left are finished at once.
+    assert_eq!(*library.organised.borrow(), [false]);
+    WidgetExt::activate_action(&window, "win.settings", None).expect("settings");
+    run_for(Duration::from_millis(100));
+    let root = window.clone().upcast::<gtk::Widget>();
+    assert!(label_shown(&root, "/home/user/Pictures"));
+    let leave = check_labelled(&root, "Don\u{2019}t touch my files");
+    let organise = check_labelled(&root, "Keep my library organised");
+    assert!(
+        leave.is_active() && !organise.is_active(),
+        "left alone by default"
+    );
+
+    // Turning it on asks first, saying what moves and what Shotwell sees.
+    organise.set_active(true);
+    run_for(Duration::from_millis(100));
+    let (dialog, cancel) = dialog_button("Keep the Library Organised?", "Cancel");
+    assert!(
+        descendants::<gtk::Label>(dialog.upcast_ref())
+            .iter()
+            .any(|label| label.label().contains("Shotwell will show them as missing"))
+    );
+    cancel.emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert!(!library.keep_organised.get());
+    assert!(leave.is_active() && !organise.is_active());
+    assert_eq!(library.organised.borrow().len(), 1, "nothing moved");
+
+    organise.set_active(true);
+    run_for(Duration::from_millis(100));
+    let (_, accept) = dialog_button("Keep the Library Organised?", "Organise Files");
+    accept.emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert!(library.keep_organised.get(), "stored");
+    assert!(organise.is_active());
+    assert_eq!(*library.organised.borrow(), [false, true]);
+    assert!(label_shown(&root, "3 files moved into their day folder."));
+
+    // Files found in the library folder are added, then filed.
+    button_labelled(&root, "Look for New Files")
+        .expect("Look for New Files")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert_eq!(library.searched.get(), 1);
+    assert!(label_starting(&root, "2 photos and videos added where they are.").is_some());
+    assert_eq!(*library.organised.borrow(), [false, true, true]);
+
+    // Leaving the files alone asks nothing.
+    leave.set_active(true);
+    run_for(Duration::from_millis(100));
+    assert!(!library.keep_organised.get());
+    assert!(leave.is_active() && !organise.is_active());
     window.close();
     run_for(Duration::from_millis(50));
 }

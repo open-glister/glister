@@ -489,6 +489,42 @@ pub struct FolderFailure {
     pub error: Option<String>,
 }
 
+/// What looking for new files in the library folder did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FoundFiles {
+    /// Photos and videos added where they are.
+    pub added: u32,
+    /// Files holding what an item holds: copies, not added.
+    pub in_library: u32,
+    /// Files that could not be read.
+    pub unreadable: u32,
+    /// Whether the user stopped it before its last file.
+    pub cancelled: bool,
+}
+
+/// How far keeping the library organised is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OrganiseProgress {
+    /// Files looked at, of `total` not in their day folder.
+    pub done: u32,
+    pub total: u32,
+    pub moved: u32,
+}
+
+/// What a run of keeping the library organised did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OrganiseReport {
+    /// Files moved into their day folder.
+    pub moved: u32,
+    /// Items whose file is missing: left as they are.
+    pub missing: u32,
+    /// The files left where they are, by reason, and the first error the
+    /// system gave for it.
+    pub failed: Vec<FolderFailure>,
+    /// Whether it stopped before its last file.
+    pub stopped: bool,
+}
+
 /// What exported copies keep of the photos' metadata.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ExportMetadata {
@@ -622,8 +658,45 @@ pub trait LibrarySource {
     /// `None` until the library has one.
     fn library_folder(&self) -> LocalFuture<Result<Option<PathBuf>, String>>;
 
-    /// Gives a library without one `folder` to copy its imports into.
+    /// Gives a library without one `folder` to copy its imports into. A
+    /// library with one is told its folder moved to `folder`, whose files
+    /// it then reads: no file is moved. Refused unless `folder` holds the
+    /// library's files, and, for a library kept organised, unless its
+    /// disk can move files safely.
     fn set_library_folder(&self, folder: PathBuf) -> LocalFuture<Result<(), String>>;
+
+    /// Looks for photos and videos in the library folder that the library
+    /// does not hold, and adds them where they are; `step` is told how far
+    /// the search is. Completes with `None` if `cancel` is set during the
+    /// search; set later, it stops adding. The timeline changes once done.
+    fn add_found_files(
+        &self,
+        step: Box<dyn Fn(FolderScanStep)>,
+        cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<Option<FoundFiles>, String>>;
+
+    /// Whether the library keeps its files organised in Year/Month/Day
+    /// folders, rather than leaving them where they are: the default.
+    fn keep_organised(&self) -> LocalFuture<Result<bool, String>>;
+
+    /// Keeps the library organised, or leaves its files alone. Turning it
+    /// on is refused for a library without a folder, or whose folder's
+    /// disk cannot move files safely. It moves nothing itself: see
+    /// [`LibrarySource::organise`].
+    fn set_keep_organised(&self, on: bool) -> LocalFuture<Result<(), String>>;
+
+    /// Finishes the moves an interrupted run left, then, if the library is
+    /// kept organised, moves each file not in its Year/Month/Day folder
+    /// there, with its sidecar; `progress` is told how far it is. It waits
+    /// while `pause` is set, and stops soon after `stop` is. A library
+    /// whose files are left alone, with nothing to finish, completes at
+    /// once without touching a file. The timeline follows the moves.
+    fn organise(
+        &self,
+        progress: Box<dyn Fn(OrganiseProgress)>,
+        pause: Arc<AtomicBool>,
+        stop: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<OrganiseReport, String>>;
 
     /// Reads `from`, a folder or a device, and compares its files with the
     /// library's; `step` is told how far it is. Completes with `None` once

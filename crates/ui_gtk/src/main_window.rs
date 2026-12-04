@@ -195,6 +195,8 @@ struct Navigation {
     people: Option<Rc<PeoplePages>>,
     import: Rc<ImportPage>,
     folder_import: Rc<FolderImportPage>,
+    /// Kept for the window's life: its Library section runs the moves.
+    settings: RefCell<Option<Rc<SettingsPage>>>,
     /// The page the import page shows as: from a folder or a device.
     folder_import_as: Cell<Page>,
     /// The devices connected, if followed, and as last listed.
@@ -2299,6 +2301,7 @@ pub fn build(
         people: pages.clone(),
         import: Rc::clone(&import),
         folder_import: Rc::clone(&folder_import),
+        settings: RefCell::default(),
         folder_import_as: Cell::new(Page::FolderImport),
         devices: devices.clone(),
         listed_devices: RefCell::default(),
@@ -2404,6 +2407,7 @@ pub fn build(
         },
     );
     stack.add_named(&settings.widget, Some(Page::Settings.name()));
+    navigation.settings.replace(Some(Rc::clone(&settings)));
     let weak = Rc::downgrade(&navigation);
     let open_settings = gio::ActionEntry::builder("settings")
         .activate(move |_: &gtk::ApplicationWindow, _, _| {

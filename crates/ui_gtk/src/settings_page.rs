@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Settings: the viewer's blurred fill; whether exported copies list
-//! tags; People on or off, the scan's progress, and deleting every face
-//! data.
+//! Settings: the library folder and whether its files are kept organised
+//! (`library_settings`); the viewer's blurred fill; whether exported
+//! copies list tags; People on or off, the scan's progress, and deleting
+//! every face data.
 
 use std::{cell::RefCell, rc::Rc};
 
 use gtk::{glib, prelude::*};
 
 use crate::{
+    library_settings::LibrarySettings,
     notifications::Notifications,
     people_pages::{PeopleContext, scan_text},
     people_source::ScanStatus,
@@ -163,6 +165,7 @@ pub struct SettingsPage {
     handler: RefCell<Option<glib::SignalHandlerId>>,
     status: gtk::Label,
     delete: gtk::Button,
+    _library: Rc<LibrarySettings>,
 }
 
 impl SettingsPage {
@@ -199,6 +202,8 @@ impl SettingsPage {
         content.set_margin_top(top_inset);
         content.set_size_request(560, -1);
         content.set_halign(gtk::Align::Center);
+        let library = LibrarySettings::new(Rc::clone(&source), notifications, heading("Library"));
+        content.append(&library.widget);
         content.append(&heading("Viewer"));
         content.append(&viewer_card(&source, notifications, blurred));
         content.append(&heading("Export"));
@@ -218,6 +223,7 @@ impl SettingsPage {
             handler: RefCell::default(),
             status,
             delete,
+            _library: library,
         });
         let Some(context) = people else {
             return page;

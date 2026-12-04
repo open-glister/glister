@@ -26,9 +26,9 @@ use gtk::{gdk, glib, prelude::*};
 use crate::source::{
     Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, DateChange, DatesChanged, DeletedTag,
     ExportProgress, ExportReport, ExportSettings, FolderProgress, FolderReport, FolderScan,
-    FolderScanStep, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId,
-    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, MediaKind, ShotwellSearch,
-    StoredDate, Tag, TagId, TimelineItem,
+    FolderScanStep, FoundFiles, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails,
+    ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, MediaKind, OrganiseProgress,
+    OrganiseReport, ShotwellSearch, StoredDate, Tag, TagId, TimelineItem,
 };
 
 mod memory_search;
@@ -834,6 +834,36 @@ impl LibrarySource for DemoSource {
         Box::pin(std::future::ready(Err(
             "The demo library imports nothing.".to_owned()
         )))
+    }
+
+    fn add_found_files(
+        &self,
+        _step: Box<dyn Fn(FolderScanStep)>,
+        _cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<Option<FoundFiles>, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library has no folder.".to_owned()
+        )))
+    }
+
+    fn keep_organised(&self) -> LocalFuture<Result<bool, String>> {
+        Box::pin(std::future::ready(Ok(false)))
+    }
+
+    fn set_keep_organised(&self, _on: bool) -> LocalFuture<Result<(), String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library has no files to organise.".to_owned(),
+        )))
+    }
+
+    fn organise(
+        &self,
+        _progress: Box<dyn Fn(OrganiseProgress)>,
+        _pause: Arc<AtomicBool>,
+        _stop: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<OrganiseReport, String>> {
+        // Its files are left alone, and nothing is left to finish.
+        Box::pin(std::future::ready(Ok(OrganiseReport::default())))
     }
 
     fn scan_folder(

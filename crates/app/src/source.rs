@@ -35,9 +35,10 @@ use glister_shotwell_import::{ImportOptions, import_shotwell, survey_shotwell};
 use glister_ui_gtk::source::{
     Album, AlbumId, DateChange, DatesChanged, DeletedTag, ExportFailure, ExportMetadata,
     ExportProgress, ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport,
-    FolderScan, FolderScanStep, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId,
-    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail, Relinked,
-    ShotwellLibrary, ShotwellSearch, StoredDate, Tag, TagId, TimelineItem,
+    FolderScan, FolderScanStep, FoundFiles, ImportFrom, ImportReport, ImportStep, ItemDetails,
+    ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
+    OrganiseProgress, OrganiseReport, Relinked, ShotwellLibrary, ShotwellSearch, StoredDate, Tag,
+    TagId, TimelineItem,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -47,7 +48,7 @@ use crate::{
     folder_import::{self, Failure, ImportError},
     import,
     library::{Indexer, Library, Opened},
-    missing, now_unix,
+    missing, now_unix, organise,
     people_source::StorePeople,
     pictures::Pictures,
     shotwell_edits::{self, EditedPhoto},
@@ -387,6 +388,52 @@ fn on_thread<T: Send + 'static>(
         eprintln!("glister: cannot start {name}: {error}");
     }
     result
+}
+
+/// What the interface shows of a step of a folder's scan.
+fn scan_step(step: folder_import::ScanStep) -> FolderScanStep {
+    match step {
+        folder_import::ScanStep::Listing { found } => FolderScanStep::Listing {
+            found: count(found),
+        },
+        folder_import::ScanStep::Comparing { done, total } => FolderScanStep::Comparing {
+            done: count(done),
+            total: count(total),
+        },
+    }
+}
+
+/// What the interface shows of a run of organising: its failures by
+/// reason, with the first error of each.
+fn organise_report(report: &organise::Report) -> OrganiseReport {
+    let reasons = [
+        (
+            organise::Failure::NotAFile,
+            "are not regular files, left where they are",
+        ),
+        (organise::Failure::Write, "could not be moved"),
+    ];
+    OrganiseReport {
+        moved: count(report.moved),
+        missing: count(report.missing),
+        failed: reasons
+            .into_iter()
+            .filter_map(|(failure, reason)| {
+                let mut errors = report
+                    .failed
+                    .iter()
+                    .filter(|(failed, _)| *failed == failure)
+                    .map(|(_, error)| error.clone());
+                let error = errors.next()?;
+                Some(FolderFailure {
+                    count: count(1 + errors.count()),
+                    reason: reason.to_owned(),
+                    error: Some(error),
+                })
+            })
+            .collect(),
+        stopped: report.stopped,
+    }
 }
 
 /// What the interface shows of `scan`.
@@ -1072,13 +1119,163 @@ impl LibrarySource for StoreSource {
     fn set_library_folder(&self, folder: PathBuf) -> LocalFuture<Result<(), String>> {
         let library = self.library.clone();
         let set = on_thread("glister-import", move || {
-            folder_import::set_library_folder(&library, folder)
+            let had = library
+                .run(|opened| opened.root.is_some())
+                .recv_blocking()
+                .unwrap_or(false);
+            folder_import::change_library_folder(&library, folder, &organise::files::Disk)
+                .map(|()| had)
+        });
+        let (library, changed, indexer) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.indexer.clone(),
+        );
+        Box::pin(async move {
+            let had = set
+                .recv()
+                .await
+                .map_err(|_| "Cannot set the library folder.".to_owned())?
+                .map_err(|error| error.to_string())?;
+            // Every file is read from the new folder: the timeline, the
+            // thumbnails and the indexer follow.
+            if had {
+                relinked(&library, &changed, &indexer);
+            }
+            Ok(())
+        })
+    }
+
+    fn add_found_files(
+        &self,
+        step: Box<dyn Fn(FolderScanStep)>,
+        cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<Option<FoundFiles>, String>> {
+        let started = Instant::now();
+        let library = self.library.clone();
+        let batch = now_unix();
+        // Only the last step matters: a newer one replaces one not shown.
+        let (steps, stepped) = async_channel::bounded(1);
+        // `steps` goes with the job: the channel closes once it is done.
+        let search = on_thread("glister-import", move || {
+            let scan = folder_import::scan_library_folder(&library, &cancel, &|step| {
+                let _ = steps.force_send(scan_step(step));
+            })?;
+            let added = folder_import::add_found(&library, &scan, batch, &cancel)?;
+            Ok::<_, ImportError>((scan, added))
+        });
+        let (library, changed, indexer, scanner) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.indexer.clone(),
+            self.scanner.borrow().clone(),
+        );
+        Box::pin(async move {
+            while let Ok(next) = stepped.recv().await {
+                step(next);
+            }
+            let (scan, added) = match search.recv().await {
+                Ok(Ok(found)) => found,
+                Ok(Err(ImportError::Cancelled)) => return Ok(None),
+                Ok(Err(error)) => return Err(error.to_string()),
+                Err(_) => return Err("Cannot read the library folder.".to_owned()),
+            };
+            glister_profiler::profile!(
+                "library folder: {} files added in {:.1}ms",
+                added.added,
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            if added.added > 0 {
+                let _ = changed.try_send(Reload::Now);
+                indexer.request(&library, &changed);
+                // The scanner does nothing while People is off.
+                if let Some(scanner) = scanner.upgrade() {
+                    scanner.rescan();
+                }
+            }
+            Ok(Some(FoundFiles {
+                added: count(added.added),
+                in_library: count(scan.in_library + scan.repeated),
+                unreadable: count(scan.unreadable + added.unreadable),
+                cancelled: added.cancelled,
+            }))
+        })
+    }
+
+    fn keep_organised(&self) -> LocalFuture<Result<bool, String>> {
+        self.with_store("read the settings", |store| store.keep_organised())
+    }
+
+    fn set_keep_organised(&self, on: bool) -> LocalFuture<Result<(), String>> {
+        if !on {
+            return self.with_store("change the setting", |store| {
+                store.set_keep_organised(false)
+            });
+        }
+        let library = self.library.clone();
+        // The disk is probed before anything is stored.
+        let set = on_thread("glister-organise", move || {
+            organise::check(&library, &organise::files::Disk).map_err(|error| error.to_string())?;
+            library
+                .run(|opened| opened.store.set_keep_organised(true))
+                .recv_blocking()
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot change the setting: {error}"))
         });
         Box::pin(async move {
             set.recv()
                 .await
-                .map_err(|_| "Cannot set the library folder.".to_owned())?
-                .map_err(|error| error.to_string())
+                .map_err(|_| "Cannot change the setting.".to_owned())?
+        })
+    }
+
+    fn organise(
+        &self,
+        progress: Box<dyn Fn(OrganiseProgress)>,
+        pause: Arc<AtomicBool>,
+        stop: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<OrganiseReport, String>> {
+        let started = Instant::now();
+        let (library, changed) = (self.library.clone(), self.changed.clone());
+        // Only the last step matters: a newer one replaces one not shown.
+        let (steps, stepped) = async_channel::bounded(1);
+        // `steps` goes with the job: the channel closes once it is done.
+        let run = on_thread("glister-organise", move || {
+            organise::run(&library, &organise::files::Disk, &pause, &stop, &|done| {
+                // The timeline reads the files' new paths.
+                if done.moved > 0 {
+                    let _ = changed.try_send(Reload::Soon);
+                }
+                let _ = steps.force_send(OrganiseProgress {
+                    done: count(done.done),
+                    total: count(done.total),
+                    moved: count(done.moved),
+                });
+            })
+        });
+        let (library, changed, indexer) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.indexer.clone(),
+        );
+        Box::pin(async move {
+            while let Ok(next) = stepped.recv().await {
+                progress(next);
+            }
+            let report = run
+                .recv()
+                .await
+                .map_err(|_| "Cannot organise the library.".to_owned())?
+                .map_err(|error| error.to_string())?;
+            if report.moved > 0 {
+                glister_profiler::profile!(
+                    "organise: {} files moved in {:.1}ms",
+                    report.moved,
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+                relinked(&library, &changed, &indexer);
+            }
+            Ok(organise_report(&report))
         })
     }
 
@@ -1101,17 +1298,7 @@ impl LibrarySource for StoreSource {
                 ImportFrom::Device { uri, .. } => (gio::File::for_uri(&uri), true),
             };
             folder_import::scan(&library, &source, device, &cancel, &|step| {
-                let _ = steps.force_send(match step {
-                    folder_import::ScanStep::Listing { found } => FolderScanStep::Listing {
-                        found: count(found),
-                    },
-                    folder_import::ScanStep::Comparing { done, total } => {
-                        FolderScanStep::Comparing {
-                            done: count(done),
-                            total: count(total),
-                        }
-                    }
-                });
+                let _ = steps.force_send(scan_step(step));
             })
         });
         let kept = Rc::clone(&self.folder_scan);
