@@ -4,7 +4,7 @@
 //! What can be done with the selection of the timeline shown: one list,
 //! [`Action::ALL`], which feeds both the header (while something is
 //! selected) and the pictures' context menu: open, play a slideshow,
-//! change the date, export copies, share (send by email, open with, copy
+//! change the date, replace a photo's file (the menu only), export copies, share (send by email, open with, copy
 //! the originals, set as wallpaper: [`crate::share`]), mark as favourites,
 //! hide or show again, make the cover of the event shown, add to an album
 //! or take out of the album shown, tag or take the tag shown off, move to
@@ -39,6 +39,7 @@ pub enum Action {
     Faces,
     Slideshow,
     ChangeDate,
+    ReplaceWith,
     Export,
     Share(Share),
     AddFavourite,
@@ -109,11 +110,12 @@ pub struct Selected {
 
 impl Action {
     /// Every action, in the menu's order; the header keeps it.
-    pub const ALL: [Action; 24] = [
+    pub const ALL: [Action; 25] = [
         Action::Open,
         Action::Faces,
         Action::Slideshow,
         Action::ChangeDate,
+        Action::ReplaceWith,
         Action::Export,
         Action::Share(Share::Email),
         Action::Share(Share::OpenWith),
@@ -142,6 +144,7 @@ impl Action {
             Action::Faces => "faces",
             Action::Slideshow => "slideshow",
             Action::ChangeDate => "change-date",
+            Action::ReplaceWith => "replace-with",
             Action::Export => "export",
             Action::Share(share) => share.name(),
             Action::AddFavourite => "add-favourite",
@@ -168,6 +171,7 @@ impl Action {
             Action::Faces => "Faces in this photo…",
             Action::Slideshow => "Slideshow",
             Action::ChangeDate => "Change date…",
+            Action::ReplaceWith => "Replace with…",
             Action::Export => "Export…",
             Action::Share(share) => share.label(),
             Action::AddFavourite => "Add to favourites",
@@ -207,6 +211,7 @@ impl Action {
             | Action::Faces
             | Action::Slideshow
             | Action::ChangeDate
+            | Action::ReplaceWith
             | Action::Export => 0,
             Action::Share(share) if share.may_remove_location() => 1,
             Action::Share(_) => 2,
@@ -250,7 +255,9 @@ impl Action {
             // header offer it.
             Action::Slideshow | Action::SelectAll => InHeader::No,
             // The header stays uncrowded: the menu offers them.
-            Action::Hide | Action::Unhide | Action::SetEventCover => InHeader::No,
+            Action::Hide | Action::Unhide | Action::SetEventCover | Action::ReplaceWith => {
+                InHeader::No
+            }
             Action::SelectNone => InHeader::Icon("window-close-symbolic"),
             Action::Share(_) => InHeader::Share,
         }
@@ -293,6 +300,15 @@ impl Action {
             }
             Action::Slideshow => selected.total > 0 && !selected.trash,
             Action::ChangeDate | Action::Export => organised,
+            // A photo's file, there to be replaced.
+            Action::ReplaceWith => {
+                !selected.trash
+                    && selected.originals_missing == 0
+                    && selected
+                        .single
+                        .as_ref()
+                        .is_some_and(|item| item.kind == MediaKind::Photo)
+            }
             Action::Share(share) => {
                 organised
                     && selected.originals_missing == 0
@@ -588,6 +604,7 @@ mod tests {
                 Faces,
                 Slideshow,
                 ChangeDate,
+                ReplaceWith,
                 Export,
                 email,
                 open_with,
@@ -609,6 +626,7 @@ mod tests {
                 Open,
                 Slideshow,
                 ChangeDate,
+                ReplaceWith,
                 Export,
                 email,
                 open_with,

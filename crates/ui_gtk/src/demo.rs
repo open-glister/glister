@@ -183,6 +183,7 @@ pub fn generate_items(count: usize, seed: u64) -> Vec<TimelineItem> {
                 hidden: false,
                 dated: shot.dated,
                 import: ImportBatch(shot.import),
+                replaced: false,
             }
         })
         .collect()
@@ -550,6 +551,7 @@ impl MemoryAlbums {
             LibraryChange::MoveToTrash(_)
             | LibraryChange::Restore(_)
             | LibraryChange::Relink(_)
+            | LibraryChange::PutBack(_)
             | LibraryChange::RenameEvent { .. }
             | LibraryChange::SetEventKey { .. }
             | LibraryChange::AddTag { .. }
@@ -599,6 +601,7 @@ impl MemoryAlbums {
             | LibraryChange::MoveToTrash(_)
             | LibraryChange::Restore(_)
             | LibraryChange::Relink(_)
+            | LibraryChange::PutBack(_)
             | LibraryChange::RenameEvent { .. }
             | LibraryChange::SetEventKey { .. }
             | LibraryChange::RestoreAlbum { .. }
@@ -1081,6 +1084,12 @@ impl LibrarySource for DemoSource {
         _item: ItemId,
         _file: PathBuf,
     ) -> LocalFuture<Result<crate::source::Relinked, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library has no files.".to_owned()
+        )))
+    }
+
+    fn replace_file(&self, _item: ItemId, _file: PathBuf) -> LocalFuture<Result<ItemId, String>> {
         Box::pin(std::future::ready(Err(
             "The demo library has no files.".to_owned()
         )))

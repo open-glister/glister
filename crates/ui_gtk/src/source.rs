@@ -180,6 +180,13 @@ pub enum LibraryChange {
     /// item holds is left to it. Unlike the other changes, the timeline
     /// is read again, with every thumbnail asked for again.
     Relink(Vec<(ItemId, PathBuf)>),
+    /// These files, in the Trash, that replacements took the place of
+    /// ([`LibrarySource::replace_file`]) become their items' files again,
+    /// and their items' files take their place in the Trash: what undoes,
+    /// or redoes, a replacement, and what restoring one does. Completes
+    /// with those put back. The timeline is read again, with every
+    /// thumbnail asked for again.
+    PutBack(Vec<ItemId>),
 }
 
 /// Items whose original was found at another path
@@ -408,6 +415,9 @@ pub struct TimelineItem {
     pub dated: bool,
     /// The import that brought it in.
     pub import: ImportBatch,
+    /// In the Trash: a file a replacement took the place of. Restoring it
+    /// puts it back as its item's file ([`LibraryChange::PutBack`]).
+    pub replaced: bool,
 }
 
 /// Why an item has no thumbnail.
@@ -933,6 +943,15 @@ pub trait LibrarySource {
     /// relinked, `item` first, or with an error to show; the timeline is
     /// then read again, as for [`LibraryChange::Relink`].
     fn relink(&self, item: ItemId, file: PathBuf) -> LocalFuture<Result<Relinked, String>>;
+
+    /// Replaces the file of the photo `item` with a copy of `file`, the
+    /// user's, which must be a picture Glister can read; `file` itself is
+    /// never changed. The item keeps all that is its own: albums, tags,
+    /// date, faces' names. Its file goes to the Trash, from which
+    /// [`LibraryChange::PutBack`] puts it back. Completes with that file,
+    /// in the Trash, or with an error to show; the timeline is then read
+    /// again.
+    fn replace_file(&self, item: ItemId, file: PathBuf) -> LocalFuture<Result<ItemId, String>>;
 
     /// The items whose original is missing now, the Trash's included, in
     /// no order: every file is looked for, away from the main loop. An

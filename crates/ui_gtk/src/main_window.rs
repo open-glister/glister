@@ -22,7 +22,8 @@
 //! "Add tag…" (Ctrl+T) also tags the picture the viewer shows.
 //! The selection, or the picture viewed, can be shared: dragged out,
 //! copied (Ctrl+C), sent by email, opened with another application or set
-//! as wallpaper ([`crate::share`], `share` here).
+//! as wallpaper ([`crate::share`], `share` here). "Replace with…", in a
+//! single photo's menu, replaces its file (`replace` here).
 //! The window stores what they change, favourites, albums, tags and the Trash,
 //! through the source, then shows the change everywhere without reading
 //! the timeline again. Delete moves the selection, or the picture viewed,
@@ -72,6 +73,7 @@ use gtk::{gio, glib, prelude::*};
 mod duplicates;
 mod missing;
 mod on_this_day;
+mod replace;
 mod share;
 
 use crate::{
@@ -304,7 +306,7 @@ struct Navigation {
     undo_history: RefCell<History>,
     /// Those changes, and undo and redo, one at a time in the order asked.
     writes: Rc<Writes>,
-    /// What sharing asks of the desktop.
+    /// What sharing, and replacing a photo's file, ask of the desktop.
     desktop: Rc<dyn Desktop>,
     /// Where copies made without location wait for their reader.
     copies: PathBuf,
@@ -1528,8 +1530,15 @@ impl Navigation {
     }
 
     /// Takes `items` out of the Trash, back into the timeline and the
-    /// pages that show them.
+    /// pages that show them; those that replacements took the place of are
+    /// put back as their items' files instead ([`Self::put_back`]).
     fn restore(self: &Rc<Self>, items: Vec<TimelineItem>) {
+        // A file a replacement took the place of comes back as its item's.
+        let (replaced, items): (Vec<TimelineItem>, Vec<TimelineItem>) =
+            items.into_iter().partition(|item| item.replaced);
+        if !replaced.is_empty() {
+            self.put_back(replaced.iter().map(|item| item.id).collect());
+        }
         if items.is_empty() {
             return;
         }
@@ -2126,6 +2135,11 @@ impl Navigation {
                 self.open(items, index, Some(&view), Opening::Slideshow);
             }
             Action::ChangeDate => self.change_dates(view.selected_items()),
+            Action::ReplaceWith => {
+                if let Some((_, item)) = view.single_selected() {
+                    self.replace_with(item);
+                }
+            }
             Action::Export => self.export(view.selected_items()),
             Action::Share(share) => self.share(
                 share,
@@ -2370,6 +2384,10 @@ impl Navigation {
             }
             // The timeline is read again.
             LibraryChange::Relink(_) => self.look_for_missing(),
+            // The timeline is read again; the Trash holds other files.
+            LibraryChange::PutBack(_) => {
+                glib::spawn_future_local(self.read_trash());
+            }
         }
     }
 

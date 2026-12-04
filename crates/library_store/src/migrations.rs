@@ -16,7 +16,7 @@ use crate::{
         SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL, SCHEMA_V10_SQL, SCHEMA_V11_SQL,
         SCHEMA_V12_SQL, SCHEMA_V13_SQL, SCHEMA_V14_SQL, SCHEMA_V15_SQL, SCHEMA_V16_SQL,
         SCHEMA_V17_SQL, SCHEMA_V18_SQL, SCHEMA_V19_SQL, SCHEMA_V20_SQL, SCHEMA_V21_SQL,
-        SCHEMA_V22_SQL, SCHEMA_V23_SQL,
+        SCHEMA_V22_SQL, SCHEMA_V23_SQL, SCHEMA_V24_SQL,
     },
     shotwell::shotwell_levels,
 };
@@ -169,9 +169,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V23_SQL,
         then: None,
     },
+    Migration {
+        version: 24,
+        description: "replaced files, and the journal of replacements",
+        sql: SCHEMA_V24_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 23;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 24;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -452,12 +458,14 @@ mod tests {
                 "face_suggestions",
                 "faces",
                 "file_moves",
+                "file_replacements",
                 "item_tags",
                 "library",
                 "media_items",
                 "persons",
                 "picture_signatures",
                 "preferences",
+                "replaced_files",
                 "shotwell_events",
                 "shotwell_item_tags",
                 "shotwell_items",
@@ -632,6 +640,40 @@ mod tests {
             connection
                 .execute(
                     "UPDATE picture_signatures SET signature = X'00' WHERE item_id = 1",
+                    [],
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_version_23_library_upgrades_with_nothing_replaced() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 23).expect("version 23");
+        connection
+            .execute(
+                "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
+                    imported_at_unix) VALUES (1, 0, X'61', 10, 'image/jpeg', 0)",
+                [],
+            )
+            .expect("insert");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let counts: (i64, i64) = connection
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM replaced_files), \
+                        (SELECT COUNT(*) FROM file_replacements)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("counts");
+        assert_eq!(counts, (0, 0));
+        // An item is never its own replaced file.
+        assert!(
+            connection
+                .execute(
+                    "INSERT INTO replaced_files (file_id, item_id) VALUES (1, 1)",
                     [],
                 )
                 .is_err()

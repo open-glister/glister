@@ -49,8 +49,13 @@ mod hover_preview;
 mod missing;
 mod on_this_day;
 mod people_changes;
+mod replace;
 mod share;
 mod smart_albums;
+
+/// The file in the Trash a replacement took the place of
+/// ([`SmallLibrary`]'s `replace_file`).
+const REPLACED_FILE: ItemId = ItemId(9_999);
 
 /// A library whose timeline arrives at once, and changes only with a
 /// Shotwell import, which brings in `shotwell_items`, or a change of
@@ -94,6 +99,8 @@ struct SmallLibrary {
     change_gate: RefCell<Option<async_channel::Receiver<()>>>,
     /// Every deletion for good asked for, in order.
     deletions: RefCell<Vec<Vec<ItemId>>>,
+    /// Every replacement of an item's file asked for, in order.
+    replacements: RefCell<Vec<(ItemId, PathBuf)>>,
     /// Every search asked for, in order.
     searches: RefCell<Vec<String>>,
     /// Every day "On this day" was asked for, in order.
@@ -169,6 +176,7 @@ impl SmallLibrary {
             changes: RefCell::default(),
             change_gate: RefCell::default(),
             deletions: RefCell::default(),
+            replacements: RefCell::default(),
             searches: RefCell::default(),
             days_asked: RefCell::default(),
             undeletable: RefCell::default(),
@@ -660,6 +668,7 @@ impl LibrarySource for SmallLibrary {
             LibraryChange::MoveToTrash(_) | LibraryChange::Restore(_) => {
                 Ok(self.trash.change(&change))
             }
+            LibraryChange::PutBack(files) => Ok(files),
             LibraryChange::AddTag { .. }
             | LibraryChange::RemoveTag { .. }
             | LibraryChange::RenameTag { .. }
@@ -687,6 +696,13 @@ impl LibrarySource for SmallLibrary {
         ready(Err("The test library has no files.".to_owned()))
     }
 
+    /// The replaced file is the Trash's [`REPLACED_FILE`], held in it as a
+    /// copy of the item; the file asked for is recorded.
+    fn replace_file(&self, item: ItemId, file: PathBuf) -> LocalFuture<Result<ItemId, String>> {
+        self.replacements.borrow_mut().push((item, file));
+        ready(Ok(REPLACED_FILE))
+    }
+
     fn missing_originals(&self) -> LocalFuture<Result<Vec<ItemId>, String>> {
         ready(Ok(self.missing.borrow().keys().copied().collect()))
     }
@@ -703,7 +719,18 @@ impl LibrarySource for SmallLibrary {
     }
 
     fn trash(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {
-        Box::pin(std::future::ready(Ok(self.trash.items(&self.items))))
+        let mut trash = self.trash.items(&self.items);
+        // The file last replaced, as a copy of its item.
+        if let Some((item, _)) = self.replacements.borrow().last()
+            && let Some(item) = self.items.iter().find(|known| known.id == *item)
+        {
+            trash.push(TimelineItem {
+                id: REPLACED_FILE,
+                replaced: true,
+                ..item.clone()
+            });
+        }
+        Box::pin(std::future::ready(Ok(trash)))
     }
 
     fn search(&self, query: String) -> LocalFuture<Result<Vec<ItemId>, String>> {
@@ -2738,6 +2765,7 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Open",
             "Open with…",
             "Remove location",
+            "Replace with…",
             "Select all",
             "Select none",
             "Send by email…",

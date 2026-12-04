@@ -280,16 +280,16 @@ impl FileSystem for Untouchable {
 
 /// The computer's disks, but the process dies (a panic the test catches)
 /// as the change numbered `at` is about to be made, counting from 0.
-struct Crashing {
+pub(crate) struct Crashing {
     at: usize,
     changes: AtomicUsize,
 }
 
 /// What a [`Crashing`] disk dies with.
-struct Crash;
+pub(crate) struct Crash;
 
 impl Crashing {
-    fn new(at: usize) -> Self {
+    pub(crate) fn new(at: usize) -> Self {
         Self {
             at,
             changes: AtomicUsize::new(0),

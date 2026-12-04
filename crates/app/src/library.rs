@@ -113,8 +113,10 @@ impl Library {
 
 fn open(path: PathBuf) -> Result<Opened, String> {
     let started = Instant::now();
-    let store = LibraryStore::open(&path).map_err(|error| error.to_string())?;
+    let mut store = LibraryStore::open(&path).map_err(|error| error.to_string())?;
     let root = store.library_root().map_err(|error| error.to_string())?;
+    // Before any job: nothing else reads the library, or its files, yet.
+    crate::replace::recover(&mut store, root.as_deref(), &crate::organise::files::Disk);
     glister_profiler::profile!(
         "library: opened in {:.1}ms",
         started.elapsed().as_secs_f64() * 1000.0

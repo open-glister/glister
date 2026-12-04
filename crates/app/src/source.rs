@@ -12,7 +12,7 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
@@ -52,6 +52,7 @@ use crate::{
     missing, now_unix, organise,
     people_source::StorePeople,
     pictures::Pictures,
+    replace,
     shotwell_edits::{self, EditedPhoto},
     sidecars::SidecarWriter,
     trash,
@@ -242,7 +243,18 @@ fn read_trash(opened: &mut Opened) -> TimelineRead {
         .map_err(|error| format!("Cannot read the Trash: {error}"))?;
     let edited = shotwell_edits::read(&opened.store)
         .map_err(|error| format!("Cannot read the edits made in Shotwell: {error}"))?;
-    Ok(with_files(&entries, &root, edited))
+    let replaced: HashSet<ItemId> = opened
+        .store
+        .replaced_files()
+        .map_err(|error| format!("Cannot read the Trash: {error}"))?
+        .into_iter()
+        .map(item_id)
+        .collect();
+    let (mut items, files) = with_files(&entries, &root, edited);
+    for item in &mut items {
+        item.replaced = replaced.contains(&item.id);
+    }
+    Ok((items, files))
 }
 
 /// The interface's items for `entries`, and what their thumbnails are made
@@ -648,6 +660,50 @@ impl StoreSource {
 }
 
 impl StoreSource {
+    /// Stores [`LibraryChange::PutBack`]: each of `files` back as its
+    /// item's file. Completes with those put back; with the first error
+    /// if none was.
+    fn put_back(&self, files: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let files = media_items(&files);
+        let (library, cache) = (self.library.clone(), self.cache.clone());
+        let putting = on_thread("glister-replace", move || {
+            let mut put = Vec::with_capacity(files.len());
+            let mut failed = None;
+            for file in files {
+                match replace::put_back(&library, &organise::files::Disk, &cache, file) {
+                    Ok(_) => put.push(item_id(file)),
+                    Err(error) => {
+                        eprintln!(
+                            "glister: replace: cannot put back file {}: {error}",
+                            file.get()
+                        );
+                        failed.get_or_insert(error);
+                    }
+                }
+            }
+            match failed {
+                Some(error) if put.is_empty() => Err(error),
+                _ => Ok(put),
+            }
+        });
+        let (library, changed, indexer, scanner) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.indexer.clone(),
+            self.scanner.borrow().clone(),
+        );
+        Box::pin(async move {
+            let put = putting
+                .recv()
+                .await
+                .map_err(|_| "Cannot put the original back.".to_owned())??;
+            if !put.is_empty() {
+                replaced(&library, &changed, &indexer, &scanner);
+            }
+            Ok(put)
+        })
+    }
+
     /// [`Self::with_store`] for a change to tags: once committed, the
     /// sidecars follow, on their own thread.
     fn change_tags<T: Send + 'static>(
@@ -788,6 +844,21 @@ fn relinked(library: &Library, changed: &async_channel::Sender<Reload>, indexer:
     glister_ui_gtk::thumbnails::forget_all();
     let _ = changed.try_send(Reload::Now);
     indexer.request(library, changed);
+}
+
+/// Items' files were replaced, or put back: as [`relinked`], and the
+/// indexer signs them again and writes their sidecars; the face scanner,
+/// while People is on, scans them again.
+fn replaced(
+    library: &Library,
+    changed: &async_channel::Sender<Reload>,
+    indexer: &Indexer,
+    scanner: &Weak<Scanner>,
+) {
+    relinked(library, changed, indexer);
+    if let Some(scanner) = scanner.upgrade() {
+        scanner.rescan();
+    }
 }
 
 impl LibrarySource for StoreSource {
@@ -1846,7 +1917,41 @@ impl LibrarySource for StoreSource {
                 })
             }
             LibraryChange::Relink(moves) => self.relink_to(moves),
+            LibraryChange::PutBack(files) => self.put_back(files),
         }
+    }
+
+    fn replace_file(&self, item: ItemId, file: PathBuf) -> LocalFuture<Result<ItemId, String>> {
+        let Some(&wanted) = media_items(&[item]).first() else {
+            return Box::pin(std::future::ready(Err(
+                "That photo is no longer in the library.".to_owned(),
+            )));
+        };
+        let started = Instant::now();
+        let (library, cache) = (self.library.clone(), self.cache.clone());
+        // Off the library thread: the step waits on it, and on the disks.
+        let replacing = on_thread("glister-replace", move || {
+            replace::replace_with(&library, &organise::files::Disk, &cache, wanted, &file)
+        });
+        let (library, changed, indexer, scanner) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.indexer.clone(),
+            self.scanner.borrow().clone(),
+        );
+        Box::pin(async move {
+            let original = replacing
+                .recv()
+                .await
+                .map_err(|_| "Cannot replace the photo's file.".to_owned())??;
+            replaced(&library, &changed, &indexer, &scanner);
+            glister_profiler::profile!(
+                "replace: file of item {} replaced in {:.1}ms",
+                wanted.get(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            Ok(item_id(original))
+        })
     }
 
     fn relink(&self, item: ItemId, file: PathBuf) -> LocalFuture<Result<Relinked, String>> {

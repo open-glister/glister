@@ -962,6 +962,24 @@
   staying meanwhile and a superseded request dropped. Videos show their poster thumbnail. No
   position bar. Not measured.
 
+- 2026-12-04: replacing an item's file (#71, branch `replace`, on `duplicates`). Schema v24 adds
+  `replaced_files` (a replaced file, an item of its own in the Trash, linked to the item whose
+  file it was) and `file_replacements` (the journal). The step (`glister_app::replace`, for #65
+  and #31 too: a finished file anywhere plus the item) copies the file beside the item's, under
+  its stem and the new extension (numbered when taken), with the old file's mtime, synced, read
+  back and hashed; journals; renames it into place, then the XMP sidecar; then, in one synced
+  transaction, the item takes the new file's path, facts and hash, loses its duplicates signature
+  and face scan, and keeps everything else (date marked edited, so the sidecar writer mirrors
+  it); the old file stays where it was as a trashed row, with Shotwell's mapping (its edits
+  describe those pixels). A failure undoes the names; a crash is undone at the next open, before
+  any read. Restore of a replaced file, undo and redo all swap the two files' columns, sidecar
+  and mapping back (`PutBack`); a plain restore never takes it out. The Trash's purge deletes it
+  after 30 days; deleting the item frees it as a plain trashed item. "Replace with…" sits in a
+  single photo's menu (not the header): a picture chooser, a confirmation, a note with Undo.
+  Not measured (one copy and one transaction per user action). Limits: a replaced item is not
+  synced by Shotwell re-imports while replaced; an open viewer may show the old picture until
+  it moves; the copy runs under the files lock (long for #31's videos).
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

@@ -101,7 +101,7 @@ pub(super) fn hash_source(file: &gio::File) -> io::Result<(ContentHash, u64)> {
 
 /// A verified copy, under a temporary name in its destination folder,
 /// which is deleted when dropped unless it was given its final name.
-pub(super) struct Copied {
+pub(crate) struct Copied {
     pub temporary: TempPath,
     /// The hash of the bytes read from the source, which the copy holds.
     pub hash: ContentHash,
@@ -110,7 +110,7 @@ pub(super) struct Copied {
 
 /// Why a copy failed.
 #[derive(Debug)]
-pub(super) enum CopyError {
+pub(crate) enum CopyError {
     /// Reading the source failed.
     Read(io::Error),
     /// Writing to the library folder failed.
@@ -126,7 +126,7 @@ pub(super) enum CopyError {
 /// then read back from it and hashed: it must hold exactly the bytes read
 /// from the source, whose hash it returns. `progress` is told each
 /// piece's length as it is written.
-pub(super) fn copy_to_temporary(
+pub(crate) fn copy_to_temporary(
     source: &gio::File,
     modified: Option<SystemTime>,
     suffix: &OsStr,

@@ -29,6 +29,7 @@ mod moves;
 mod on_this_day;
 mod organisation;
 mod people;
+mod replace;
 mod schema;
 mod search;
 mod shotwell;
@@ -52,6 +53,7 @@ pub use missing::StoredFile;
 pub use moves::{FileIdentity, FileMove, PlacedItem};
 pub use organisation::EventSummary;
 pub use people::{FaceDetails, FaceInPhoto, GroupSummary, PersonSummary};
+pub use replace::{NewFile, PlacedFile, ReplacedFile, Replacement};
 pub use search::fold;
 pub use shotwell::{
     ShotwellBatch, ShotwellEvent, ShotwellItem, ShotwellMergeCounts, ShotwellSourceId, ShotwellTag,
@@ -116,6 +118,9 @@ pub enum StoreError {
     /// A removal of duplicates names this item both to keep and to
     /// remove: a bug, refused before anything was moved.
     KeptAndRemoved(i64),
+    /// A replacement of this item's file is not journaled as asked, or
+    /// the item changed meanwhile: nothing was stored.
+    ReplacementChanged(i64),
 }
 
 impl std::fmt::Display for StoreError {
@@ -164,6 +169,10 @@ impl std::fmt::Display for StoreError {
             }
             Self::YearOutOfRange(year) => write!(f, "the year {year} is not between 1 and 9999"),
             Self::UnknownItem(id) => write!(f, "item {id} no longer exists"),
+            Self::ReplacementChanged(id) => write!(
+                f,
+                "the file of item {id} changed meanwhile; it was not replaced"
+            ),
             Self::KeptAndRemoved(id) => write!(
                 f,
                 "item {id} was both kept and marked for removal; nothing was moved"

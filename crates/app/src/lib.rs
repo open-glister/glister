@@ -20,6 +20,7 @@ pub mod organise;
 pub mod people;
 pub mod people_source;
 mod pictures;
+pub mod replace;
 mod shotwell_edits;
 pub mod sidecars;
 pub mod source;

@@ -35,6 +35,8 @@ pub(super) struct RecordingDesktop {
     asked: RefCell<Vec<(&'static str, Vec<PathBuf>)>>,
     /// Whether it refuses each request.
     refuse: Cell<bool>,
+    /// The picture the next file chooser chooses.
+    pub(super) chosen: RefCell<Option<PathBuf>>,
 }
 
 impl RecordingDesktop {
@@ -73,6 +75,14 @@ impl Desktop for RecordingDesktop {
     ) -> LocalFuture<Result<(), String>> {
         self.record("wallpaper", vec![file])
     }
+
+    /// The file set in `chosen`, taken: the next one asked for is none.
+    fn choose_picture(
+        &self,
+        _parent: Option<gtk::Window>,
+    ) -> LocalFuture<Result<Option<PathBuf>, String>> {
+        Box::pin(std::future::ready(Ok(self.chosen.take())))
+    }
 }
 
 /// Sharing with a recording desktop, the copies in `library`'s own
@@ -87,7 +97,7 @@ pub(super) fn recording(library: &SmallLibrary) -> (Sharing, Rc<RecordingDesktop
 }
 
 /// The main window over `library`, sharing with a recording desktop.
-fn share_window(
+pub(super) fn share_window(
     library: Rc<SmallLibrary>,
 ) -> (gtk::ApplicationWindow, gtk::Widget, Rc<RecordingDesktop>) {
     crate::style::install();

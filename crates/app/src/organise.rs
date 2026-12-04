@@ -49,7 +49,7 @@
 
 pub mod files;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},

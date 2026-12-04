@@ -553,6 +553,7 @@ mod tests {
             hidden: false,
             dated: true,
             import: ImportBatch(0),
+            replaced: false,
         }
     }
 

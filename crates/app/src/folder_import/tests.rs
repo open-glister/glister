@@ -24,7 +24,7 @@ use glister_media::{
 use super::*;
 
 /// A 64 × 48 JPEG taken on `date` at noon, its pixels all `shade`.
-pub(super) fn photo((year, month, day): (u16, u8, u8), shade: u8) -> Vec<u8> {
+pub(crate) fn photo((year, month, day): (u16, u8, u8), shade: u8) -> Vec<u8> {
     let metadata = PhotoMetadata {
         format: ImageFormat::Jpeg,
         width: 64,

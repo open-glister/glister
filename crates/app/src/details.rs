@@ -26,6 +26,7 @@ pub fn timeline_item(entry: &TimelineEntry) -> TimelineItem {
         hidden: entry.hidden,
         dated: entry.dated,
         import: ImportBatch(entry.import_batch),
+        replaced: false,
     }
 }
 

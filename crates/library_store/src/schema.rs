@@ -678,3 +678,45 @@ CREATE TABLE duplicate_dismissals (
 -- For the foreign key, when an item is deleted.
 CREATE INDEX duplicate_dismissals_b ON duplicate_dismissals (item_b);
 "#;
+
+/// Migration 24: the files replacements took the place of, and the
+/// journal of the replacements under way.
+pub(crate) const SCHEMA_V24_SQL: &str = r#"
+-- A file a replacement took the place of ("Replace with…"): an item of
+-- its own, `file_id`, in the Trash, which was `item_id`'s file. It goes
+-- with the Trash, by hand or 30 days after it came there. Restoring it
+-- puts it back as `item_id`'s file, and the file the item had takes its
+-- place in the Trash. Once `item_id` is deleted for good, it is an item
+-- in the Trash like any other.
+CREATE TABLE replaced_files (
+    file_id INTEGER PRIMARY KEY REFERENCES media_items (id) ON DELETE CASCADE,
+    item_id INTEGER NOT NULL REFERENCES media_items (id) ON DELETE CASCADE,
+    CHECK (file_id <> item_id)
+);
+
+-- For the foreign key, when an item is deleted.
+CREATE INDEX replaced_files_item ON replaced_files (item_id);
+
+-- The replacements under way: an item's file changing from `from_path`
+-- to `to_path`, the raw bytes of paths relative to the library root, its
+-- XMP sidecar following it. For a new file, `temporary_path` is where it
+-- was copied before taking its name, and `device` and `inode` identify
+-- it; all three are NULL for a file put back from the Trash, which is in
+-- place already. `sidecar_device` and `sidecar_inode` identify the
+-- sidecar, if the item had one. A row is written durably before any name
+-- changes, and deleted in the transaction that points the item at its new
+-- file: a row a crash leaves is a replacement to undo at the next start.
+-- No foreign key: a row outlives its item, so that it is always undone.
+CREATE TABLE file_replacements (
+    item_id INTEGER PRIMARY KEY,
+    from_path BLOB NOT NULL,
+    to_path BLOB NOT NULL CHECK (to_path <> from_path),
+    temporary_path BLOB,
+    device INTEGER,
+    inode INTEGER,
+    sidecar_device INTEGER,
+    sidecar_inode INTEGER,
+    CHECK ((temporary_path IS NULL) = (device IS NULL) AND (device IS NULL) = (inode IS NULL)),
+    CHECK ((sidecar_device IS NULL) = (sidecar_inode IS NULL))
+);
+"#;

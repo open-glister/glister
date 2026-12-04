@@ -88,11 +88,11 @@ use crate::{
 mod copy;
 mod library_folder;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
-use copy::{AtName, Copied, CopyError};
+use copy::AtName;
+pub(crate) use copy::{Copied, CopyError, candidate_name, copy_to_temporary, make_folders};
 pub use copy::{Disk, Storage};
-pub(crate) use copy::{candidate_name, make_folders};
 pub use library_folder::{
     Added, FolderChangeError, add_found, change_library_folder, scan_library_folder,
 };

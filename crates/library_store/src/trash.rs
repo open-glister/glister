@@ -103,12 +103,15 @@ impl LibraryStore {
         )
     }
 
-    /// Takes `items` out of the Trash. Returns those that were in it.
+    /// Takes `items` out of the Trash. Returns those that were in it. A
+    /// file a replacement took the place of stays: it comes back only as
+    /// its item's file ([`Self::put_back`]).
     pub fn restore_from_trash(&mut self, items: &[MediaItemId]) -> StoreResult<Vec<MediaItemId>> {
         changed_items(
             &self.connection,
             "UPDATE media_items SET trashed_at_unix = NULL \
              WHERE trashed_at_unix IS NOT NULL AND id IN rarray(?1) \
+               AND id NOT IN (SELECT file_id FROM replaced_files) \
              RETURNING id",
             [id_array(items)],
         )

@@ -131,9 +131,9 @@ pub fn drag_icon(drag: &gdk::Drag, texture: Option<gdk::Texture>) {
     gtk::DragIcon::for_drag(drag).set_child(Some(&picture));
 }
 
-/// What sharing asks of the desktop. Each completes once the desktop has
-/// taken the request, or with an error to show; a choice the user
-/// dismissed is no error.
+/// What sharing, and replacing a photo's file, ask of the desktop. Each
+/// completes once the desktop has taken the request, or with an error to
+/// show; a choice the user dismissed is no error.
 pub trait Desktop {
     /// Opens a new message in the user's mail client, `files` attached.
     fn email(
@@ -156,6 +156,13 @@ pub trait Desktop {
         parent: Option<gtk::Window>,
         file: PathBuf,
     ) -> LocalFuture<Result<(), String>>;
+
+    /// Asks for a picture file, to replace a photo's file with. Completes
+    /// with the file chosen, or `None` if the user chose none.
+    fn choose_picture(
+        &self,
+        parent: Option<gtk::Window>,
+    ) -> LocalFuture<Result<Option<PathBuf>, String>>;
 }
 
 /// The desktop's portals. The Email and Wallpaper portals are not given
@@ -274,6 +281,35 @@ impl Desktop for Portals {
                 ])
             },
         )
+    }
+
+    fn choose_picture(
+        &self,
+        parent: Option<gtk::Window>,
+    ) -> LocalFuture<Result<Option<PathBuf>, String>> {
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("Pictures"));
+        filter.add_mime_type("image/*");
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        filters.append(&filter);
+        let chooser = gtk::FileDialog::builder()
+            .title("Replace With")
+            .accept_label("Replace")
+            .modal(true)
+            .filters(&filters)
+            .build();
+        Box::pin(async move {
+            match chooser.open_future(parent.as_ref()).await {
+                Ok(file) => Ok(file.path()),
+                Err(error)
+                    if error.matches(gtk::DialogError::Dismissed)
+                        || error.matches(gtk::DialogError::Cancelled) =>
+                {
+                    Ok(None)
+                }
+                Err(error) => Err(error.message().to_owned()),
+            }
+        })
     }
 }
 
