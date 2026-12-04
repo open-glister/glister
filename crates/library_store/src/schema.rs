@@ -598,3 +598,16 @@ pub(crate) const SCHEMA_V18_SQL: &str = r#"
 -- muted, while the pointer rests on it; 0 for still thumbnails only.
 ALTER TABLE preferences ADD COLUMN play_videos_on_hover INTEGER NOT NULL DEFAULT 1 CHECK (play_videos_on_hover IN (0, 1));
 "#;
+
+/// Migration 19: the items by the month and day of their capture, for "On
+/// this day".
+pub(crate) const SCHEMA_V19_SQL: &str = r#"
+-- The month and day of each dated item out of the Trash, as its camera's
+-- clock showed them: capture times are wall-clock seconds, which
+-- `unixepoch` reads back as the same calendar date. Queries must repeat
+-- this exact expression and filter for SQLite to use it
+-- (crate::on_this_day::ON_THIS_DAY_SQL).
+CREATE INDEX media_items_month_day
+    ON media_items (strftime('%m-%d', captured_local, 'unixepoch'))
+    WHERE trashed_at_unix IS NULL AND captured_local IS NOT NULL;
+"#;

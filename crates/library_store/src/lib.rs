@@ -25,6 +25,7 @@ mod items;
 mod migrations;
 mod missing;
 mod moves;
+mod on_this_day;
 mod organisation;
 mod people;
 mod schema;

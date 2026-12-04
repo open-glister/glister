@@ -15,7 +15,7 @@ use crate::{
         SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
         SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL, SCHEMA_V10_SQL, SCHEMA_V11_SQL,
         SCHEMA_V12_SQL, SCHEMA_V13_SQL, SCHEMA_V14_SQL, SCHEMA_V15_SQL, SCHEMA_V16_SQL,
-        SCHEMA_V17_SQL, SCHEMA_V18_SQL,
+        SCHEMA_V17_SQL, SCHEMA_V18_SQL, SCHEMA_V19_SQL,
     },
     shotwell::shotwell_levels,
 };
@@ -138,9 +138,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V18_SQL,
         then: None,
     },
+    Migration {
+        version: 19,
+        description: "the items by the month and day of their capture",
+        sql: SCHEMA_V19_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 18;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 19;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -560,6 +566,38 @@ mod tests {
             .query_row("SELECT export_tags FROM preferences", [], |row| row.get(0))
             .expect("the preference");
         assert!(!on);
+    }
+
+    #[test]
+    fn a_version_18_library_upgrades_with_its_items_by_month_and_day() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 18).expect("version 18");
+        // 2025-12-04 12:00 and 2025-12-05 12:00 on the wall clock, and an
+        // undated item.
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
+                    imported_at_unix, captured_local) VALUES \
+                    (1, 0, X'61', 10, 'image/jpeg', 0, 1764849600), \
+                    (2, 0, X'62', 10, 'image/jpeg', 0, 1764936000), \
+                    (3, 0, X'63', 10, 'image/jpeg', 0, NULL);",
+            )
+            .expect("insert");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let found: Vec<i64> = connection
+            .prepare(
+                "SELECT id FROM media_items INDEXED BY media_items_month_day \
+                 WHERE trashed_at_unix IS NULL AND captured_local IS NOT NULL \
+                   AND strftime('%m-%d', captured_local, 'unixepoch') = '12-04'",
+            )
+            .expect("the index")
+            .query_map([], |row| row.get(0))
+            .expect("query")
+            .collect::<rusqlite::Result<_>>()
+            .expect("ids");
+        assert_eq!(found, [1]);
     }
 
     #[test]

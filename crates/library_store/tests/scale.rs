@@ -111,6 +111,9 @@ fn the_queries_hold_at_fifty_thousand_items() {
     let (tags, tag_summaries) = best_of(5, || store.tags().expect("tags"));
     let (detail, item) = best_of(5, || store.item(ids[12_345]).expect("item"));
     let (trash, trash_entries) = best_of(5, || store.trash().expect("trash"));
+    // 2026-12-04 12:00 on the wall clock.
+    let today = LocalDateTime::from_seconds(1_796_385_600);
+    let (on_this_day, found) = best_of(5, || store.on_this_day(today).expect("on this day"));
     // Every trashed item is due, but no file goes: nothing changes.
     let (expiry, kept) = best_of(5, || {
         store
@@ -121,10 +124,11 @@ fn the_queries_hold_at_fifty_thousand_items() {
     println!(
         "{} items: insert {insert:?}, timeline {timeline:?}, months {months:?} \
          ({} months), events {events:?} ({} events), tags {tags:?}, item {detail:?}, \
-         trash {trash:?}, expiry {expiry:?}",
+         trash {trash:?}, expiry {expiry:?}, on this day {on_this_day:?} ({} items)",
         items.len(),
         month_counts.len(),
         event_summaries.len(),
+        found.len(),
     );
     let trashed = items
         .iter()
@@ -143,6 +147,17 @@ fn the_queries_hold_at_fifty_thousand_items() {
     );
     assert_eq!(event_summaries.len(), 1250);
     assert_eq!(tag_summaries.len(), 30);
+    let earlier_on_4_december = items
+        .iter()
+        .filter(|item| item.trashed_at_unix.is_none())
+        .filter_map(|item| item.captured)
+        .filter(|captured| {
+            let time = jiff::Timestamp::from_second(captured.local.seconds()).expect("a time");
+            let date = jiff::tz::Offset::UTC.to_datetime(time).date();
+            (date.month(), date.day()) == (12, 4) && date.year() < 2026
+        })
+        .count();
+    assert_eq!(found.len(), earlier_on_4_december);
     assert_eq!(item.map(|item| item.path), Some(items[12_345].path.clone()));
     if !cfg!(debug_assertions) {
         assert!(
