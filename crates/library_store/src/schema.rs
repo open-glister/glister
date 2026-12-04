@@ -452,3 +452,97 @@ CREATE TABLE source_files (
     content_hash BLOB NOT NULL CHECK (length(content_hash) = 32)
 ) WITHOUT ROWID;
 "#;
+
+/// Migration 14: tags in a tree, the tags Shotwell gave and the Glister
+/// tag each became, and the keywords Glister wrote to each item's XMP
+/// sidecar. The tag tables
+/// are rebuilt, keeping their rows, because SQLite cannot add these to a
+/// table. Shotwell's paths (`/Places/Paris`), imported until now as
+/// names, become the tree in a step that follows this SQL
+/// (`migrations::shotwell_paths_to_tree`).
+pub(crate) const SCHEMA_V14_SQL: &str = r#"
+-- Ids are never reused, so a stale reference to a deleted tag (an undo)
+-- cannot land on a new one. A tag sits at the top (`parent_id` NULL) or
+-- under another, and goes with it. A name is never empty, and unique
+-- among the tags beside it (`tags_name`).
+CREATE TABLE tags_v14 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    parent_id INTEGER REFERENCES tags_v14 (id) ON DELETE CASCADE,
+    name TEXT NOT NULL CHECK (name <> '')
+);
+
+-- Nothing let an empty name in, but one must not stop the library from
+-- opening: it gets a plain one.
+INSERT INTO tags_v14 (id, name)
+SELECT id, COALESCE(NULLIF(name, ''), 'Tag ' || id) FROM tags;
+
+CREATE TABLE item_tags_v14 (
+    tag_id INTEGER NOT NULL REFERENCES tags_v14 (id) ON DELETE CASCADE,
+    item_id INTEGER NOT NULL REFERENCES media_items (id) ON DELETE CASCADE,
+    PRIMARY KEY (tag_id, item_id)
+) WITHOUT ROWID;
+
+INSERT INTO item_tags_v14 (tag_id, item_id) SELECT tag_id, item_id FROM item_tags;
+
+-- Each tag Shotwell names (`/Places/Paris`, or `Places`), and each level
+-- above one named by its path (`/Places`), with the tag it became in
+-- Glister: a later import finds it there even once renamed. `path` is the
+-- name as Glister writes it to sidecars, its levels joined by '|'
+-- (`Places|Paris`). A tag deleted in Glister leaves `tag_id` NULL: a later
+-- import then makes it again, as for a tag new in Shotwell.
+CREATE TABLE shotwell_tags (
+    name TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    tag_id INTEGER REFERENCES tags_v14 (id) ON DELETE SET NULL
+) WITHOUT ROWID;
+
+CREATE INDEX shotwell_tags_tag ON shotwell_tags (tag_id) WHERE tag_id IS NOT NULL;
+
+-- Until now every tag came from Shotwell, with its name; its path follows
+-- in the step after this SQL.
+INSERT INTO shotwell_tags (name, path, tag_id)
+SELECT name, COALESCE(NULLIF(name, ''), 'Tag ' || id), id FROM tags;
+
+-- The tags each item had in Shotwell, by Shotwell's name, as imported. An
+-- item whose tags, by path, differ from these had them edited in Glister:
+-- its XMP sidecar mirrors them. A later import adds an item only the tags
+-- new in Shotwell since. Every membership so far came from Shotwell.
+CREATE TABLE shotwell_item_tags (
+    item_id INTEGER NOT NULL REFERENCES media_items (id) ON DELETE CASCADE,
+    name TEXT NOT NULL REFERENCES shotwell_tags (name),
+    PRIMARY KEY (item_id, name)
+) WITHOUT ROWID;
+
+INSERT INTO shotwell_item_tags (item_id, name)
+SELECT item_tags.item_id, tags.name FROM item_tags JOIN tags ON tags.id = item_tags.tag_id;
+
+-- The memberships first: dropping the tags would cascade to them.
+DROP TABLE item_tags;
+DROP TABLE tags;
+-- Renaming follows the foreign keys: they then refer to tags.
+ALTER TABLE tags_v14 RENAME TO tags;
+ALTER TABLE item_tags_v14 RENAME TO item_tags;
+
+CREATE INDEX item_tags_item ON item_tags (item_id);
+-- Top-level tags have no parent: 0, which no tag id is, stands for it.
+CREATE UNIQUE INDEX tags_name ON tags (COALESCE(parent_id, 0), name);
+-- For the foreign key, when a tag is deleted.
+CREATE INDEX tags_parent ON tags (parent_id) WHERE parent_id IS NOT NULL;
+
+-- The keywords last written to each item's XMP sidecar from its edited
+-- tags: each tag's name in `dc:subject` (`property` 0) and its path, its
+-- levels joined by '|', in `lr:hierarchicalSubject` (1). `added` is 1 for
+-- a value Glister put there, which it alone takes out again, and 0 for
+-- one the sidecar held already, from another program, which stays.
+-- `written` is 1 for a value of that last write, and 0 for one Glister
+-- claimed (`added` 1) before a write it has not recorded yet: should it
+-- stop in between, the next write still knows the value is Glister's.
+CREATE TABLE sidecar_keywords (
+    item_id INTEGER NOT NULL REFERENCES media_items (id) ON DELETE CASCADE,
+    property INTEGER NOT NULL CHECK (property IN (0, 1)),
+    value TEXT NOT NULL,
+    added INTEGER NOT NULL CHECK (added IN (0, 1)),
+    written INTEGER NOT NULL CHECK (written IN (0, 1)),
+    PRIMARY KEY (item_id, property, value)
+) WITHOUT ROWID;
+"#;

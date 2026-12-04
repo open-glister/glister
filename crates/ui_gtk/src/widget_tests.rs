@@ -19,7 +19,7 @@ use std::{
 use gtk::{gdk, glib, prelude::*};
 
 use crate::{
-    demo::{MemoryAlbums, MemoryTrash, details_for, generate_items},
+    demo::{MemoryAlbums, MemoryTags, MemoryTrash, details_for, generate_items},
     face_avatar::FaceAvatar,
     header_actions::HeaderActions,
     layout::TileStyle,
@@ -29,11 +29,11 @@ use crate::{
     },
     shortcuts::{self, Scope},
     source::{
-        Album, AlbumId, DateChange, DatesChanged, ExportFailure, ExportMetadata, ExportProgress,
-        ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport, FolderScan,
-        FolderScanStep, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId,
-        LibraryChange, LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch,
-        StoredDate, TimelineItem,
+        Album, AlbumId, DateChange, DatesChanged, DeletedTag, ExportFailure, ExportMetadata,
+        ExportProgress, ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport,
+        FolderScan, FolderScanStep, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails,
+        ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary,
+        ShotwellSearch, StoredDate, Tag, TagId, TimelineItem,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -62,6 +62,7 @@ struct SmallLibrary {
     /// The import's last step waits for a message here, when set.
     import_gate: Option<async_channel::Receiver<()>>,
     albums: MemoryAlbums,
+    tags: MemoryTags,
     trash: MemoryTrash,
     /// Every change stored, in order.
     changes: RefCell<Vec<LibraryChange>>,
@@ -106,6 +107,7 @@ impl SmallLibrary {
             reloads: async_channel::unbounded(),
             import_gate: None,
             albums: MemoryAlbums::default(),
+            tags: MemoryTags::default(),
             trash: MemoryTrash::default(),
             changes: RefCell::default(),
             change_gate: RefCell::default(),
@@ -151,7 +153,10 @@ impl LibrarySource for SmallLibrary {
             .items
             .iter()
             .find(|item| item.id == id)
-            .map(details_for);
+            .map(|item| ItemDetails {
+                tags: self.tags.names(id),
+                ..details_for(item)
+            });
         let delay = self.details_delay.take();
         Box::pin(async move {
             if let Some(delay) = delay {
@@ -411,12 +416,40 @@ impl LibrarySource for SmallLibrary {
         Box::pin(std::future::ready(Ok(self.albums.create(name, items))))
     }
 
+    fn tags(&self) -> LocalFuture<Result<Vec<Tag>, String>> {
+        ready(Ok(self.tags.tags()))
+    }
+
+    fn tag_items(&self, tag: TagId) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        ready(Ok(self.tags.items(tag)))
+    }
+
+    fn tagged_count(&self, tag: TagId) -> LocalFuture<Result<u32, String>> {
+        ready(Ok(self.tags.tagged_count(tag)))
+    }
+
+    fn create_tag(&self, name: String, items: Vec<ItemId>) -> LocalFuture<Result<TagId, String>> {
+        ready(self.tags.create(&name, None, &items))
+    }
+
+    fn delete_tag(&self, tag: TagId) -> LocalFuture<Result<Vec<DeletedTag>, String>> {
+        self.changes
+            .borrow_mut()
+            .push(LibraryChange::DeleteTag(tag));
+        ready(self.tags.delete(tag))
+    }
+
     fn change(&self, change: LibraryChange) -> LocalFuture<Result<Vec<ItemId>, String>> {
         self.changes.borrow_mut().push(change.clone());
         let changed = match change {
             LibraryChange::MoveToTrash(_) | LibraryChange::Restore(_) => {
                 Ok(self.trash.change(&change))
             }
+            LibraryChange::AddTag { .. }
+            | LibraryChange::RemoveTag { .. }
+            | LibraryChange::RenameTag { .. }
+            | LibraryChange::DeleteTag(_)
+            | LibraryChange::RestoreTags(_) => self.tags.change(change),
             _ => self.albums.change(change),
         };
         let gate = self.change_gate.borrow().clone();
@@ -1998,11 +2031,13 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
     assert_eq!(
         menu_entries(&root),
         [
+            "Add tag…",
             "Add to album…",
             "Add to favourites",
             "Change date and time…",
             "Ctrl+A",
             "Ctrl+D",
+            "Ctrl+T",
             "Delete",
             "Export…",
             "F5",
@@ -2022,11 +2057,13 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
     assert_eq!(
         menu_entries(&root),
         [
+            "Add tag…",
             "Add to album…",
             "Add to favourites",
             "Change date and time…",
             "Ctrl+A",
             "Ctrl+D",
+            "Ctrl+T",
             "Delete",
             "Export…",
             "F5",
@@ -4645,6 +4682,213 @@ fn the_viewers_slideshow_button_gives_the_picture_the_keys() {
     assert!(press_in_viewer(&root, "space"), "Space pauses");
     press_escape(&window);
     press_escape(&window);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// The sidebar's tag rows, in order: each name with its indentation.
+fn sidebar_tags(root: &gtk::Widget) -> Vec<(String, i32)> {
+    descendants::<gtk::ListBox>(root)
+        .into_iter()
+        .find(|list| list.has_css_class("sidebar-list"))
+        .map(|list| {
+            let mut rows = Vec::new();
+            let mut index = 0;
+            while let Some(row) = list.row_at_index(index) {
+                index += 1;
+                if !row.has_css_class("sidebar-tag") {
+                    continue;
+                }
+                let name = descendants::<gtk::Label>(row.upcast_ref())
+                    .into_iter()
+                    .find(|label| !label.has_css_class("sidebar-count"))
+                    .expect("the tag's name");
+                let indent = row.child().map_or(0, |content| content.margin_start());
+                rows.push((name.label().to_string(), indent));
+            }
+            rows
+        })
+        .expect("the sidebar")
+}
+
+#[gtk::test]
+fn a_tag_is_given_listed_renamed_and_deleted_without_its_pictures() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
+    let (window, root) = small_window(Rc::clone(&library));
+    assert!(label_shown(&root, "No tags yet"));
+    let view = shown_timeline(&root);
+    let photos = photos(&view);
+    let ids = [
+        view.items()[photos[0] as usize].id,
+        view.items()[photos[1] as usize].id,
+        view.items()[photos[2] as usize].id,
+    ];
+    assert!(!press_shortcut(&window, "<Control>t"), "nothing selected");
+
+    // Ctrl+T tags the selection, with a new tag.
+    click(&view, photos[0] as usize, NONE);
+    click(&view, photos[1] as usize, CTRL);
+    assert!(press_shortcut(&window, "<Control>t"));
+    answer_popover(&root, "Trip");
+    let trip = TagId(1);
+    assert_eq!(library.tags.items(trip), ids[..2]);
+    assert_eq!(sidebar_tags(&root), [("Trip".to_owned(), 0)]);
+    assert_eq!(sidebar_count(&root, "Trip"), "2");
+    assert!(!label_shown(&root, "No tags yet"));
+    assert!(label_shown(
+        &root,
+        "Tagged 2 photos with the new tag “Trip”."
+    ));
+
+    // Undone, the tag goes; redone, it comes back with its id.
+    assert!(press_shortcut(&window, "<Control>z"));
+    run_for(Duration::from_millis(100));
+    assert_eq!(sidebar_tags(&root), []);
+    assert!(press_shortcut(&window, "<Shift><Control>z"));
+    run_for(Duration::from_millis(100));
+    assert_eq!(sidebar_tags(&root), [("Trip".to_owned(), 0)]);
+    assert_eq!(library.tags.items(trip), ids[..2]);
+
+    // "Add tag…" in the header finds it, whatever its case.
+    click(&view, photos[2] as usize, NONE);
+    header_button(&root, "Add tag…")
+        .expect("Add tag")
+        .emit_clicked();
+    run_for(Duration::from_millis(50));
+    answer_popover(&root, "trip");
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::AddTag {
+            tag: trip,
+            items: vec![ids[2]]
+        })
+    );
+    assert!(label_shown(&root, "Tagged 1 photo with “Trip”."));
+    assert_eq!(sidebar_count(&root, "Trip"), "3");
+
+    // Its page shows its pictures; one loses the tag.
+    choose_in_sidebar(&root, "Trip");
+    let tagged = shown_timeline(&root);
+    assert_eq!(ids_of(&tagged), ids);
+    click(&tagged, 0, NONE);
+    header_button(&root, "Remove tag")
+        .expect("Remove tag")
+        .emit_clicked();
+    run_for(Duration::from_millis(50));
+    assert_eq!(ids_of(&tagged), ids[1..]);
+    assert!(label_shown(&root, "Removed the tag “Trip” from 1 photo."));
+
+    // A typed name cannot hold the level separator other programs read.
+    header_button(&root, "Rename…")
+        .expect("Rename")
+        .emit_clicked();
+    run_for(Duration::from_millis(50));
+    answer_popover(&root, "Day|Night");
+    assert!(label_shown(
+        &root,
+        "A tag name cannot hold “|”, which other programs read as a level."
+    ));
+    assert_eq!(sidebar_tags(&root), [("Trip".to_owned(), 0)]);
+
+    header_button(&root, "Rename…")
+        .expect("Rename")
+        .emit_clicked();
+    run_for(Duration::from_millis(50));
+    answer_popover(&root, "Holiday");
+    assert_eq!(sidebar_tags(&root), [("Holiday".to_owned(), 0)]);
+    assert!(label_shown(&root, "Holiday"));
+
+    // Deleting asks first, with how many pictures have it, which stay.
+    header_button(&root, "Delete tag…")
+        .expect("Delete tag")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    let (dialog, delete) = dialog_button("Delete the tag “Holiday”?", "Delete");
+    assert!(label_shown(
+        dialog.upcast_ref(),
+        "Photos and videos with it, or with a tag under it: 2. They stay in your library; \
+         the tags under it go too."
+    ));
+    delete.emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::DeleteTag(trip))
+    );
+    assert_eq!(sidebar_tags(&root), []);
+    assert_eq!(shown_timeline(&root), view, "back to Photos");
+    assert_eq!(view.item_count(), 20);
+
+    // Undone, it comes back with its pictures.
+    assert!(press_shortcut(&window, "<Control>z"));
+    run_for(Duration::from_millis(100));
+    assert_eq!(sidebar_tags(&root), [("Holiday".to_owned(), 0)]);
+    assert_eq!(library.tags.items(trip), ids[1..]);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn tags_show_as_a_tree_and_the_inspector_lists_a_pictures_tags() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
+    let photo = library
+        .items
+        .iter()
+        .find(|item| item.kind == crate::source::MediaKind::Photo)
+        .expect("a photo")
+        .id;
+    let places = library.tags.create("Places", None, &[]).expect("Places");
+    library
+        .tags
+        .create("Paris", Some(places), &[photo])
+        .expect("Paris");
+    library
+        .tags
+        .create("Family", None, &[photo])
+        .expect("Family");
+    let (window, root) = small_window(Rc::clone(&library));
+
+    assert_eq!(
+        sidebar_tags(&root),
+        [
+            ("Family".to_owned(), 0),
+            ("Places".to_owned(), 0),
+            ("Paris".to_owned(), 14)
+        ]
+    );
+
+    // The viewer's inspector lists the photo's tags, and Ctrl+T adds one
+    // there.
+    let view = shown_timeline(&root);
+    let index = view
+        .items()
+        .iter()
+        .position(|item| item.id == photo)
+        .expect("shown");
+    view.emit_by_name::<()>("item-activated", &[&(index as u32)]);
+    run_for(Duration::from_millis(100));
+    descendants::<gtk::ToggleButton>(&root)
+        .into_iter()
+        .find(|button| button.tooltip_text().as_deref() == Some("Information"))
+        .expect("the info toggle")
+        .set_active(true);
+    run_for(Duration::from_millis(100));
+    assert!(label_shown(&root, "Family, Paris"));
+
+    assert!(press_shortcut(&window, "<Control>t"));
+    run_for(Duration::from_millis(50));
+    // The chooser says where each tag sits.
+    let chooser = descendants::<gtk::Popover>(&root)
+        .into_iter()
+        .find(|popover| popover.is_visible())
+        .expect("the chooser");
+    assert!(label_shown(chooser.upcast_ref(), "Places"));
+    // The header, which it hangs from, stays while it is open.
+    run_for(Duration::from_millis(1300));
+    assert!(chooser.is_mapped(), "the header hid the chooser");
+    answer_popover(&root, "Beach");
+    run_for(Duration::from_millis(100));
+    assert!(label_shown(&root, "Beach, Family, Paris"));
     window.close();
     run_for(Duration::from_millis(50));
 }

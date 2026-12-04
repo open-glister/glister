@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Favourites, the Trash, an album, the pictures without a date, or every
-//! picture by import: some of the library's pictures in the timeline
+//! Favourites, the Trash, an album, a tag, the pictures without a date, or
+//! every picture by import: some of the library's pictures in the timeline
 //! layout, newest first. One page serves them all, as the person page
 //! serves every person; while the collection is empty, it says how to fill
 //! it instead.
@@ -11,8 +11,8 @@
 //! newest import first, so a scanned set is selected with a click on its
 //! header and dated in one go (Ctrl+Shift+D).
 //!
-//! An album's own actions, Rename and Delete, and the Trash's, Empty
-//! Trash, sit in the header after the selection's
+//! An album's or a tag's own actions, Rename and Delete, and the Trash's,
+//! Empty Trash, sit in the header after the selection's
 //! ([`CollectionPage::header_items`]); the main window does what they ask.
 
 use std::rc::Rc;
@@ -33,6 +33,8 @@ pub enum Collection {
     /// The items deleted, until the Trash is emptied.
     Trash,
     Album(crate::source::AlbumId),
+    /// The items with the tag, not counting the tags under it.
+    Tag(crate::source::TagId),
     /// The items without a capture time, which the timeline places at
     /// their import time.
     NoDate,
@@ -47,6 +49,7 @@ impl Collection {
             Collection::Favourites => "favourites",
             Collection::Trash => "trash",
             Collection::Album(_) => "album",
+            Collection::Tag(_) => "tag",
             Collection::NoDate => "no date",
             Collection::RecentlyImported => "recently imported",
         }
@@ -55,7 +58,10 @@ impl Collection {
     fn grouping(self) -> Grouping {
         match self {
             Collection::NoDate | Collection::RecentlyImported => Grouping::Import,
-            Collection::Favourites | Collection::Trash | Collection::Album(_) => Grouping::Month,
+            Collection::Favourites
+            | Collection::Trash
+            | Collection::Album(_)
+            | Collection::Tag(_) => Grouping::Month,
         }
     }
 
@@ -72,7 +78,7 @@ impl Collection {
             ),
             Collection::NoDate => Some(by_import(items.iter().filter(|item| !item.dated))),
             Collection::RecentlyImported => Some(by_import(items.iter())),
-            Collection::Trash | Collection::Album(_) => None,
+            Collection::Trash | Collection::Album(_) | Collection::Tag(_) => None,
         }
     }
 }
@@ -93,8 +99,10 @@ pub struct CollectionPage {
     scroller: gtk::ScrolledWindow,
     empty_title: gtk::Label,
     empty_hint: gtk::Label,
+    /// Renames the album or the tag shown.
     pub rename: gtk::Button,
     pub delete: gtk::Button,
+    pub delete_tag: gtk::Button,
     pub empty_trash: gtk::Button,
     shown: std::cell::Cell<Option<Collection>>,
 }
@@ -132,6 +140,7 @@ impl CollectionPage {
             empty_hint,
             rename: gtk::Button::with_label("Rename…"),
             delete: gtk::Button::with_label("Delete album…"),
+            delete_tag: gtk::Button::with_label("Delete tag…"),
             empty_trash: gtk::Button::with_label("Empty Trash…"),
             shown: std::cell::Cell::new(None),
         }
@@ -156,6 +165,10 @@ impl CollectionPage {
                 Some(Collection::Album(_)) => (
                     "This album is empty",
                     "Select photos or videos in Photos, then choose “Add to album…”.",
+                ),
+                Some(Collection::Tag(_)) => (
+                    "Nothing has this tag",
+                    "Select photos or videos, then choose “Add tag…” or press Ctrl+T.",
                 ),
                 Some(Collection::Trash) => (
                     "The Trash is empty",
@@ -194,6 +207,7 @@ impl CollectionPage {
     pub fn header_items(&self, selection: Vec<HeaderItem>) -> Vec<HeaderItem> {
         let own = match self.shown.get() {
             Some(Collection::Album(_)) => vec![&self.rename, &self.delete],
+            Some(Collection::Tag(_)) => vec![&self.rename, &self.delete_tag],
             Some(Collection::Trash) => vec![&self.empty_trash],
             _ => Vec::new(),
         };

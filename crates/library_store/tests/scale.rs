@@ -94,12 +94,15 @@ fn the_queries_hold_at_fifty_thousand_items() {
             .expect("fill event");
     }
     for (index, tag_ids) in ids.chunks(ids.len().div_ceil(30)).enumerate() {
-        let tag = store
-            .insert_tag(&Tag {
-                name: format!("tag {index}"),
-            })
+        store
+            .create_tag(
+                &Tag {
+                    name: format!("tag {index}"),
+                    parent: None,
+                },
+                tag_ids,
+            )
             .expect("tag");
-        store.tag_items(tag, tag_ids).expect("tag items");
     }
 
     let (timeline, entries) = best_of(5, || store.timeline().expect("timeline"));

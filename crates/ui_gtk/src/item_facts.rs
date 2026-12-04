@@ -3,8 +3,9 @@
 
 //! The facts about one item, as the hover card and the viewer's inspector
 //! show them: the capture date in large type, the time and how long ago,
-//! the capture-mode badges, the camera and its exposure, the place, and
-//! the picture's size.
+//! the capture-mode badges, the camera and its exposure, the place, the
+//! tags (in the inspector only: the hover card stays short), and the
+//! picture's size.
 
 use gtk::{glib, prelude::*};
 
@@ -64,17 +65,16 @@ pub struct ItemFacts {
     focal_length: ExposureCell,
     place_row: gtk::Box,
     place: gtk::Label,
+    tags_row: gtk::Box,
+    tags: gtk::Label,
+    /// Whether the tags show.
+    with_tags: bool,
     footer: gtk::Label,
 }
 
-impl Default for ItemFacts {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl ItemFacts {
-    pub fn new() -> Self {
+    /// The facts, with the item's tags when `with_tags`.
+    pub fn new(with_tags: bool) -> Self {
         let date = gtk::Label::new(None);
         date.add_css_class("card-date");
         date.set_xalign(0.0);
@@ -104,6 +104,12 @@ impl ItemFacts {
 
         let place = gtk::Label::new(None);
         let place_row = icon_row("mark-location-symbolic", &place);
+        let tags = gtk::Label::new(None);
+        let tags_row = icon_row("user-bookmarks-symbolic", &tags);
+        // Every tag shows, on as many lines as they need.
+        tags.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        tags.set_wrap(true);
+        tags_row.set_visible(false);
         let footer = gtk::Label::new(None);
         let footer_row = icon_row("image-x-generic-symbolic", &footer);
         footer_row.add_css_class("card-footer");
@@ -116,6 +122,7 @@ impl ItemFacts {
             camera_row.upcast_ref(),
             exposure_row.upcast_ref(),
             place_row.upcast_ref(),
+            tags_row.upcast_ref(),
             footer_row.upcast_ref(),
         ] {
             widget.append(child);
@@ -134,6 +141,9 @@ impl ItemFacts {
             focal_length,
             place_row,
             place,
+            tags_row,
+            tags,
+            with_tags,
             footer,
         }
     }
@@ -186,6 +196,9 @@ impl ItemFacts {
         self.place_row.set_visible(details.place.is_some());
         self.place
             .set_label(details.place.as_deref().unwrap_or_default());
+        self.tags_row
+            .set_visible(self.with_tags && !details.tags.is_empty());
+        self.tags.set_label(&details.tags.join(", "));
         let footer: Vec<String> = details
             .pixel_size
             .map(|(width, height)| format::pixel_size(width, height))

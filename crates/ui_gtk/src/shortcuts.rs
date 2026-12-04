@@ -12,7 +12,7 @@
 //!
 //! The keys follow GNOME's conventions: Ctrl+? lists them, Ctrl+, opens
 //! the settings, F9 shows or hides the sidebar, F10 opens the main menu.
-//! The date's and the export's are Shotwell's, as is Ctrl+I to import.
+//! The date's, the export's and Ctrl+T to tag are Shotwell's, as is Ctrl+I to import.
 
 use std::rc::Rc;
 
@@ -37,6 +37,7 @@ pub enum Command {
     ChangeDate,
     Export,
     Favourite,
+    AddTag,
     Delete,
     Previous,
     Next,
@@ -150,6 +151,8 @@ pub const SECTIONS: &[Section] = &[
                 "Add to or remove from favourites",
                 &["<Control>d"],
             ),
+            // Shotwell's, for its "Add Tags…".
+            row(Command::AddTag, "Add a tag", &["<Control>t"]),
             row(
                 Command::Delete,
                 "Move to Trash; in the Trash, delete permanently",

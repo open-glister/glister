@@ -170,7 +170,7 @@ fn an_import_maps_items_events_and_tags() {
             merged: ShotwellMergeCounts {
                 items_inserted: 4,
                 events_inserted: 2,
-                tags_created: 2,
+                tags_created: 3,
                 tag_links_added: 3,
                 ..ShotwellMergeCounts::default()
             },
@@ -237,16 +237,28 @@ fn an_import_maps_items_events_and_tags() {
     assert_eq!(holidays.key_item, id_of("2024/01/15/winter.png"));
     assert_eq!(unnamed.key_item, id_of("2024/06/15/clip.MOV"));
 
+    // Shotwell's path "/places/Paris" is "Paris" under "places", which
+    // Shotwell did not list: it has no item of its own.
     let tags = store.tags().expect("tags");
     let counts: Vec<_> = tags
         .iter()
         .map(
             |TagSummary {
-                 name, item_count, ..
-             }| (name.as_str(), *item_count),
+                 name,
+                 parent,
+                 item_count,
+                 ..
+             }| (name.as_str(), parent.is_some(), *item_count),
         )
         .collect();
-    assert_eq!(counts, [("/places/Paris", 1), ("family", 2)]);
+    assert_eq!(
+        counts,
+        [
+            ("family", false, 2),
+            ("places", false, 0),
+            ("Paris", true, 1)
+        ]
+    );
 }
 
 #[test]
@@ -349,7 +361,7 @@ fn a_second_import_updates_instead_of_duplicating() {
         .iter()
         .map(|tag| tag.item_count)
         .collect();
-    assert_eq!(tag_counts, [1, 2]);
+    assert_eq!(tag_counts, [2, 0, 1]);
 }
 
 #[test]

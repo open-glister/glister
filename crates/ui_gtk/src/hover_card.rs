@@ -41,7 +41,7 @@ pub struct HoverCard {
 impl HoverCard {
     /// A card that points at thumbnails of `parent`.
     pub fn new(parent: &impl IsA<gtk::Widget>) -> Rc<Self> {
-        let facts = ItemFacts::new();
+        let facts = ItemFacts::new(false);
         facts.widget.add_css_class("hover-card");
         facts.widget.set_size_request(CARD_WIDTH, -1);
 

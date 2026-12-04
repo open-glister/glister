@@ -22,6 +22,7 @@ use std::{
 
 use glister_domain::{CaptureTime, MediaItemId, MediaKind, UtcOffset};
 use glister_face_scanner::Scanner;
+use glister_library_store::DeletedTag as StoreDeletedTag;
 use glister_library_store::{
     CaptureTimeChange, CaptureTimeState, EditedFacts, LibraryStore, StoreResult, TimelineEntry,
 };
@@ -31,11 +32,11 @@ use glister_media::{
 };
 use glister_shotwell_import::{ImportOptions, import_shotwell, survey_shotwell};
 use glister_ui_gtk::source::{
-    Album, AlbumId, DateChange, DatesChanged, ExportFailure, ExportMetadata, ExportProgress,
-    ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport, FolderScan,
-    FolderScanStep, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange,
-    LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch, StoredDate,
-    TimelineItem,
+    Album, AlbumId, DateChange, DatesChanged, DeletedTag, ExportFailure, ExportMetadata,
+    ExportProgress, ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport,
+    FolderScan, FolderScanStep, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId,
+    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch,
+    StoredDate, Tag, TagId, TimelineItem,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -554,6 +555,26 @@ impl StoreSource {
     }
 }
 
+impl StoreSource {
+    /// [`Self::with_store`] for a change to tags: once committed, the
+    /// sidecars follow, on their own thread.
+    fn change_tags<T: Send + 'static>(
+        &self,
+        doing: &'static str,
+        job: impl FnOnce(&mut LibraryStore) -> StoreResult<T> + Send + 'static,
+    ) -> LocalFuture<Result<T, String>> {
+        let changed = self.with_store(doing, job);
+        let (library, sidecars) = (self.library.clone(), self.sidecars.clone());
+        Box::pin(async move {
+            let result = changed.await;
+            if result.is_ok() {
+                sidecars.request(&library);
+            }
+            result
+        })
+    }
+}
+
 fn media_items(items: &[ItemId]) -> Vec<MediaItemId> {
     items
         .iter()
@@ -608,6 +629,49 @@ fn store_album(album: AlbumId) -> Option<glister_domain::AlbumId> {
     glister_domain::AlbumId::new(i64::try_from(album.0).ok()?)
 }
 
+/// The store's id of `tag`; `None` for one it never gave.
+fn store_tag(tag: TagId) -> Option<glister_domain::TagId> {
+    glister_domain::TagId::new(i64::try_from(tag.0).ok()?)
+}
+
+fn tag_id(tag: glister_domain::TagId) -> TagId {
+    TagId(tag.get() as u64)
+}
+
+fn tag_gone<T: 'static>() -> LocalFuture<Result<T, String>> {
+    Box::pin(std::future::ready(Err(
+        "The tag no longer exists.".to_owned()
+    )))
+}
+
+/// `deleted` as the interface holds it.
+fn deleted_tag(deleted: StoreDeletedTag) -> DeletedTag {
+    DeletedTag {
+        id: tag_id(deleted.id),
+        parent: deleted.tag.parent.map(tag_id),
+        name: deleted.tag.name,
+        items: deleted.items.into_iter().map(item_id).collect(),
+        shotwell_names: deleted.shotwell_names,
+    }
+}
+
+/// `deleted` as the store holds it; `None` for a tag it never gave.
+fn store_deleted_tag(deleted: DeletedTag) -> Option<StoreDeletedTag> {
+    let parent = match deleted.parent {
+        Some(parent) => Some(store_tag(parent)?),
+        None => None,
+    };
+    Some(StoreDeletedTag {
+        id: store_tag(deleted.id)?,
+        tag: glister_domain::Tag {
+            name: deleted.name,
+            parent,
+        },
+        items: media_items(&deleted.items),
+        shotwell_names: deleted.shotwell_names,
+    })
+}
+
 fn album_gone<T: 'static>() -> LocalFuture<Result<T, String>> {
     Box::pin(std::future::ready(Err(
         "The album no longer exists.".to_owned()
@@ -660,12 +724,11 @@ impl LibrarySource for StoreSource {
     fn details(&self, id: ItemId) -> LocalFuture<Option<ItemDetails>> {
         let details = self.library.run(move |opened| {
             let id = MediaItemId::new(i64::try_from(id.0).ok()?)?;
-            opened
-                .store
-                .item(id)
-                .ok()
-                .flatten()
-                .map(|item| item_details(&item))
+            let item = opened.store.item(id).ok().flatten()?;
+            Some(ItemDetails {
+                tags: opened.store.item_tag_names(id).unwrap_or_default(),
+                ..item_details(&item)
+            })
         });
         Box::pin(async move { details.recv().await.ok().flatten() })
     }
@@ -1159,6 +1222,60 @@ impl LibrarySource for StoreSource {
         })
     }
 
+    fn tags(&self) -> LocalFuture<Result<Vec<Tag>, String>> {
+        self.with_store("read the tags", |store| {
+            Ok(store
+                .tags()?
+                .into_iter()
+                .map(|tag| Tag {
+                    id: tag_id(tag.id),
+                    parent: tag.parent.map(tag_id),
+                    name: tag.name,
+                    count: tag.item_count,
+                })
+                .collect())
+        })
+    }
+
+    fn tag_items(&self, tag: TagId) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let Some(tag) = store_tag(tag) else {
+            return Box::pin(std::future::ready(Ok(Vec::new())));
+        };
+        self.with_store("read the tag", move |store| {
+            Ok(store.tag_items(tag)?.into_iter().map(item_id).collect())
+        })
+    }
+
+    fn tagged_count(&self, tag: TagId) -> LocalFuture<Result<u32, String>> {
+        let Some(tag) = store_tag(tag) else {
+            return tag_gone();
+        };
+        self.with_store("count the tag's items", move |store| {
+            store.tagged_count(tag)
+        })
+    }
+
+    fn create_tag(&self, name: String, items: Vec<ItemId>) -> LocalFuture<Result<TagId, String>> {
+        let items = media_items(&items);
+        self.change_tags("create the tag", move |store| {
+            let tag = glister_domain::Tag { name, parent: None };
+            store.create_tag(&tag, &items).map(tag_id)
+        })
+    }
+
+    fn delete_tag(&self, tag: TagId) -> LocalFuture<Result<Vec<DeletedTag>, String>> {
+        let Some(tag) = store_tag(tag) else {
+            return tag_gone();
+        };
+        self.change_tags("delete the tag", move |store| {
+            Ok(store
+                .delete_tag(tag)?
+                .into_iter()
+                .map(deleted_tag)
+                .collect())
+        })
+    }
+
     fn change(&self, change: LibraryChange) -> LocalFuture<Result<Vec<ItemId>, String>> {
         let ids = |changed: Vec<MediaItemId>| changed.into_iter().map(item_id).collect();
         match change {
@@ -1208,6 +1325,55 @@ impl LibrarySource for StoreSource {
                     store
                         .restore_album(album, &glister_domain::Album { name }, &items)
                         .map(ids)
+                })
+            }
+            LibraryChange::AddTag { tag, items } => {
+                let (Some(tag), items) = (store_tag(tag), media_items(&items)) else {
+                    return tag_gone();
+                };
+                self.change_tags("add the tag", move |store| {
+                    store.add_tag(tag, &items).map(ids)
+                })
+            }
+            LibraryChange::RemoveTag { tag, items } => {
+                let (Some(tag), items) = (store_tag(tag), media_items(&items)) else {
+                    return tag_gone();
+                };
+                self.change_tags("remove the tag", move |store| {
+                    store.remove_tag(tag, &items).map(ids)
+                })
+            }
+            LibraryChange::RenameTag { tag, name } => {
+                let Some(tag) = store_tag(tag) else {
+                    return tag_gone();
+                };
+                self.change_tags("rename the tag", move |store| {
+                    store.rename_tag(tag, &name).map(|()| Vec::new())
+                })
+            }
+            LibraryChange::DeleteTag(tag) => {
+                let Some(tag) = store_tag(tag) else {
+                    return tag_gone();
+                };
+                self.change_tags("delete the tag", move |store| {
+                    let deleted = store.delete_tag(tag)?;
+                    let mut items: Vec<MediaItemId> =
+                        deleted.into_iter().flat_map(|tag| tag.items).collect();
+                    items.sort_unstable();
+                    items.dedup();
+                    Ok(ids(items))
+                })
+            }
+            LibraryChange::RestoreTags(tags) => {
+                let Some(tags) = tags
+                    .into_iter()
+                    .map(store_deleted_tag)
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return tag_gone();
+                };
+                self.change_tags("restore the tag", move |store| {
+                    store.restore_tags(&tags).map(ids)
                 })
             }
             LibraryChange::MoveToTrash(items) => {
@@ -1469,6 +1635,85 @@ mod tests {
                 assert!(!root.join("recent.jpg").exists());
                 assert!(root.join("kept.jpg").exists());
                 assert!(!source.files.borrow().contains_key(&recent));
+            })
+            .expect("thread default context");
+    }
+
+    #[test]
+    fn a_tag_reaches_the_inspector_and_the_sidecar_and_leaves_both_once_undone() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let database = dir.path().join("library.db");
+        let ids = {
+            let mut store = LibraryStore::open(&database).expect("store");
+            store.set_library_root(dir.path()).expect("root");
+            store.insert_items(&[photo("a.jpg", NOON)]).expect("items")
+        };
+        let picture = dir.path().join("a.jpg");
+        std::fs::write(&picture, b"picture").expect("picture");
+        let sidecar = dir.path().join("a.jpg.xmp");
+        let wait_for = |done: &dyn Fn() -> bool| {
+            let waiting = Instant::now();
+            while !done() && waiting.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(done());
+        };
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let source = StoreSource::open(
+                    database,
+                    ThumbnailCache::new(dir.path().join("cache")),
+                    Vec::new(),
+                );
+                context.block_on(source.timeline()).expect("timeline");
+                let item = item_id(ids[0]);
+
+                let tag = context
+                    .block_on(source.create_tag("Trip".to_owned(), vec![item]))
+                    .expect("created");
+
+                let tags = context.block_on(source.tags()).expect("tags");
+                assert_eq!(
+                    tags,
+                    [Tag {
+                        id: tag,
+                        parent: None,
+                        name: "Trip".to_owned(),
+                        count: 1
+                    }]
+                );
+                let details = context.block_on(source.details(item)).expect("details");
+                assert_eq!(details.tags, ["Trip"]);
+                wait_for(&|| {
+                    std::fs::read_to_string(&sidecar)
+                        .is_ok_and(|text| text.contains("<rdf:li>Trip</rdf:li>"))
+                });
+
+                // Deleted then restored: the same tag, on the same item.
+                let deleted = context.block_on(source.delete_tag(tag)).expect("deleted");
+                assert_eq!(
+                    context
+                        .block_on(source.change(LibraryChange::RestoreTags(deleted)))
+                        .expect("restored"),
+                    [item]
+                );
+                assert_eq!(
+                    context.block_on(source.tag_items(tag)).expect("items"),
+                    [item]
+                );
+
+                // Undone: the tag goes, out of the sidecar too. (The
+                // picture has no date of its own: the library's, an edit,
+                // stays there.)
+                context
+                    .block_on(source.change(LibraryChange::DeleteTag(tag)))
+                    .expect("deleted");
+                wait_for(&|| {
+                    std::fs::read_to_string(&sidecar)
+                        .is_ok_and(|text| !text.contains("Trip") && !text.contains("subject"))
+                });
+                assert_eq!(std::fs::read(&picture).expect("picture"), b"picture");
             })
             .expect("thread default context");
     }

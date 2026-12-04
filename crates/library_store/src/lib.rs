@@ -29,6 +29,7 @@ mod schema;
 mod shotwell;
 mod shotwell_edits;
 mod sidecars;
+mod tags;
 mod trash;
 
 pub use albums::AlbumSummary;
@@ -38,13 +39,14 @@ pub use edits::{EditCounts, EditedFacts};
 pub use faces::{FaceStats, FaceToEmbed, UnscannedPhoto};
 pub use file_facts::{FileFacts, UnreadFile};
 pub use items::{MonthCount, TimelineEntry};
-pub use organisation::{EventSummary, TagSummary};
+pub use organisation::EventSummary;
 pub use people::{FaceDetails, FaceInPhoto, GroupSummary, PersonSummary};
 pub use shotwell::{
     ShotwellBatch, ShotwellEvent, ShotwellItem, ShotwellMergeCounts, ShotwellSourceId, ShotwellTag,
 };
 pub use shotwell_edits::ShotwellEdits;
-pub use sidecars::{SidecarChange, SidecarDue};
+pub use sidecars::{KeywordsDue, KeywordsWritten, SidecarChange, SidecarDue, SidecarKeywords};
+pub use tags::{DeletedTag, TagSummary};
 
 pub type StoreResult<T> = Result<T, StoreError>;
 
@@ -75,6 +77,12 @@ pub enum StoreError {
     UnknownPerson(u64),
     /// A change names an album that no longer exists.
     UnknownAlbum(glister_domain::AlbumId),
+    /// A change names a tag that no longer exists.
+    UnknownTag(glister_domain::TagId),
+    /// Another tag beside it has that name.
+    TagExists(String),
+    /// A tag name must hold something.
+    InvalidTagName(String),
     /// A correction arrived after People was turned off, and its data
     /// deleted: nothing was stored.
     PeopleOff,
@@ -118,6 +126,12 @@ impl std::fmt::Display for StoreError {
             Self::UnknownFace(id) => write!(f, "face {id} no longer exists"),
             Self::UnknownPerson(id) => write!(f, "person {id} no longer exists"),
             Self::UnknownAlbum(id) => write!(f, "album {} no longer exists", id.get()),
+            Self::UnknownTag(id) => write!(f, "tag {} no longer exists", id.get()),
+            Self::TagExists(name) => write!(f, "a tag named “{name}” exists already there"),
+            Self::InvalidTagName(name) => write!(
+                f,
+                "“{name}” cannot name a tag: a name needs a character other than a space"
+            ),
             Self::PeopleOff => f.write_str("People is off"),
             Self::FaceChanged(id) => write!(f, "face {id} changed meanwhile"),
             Self::MachinePassChangedUserFacts => {

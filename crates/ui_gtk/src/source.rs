@@ -2,8 +2,8 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! What the user interface needs from a library: the timeline rows, the
-//! facts the hover card shows, thumbnails, full pictures, albums, the
-//! Trash, and the user's changes to favourites, albums and the Trash. The
+//! facts the hover card shows, thumbnails, full pictures, albums, tags, the
+//! Trash, and the user's changes to favourites, albums, tags and the Trash. The
 //! application implements [`LibrarySource`] over the library store, the
 //! thumbnail cache and the originals;
 //! `glister --demo` runs the interface over a synthetic library.
@@ -42,9 +42,40 @@ pub struct Album {
     pub name: String,
 }
 
+/// The library's identifier of a tag. A deleted tag's id is never used
+/// again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TagId(pub u64);
+
+/// A tag, as the sidebar lists it: the tags come as a tree, each after the
+/// tag it sits under.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tag {
+    pub id: TagId,
+    /// The tag it sits under; `None` at the top.
+    pub parent: Option<TagId>,
+    pub name: String,
+    /// How many items have it, out of the Trash; its sub-tags' not
+    /// counted.
+    pub count: u32,
+}
+
+/// A deleted tag, with what brings it back as it was: its id, its place,
+/// its items, and the Shotwell names that led to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeletedTag {
+    pub id: TagId,
+    pub parent: Option<TagId>,
+    pub name: String,
+    pub items: Vec<ItemId>,
+    /// The names Shotwell gives it, so a later import finds it again.
+    pub shotwell_names: Vec<String>,
+}
+
 /// A change the user makes to the library, over a set of items at once.
-/// Favourites, albums and the Trash live in the library database only: no
-/// change is written to the files, nor deletes one.
+/// Favourites, albums, tags and the Trash live in the library database: no
+/// change is written to the files, nor deletes one. Tags edited also go to
+/// the files' XMP sidecars, beside them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LibraryChange {
     /// These items become favourites, or stop being ones.
@@ -74,6 +105,25 @@ pub enum LibraryChange {
         name: String,
         items: Vec<ItemId>,
     },
+    AddTag {
+        tag: TagId,
+        items: Vec<ItemId>,
+    },
+    /// These items lose the tag; its sub-tags stay theirs.
+    RemoveTag {
+        tag: TagId,
+        items: Vec<ItemId>,
+    },
+    RenameTag {
+        tag: TagId,
+        name: String,
+    },
+    /// The tag goes, with the tags under it; their items stay in the
+    /// library.
+    DeleteTag(TagId),
+    /// Deleted tags come back as they were, holding those of their items
+    /// still in the library: what undoes a deletion.
+    RestoreTags(Vec<DeletedTag>),
     /// These items go to the Trash: out of every view but the Trash's,
     /// their files untouched.
     MoveToTrash(Vec<ItemId>),
@@ -271,6 +321,8 @@ pub struct ItemDetails {
     /// Focal length in millimetres, as its 35 mm film equivalent.
     pub focal_length_35mm: Option<u32>,
     pub place: Option<String>,
+    /// The names of its tags, by name.
+    pub tags: Vec<String>,
     /// Width and height in pixels, as displayed, when known.
     pub pixel_size: Option<(u32, u32)>,
     /// File size in bytes.
@@ -586,9 +638,29 @@ pub trait LibrarySource {
         items: Vec<ItemId>,
     ) -> LocalFuture<Result<AlbumId, String>>;
 
+    /// Every tag, as a tree: each after the tag it sits under, those beside
+    /// each other by name.
+    fn tags(&self) -> LocalFuture<Result<Vec<Tag>, String>>;
+
+    /// The items of `tag`, out of the Trash, without its sub-tags'; none
+    /// for a tag that is gone.
+    fn tag_items(&self, tag: TagId) -> LocalFuture<Result<Vec<ItemId>, String>>;
+
+    /// How many items, those in the Trash included, have `tag` or one of
+    /// the tags under it: what deleting it takes the tags off.
+    fn tagged_count(&self, tag: TagId) -> LocalFuture<Result<u32, String>>;
+
+    /// A new tag at the top, named `name`, on `items`.
+    fn create_tag(&self, name: String, items: Vec<ItemId>) -> LocalFuture<Result<TagId, String>>;
+
+    /// Deletes `tag` and the tags under it, taking them off their items,
+    /// which stay. Completes with what brings them back
+    /// ([`LibraryChange::RestoreTags`]).
+    fn delete_tag(&self, tag: TagId) -> LocalFuture<Result<Vec<DeletedTag>, String>>;
+
     /// Stores `change`. Completes once stored with the items it changed
-    /// (none for a rename; for an album's deletion, the items it held; for
-    /// its restoration, those it holds again), or with an error to show. The
+    /// (none for a rename; for an album's or a tag's deletion, the items it
+    /// held; for its restoration, those it holds again), or with an error to show. The
     /// timeline is not read again for it: the interface shows the change
     /// itself.
     fn change(&self, change: LibraryChange) -> LocalFuture<Result<Vec<ItemId>, String>>;

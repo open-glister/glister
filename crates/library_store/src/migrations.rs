@@ -5,21 +5,25 @@
 //! in its own transaction. Never edit, reorder or merge an applied
 //! migration: append a new one.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::{
     StoreError, StoreResult,
     schema::{
         SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
         SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL, SCHEMA_V10_SQL, SCHEMA_V11_SQL,
-        SCHEMA_V12_SQL, SCHEMA_V13_SQL,
+        SCHEMA_V12_SQL, SCHEMA_V13_SQL, SCHEMA_V14_SQL,
     },
+    shotwell::shotwell_levels,
 };
 
 struct Migration {
     version: u32,
     description: &'static str,
     sql: &'static str,
+    /// What follows the SQL, in the same transaction, where SQL alone
+    /// would be hard to read. Like the SQL, it never changes once applied.
+    then: Option<fn(&Transaction<'_>) -> rusqlite::Result<()>>,
 }
 
 const MIGRATIONS: &[Migration] = &[
@@ -27,70 +31,89 @@ const MIGRATIONS: &[Migration] = &[
         version: 1,
         description: "initial schema",
         sql: SCHEMA_V1_SQL,
+        then: None,
     },
     Migration {
         version: 2,
         description: "file facts and the library root",
         sql: SCHEMA_V2_SQL,
+        then: None,
     },
     Migration {
         version: 3,
         description: "people: faces, persons and the face scanner's state",
         sql: SCHEMA_V3_SQL,
+        then: None,
     },
     Migration {
         version: 4,
         description: "keep Shotwell import records when an id is reused",
         sql: SCHEMA_V4_SQL,
+        then: None,
     },
     Migration {
         version: 5,
         description: "people: hidden people and photos the face worker cannot analyse",
         sql: SCHEMA_V5_SQL,
+        then: None,
     },
     Migration {
         version: 6,
         description: "preferences: the viewer's blurred fill",
         sql: SCHEMA_V6_SQL,
+        then: None,
     },
     Migration {
         version: 7,
         description: "people: the main face the user chose for a person",
         sql: SCHEMA_V7_SQL,
+        then: None,
     },
     Migration {
         version: 8,
         description: "the values the user corrected",
         sql: SCHEMA_V8_SQL,
+        then: None,
     },
     Migration {
         version: 9,
         description: "albums: ids never reused, names never empty",
         sql: SCHEMA_V9_SQL,
+        then: None,
     },
     Migration {
         version: 10,
         description: "what each item's XMP sidecar holds",
         sql: SCHEMA_V10_SQL,
+        then: None,
     },
     Migration {
         version: 11,
         description: "which import brought each item in",
         sql: SCHEMA_V11_SQL,
+        then: None,
     },
     Migration {
         version: 12,
         description: "each item's content hash",
         sql: SCHEMA_V12_SQL,
+        then: None,
     },
     Migration {
         version: 13,
         description: "the hashes of the files imports read",
         sql: SCHEMA_V13_SQL,
+        then: None,
+    },
+    Migration {
+        version: 14,
+        description: "tags: a tree, the tags from Shotwell, and those written to sidecars",
+        sql: SCHEMA_V14_SQL,
+        then: Some(shotwell_paths_to_tree),
     },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 13;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 14;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -135,11 +158,101 @@ pub(super) fn apply_through(connection: &mut Connection, target: u32) -> StoreRe
             continue;
         }
         transaction.execute_batch(migration.sql).map_err(failed)?;
+        if let Some(then) = migration.then {
+            then(&transaction).map_err(failed)?;
+        }
         transaction
             .pragma_update(None, "user_version", migration.version)
             .map_err(failed)?;
         transaction.commit().map_err(failed)?;
     }
+    Ok(())
+}
+
+/// Migration 14's step: each tag Shotwell named by its path
+/// (`/Places/Paris`), imported with that name until now, becomes a tag
+/// named after its last level ("Paris"), under a tag for each level above
+/// it ("Places" at the top), created where missing. Shorter paths go
+/// first, so a tag that is a parent keeps its id. Where a tag of that name
+/// sits there already (the flat tag "Places", which Shotwell renames
+/// `/Places` once it has children), the two become one: the tag there
+/// keeps its id and gains the other's items. Empty levels (`//`) are skipped; a
+/// name of slashes alone stays as it is. `shotwell_tags` follows: each
+/// Shotwell name, and each level above it, maps to its tag and its path.
+fn shotwell_paths_to_tree(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
+    let mut paths: Vec<(i64, String)> = transaction
+        .prepare("SELECT id, name FROM tags WHERE name LIKE '/%' ORDER BY id")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    // A stable sort: same-length paths stay in id order.
+    paths.sort_by_key(|(_, path)| shotwell_levels(path).len());
+    let mut find = transaction
+        .prepare("SELECT id FROM tags WHERE parent_id IS ?1 AND name = ?2 ORDER BY id LIMIT 1")?;
+    let mut create = transaction.prepare("INSERT INTO tags (parent_id, name) VALUES (?1, ?2)")?;
+    let mut place =
+        transaction.prepare("UPDATE tags SET parent_id = ?2, name = ?3 WHERE id = ?1")?;
+    let mut map = transaction.prepare(
+        "INSERT INTO shotwell_tags (name, path, tag_id) VALUES (?1, ?2, ?3) \
+         ON CONFLICT DO UPDATE SET path = excluded.path",
+    )?;
+    for (id, path) in paths {
+        let names = shotwell_levels(&path);
+        if names == [path.as_str()] {
+            continue;
+        }
+        let Some((name, above)) = names.split_last() else {
+            continue;
+        };
+        let mut parent: Option<i64> = None;
+        for (depth, level) in above.iter().enumerate() {
+            let found: Option<i64> = find
+                .query_row(params![parent, level], |row| row.get(0))
+                .optional()?;
+            let tag = match found {
+                Some(found) => found,
+                None => {
+                    create.execute(params![parent, level])?;
+                    transaction.last_insert_rowid()
+                }
+            };
+            let levels = &names[..=depth];
+            map.execute(params![
+                format!("/{}", levels.join("/")),
+                levels.join("|"),
+                tag
+            ])?;
+            parent = Some(tag);
+        }
+        map.execute(params![path, names.join("|"), id])?;
+        let existing: Option<i64> = find
+            .query_row(params![parent, name], |row| row.get(0))
+            .optional()?;
+        match existing {
+            Some(existing) => merge_tag(transaction, id, existing)?,
+            None => {
+                place.execute(params![id, parent, name])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Migration 14: the tag `from`, a path not yet placed (so no tag sits
+/// under it), becomes the tag `into`: its items, and the Shotwell names
+/// that map to it, join `into`.
+fn merge_tag(transaction: &Transaction<'_>, from: i64, into: i64) -> rusqlite::Result<()> {
+    transaction.execute(
+        "INSERT INTO item_tags (tag_id, item_id) \
+         SELECT ?2, item_id FROM item_tags WHERE tag_id = ?1 \
+         ON CONFLICT DO NOTHING",
+        params![from, into],
+    )?;
+    transaction.execute(
+        "UPDATE shotwell_tags SET tag_id = ?2 WHERE tag_id = ?1",
+        params![from, into],
+    )?;
+    // Its own memberships go with it.
+    transaction.execute("DELETE FROM tags WHERE id = ?1", [from])?;
     Ok(())
 }
 
@@ -195,7 +308,10 @@ mod tests {
                 "persons",
                 "preferences",
                 "shotwell_events",
+                "shotwell_item_tags",
                 "shotwell_items",
+                "shotwell_tags",
+                "sidecar_keywords",
                 "source_files",
                 "sqlite_sequence",
                 "tags",
@@ -720,6 +836,134 @@ mod tests {
                 )
                 .is_err(),
             "a hash is 32 bytes"
+        );
+    }
+
+    /// Each tag's path from the top, its levels joined by '/', with its
+    /// items and the Shotwell names that map to it, by path.
+    fn tag_tree(connection: &Connection) -> Vec<(String, String, String)> {
+        connection
+            .prepare(
+                "WITH RECURSIVE paths (id, path) AS ( \
+                     SELECT id, name FROM tags WHERE parent_id IS NULL \
+                     UNION ALL \
+                     SELECT t.id, p.path || '/' || t.name FROM tags AS t \
+                     JOIN paths AS p ON t.parent_id = p.id) \
+                 SELECT path, \
+                     (SELECT COALESCE(group_concat(item_id, ',' ORDER BY item_id), '') \
+                      FROM item_tags WHERE tag_id = id), \
+                     (SELECT COALESCE(group_concat(name, ',' ORDER BY name), '') \
+                      FROM shotwell_tags WHERE tag_id = id) \
+                 FROM paths ORDER BY path",
+            )
+            .expect("prepare")
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .expect("query")
+            .collect::<rusqlite::Result<_>>()
+            .expect("tags")
+    }
+
+    #[test]
+    fn a_version_13_library_turns_shotwell_paths_into_a_tree_of_tags() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        connection
+            .execute_batch("PRAGMA foreign_keys = ON;")
+            .expect("foreign keys");
+        apply_through(&mut connection, 13).expect("version 13");
+        // "/Places/Paris" comes before its parent, "/Places", which a flat
+        // "Places" also names; "/Pets/Cats" has no "/Pets"; "/Odd//Cases/"
+        // has empty levels and "/" none; "a/b" is a flat name.
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
+                    imported_at_unix) VALUES
+                    (1, 0, X'61', 10, 'image/jpeg', 0),
+                    (2, 0, X'62', 10, 'image/jpeg', 0),
+                    (3, 0, X'63', 10, 'image/jpeg', 0);
+                 INSERT INTO tags (id, name) VALUES
+                    (1, '/Places/Paris'), (2, 'Places'), (3, '/Places'), (4, '/Pets/Cats'),
+                    (5, '/Odd//Cases/'), (6, '/'), (7, 'a/b'), (8, '');
+                 INSERT INTO item_tags (tag_id, item_id) VALUES
+                    (1, 1), (2, 2), (3, 1), (3, 3), (4, 2), (5, 3), (6, 1), (7, 2), (8, 3);",
+            )
+            .expect("insert");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let tree = |rows: &[(&str, &str, &str)]| -> Vec<(String, String, String)> {
+            rows.iter()
+                .map(|(path, items, names)| {
+                    ((*path).to_owned(), (*items).to_owned(), (*names).to_owned())
+                })
+                .collect()
+        };
+        // Each Shotwell name, and each level above one, maps to its tag.
+        assert_eq!(
+            tag_tree(&connection),
+            tree(&[
+                ("/", "1", "/"),
+                ("Odd", "", "/Odd"),
+                ("Odd/Cases", "3", "/Odd//Cases/"),
+                ("Pets", "", "/Pets"),
+                ("Pets/Cats", "2", "/Pets/Cats"),
+                ("Places", "1,2,3", "/Places,Places"),
+                ("Places/Paris", "1", "/Places/Paris"),
+                ("Tag 8", "3", ""),
+                ("a/b", "2", "a/b"),
+            ])
+        );
+        // Every membership came from Shotwell, and is recorded so: no
+        // item's tags differ, by path, from Shotwell's.
+        let edited: i64 = connection
+            .query_row(
+                "WITH RECURSIVE paths (id, path) AS ( \
+                     SELECT id, name FROM tags WHERE parent_id IS NULL \
+                     UNION ALL \
+                     SELECT t.id, p.path || '|' || t.name FROM tags AS t \
+                     JOIN paths AS p ON t.parent_id = p.id), \
+                 tagged AS (SELECT item_id, path FROM item_tags JOIN paths ON id = tag_id), \
+                 shotwell AS (SELECT item_id, path FROM shotwell_item_tags \
+                              JOIN shotwell_tags USING (name)) \
+                 SELECT COUNT(*) FROM (SELECT * FROM tagged EXCEPT SELECT * FROM shotwell \
+                                       UNION ALL \
+                                       SELECT * FROM (SELECT * FROM shotwell \
+                                                      EXCEPT SELECT * FROM tagged))",
+                [],
+                |row| row.get(0),
+            )
+            .expect("edited");
+        assert_eq!(edited, 0);
+        let id_of = |name: &str| -> i64 {
+            connection
+                .query_row("SELECT id FROM tags WHERE name = ?1", [name], |row| {
+                    row.get(0)
+                })
+                .expect("id")
+        };
+        // Tags keep their ids: the flat "Places" took "/Places" in.
+        assert_eq!((id_of("Places"), id_of("Paris"), id_of("Cats")), (2, 1, 4));
+        assert!(id_of("Pets") > 8, "a missing parent is a new tag");
+        // A deleted tag's id is never handed out again, and its sub-tags
+        // and memberships go with it.
+        connection
+            .execute_batch("DELETE FROM tags WHERE id = 2; INSERT INTO tags (name) VALUES ('New');")
+            .expect("replace");
+        assert!(id_of("New") > id_of("Pets"));
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT COUNT(*) FROM tags WHERE name IN ('Places', 'Paris')",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .expect("count"),
+            0
+        );
+        assert!(
+            connection
+                .execute("INSERT INTO tags (name) VALUES ('Odd')", [])
+                .is_err(),
+            "a name is unique beside its own"
         );
     }
 }

@@ -130,6 +130,8 @@ struct State {
     thumbnail_requests: HashMap<(ItemId, u32), glib::JoinHandle<()>>,
     details: Option<glib::JoinHandle<()>>,
     hide_header: Option<glib::SourceId>,
+    /// A popover hangs from the header: it stays shown until it closes.
+    header_held: bool,
     pointer: Option<(f64, f64)>,
     /// The full picture of the item is still to be reported.
     pending: Option<Pending>,
@@ -261,7 +263,7 @@ impl Viewer {
         strip.set_margin_bottom(14);
         strip.set_visible(false);
 
-        let facts = ItemFacts::new();
+        let facts = ItemFacts::new(true);
         let inspector = gtk::Box::new(gtk::Orientation::Vertical, 0);
         inspector.add_css_class("viewer-inspector");
         inspector.append(&facts.widget);
@@ -410,6 +412,37 @@ impl Viewer {
     /// The item shown, while open.
     pub fn shown(&self) -> Option<TimelineItem> {
         self.current().filter(|_| self.is_open())
+    }
+
+    /// What "Add tag…" points at while the viewer is open: the ⓘ button,
+    /// whose inspector shows the tags.
+    pub fn tag_anchor(&self) -> gtk::Widget {
+        self.info_button.clone().upcast()
+    }
+
+    /// Keeps the header shown while `popover`, which hangs from it, is
+    /// open: hiding the header would take the popover's anchor away.
+    pub fn keep_header_while(self: &Rc<Self>, popover: &gtk::Popover) {
+        self.state.borrow_mut().header_held = true;
+        self.show_header();
+        let weak = Rc::downgrade(self);
+        popover.connect_closed(move |_| {
+            let Some(viewer) = weak.upgrade() else {
+                return;
+            };
+            viewer.state.borrow_mut().header_held = false;
+            if viewer.is_open() {
+                viewer.show_header();
+            }
+        });
+    }
+
+    /// The tags of the items shown may have changed: the inspector reads
+    /// its facts again.
+    pub fn tags_changed(self: &Rc<Self>) {
+        if self.is_open() {
+            self.show_details();
+        }
     }
 
     /// The items `ids` left the view the viewer shows (moved to the Trash,
@@ -1298,7 +1331,7 @@ impl Viewer {
                 return;
             };
             viewer.state.borrow_mut().hide_header = None;
-            if !viewer.is_open() {
+            if !viewer.is_open() || viewer.state.borrow().header_held {
                 return;
             }
             let pointer = viewer.state.borrow().pointer;

@@ -31,7 +31,11 @@
 //! - capture facts Shotwell does not record (camera, lens, exposure), and
 //!   the location when Shotwell has none;
 //! - the time an item entered the Trash, kept while it stays there;
-//! - tag memberships, only ever added, never removed;
+//! - tag memberships: those new in Shotwell since the last import are
+//!   added, and none is removed. One the user took off in Glister stays
+//!   off. Shotwell's tag paths (`/Places/Paris`) become a tree of tags,
+//!   each remembered by its Shotwell name, so a tag renamed in Glister is
+//!   still the one a new import finds;
 //! - items and events deleted in Glister, which stay deleted.
 
 use std::{
@@ -401,26 +405,97 @@ fn set_event_keys(
     Ok(())
 }
 
+/// Adds each tag's members to it. A membership new in Shotwell since the
+/// last import is added to the item too; one imported before is not again,
+/// so a tag the user took off an item in Glister stays off. A tag the user
+/// deleted is made again with all its members, as a tag new in Shotwell.
 fn merge_tags(
     transaction: &Transaction<'_>,
     tags: &[ShotwellTag],
     items: &HashMap<ShotwellSourceId, MediaItemId>,
     counts: &mut ShotwellMergeCounts,
 ) -> rusqlite::Result<()> {
-    let mut create =
-        transaction.prepare("INSERT INTO tags (name) VALUES (?1) ON CONFLICT (name) DO NOTHING")?;
-    let mut lookup = transaction.prepare("SELECT id FROM tags WHERE name = ?1")?;
+    let mut imported = transaction.prepare(
+        "INSERT INTO shotwell_item_tags (item_id, name) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+    )?;
     let mut link = transaction.prepare(
         "INSERT INTO item_tags (tag_id, item_id) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
     )?;
     for tag in tags {
-        counts.tags_created += create.execute([&tag.name])? as u32;
-        let id: i64 = lookup.query_row([&tag.name], |row| row.get(0))?;
+        let (id, made) = shotwell_tag(transaction, &tag.name, counts)?;
         for member in &tag.members {
-            if let Some(item) = items.get(member) {
+            if let Some(item) = items.get(member)
+                && (imported.execute(params![item.get(), tag.name])? > 0 || made)
+            {
                 counts.tag_links_added += link.execute([id, item.get()])? as u32;
             }
         }
     }
     Ok(())
+}
+
+/// The levels of the tag Shotwell names `name`. Shotwell names a tag in a
+/// tree by its path (`/Places/Paris`): it is the tag "Paris" under the tag
+/// "Places". Empty levels are skipped; a name with no level (`/`), or not
+/// starting with `/`, is one level, the name itself.
+pub(crate) fn shotwell_levels(name: &str) -> Vec<&str> {
+    match name.strip_prefix('/') {
+        Some(path) if path.split('/').any(|level| !level.is_empty()) => {
+            path.split('/').filter(|level| !level.is_empty()).collect()
+        }
+        _ => vec![name],
+    }
+}
+
+/// The tag Shotwell names `name`, and whether it was made or found by name
+/// rather than by its mapping (`shotwell_tags`). Each level is the tag
+/// mapped to its Shotwell name, even renamed in Glister; one never mapped,
+/// or whose tag was deleted, is found by name under the level above, or
+/// created, and mapped.
+fn shotwell_tag(
+    transaction: &Transaction<'_>,
+    name: &str,
+    counts: &mut ShotwellMergeCounts,
+) -> rusqlite::Result<(i64, bool)> {
+    let levels = shotwell_levels(name);
+    let mut mapped =
+        transaction.prepare_cached("SELECT tag_id FROM shotwell_tags WHERE name = ?1")?;
+    let mut create = transaction.prepare_cached(
+        "INSERT INTO tags (parent_id, name) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+    )?;
+    let mut find =
+        transaction.prepare_cached("SELECT id FROM tags WHERE parent_id IS ?1 AND name = ?2")?;
+    let mut map = transaction.prepare_cached(
+        "INSERT INTO shotwell_tags (name, path, tag_id) VALUES (?1, ?2, ?3) \
+         ON CONFLICT DO UPDATE SET tag_id = excluded.tag_id",
+    )?;
+    // The tag of the level reached: in the end, the one named.
+    let mut tag: Option<i64> = None;
+    let mut made = false;
+    for (depth, level) in levels.iter().enumerate() {
+        let above = &levels[..=depth];
+        // The last level is the tag Shotwell names; the others, its path
+        // that far.
+        let key = if depth + 1 == levels.len() {
+            name.to_owned()
+        } else {
+            format!("/{}", above.join("/"))
+        };
+        let known: Option<i64> = mapped
+            .query_row([&key], |row| row.get(0))
+            .optional()?
+            .flatten();
+        made = known.is_none();
+        tag = Some(match known {
+            Some(known) => known,
+            None => {
+                counts.tags_created += create.execute(params![tag, level])? as u32;
+                let found = find.query_row(params![tag, level], |row| row.get(0))?;
+                map.execute(params![key, above.join("|"), found])?;
+                found
+            }
+        });
+    }
+    // `levels` is never empty.
+    Ok((tag.ok_or(rusqlite::Error::QueryReturnedNoRows)?, made))
 }

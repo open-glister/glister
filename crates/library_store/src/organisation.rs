@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Events and tags, with their memberships.
+//! Events, with their memberships.
 
-use glister_domain::{Event, EventId, LocalDateTime, MediaItemId, Tag, TagId};
+use glister_domain::{Event, EventId, LocalDateTime, MediaItemId};
 use rusqlite::params;
 
 use crate::{
@@ -23,14 +23,6 @@ pub struct EventSummary {
     /// event whose items are all in the Trash.
     pub first: Option<LocalDateTime>,
     pub last: Option<LocalDateTime>,
-}
-
-/// A tag with the number of items, not in the Trash, that carry it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TagSummary {
-    pub id: TagId,
-    pub name: String,
-    pub item_count: u32,
 }
 
 impl LibraryStore {
@@ -100,48 +92,5 @@ impl LibraryStore {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(events)
-    }
-
-    pub fn insert_tag(&mut self, tag: &Tag) -> StoreResult<TagId> {
-        self.connection
-            .execute("INSERT INTO tags (name) VALUES (?1)", [&tag.name])?;
-        Ok(TagId::new(self.connection.last_insert_rowid()).expect("SQLite rowids are positive"))
-    }
-
-    /// Add `tag` to `items`; items that already carry it are left as they are.
-    pub fn tag_items(&mut self, tag: TagId, items: &[MediaItemId]) -> StoreResult<()> {
-        let transaction = self.connection.transaction()?;
-        {
-            let mut statement = transaction.prepare_cached(
-                "INSERT INTO item_tags (tag_id, item_id) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
-            )?;
-            for item in items {
-                statement.execute(params![tag.get(), item.get()])?;
-            }
-        }
-        transaction.commit()?;
-        Ok(())
-    }
-
-    /// Every tag, by name, with its item count.
-    pub fn tags(&self) -> StoreResult<Vec<TagSummary>> {
-        let mut statement = self.connection.prepare_cached(
-            "SELECT t.id, t.name, COUNT(m.id) \
-             FROM tags AS t \
-             LEFT JOIN item_tags AS it ON it.tag_id = t.id \
-             LEFT JOIN media_items AS m ON m.id = it.item_id AND m.trashed_at_unix IS NULL \
-             GROUP BY t.id \
-             ORDER BY t.name COLLATE NOCASE, t.id",
-        )?;
-        let tags = statement
-            .query_map([], |row| {
-                Ok(TagSummary {
-                    id: id_from_db(row, 0, TagId::new)?,
-                    name: row.get(1)?,
-                    item_count: row.get(2)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(tags)
     }
 }

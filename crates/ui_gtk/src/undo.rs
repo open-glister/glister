@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! The session's undo history: favourites, albums, the Trash and dates.
+//! The session's undo history: favourites, albums, tags, the Trash and
+//! dates.
 //! Ctrl+Z undoes the last action, Ctrl+Shift+Z redoes the last one undone,
 //! and the note after an action offers to undo it (`main_window`).
 //!
@@ -48,10 +49,22 @@ impl Step {
                 | LibraryChange::AddToAlbum { items, .. }
                 | LibraryChange::RemoveFromAlbum { items, .. }
                 | LibraryChange::RestoreAlbum { items, .. }
+                | LibraryChange::AddTag { items, .. }
+                | LibraryChange::RemoveTag { items, .. }
                 | LibraryChange::MoveToTrash(items)
                 | LibraryChange::Restore(items),
             ) => items.retain(kept),
-            Step::Change(LibraryChange::RenameAlbum { .. } | LibraryChange::DeleteAlbum(_)) => {}
+            Step::Change(LibraryChange::RestoreTags(tags)) => {
+                for tag in tags {
+                    tag.items.retain(kept);
+                }
+            }
+            Step::Change(
+                LibraryChange::RenameAlbum { .. }
+                | LibraryChange::DeleteAlbum(_)
+                | LibraryChange::RenameTag { .. }
+                | LibraryChange::DeleteTag(_),
+            ) => {}
             Step::Dates(dates) => dates.retain(|date| kept(&date.id)),
         }
     }
@@ -65,8 +78,8 @@ pub struct Entry {
     pub what: String,
     pub undo: Step,
     pub redo: Step,
-    /// The items the action changed. Empty for a change to an album
-    /// itself, which always comes back.
+    /// The items the action changed. Empty for a change to an album or a
+    /// tag itself, which always comes back.
     pub items: Vec<ItemId>,
 }
 
@@ -87,7 +100,8 @@ impl Entry {
     }
 
     /// Leaves `gone` out. Whether anything is left to undo or redo: an
-    /// entry about items has some left; one about an album always has.
+    /// entry about items has some left; one about an album or a tag
+    /// always has.
     fn forget(&mut self, gone: &HashSet<ItemId>) -> bool {
         let about_items = !self.items.is_empty();
         self.items.retain(|item| !gone.contains(item));
@@ -208,7 +222,7 @@ impl Writes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::AlbumId;
+    use crate::source::{AlbumId, DeletedTag, TagId};
 
     fn entry(what: &str, items: &[u64]) -> Entry {
         let items: Vec<ItemId> = items.iter().copied().map(ItemId).collect();
@@ -322,6 +336,49 @@ mod tests {
                 name: "Trip".to_owned(),
                 items: vec![ItemId(1)],
             })
+        );
+        assert_eq!(next(&mut history, Direction::Undo), None);
+    }
+
+    #[test]
+    fn a_deleted_tag_comes_back_without_the_items_deleted_for_good() {
+        let mut history = History::default();
+        let deleted = |items: Vec<ItemId>| DeletedTag {
+            id: TagId(1),
+            parent: None,
+            name: "Trip".to_owned(),
+            items,
+            shotwell_names: Vec::new(),
+        };
+        history.record(Entry {
+            what: "deleted the tag".to_owned(),
+            undo: Step::Change(LibraryChange::RestoreTags(vec![deleted(vec![
+                ItemId(1),
+                ItemId(2),
+            ])])),
+            redo: Step::Change(LibraryChange::DeleteTag(TagId(1))),
+            items: Vec::new(),
+        });
+        history.record(Entry {
+            what: "added a tag".to_owned(),
+            undo: Step::Change(LibraryChange::RemoveTag {
+                tag: TagId(1),
+                items: vec![ItemId(2)],
+            }),
+            redo: Step::Change(LibraryChange::AddTag {
+                tag: TagId(1),
+                items: vec![ItemId(2)],
+            }),
+            items: vec![ItemId(2)],
+        });
+
+        history.deleted(&[ItemId(2)].into_iter().collect());
+
+        // Nothing is left of the second; the tag comes back still.
+        let taken = take(&mut history, Direction::Undo);
+        assert_eq!(
+            taken.entry.undo,
+            Step::Change(LibraryChange::RestoreTags(vec![deleted(vec![ItemId(1)])]))
         );
         assert_eq!(next(&mut history, Direction::Undo), None);
     }

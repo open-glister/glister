@@ -3,8 +3,8 @@
 
 //! The main window: the sidebar and the page shown, with the frosted
 //! header and notes floating over their top and bottom. The pages are the
-//! timeline, Favourites, Recently imported, No date, the Trash and the
-//! albums, People and its people and groups, the settings, and the
+//! timeline, Favourites, Recently imported, No date, the Trash, the
+//! albums and the tags, People and its people and groups, the settings, and the
 //! Shotwell import, which an empty library opens. The viewer opens over them, from a timeline or a face.
 //!
 //! Going back is one path, for Esc and the back buttons alike: out of the
@@ -18,14 +18,15 @@
 //! while something is selected, and in the menu of a secondary click on a
 //! picture. "Change date and time…" and the favourite's heart also work on
 //! the picture the viewer shows, from its header, Ctrl+Shift+D or Ctrl+D.
-//! The window stores what they change, favourites, albums and the Trash,
+//! "Add tag…" (Ctrl+T) also tags the picture the viewer shows.
+//! The window stores what they change, favourites, albums, tags and the Trash,
 //! through the source, then shows the change everywhere without reading
 //! the timeline again. Delete moves the selection, or the picture viewed,
 //! to the Trash at once; in the Trash, it deletes for good, once
 //! confirmed, as GNOME Files does.
 //!
-//! Ctrl+Z undoes the last change to favourites, albums, the Trash or
-//! dates, and Ctrl+Shift+Z redoes it ([`crate::undo`]); the note after
+//! Ctrl+Z undoes the last change to favourites, albums, tags, the Trash
+//! or dates, and Ctrl+Shift+Z redoes it ([`crate::undo`]); the note after
 //! such a change offers to undo it.
 //!
 //! F5 plays a slideshow full screen: of the selection, or of the whole
@@ -69,8 +70,8 @@ use crate::{
     shortcuts::{self, Command, Scope},
     sidebar::{Destination, Sidebar},
     source::{
-        Album, AlbumId, ImportFrom, ItemId, LibraryChange, LibrarySource, LocalFuture, MediaKind,
-        TimelineItem,
+        Album, AlbumId, DeletedTag, ImportFrom, ItemId, LibraryChange, LibrarySource, LocalFuture,
+        MediaKind, Tag, TagId, TimelineItem,
     },
     timeline_view::TimelineView,
     trash,
@@ -100,6 +101,7 @@ pub enum Page {
     NoDate,
     Trash,
     Album(AlbumId),
+    Tag(TagId),
     People,
     Person(PersonId),
     Group(GroupId),
@@ -118,7 +120,8 @@ impl Page {
             | Page::RecentlyImported
             | Page::NoDate
             | Page::Trash
-            | Page::Album(_) => "collection",
+            | Page::Album(_)
+            | Page::Tag(_) => "collection",
             Page::People => "people",
             Page::Person(_) => "person",
             Page::Group(_) => "group",
@@ -140,6 +143,7 @@ impl Page {
             Page::NoDate => Some(Collection::NoDate),
             Page::Trash => Some(Collection::Trash),
             Page::Album(album) => Some(Collection::Album(album)),
+            Page::Tag(tag) => Some(Collection::Tag(tag)),
             _ => None,
         }
     }
@@ -153,6 +157,7 @@ impl Page {
             Page::NoDate => Some(Destination::NoDate),
             Page::Trash => Some(Destination::Trash),
             Page::Album(album) => Some(Destination::Album(album)),
+            Page::Tag(tag) => Some(Destination::Tag(tag)),
             Page::Settings | Page::Import | Page::FolderImport => None,
             Page::DeviceImport(device) => Some(Destination::Device(device)),
             Page::People | Page::Person(_) | Page::Group(_) => Some(Destination::People),
@@ -185,10 +190,12 @@ struct Navigation {
     items: Rc<RefCell<Vec<TimelineItem>>>,
     /// The items in the Trash, in the timeline's order.
     trash: RefCell<Vec<TimelineItem>>,
-    /// Favourites, the Trash, or an album.
+    /// Favourites, the Trash, an album or a tag.
     collection: CollectionPage,
     /// Every album, by name, as last read.
     albums: RefCell<Vec<Album>>,
+    /// Every tag, as a tree, as last read.
+    tags: RefCell<Vec<Tag>>,
     selection: SelectionActions,
     /// The window's header, which the viewer's replaces while open.
     header: gtk::Widget,
@@ -300,7 +307,8 @@ impl Navigation {
                 | Page::RecentlyImported
                 | Page::NoDate
                 | Page::Trash
-                | Page::Album(_),
+                | Page::Album(_)
+                | Page::Tag(_),
                 _,
             ) => self.collection_title(page),
             (Page::Settings, _) => "Settings".to_owned(),
@@ -364,6 +372,7 @@ impl Navigation {
     fn collection_title(&self, page: Page) -> String {
         match page {
             Page::Album(album) => self.album_name(album).unwrap_or_default(),
+            Page::Tag(tag) => self.tag_name(tag).unwrap_or_default(),
             Page::Trash => "Trash".to_owned(),
             Page::RecentlyImported => "Recently imported".to_owned(),
             Page::NoDate => "No date".to_owned(),
@@ -379,9 +388,33 @@ impl Navigation {
             .map(|known| known.name.clone())
     }
 
+    fn tag_name(&self, tag: TagId) -> Option<String> {
+        self.tags
+            .borrow()
+            .iter()
+            .find(|known| known.id == tag)
+            .map(|known| known.name.clone())
+    }
+
+    /// The names of the tags `tag` sits under, from the top: "Places ›
+    /// France". `None` for a tag at the top.
+    fn tag_parents(&self, tag: &Tag) -> Option<String> {
+        let tags = self.tags.borrow();
+        let mut names = Vec::new();
+        let mut parent = tag.parent;
+        // A tree has fewer levels than tags: a loop would end there.
+        while let Some(id) = parent.filter(|_| names.len() < tags.len()) {
+            let above = tags.iter().find(|known| known.id == id)?;
+            names.push(above.name.as_str());
+            parent = above.parent;
+        }
+        names.reverse();
+        (!names.is_empty()).then(|| names.join(" › "))
+    }
+
     /// Shows the pictures of the collection shown, if one is: those taken
     /// from the timeline's items (the favourites, the undated, every item
-    /// by import), the Trash's, or the album's, read again.
+    /// by import), the Trash's, or the album's or the tag's, read again.
     fn refresh_collection(self: &Rc<Self>) {
         let page = self.current.get();
         let started = Instant::now();
@@ -410,42 +443,54 @@ impl Navigation {
                     started.elapsed().as_secs_f64() * 1000.0
                 );
             }
-            Page::Album(album) => {
-                let source = self.source.clone();
-                let navigation = Rc::downgrade(self);
-                glib::spawn_future_local(async move {
-                    let result = source.album_items(album).await;
-                    let Some(navigation) = navigation.upgrade() else {
-                        return;
-                    };
-                    let ids: HashSet<ItemId> = match result {
-                        Ok(ids) => ids.into_iter().collect(),
-                        Err(error) => {
-                            navigation.notifications.show(&error);
-                            return;
-                        }
-                    };
-                    if navigation.current.get() != page {
-                        return;
-                    }
-                    // In the timeline's order, which is the album's.
-                    let items: Vec<TimelineItem> = navigation
-                        .items
-                        .borrow()
-                        .iter()
-                        .filter(|item| ids.contains(&item.id))
-                        .cloned()
-                        .collect();
-                    let count = items.len();
-                    navigation.collection.show(items);
-                    glister_profiler::profile!(
-                        "album: {count} items shown in {:.2}ms",
-                        started.elapsed().as_secs_f64() * 1000.0
-                    );
-                });
-            }
+            Page::Album(album) => self.show_listed(page, self.source.album_items(album), started),
+            Page::Tag(tag) => self.show_listed(page, self.source.tag_items(tag), started),
             _ => {}
         }
+    }
+
+    /// Shows the items `listed` gives, those of the collection `page`, in
+    /// the timeline's order, if it is still shown.
+    fn show_listed(
+        self: &Rc<Self>,
+        page: Page,
+        listed: LocalFuture<Result<Vec<ItemId>, String>>,
+        started: Instant,
+    ) {
+        let navigation = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = listed.await;
+            let Some(navigation) = navigation.upgrade() else {
+                return;
+            };
+            let ids: HashSet<ItemId> = match result {
+                Ok(ids) => ids.into_iter().collect(),
+                Err(error) => {
+                    navigation.notifications.show(&error);
+                    return;
+                }
+            };
+            let Some(collection) = page
+                .collection()
+                .filter(|_| navigation.current.get() == page)
+            else {
+                return;
+            };
+            let items: Vec<TimelineItem> = navigation
+                .items
+                .borrow()
+                .iter()
+                .filter(|item| ids.contains(&item.id))
+                .cloned()
+                .collect();
+            let count = items.len();
+            navigation.collection.show(items);
+            glister_profiler::profile!(
+                "{}: {count} items shown in {:.2}ms",
+                collection.name(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        });
     }
 
     /// Reads the albums again, for the sidebar and the titles; leaves the
@@ -469,17 +514,50 @@ impl Navigation {
         self.sidebar.set_albums(&albums);
         let known: HashSet<AlbumId> = albums.iter().map(|album| album.id).collect();
         self.albums.replace(albums);
-        let exists = |page: &Page| match page {
+        self.pages_changed(|page| match page {
             Page::Album(album) => known.contains(album),
             _ => true,
-        };
-        self.history.borrow_mut().retain(exists);
+        });
+    }
+
+    /// Reads the tags again, for the sidebar, the titles and the counts;
+    /// leaves the page of a tag that is gone.
+    fn read_tags(self: &Rc<Self>) -> LocalFuture<()> {
+        let source = self.source.clone();
+        let navigation = Rc::downgrade(self);
+        Box::pin(async move {
+            let result = source.tags().await;
+            let Some(navigation) = navigation.upgrade() else {
+                return;
+            };
+            match result {
+                Ok(tags) => navigation.tags_read(tags),
+                Err(error) => navigation.notifications.show(&error),
+            }
+        })
+    }
+
+    fn tags_read(self: &Rc<Self>, tags: Vec<Tag>) {
+        self.sidebar.set_tags(&tags);
+        let known: HashSet<TagId> = tags.iter().map(|tag| tag.id).collect();
+        self.tags.replace(tags);
+        self.pages_changed(|page| match page {
+            Page::Tag(tag) => known.contains(tag),
+            _ => true,
+        });
+    }
+
+    /// The albums or the tags were read again: the pages of those gone
+    /// leave the way back, the page shown goes to Photos if it is one of
+    /// them, or else shows its name again.
+    fn pages_changed(self: &Rc<Self>, exists: impl Fn(&Page) -> bool) {
+        self.history.borrow_mut().retain(&exists);
         let current = self.current.get();
         if !exists(&current) {
             self.go_top(Page::Photos);
             return;
         }
-        if let Page::Album(_) = current {
+        if let Page::Album(_) | Page::Tag(_) = current {
             self.title.set_label(&self.collection_title(current));
         }
         self.back.set_visible(!self.history.borrow().is_empty());
@@ -711,6 +789,260 @@ impl Navigation {
         });
     }
 
+    /// Asks which tag, or a new one, to give `items`, in a chooser under
+    /// `anchor`: the header's "Add tag…", or the viewer's ⓘ button.
+    /// Returns the chooser, open.
+    fn choose_tag(self: &Rc<Self>, items: Vec<TimelineItem>, anchor: &gtk::Widget) -> gtk::Popover {
+        let tags = self.tags.borrow().clone();
+        let details = tags.iter().map(|tag| self.tag_parents(tag)).collect();
+        let entries = tags.into_iter().map(|tag| (tag.id, tag.name)).collect();
+        let navigation = Rc::downgrade(self);
+        name_chooser::choose_with_details(
+            anchor,
+            entries,
+            details,
+            "Tag name, or one below",
+            true,
+            move |choice| {
+                if let Some(navigation) = navigation.upgrade() {
+                    navigation.add_tag(choice, &items);
+                }
+            },
+        )
+    }
+
+    fn add_tag(self: &Rc<Self>, choice: Choice<TagId>, items: &[TimelineItem]) {
+        let started = Instant::now();
+        let ids: Vec<ItemId> = items.iter().map(|item| item.id).collect();
+        match choice {
+            Choice::Existing(tag) => {
+                let name = self.tag_name(tag).unwrap_or_default();
+                let change = LibraryChange::AddTag { tag, items: ids };
+                self.store(change, move |navigation, added| {
+                    navigation.tags_changed();
+                    if added.is_empty() {
+                        navigation
+                            .notifications
+                            .show(&format!("Already tagged “{name}”."));
+                        return;
+                    }
+                    let what = format!("tagged {} with “{name}”", navigation.items_text(&added));
+                    glister_profiler::profile!(
+                        "tags: {} items tagged in {:.2}ms",
+                        added.len(),
+                        started.elapsed().as_secs_f64() * 1000.0
+                    );
+                    navigation.record(
+                        Entry {
+                            what,
+                            undo: Step::Change(LibraryChange::RemoveTag {
+                                tag,
+                                items: added.clone(),
+                            }),
+                            redo: Step::Change(LibraryChange::AddTag {
+                                tag,
+                                items: added.clone(),
+                            }),
+                            items: added,
+                        },
+                        true,
+                    );
+                });
+            }
+            Choice::New(name) => {
+                if refuse_typed_tag_name(&self.notifications, &name) {
+                    return;
+                }
+                let what = albums::items_text(items);
+                let source = self.source.clone();
+                let navigation = Rc::downgrade(self);
+                self.write(async move {
+                    let result = source.create_tag(name.clone(), ids.clone()).await;
+                    let Some(navigation) = navigation.upgrade() else {
+                        return;
+                    };
+                    match result {
+                        // A new tag is on all of them.
+                        Ok(tag) => {
+                            glister_profiler::profile!(
+                                "tags: {} items tagged with a new tag in {:.2}ms",
+                                ids.len(),
+                                started.elapsed().as_secs_f64() * 1000.0
+                            );
+                            navigation.record(
+                                Entry {
+                                    what: format!("tagged {what} with the new tag “{name}”"),
+                                    undo: Step::Change(LibraryChange::DeleteTag(tag)),
+                                    redo: Step::Change(LibraryChange::RestoreTags(vec![
+                                        DeletedTag {
+                                            id: tag,
+                                            parent: None,
+                                            name,
+                                            items: ids,
+                                            shotwell_names: Vec::new(),
+                                        },
+                                    ])),
+                                    items: Vec::new(),
+                                },
+                                true,
+                            );
+                            navigation.tags_changed();
+                        }
+                        Err(error) => navigation.notifications.show(&error),
+                    }
+                });
+            }
+        }
+    }
+
+    fn remove_tag(self: &Rc<Self>, tag: TagId, items: &[TimelineItem]) {
+        let started = Instant::now();
+        let ids: Vec<ItemId> = items.iter().map(|item| item.id).collect();
+        let name = self.tag_name(tag).unwrap_or_default();
+        let change = LibraryChange::RemoveTag { tag, items: ids };
+        self.store(change, move |navigation, removed| {
+            navigation.tags_changed();
+            if removed.is_empty() {
+                navigation
+                    .notifications
+                    .show(&format!("Already without “{name}”."));
+                return;
+            }
+            glister_profiler::profile!(
+                "tags: {} items untagged in {:.2}ms",
+                removed.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            let what = format!(
+                "removed the tag “{name}” from {}",
+                navigation.items_text(&removed)
+            );
+            navigation.record(
+                Entry {
+                    what,
+                    undo: Step::Change(LibraryChange::AddTag {
+                        tag,
+                        items: removed.clone(),
+                    }),
+                    redo: Step::Change(LibraryChange::RemoveTag {
+                        tag,
+                        items: removed.clone(),
+                    }),
+                    items: removed,
+                },
+                true,
+            );
+        });
+    }
+
+    /// Asks for the tag shown's new name, from its Rename button.
+    fn rename_tag(self: &Rc<Self>) {
+        let Page::Tag(tag) = self.current.get() else {
+            return;
+        };
+        let old = self.tag_name(tag).unwrap_or_default();
+        let navigation = Rc::downgrade(self);
+        albums::ask_name(
+            &header_actions::anchor(&self.collection.rename),
+            &old.clone(),
+            "Tag name",
+            "Rename",
+            move |name| {
+                let Some(navigation) = navigation.upgrade().filter(|_| name != old) else {
+                    return;
+                };
+                if refuse_typed_tag_name(&navigation.notifications, &name) {
+                    return;
+                }
+                let change = LibraryChange::RenameTag {
+                    tag,
+                    name: name.clone(),
+                };
+                let old = old.clone();
+                navigation.store(change, move |navigation, _| {
+                    // The sidebar and the title show it: no note.
+                    navigation.record(
+                        Entry {
+                            what: format!("renamed the tag “{old}” to “{name}”"),
+                            undo: Step::Change(LibraryChange::RenameTag { tag, name: old }),
+                            redo: Step::Change(LibraryChange::RenameTag { tag, name }),
+                            items: Vec::new(),
+                        },
+                        false,
+                    );
+                    navigation.tags_changed();
+                });
+            },
+        );
+    }
+
+    /// Deletes the tag shown, with the tags under it, once confirmed; their
+    /// pictures stay.
+    fn delete_tag(self: &Rc<Self>) {
+        let Page::Tag(tag) = self.current.get() else {
+            return;
+        };
+        let name = self.tag_name(tag).unwrap_or_default();
+        let parent = self.stack.root().and_downcast::<gtk::Window>();
+        let source = self.source.clone();
+        let navigation = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let count = match source.tagged_count(tag).await {
+                Ok(count) => count,
+                Err(error) => {
+                    if let Some(navigation) = navigation.upgrade() {
+                        navigation.notifications.show(&error);
+                    }
+                    return;
+                }
+            };
+            if !albums::confirm_delete_tag(parent, &name, count).await {
+                return;
+            }
+            let Some(asked) = navigation.upgrade() else {
+                return;
+            };
+            asked.write(async move {
+                let started = Instant::now();
+                let result = source.delete_tag(tag).await;
+                let Some(navigation) = navigation.upgrade() else {
+                    return;
+                };
+                match result {
+                    Ok(deleted) => {
+                        glister_profiler::profile!(
+                            "tags: {} tags deleted in {:.2}ms",
+                            deleted.len(),
+                            started.elapsed().as_secs_f64() * 1000.0
+                        );
+                        navigation.record(
+                            Entry {
+                                what: format!("deleted the tag “{name}”"),
+                                undo: Step::Change(LibraryChange::RestoreTags(deleted)),
+                                redo: Step::Change(LibraryChange::DeleteTag(tag)),
+                                items: Vec::new(),
+                            },
+                            true,
+                        );
+                        // Leaves its page.
+                        navigation.tags_changed();
+                    }
+                    Err(error) => navigation.notifications.show(&error),
+                }
+            });
+        });
+    }
+
+    /// Tags changed: the sidebar, the tag shown and the viewer's
+    /// inspector follow.
+    fn tags_changed(self: &Rc<Self>) {
+        glib::spawn_future_local(self.read_tags());
+        if let Page::Tag(_) = self.current.get() {
+            self.refresh_collection();
+        }
+        self.viewer.tags_changed();
+    }
+
     /// Reads the Trash again, for the sidebar and the Trash's page.
     fn read_trash(self: &Rc<Self>) -> LocalFuture<()> {
         let source = self.source.clone();
@@ -799,6 +1131,8 @@ impl Navigation {
         merge(&mut trash, &items);
         self.set_trash(trash);
         self.timeline_changed();
+        // The tags count items out of the Trash.
+        glib::spawn_future_local(self.read_tags());
         // A person's photos are read again with People; until then,
         // these leave them too.
         if let Some(people) = &self.people {
@@ -866,6 +1200,7 @@ impl Navigation {
         }
         merge(&mut self.items.borrow_mut(), &items);
         self.timeline_changed();
+        glib::spawn_future_local(self.read_tags());
         self.refresh();
         self.update_selection();
         items
@@ -951,39 +1286,45 @@ impl Navigation {
         // "New album" is not a page: the sidebar marks the page shown again.
         self.sidebar.select(self.current.get().destination());
         let navigation = Rc::downgrade(self);
-        albums::ask_name(&self.sidebar.new_album_row(), "", "Create", move |name| {
-            let Some(navigation) = navigation.upgrade() else {
-                return;
-            };
-            let (source, weak) = (navigation.source.clone(), Rc::downgrade(&navigation));
-            navigation.write(async move {
-                let result = source.create_album(name.clone(), Vec::new()).await;
-                let Some(navigation) = weak.upgrade() else {
+        albums::ask_name(
+            &self.sidebar.new_album_row(),
+            "",
+            "Album name",
+            "Create",
+            move |name| {
+                let Some(navigation) = navigation.upgrade() else {
                     return;
                 };
-                match result {
-                    Ok(album) => {
-                        // Its page shows it: no note.
-                        navigation.record(
-                            Entry {
-                                what: format!("created the album “{name}”"),
-                                undo: Step::Change(LibraryChange::DeleteAlbum(album)),
-                                redo: Step::Change(LibraryChange::RestoreAlbum {
-                                    album,
-                                    name,
+                let (source, weak) = (navigation.source.clone(), Rc::downgrade(&navigation));
+                navigation.write(async move {
+                    let result = source.create_album(name.clone(), Vec::new()).await;
+                    let Some(navigation) = weak.upgrade() else {
+                        return;
+                    };
+                    match result {
+                        Ok(album) => {
+                            // Its page shows it: no note.
+                            navigation.record(
+                                Entry {
+                                    what: format!("created the album “{name}”"),
+                                    undo: Step::Change(LibraryChange::DeleteAlbum(album)),
+                                    redo: Step::Change(LibraryChange::RestoreAlbum {
+                                        album,
+                                        name,
+                                        items: Vec::new(),
+                                    }),
                                     items: Vec::new(),
-                                }),
-                                items: Vec::new(),
-                            },
-                            false,
-                        );
-                        navigation.read_albums().await;
-                        navigation.go_top(Page::Album(album));
+                                },
+                                false,
+                            );
+                            navigation.read_albums().await;
+                            navigation.go_top(Page::Album(album));
+                        }
+                        Err(error) => navigation.notifications.show(&error),
                     }
-                    Err(error) => navigation.notifications.show(&error),
-                }
-            });
-        });
+                });
+            },
+        );
     }
 
     /// Asks for the album shown's new name, from its Rename button.
@@ -996,6 +1337,7 @@ impl Navigation {
         albums::ask_name(
             &header_actions::anchor(&self.collection.rename),
             &old.clone(),
+            "Album name",
             "Rename",
             move |name| {
                 let Some(navigation) = navigation.upgrade().filter(|_| name != old) else {
@@ -1114,6 +1456,7 @@ impl Navigation {
             single: view.single_selected().map(|(_, item)| item),
             favourites: view.selected_favourites(),
             album: view == self.collection.timeline && matches!(self.current.get(), Page::Album(_)),
+            tag: view == self.collection.timeline && matches!(self.current.get(), Page::Tag(_)),
             trash: view == self.collection.timeline && self.current.get() == Page::Trash,
             people: self.enabled.get(),
         });
@@ -1199,6 +1542,15 @@ impl Navigation {
                 self.selection.activate(Action::AddFavourite)
                     || self.selection.activate(Action::RemoveFavourite)
             }
+            Command::AddTag => match viewed {
+                Some(item) => {
+                    let chooser = self.choose_tag(vec![item], &self.viewer.tag_anchor());
+                    // Its anchor is in the header, which must stay.
+                    self.viewer.keep_header_while(&chooser);
+                    true
+                }
+                None => self.selection.activate(Action::AddTag),
+            },
             // Not in the Trash, nor during a slideshow.
             Command::Slideshow if viewing => self.viewer.start_slideshow(),
             Command::Slideshow => self.selection.activate(Action::Slideshow),
@@ -1253,6 +1605,17 @@ impl Navigation {
             Action::RemoveFromAlbum => {
                 if let Page::Album(album) = self.current.get() {
                     self.remove_from_album(album, &view.selected_items());
+                }
+            }
+            Action::AddTag => {
+                if let Some(button) = self.selection.button(Action::AddTag) {
+                    let anchor = header_actions::anchor(&button);
+                    self.choose_tag(view.selected_items(), &anchor);
+                }
+            }
+            Action::RemoveTag => {
+                if let Page::Tag(tag) = self.current.get() {
+                    self.remove_tag(tag, &view.selected_items());
                 }
             }
             Action::MoveToTrash => self.move_to_trash(view.selected_items()),
@@ -1439,6 +1802,11 @@ impl Navigation {
             | LibraryChange::RestoreAlbum { .. } => {
                 glib::spawn_future_local(self.read_albums());
             }
+            LibraryChange::AddTag { .. }
+            | LibraryChange::RemoveTag { .. }
+            | LibraryChange::RenameTag { .. }
+            | LibraryChange::DeleteTag(_)
+            | LibraryChange::RestoreTags(_) => self.tags_changed(),
             LibraryChange::MoveToTrash(_) => {
                 self.trashed(&changed);
             }
@@ -1606,6 +1974,18 @@ impl Navigation {
 
 /// `what` as a sentence: "moved 2 photos to the Trash" becomes "Moved 2
 /// photos to the Trash."
+/// Whether the tag name the user typed is refused, saying why: `|` is
+/// the level separator of the paths other programs read from sidecars
+/// (`lr:hierarchicalSubject`). A name the library holds already, imported
+/// or brought back by an undo, may have one.
+fn refuse_typed_tag_name(notifications: &Notifications, name: &str) -> bool {
+    let refused = name.contains('|');
+    if refused {
+        notifications.show("A tag name cannot hold “|”, which other programs read as a level.");
+    }
+    refused
+}
+
 fn sentence(what: &str) -> String {
     let mut characters = what.chars();
     let first = characters
@@ -1783,6 +2163,7 @@ pub fn build(
         trash: RefCell::default(),
         collection,
         albums: RefCell::default(),
+        tags: RefCell::default(),
         selection: SelectionActions::new({
             let weak = weak.clone();
             move |action| {
@@ -1820,7 +2201,17 @@ pub fn build(
     let weak = Rc::downgrade(&navigation);
     navigation.collection.rename.connect_clicked(move |_| {
         if let Some(navigation) = weak.upgrade() {
-            navigation.rename_album();
+            match navigation.current.get() {
+                Page::Album(_) => navigation.rename_album(),
+                Page::Tag(_) => navigation.rename_tag(),
+                _ => {}
+            }
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
+    navigation.collection.delete_tag.connect_clicked(move |_| {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.delete_tag();
         }
     });
     let weak = Rc::downgrade(&navigation);
@@ -1843,6 +2234,7 @@ pub fn build(
         }
     });
     glib::spawn_future_local(navigation.read_albums());
+    glib::spawn_future_local(navigation.read_tags());
     glib::spawn_future_local(navigation.read_trash());
     let weak_viewer = Rc::downgrade(&viewer);
     let weak = Rc::downgrade(&navigation);
@@ -2015,6 +2407,7 @@ pub fn build(
                 Destination::Trash => navigation.go_top(Page::Trash),
                 Destination::Album(album) => navigation.go_top(Page::Album(album)),
                 Destination::NewAlbum => navigation.new_album(),
+                Destination::Tag(tag) => navigation.go_top(Page::Tag(tag)),
                 Destination::People => navigation.go_top(Page::People),
                 Destination::Device(device) => navigation.import_device(device),
             }
@@ -2095,6 +2488,8 @@ pub fn build(
                     navigation.refresh();
                 }
                 navigation.timeline_changed();
+                // An import may have brought tags.
+                glib::spawn_future_local(navigation.read_tags());
             }
             glister_profiler::profile_mark!(origin, "timeline: {count} items received");
             if std::mem::take(&mut first) && count == 0 {

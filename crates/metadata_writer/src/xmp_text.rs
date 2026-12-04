@@ -15,6 +15,9 @@
 //! `rdf:Description`; a property removed goes with the white space before
 //! it. Anything else (a property given twice, in another form, a document
 //! that is not XMP) is refused: never guessed at.
+//!
+//! Unordered lists, such as the keywords of `dc:subject`, are edited by
+//! [`bag`].
 
 use std::ops::Range;
 
@@ -24,12 +27,14 @@ const NS_RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const NS_X: &str = "adobe:ns:meta/";
 const NS_EXIF: &str = "http://ns.adobe.com/exif/1.0/";
 const NS_PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
+const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
+const NS_LIGHTROOM: &str = "http://ns.adobe.com/lightroom/1.0/";
 
 /// Larger documents are refused, as the reader refuses them.
 pub(crate) const MAX_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_NODES: u32 = 100_000;
 
-/// A simple XMP property: its namespace, the prefix it gets when the
+/// An XMP property: its namespace, the prefix it gets when the
 /// document does not declare that namespace yet, and its name.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Property {
@@ -51,6 +56,24 @@ pub(crate) const DATE_CREATED: Property = Property {
     namespace: NS_PHOTOSHOP,
     prefix: "photoshop",
     name: "DateCreated",
+};
+
+/// The keywords: the names of the picture's tags, an unordered list
+/// (`rdf:Bag`) as the Dublin Core schema states it. darktable, digiKam,
+/// Lightroom and Immich read them there.
+pub(crate) const SUBJECT: Property = Property {
+    namespace: NS_DC,
+    prefix: "dc",
+    name: "subject",
+};
+
+/// The keywords with their place among the tags, each a path from the top
+/// with its levels joined by `|` (`Places|Paris`): Lightroom's form, which
+/// darktable and digiKam read and write too.
+pub(crate) const HIERARCHICAL_SUBJECT: Property = Property {
+    namespace: NS_LIGHTROOM,
+    prefix: "lr",
+    name: "hierarchicalSubject",
 };
 
 /// A new sidecar, before its properties are added. Both namespaces Glister
@@ -75,7 +98,8 @@ pub enum Unsupported {
     /// elements of XMP, or with other elements at their level.
     NotXmp,
     /// A property Glister writes is given more than once, or in a form
-    /// other than an attribute or an element holding only text.
+    /// other than an attribute or an element holding only text, or, for a
+    /// list, an element holding one `rdf:Bag` of items holding only text.
     PropertyForm,
     /// The prefix Glister would declare already names another namespace.
     PrefixTaken,
@@ -89,7 +113,7 @@ impl std::fmt::Display for Unsupported {
         f.write_str(match self {
             Self::NotXml => "not well-formed XML",
             Self::NotXmp => "not an XMP document",
-            Self::PropertyForm => "a date property in a form Glister does not edit",
+            Self::PropertyForm => "a date or keyword property in a form Glister does not edit",
             Self::PrefixTaken => "a namespace prefix used for another namespace",
             Self::NotVerified => "the edit did not read back as intended",
         })
@@ -265,20 +289,7 @@ fn insert(
     property: Property,
     value: &str,
 ) -> Result<String, Unsupported> {
-    let declared = description
-        .namespaces()
-        .find(|namespace| namespace.uri() == property.namespace && namespace.name().is_some())
-        .and_then(|namespace| namespace.name());
-    let (prefix, declare) = match declared {
-        Some(prefix) => (prefix, false),
-        None if description
-            .lookup_namespace_uri(Some(property.prefix))
-            .is_some() =>
-        {
-            return Err(Unsupported::PrefixTaken);
-        }
-        None => (property.prefix, true),
-    };
+    let (prefix, declare) = prefix_for(description, property)?;
     let start = description.range().start;
     let at = start_tag_content_end(text, start).ok_or(Unsupported::NotXml)?;
     let separator = attribute_separator(&text[start..at]);
@@ -297,9 +308,32 @@ fn insert(
     Ok(splice(text, at..at, &addition))
 }
 
-/// Where the attributes of the start tag beginning at `start` end: before
-/// the white space, if any, that precedes its closing `>` or `/>`.
-fn start_tag_content_end(text: &str, start: usize) -> Option<usize> {
+/// The prefix naming `property`'s namespace in `description`, and whether
+/// it must be declared: a prefix the document already gives that
+/// namespace, else the usual one, unless it names another namespace there.
+fn prefix_for<'input>(
+    description: Node<'_, 'input>,
+    property: Property,
+) -> Result<(&'input str, bool), Unsupported> {
+    let declared = description
+        .namespaces()
+        .find(|namespace| namespace.uri() == property.namespace && namespace.name().is_some())
+        .and_then(|namespace| namespace.name());
+    match declared {
+        Some(prefix) => Ok((prefix, false)),
+        None if description
+            .lookup_namespace_uri(Some(property.prefix))
+            .is_some() =>
+        {
+            Err(Unsupported::PrefixTaken)
+        }
+        None => Ok((property.prefix, true)),
+    }
+}
+
+/// Where the start tag beginning at `start` ends: at its closing `>` or
+/// `/>`.
+fn start_tag_end(text: &str, start: usize) -> Option<usize> {
     let mut quote = None;
     for (offset, byte) in text.as_bytes()[start..].iter().enumerate() {
         match (quote, byte) {
@@ -307,17 +341,23 @@ fn start_tag_content_end(text: &str, start: usize) -> Option<usize> {
             (Some(open), _) if open == *byte => quote = None,
             (None, b'>') => {
                 let close = start + offset;
-                let close = if text[..close].ends_with('/') {
+                return Some(if text[..close].ends_with('/') {
                     close - 1
                 } else {
                     close
-                };
-                return Some(text[..close].trim_end().len());
+                });
             }
             _ => {}
         }
     }
     None
+}
+
+/// Where the attributes of the start tag beginning at `start` end: before
+/// the white space, if any, that precedes its closing `>` or `/>`.
+fn start_tag_content_end(text: &str, start: usize) -> Option<usize> {
+    let close = start_tag_end(text, start)?;
+    Some(text[..close].trim_end().len())
 }
 
 /// What goes before a new attribute: a line break and the last line's
@@ -326,9 +366,14 @@ fn attribute_separator(tag: &str) -> String {
     let Some((_, last_line)) = tag.rsplit_once('\n') else {
         return " ".to_owned();
     };
-    let newline = if tag.contains("\r\n") { "\r\n" } else { "\n" };
+    let newline = newline(tag);
     let indentation = &last_line[..last_line.len() - last_line.trim_start().len()];
     format!("{newline}{indentation}")
+}
+
+/// The line break `text` uses.
+fn newline(text: &str) -> &'static str {
+    if text.contains("\r\n") { "\r\n" } else { "\n" }
 }
 
 fn splice(text: &str, range: Range<usize>, replacement: &str) -> String {
@@ -354,6 +399,10 @@ fn escape(value: &str) -> String {
     }
     escaped
 }
+
+mod bag;
+
+pub(crate) use bag::{bag_items, set_bag};
 
 #[cfg(test)]
 mod tests;

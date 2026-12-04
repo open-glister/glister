@@ -85,7 +85,7 @@ fn read(path: &Path) -> String {
 }
 
 /// The edit that sets `photoshop:DateCreated` in `text`.
-fn set_date_created(text: &str) -> Result<Edit, Unsupported> {
+fn set_date_created(text: &str) -> Result<Edit, SidecarError> {
     Ok(xmp_text::set_property(text, DATE_CREATED, DATE)?.map_or(Edit::Keep, Edit::Replace))
 }
 
@@ -491,5 +491,222 @@ fn a_sidecar_changed_while_glister_deletes_it_is_read_again() {
     assert_eq!(result.expect("kept"), Written::Unchanged);
     assert_eq!(calls, 2);
     assert_eq!(read(&library.sidecar()), changed);
+    library.assert_untouched();
+}
+
+fn keywords(names: &[&str], paths: &[&str]) -> Keywords {
+    let strings = |values: &[&str]| values.iter().map(|value| (*value).to_owned()).collect();
+    Keywords {
+        names: strings(names),
+        paths: strings(paths),
+    }
+}
+
+impl Library {
+    fn write_keywords(
+        &self,
+        wanted: &Keywords,
+        added: &Keywords,
+    ) -> Result<(Written, Keywords), SidecarError> {
+        write_keywords(self.root.path(), &self.photo, wanted, added, |_| Ok(()))
+    }
+}
+
+#[test]
+fn merging_keeps_what_others_wrote_and_removes_only_what_glister_added() {
+    let list = |values: &[&str]| keywords(values, &[]).names;
+    let present = list(&["a", "b", "c", "d"]);
+    let added = list(&["b", "d", "e"]);
+
+    let (items, now_added) = merge(&present, &list(&["c", "d", "f", "f"]), &added);
+
+    // `a` and `c` were another program's; `b` was Glister's and is no
+    // longer wanted; `d` stays Glister's; `f` is new.
+    assert_eq!(items, list(&["a", "c", "d", "f"]));
+    assert_eq!(now_added, list(&["d", "f"]));
+}
+
+#[test]
+fn keywords_create_a_sidecar_and_their_undoing_deletes_it() {
+    let library = Library::new();
+    let wanted = keywords(&["Paris"], &["Places|Paris"]);
+
+    let (written, added) = library
+        .write_keywords(&wanted, &Keywords::default())
+        .expect("written");
+
+    assert_eq!(written, Written::Created);
+    assert_eq!(added, wanted);
+    let created = read(&library.sidecar());
+    assert!(created.contains("<rdf:li>Places|Paris</rdf:li>"));
+    assert_eq!(
+        library.write_keywords(&wanted, &added).expect("written"),
+        (Written::Unchanged, wanted.clone())
+    );
+    library.assert_untouched();
+
+    let (written, added) = library
+        .write_keywords(&Keywords::default(), &added)
+        .expect("removed");
+
+    assert_eq!((written, added), (Written::Deleted, Keywords::default()));
+    assert!(!library.sidecar().exists());
+    library.assert_untouched();
+}
+
+#[test]
+fn no_keywords_create_no_sidecar() {
+    let library = Library::new();
+
+    let result = library.write_keywords(&Keywords::default(), &keywords(&["gone"], &[]));
+
+    assert_eq!(
+        result.expect("nothing to do"),
+        (Written::Unchanged, Keywords::default())
+    );
+    assert!(!library.sidecar().exists());
+}
+
+#[test]
+fn keywords_and_a_date_share_a_sidecar_until_both_are_gone() {
+    let library = Library::new();
+    let wanted = keywords(&["Paris"], &["Places|Paris"]);
+    library.write().expect("date written");
+    let (_, added) = library
+        .write_keywords(&wanted, &Keywords::default())
+        .expect("keywords written");
+
+    assert_eq!(
+        library
+            .write_keywords(&Keywords::default(), &added)
+            .expect("removed")
+            .0,
+        Written::Updated
+    );
+    assert_eq!(library.remove().expect("removed"), Written::Deleted);
+    library.assert_untouched();
+}
+
+#[test]
+fn another_programs_keywords_stay_and_its_sidecar_comes_back_byte_for_byte() {
+    for fixture in [DARKTABLE, DIGIKAM] {
+        let library = Library::new();
+        fs::write(library.sidecar(), fixture).expect("sidecar");
+        // digiKam wrote `Beach` already: Glister wants it too, but did
+        // not add it.
+        let wanted = keywords(&["Beach", "Paris"], &["Places|Paris"]);
+
+        let (written, added) = library
+            .write_keywords(&wanted, &Keywords::default())
+            .expect("written");
+
+        assert_eq!(written, Written::Updated);
+        let updated = read(&library.sidecar());
+        assert!(updated.contains("<rdf:li>Paris</rdf:li>"));
+        assert!(updated.contains("<rdf:li>Places|Paris</rdf:li>"));
+        if fixture == DIGIKAM {
+            assert_eq!(added, keywords(&["Paris"], &["Places|Paris"]));
+            assert!(updated.contains("<rdf:li>Places|Beach</rdf:li>"));
+        } else {
+            assert_eq!(added, wanted);
+        }
+
+        let (written, added) = library
+            .write_keywords(&Keywords::default(), &added)
+            .expect("removed");
+
+        assert_eq!((written, added), (Written::Updated, Keywords::default()));
+        assert_eq!(read(&library.sidecar()), fixture);
+        library.assert_untouched();
+    }
+}
+
+#[test]
+fn a_keyword_another_program_added_meanwhile_stays() {
+    let library = Library::new();
+    let (_, added) = library
+        .write_keywords(&keywords(&["Paris"], &[]), &Keywords::default())
+        .expect("written");
+    let edited = read(&library.sidecar()).replace(
+        "<rdf:li>Paris</rdf:li>",
+        "<rdf:li>Paris</rdf:li><rdf:li>Lyon</rdf:li>",
+    );
+    fs::write(library.sidecar(), &edited).expect("edited");
+
+    library
+        .write_keywords(&Keywords::default(), &added)
+        .expect("removed");
+
+    let text = read(&library.sidecar());
+    assert!(text.contains("<rdf:li>Lyon</rdf:li>"));
+    assert!(!text.contains("Paris"));
+    library.assert_untouched();
+}
+
+#[test]
+fn keywords_in_a_form_glister_cannot_edit_are_refused() {
+    let library = Library::new();
+    let seq = DIGIKAM.replace(
+        "<rdf:Bag>\n     <rdf:li>Beach",
+        "<rdf:Seq>\n     <rdf:li>Beach",
+    );
+    let seq = seq.replacen(
+        "</rdf:Bag>\n   </dc:subject>",
+        "</rdf:Seq>\n   </dc:subject>",
+        1,
+    );
+    fs::write(library.sidecar(), &seq).expect("sidecar");
+
+    let result = library.write_keywords(&keywords(&["Paris"], &[]), &Keywords::default());
+
+    assert!(
+        matches!(
+            result,
+            Err(SidecarError::Refused(Refusal::Unsupported(
+                Unsupported::PropertyForm
+            )))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(read(&library.sidecar()), seq);
+    library.assert_untouched();
+}
+
+#[test]
+fn keywords_are_claimed_before_the_sidecar_changes_and_a_failed_claim_writes_nothing() {
+    let library = Library::new();
+    fs::write(library.sidecar(), DIGIKAM).expect("sidecar");
+    let wanted = keywords(&["Beach", "Paris"], &[]);
+    let mut claimed = Vec::new();
+
+    let result = write_keywords(
+        library.root.path(),
+        &library.photo,
+        &wanted,
+        &Keywords::default(),
+        |keywords| {
+            // Called while the sidecar is still as it was.
+            assert_eq!(read(&library.sidecar()), DIGIKAM);
+            claimed.push(keywords.clone());
+            Ok(())
+        },
+    );
+
+    // digiKam's "Beach" was there already: only "Paris" is Glister's.
+    let paris = keywords(&["Paris"], &[]);
+    assert_eq!(result.expect("written"), (Written::Updated, paris.clone()));
+    assert_eq!(claimed, vec![paris.clone()]);
+
+    let written = read(&library.sidecar());
+    let result = write_keywords(
+        library.root.path(),
+        &library.photo,
+        &Keywords::default(),
+        &paris,
+        |_| Err(io::Error::other("database unavailable")),
+    );
+
+    assert!(matches!(result, Err(SidecarError::Io(_))), "{result:?}");
+    assert_eq!(read(&library.sidecar()), written);
     library.assert_untouched();
 }

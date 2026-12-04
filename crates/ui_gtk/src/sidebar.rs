@@ -3,22 +3,27 @@
 
 //! The sidebar: the library's views, devices, albums, tags, and people.
 //! Photos, Favourites, Recently imported, No date, the Trash, the devices
-//! connected, the albums and People work; the other rows are placeholders
-//! for what the plan puts there. People shows only while it is on, and No
-//! date only while some item has no date: it is a list of work to do,
-//! which is done when it is empty, as Shotwell's "No Event".
+//! connected, the albums, the tags and People work; the other rows are
+//! placeholders for what the plan puts there. The tags show as a tree,
+//! always open, each indented under the tag it sits in, as Shotwell's and
+//! digiKam's. People shows only while it is on, and No date only while
+//! some item has no date: it is a list of work to do, which is done when
+//! it is empty, as Shotwell's "No Event".
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gtk::prelude::*;
 
 use crate::{
     device_source::{Device, DeviceId, DeviceKind},
-    source::{Album, AlbumId},
+    source::{Album, AlbumId, Tag, TagId},
 };
 
 /// The sidebar's width.
 pub const SIDEBAR_WIDTH: i32 = 210;
+
+/// How far a tag is indented under the one it sits in.
+const TAG_INDENT: i32 = 14;
 
 /// A row of the sidebar: a name, and a count once known.
 struct Row {
@@ -85,6 +90,7 @@ pub enum Destination {
     Album(AlbumId),
     /// "New album": not a page, but what makes one.
     NewAlbum,
+    Tag(TagId),
     People,
     /// A device connected, to import from.
     Device(DeviceId),
@@ -107,6 +113,10 @@ pub struct Sidebar {
     /// One row per album, by name, above "New album".
     albums: RefCell<Vec<(AlbumId, gtk::ListBoxRow)>>,
     new_album: Row,
+    /// One row per tag, as a tree, above People.
+    tags: RefCell<Vec<(TagId, gtk::ListBoxRow)>>,
+    /// Says there are none, while there are none.
+    no_tags: gtk::ListBoxRow,
     people_heading: gtk::ListBoxRow,
     people: Row,
 }
@@ -140,7 +150,7 @@ impl Sidebar {
         heading(&list, "Albums", None);
         let new_album = row(&list, "list-add-symbolic", "New album", true);
         heading(&list, "Tags", None);
-        row(&list, "user-bookmarks-symbolic", "No tags yet", false);
+        let no_tags = row(&list, "user-bookmarks-symbolic", "No tags yet", false).row;
         let people_heading = heading(&list, "People", None);
         let people = row(&list, "avatar-default-symbolic", "People", true);
         people_heading.set_visible(false);
@@ -165,6 +175,8 @@ impl Sidebar {
             no_device,
             albums: RefCell::default(),
             new_album,
+            tags: RefCell::default(),
+            no_tags,
             people_heading,
             people,
         }
@@ -205,6 +217,45 @@ impl Sidebar {
         }
         self.no_device.row.set_visible(rows.is_empty());
         self.devices.replace(rows);
+    }
+
+    /// Lists `tags`, a tree with each after its parent, in place of those
+    /// listed: each indented under its parent, with how many items have
+    /// it. The window then marks where it is again ([`Self::select`]).
+    pub fn set_tags(&self, tags: &[Tag]) {
+        for (_, row) in self.tags.take() {
+            self.list.remove(&row);
+        }
+        let mut depths: HashMap<TagId, i32> = HashMap::new();
+        let mut rows = Vec::with_capacity(tags.len());
+        for tag in tags {
+            let depth = tag
+                .parent
+                .and_then(|parent| depths.get(&parent))
+                .map_or(0, |depth| depth + 1);
+            depths.insert(tag.id, depth);
+            let row = new_row("user-bookmarks-symbolic", &tag.name, true);
+            row.row.add_css_class("sidebar-tag");
+            if let Some(content) = row.row.child() {
+                content.set_margin_start(depth * TAG_INDENT);
+            }
+            if tag.count > 0 {
+                row.count.set_label(&thousands(tag.count as usize));
+            }
+            self.list.insert(&row.row, self.people_heading.index());
+            rows.push((tag.id, row.row));
+        }
+        self.no_tags.set_visible(tags.is_empty());
+        self.tags.replace(rows);
+    }
+
+    /// The row of `tag`, if listed.
+    fn tag_row(&self, tag: TagId) -> Option<gtk::ListBoxRow> {
+        self.tags
+            .borrow()
+            .iter()
+            .find(|(id, _)| *id == tag)
+            .map(|(_, row)| row.clone())
     }
 
     /// The row of `album`, if listed.
@@ -274,6 +325,12 @@ impl Sidebar {
                 .iter()
                 .find(|(_, device_row)| device_row == row)
                 .map(|(id, _)| *id);
+            let tag = sidebar
+                .tags
+                .borrow()
+                .iter()
+                .find(|(_, tag_row)| tag_row == row)
+                .map(|(id, _)| *id);
             let destination = if *row == sidebar.photos.row {
                 Destination::Photos
             } else if *row == sidebar.favourites.row {
@@ -288,6 +345,8 @@ impl Sidebar {
                 Destination::Album(album)
             } else if *row == sidebar.new_album.row {
                 Destination::NewAlbum
+            } else if let Some(tag) = tag {
+                Destination::Tag(tag)
             } else if *row == sidebar.people.row {
                 Destination::People
             } else if let Some(device) = device {
@@ -308,6 +367,7 @@ impl Sidebar {
             Some(Destination::NoDate) => Some(self.no_date.row.clone()),
             Some(Destination::Trash) => Some(self.trash.row.clone()),
             Some(Destination::Album(album)) => self.album_row(album),
+            Some(Destination::Tag(tag)) => self.tag_row(tag),
             Some(Destination::People) => Some(self.people.row.clone()),
             Some(Destination::Device(device)) => self
                 .devices

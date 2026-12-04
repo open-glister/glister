@@ -7,7 +7,7 @@
 //! ([`MediaItem::event`](crate::MediaItem::event)), and to any number of
 //! albums and tags.
 
-use crate::MediaItemId;
+use crate::{MediaItemId, TagId};
 
 /// A run of items taken close together, created at import from gaps in
 /// time, or imported from Shotwell.
@@ -25,9 +25,12 @@ pub struct Album {
     pub name: String,
 }
 
-/// A label. Names are unique; Shotwell's hierarchical tags keep their
-/// `/parent/child` path as the name.
+/// A label, at the top of the tags or under another tag: Shotwell's
+/// `/Places/Paris` is the tag "Paris" under the tag "Places". A name is
+/// unique among the tags beside it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Tag {
     pub name: String,
+    /// The tag it sits under; `None` at the top.
+    pub parent: Option<TagId>,
 }

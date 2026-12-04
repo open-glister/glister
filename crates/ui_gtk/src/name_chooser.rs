@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Who is this, or which album? A popover with a name field over a list of
-//! names: type to narrow the list, pick one, or press Enter on a new name.
+//! Who is this, which album, or which tag? A popover with a name field
+//! over a list of names: type to narrow the list, pick one, or press Enter
+//! on a new name. A name may come with a dimmed detail, such as the tags a
+//! tag sits under, which typing does not match.
 
 use std::rc::Rc;
 
@@ -24,20 +26,34 @@ fn same_name(name: &str, typed: &str) -> bool {
 }
 
 /// What Enter on `typed` chooses among `entries`: the one of exactly that
-/// name, else one of that name in another case, else a new one if
-/// `allow_new`.
+/// name, else the one of that name in another case, else a new one if
+/// `allow_new`. Several of that name (two tags "Paris" in different
+/// places) choose nothing: the list shows them, for the user to pick one.
 pub fn choice_for<T: Copy>(
     entries: &[(T, String)],
     typed: &str,
     allow_new: bool,
 ) -> Option<Choice<T>> {
-    let exact = entries.iter().find(|(_, name)| name == typed.trim());
-    if let Some((id, _)) = exact.or_else(|| entries.iter().find(|(_, name)| same_name(name, typed)))
-    {
-        return Some(Choice::Existing(*id));
-    }
     let name = typed.trim();
-    (allow_new && !name.is_empty()).then(|| Choice::New(name.to_owned()))
+    let exact: Vec<&T> = entries
+        .iter()
+        .filter(|(_, known)| known == name)
+        .map(|(id, _)| id)
+        .collect();
+    let named = if exact.is_empty() {
+        entries
+            .iter()
+            .filter(|(_, known)| same_name(known, typed))
+            .map(|(id, _)| id)
+            .collect()
+    } else {
+        exact
+    };
+    match named[..] {
+        [id] => Some(Choice::Existing(*id)),
+        [] => (allow_new && !name.is_empty()).then(|| Choice::New(name.to_owned())),
+        _ => None,
+    }
 }
 
 /// Who is this? Opens the chooser under `anchor`, listing `people`; a new
@@ -70,17 +86,40 @@ pub fn choose<T: Copy + 'static>(
     allow_new: bool,
     on_choice: impl Fn(Choice<T>) + 'static,
 ) {
+    let details = vec![None; entries.len()];
+    choose_with_details(anchor, entries, details, placeholder, allow_new, on_choice);
+}
+
+/// [`choose`], each entry's name followed by its detail, if any, dimmed.
+/// Returns the chooser, open.
+pub fn choose_with_details<T: Copy + 'static>(
+    anchor: &impl IsA<gtk::Widget>,
+    entries: Vec<(T, String)>,
+    details: Vec<Option<String>>,
+    placeholder: &str,
+    allow_new: bool,
+    on_choice: impl Fn(Choice<T>) + 'static,
+) -> gtk::Popover {
     let on_choice = Rc::new(on_choice);
     let entry = gtk::SearchEntry::new();
     entry.set_placeholder_text(Some(placeholder));
     let list = gtk::ListBox::new();
     list.add_css_class("name-list");
     list.set_selection_mode(gtk::SelectionMode::None);
-    for (_, name) in &entries {
+    for ((_, name), detail) in entries.iter().zip(&details) {
         let label = gtk::Label::new(Some(name));
         label.set_xalign(0.0);
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        content.append(&label);
+        if let Some(detail) = detail {
+            let detail = gtk::Label::new(Some(detail));
+            detail.add_css_class("dim-label");
+            detail.set_xalign(0.0);
+            detail.set_ellipsize(gtk::pango::EllipsizeMode::Start);
+            content.append(&detail);
+        }
         let row = gtk::ListBoxRow::new();
-        row.set_child(Some(&label));
+        row.set_child(Some(&content));
         list.append(&row);
     }
     let scroller = gtk::ScrolledWindow::new();
@@ -143,6 +182,7 @@ pub fn choose<T: Copy + 'static>(
     });
     popover.popup();
     entry.grab_focus();
+    popover
 }
 
 #[cfg(test)]
@@ -175,6 +215,20 @@ mod tests {
             choice_for(&albums, "Trip ", true),
             Some(Choice::Existing(1))
         );
-        assert_eq!(choice_for(&albums, "TRIP", true), Some(Choice::Existing(1)));
+        // Neither is typed exactly: the user picks one.
+        assert_eq!(choice_for(&albums, "TRIP", true), None);
+    }
+
+    #[test]
+    fn enter_on_a_name_several_have_chooses_none_of_them() {
+        // "Paris" in France and in Texas.
+        let tags = [
+            (1, "Paris".to_owned()),
+            (2, "Paris".to_owned()),
+            (3, "Lyon".to_owned()),
+        ];
+        assert_eq!(choice_for(&tags, "Paris", true), None);
+        assert_eq!(choice_for(&tags, "paris", true), None);
+        assert_eq!(choice_for(&tags, "lyon", true), Some(Choice::Existing(3)));
     }
 }

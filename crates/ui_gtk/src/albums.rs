@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! What the album actions ask and say: a name for a new or renamed album,
-//! the confirmation before one is deleted, and what a change applied to.
+//! What the album and tag actions ask and say: a name for a new or renamed
+//! album or tag, the confirmation before one is deleted, and what a change
+//! applied to.
 //! The main window does the changes (`main_window`).
 
 use std::rc::Rc;
@@ -14,17 +15,19 @@ use crate::{
     source::{LocalFuture, MediaKind, TimelineItem},
 };
 
-/// Asks for an album's name in a popover under `anchor`, starting from
-/// `name`. `confirm` labels the button; `on_name` gets the name, trimmed,
-/// once confirmed with the button or Enter.
+/// Asks for a name in a popover under `anchor`, starting from `name`, the
+/// field showing `placeholder` while empty. `confirm` labels the button;
+/// `on_name` gets the name, trimmed, once confirmed with the button or
+/// Enter.
 pub fn ask_name(
     anchor: &impl IsA<gtk::Widget>,
     name: &str,
+    placeholder: &str,
     confirm: &str,
     on_name: impl Fn(String) + 'static,
 ) {
     let entry = gtk::Entry::new();
-    entry.set_placeholder_text(Some("Album name"));
+    entry.set_placeholder_text(Some(placeholder));
     entry.set_text(name);
     entry.set_hexpand(true);
     let button = gtk::Button::with_label(confirm);
@@ -75,6 +78,28 @@ pub fn confirm_delete(parent: Option<gtk::Window>, name: &str) -> LocalFuture<bo
             "Its photos and videos stay in your library and in their other albums: \
              only this album goes.",
         )
+        .buttons(["Cancel", "Delete"])
+        .cancel_button(0)
+        .default_button(0)
+        .modal(true)
+        .build();
+    Box::pin(async move { dialog.choose_future(parent.as_ref()).await == Ok(1) })
+}
+
+/// Asks whether to delete the tag `name` and the tags under it, which
+/// `count` items have, over `parent`; completes with the answer. The
+/// question says the pictures stay.
+pub fn confirm_delete_tag(
+    parent: Option<gtk::Window>,
+    name: &str,
+    count: u32,
+) -> LocalFuture<bool> {
+    let dialog = gtk::AlertDialog::builder()
+        .message(format!("Delete the tag “{name}”?"))
+        .detail(format!(
+            "Photos and videos with it, or with a tag under it: {count}. They stay in your \
+             library; the tags under it go too."
+        ))
         .buttons(["Cancel", "Delete"])
         .cancel_button(0)
         .default_button(0)

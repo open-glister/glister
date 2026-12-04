@@ -24,12 +24,16 @@ use std::{
 use gtk::{gdk, glib, prelude::*};
 
 use crate::source::{
-    Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, DateChange, DatesChanged,
+    Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, DateChange, DatesChanged, DeletedTag,
     ExportProgress, ExportReport, ExportSettings, FolderProgress, FolderReport, FolderScan,
     FolderScanStep, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId,
     LibraryChange, LibrarySource, LocalDateTime, LocalFuture, MediaKind, ShotwellSearch,
-    StoredDate, TimelineItem,
+    StoredDate, Tag, TagId, TimelineItem,
 };
+
+mod memory_tags;
+
+pub(crate) use memory_tags::MemoryTags;
 
 /// How many items the demo library holds.
 pub const DEMO_ITEMS: usize = 50_000;
@@ -276,6 +280,7 @@ pub fn details_for(item: &TimelineItem) -> ItemDetails {
         iso: Some(*random.pick(&[50, 100, 200, 400, 800, 1600])),
         focal_length_35mm: Some(*random.pick(&[13, 24, 24, 24, 35, 50, 113])),
         place: (random.below(10) < 7).then(|| (*random.pick(&PLACES)).to_owned()),
+        tags: Vec::new(),
         pixel_size: Some((width, height)),
         file_size,
         format: format.to_owned(),
@@ -460,6 +465,7 @@ pub struct DemoSource {
     /// The viewer's blurred fill, for this run only.
     blurred_fill: Cell<bool>,
     albums: MemoryAlbums,
+    tags: MemoryTags,
     trash: MemoryTrash,
 }
 
@@ -505,7 +511,13 @@ impl MemoryAlbums {
     pub fn change(&self, change: LibraryChange) -> Result<Vec<ItemId>, String> {
         let id = match &change {
             LibraryChange::Favourite { items, .. } => return Ok(items.clone()),
-            LibraryChange::MoveToTrash(_) | LibraryChange::Restore(_) => return Ok(Vec::new()),
+            LibraryChange::MoveToTrash(_)
+            | LibraryChange::Restore(_)
+            | LibraryChange::AddTag { .. }
+            | LibraryChange::RemoveTag { .. }
+            | LibraryChange::RenameTag { .. }
+            | LibraryChange::DeleteTag(_)
+            | LibraryChange::RestoreTags(_) => return Ok(Vec::new()),
             LibraryChange::RestoreAlbum { album, name, items } => {
                 let mut albums = self.albums.borrow_mut();
                 if albums.iter().any(|(known, _)| known.id == *album) {
@@ -534,7 +546,12 @@ impl MemoryAlbums {
             LibraryChange::Favourite { .. }
             | LibraryChange::MoveToTrash(_)
             | LibraryChange::Restore(_)
-            | LibraryChange::RestoreAlbum { .. } => {}
+            | LibraryChange::RestoreAlbum { .. }
+            | LibraryChange::AddTag { .. }
+            | LibraryChange::RemoveTag { .. }
+            | LibraryChange::RenameTag { .. }
+            | LibraryChange::DeleteTag(_)
+            | LibraryChange::RestoreTags(_) => {}
             LibraryChange::AddToAlbum { items, .. } => {
                 for item in items {
                     if !held.contains(&item) {
@@ -644,6 +661,7 @@ impl DemoSource {
             queue,
             blurred_fill: Cell::new(true),
             albums: MemoryAlbums::default(),
+            tags: demo_tags(),
             trash: MemoryTrash::default(),
         }
     }
@@ -654,6 +672,23 @@ impl DemoSource {
         let index = items.len().checked_sub(usize::try_from(id.0).ok()?)?;
         items.get(index).filter(|item| item.id == id)
     }
+}
+
+/// A few tags on the demo's items, one under another.
+fn demo_tags() -> MemoryTags {
+    let tags = MemoryTags::default();
+    let ids = |range: std::ops::Range<u64>, step: usize| -> Vec<ItemId> {
+        range.step_by(step).map(ItemId).collect()
+    };
+    let made = tags
+        .create("Places", None, &[])
+        .and_then(|places| {
+            tags.create("Paris", Some(places), &ids(49_900..50_000, 1))?;
+            tags.create("Lakeshore", Some(places), &ids(49_500..49_700, 3))
+        })
+        .and_then(|_| tags.create("Family", None, &ids(48_000..50_001, 9)));
+    debug_assert!(made.is_ok(), "{made:?}");
+    tags
 }
 
 impl Default for DemoSource {
@@ -683,7 +718,10 @@ impl LibrarySource for DemoSource {
     }
 
     fn details(&self, id: ItemId) -> LocalFuture<Option<ItemDetails>> {
-        let details = self.item(id).map(details_for);
+        let details = self.item(id).map(|item| ItemDetails {
+            tags: self.tags.names(id),
+            ..details_for(item)
+        });
         Box::pin(std::future::ready(details))
     }
 
@@ -818,11 +856,36 @@ impl LibrarySource for DemoSource {
         Box::pin(std::future::ready(Ok(self.albums.create(name, items))))
     }
 
+    fn tags(&self) -> LocalFuture<Result<Vec<Tag>, String>> {
+        Box::pin(std::future::ready(Ok(self.tags.tags())))
+    }
+
+    fn tag_items(&self, tag: TagId) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        Box::pin(std::future::ready(Ok(self.tags.items(tag))))
+    }
+
+    fn tagged_count(&self, tag: TagId) -> LocalFuture<Result<u32, String>> {
+        Box::pin(std::future::ready(Ok(self.tags.tagged_count(tag))))
+    }
+
+    fn create_tag(&self, name: String, items: Vec<ItemId>) -> LocalFuture<Result<TagId, String>> {
+        Box::pin(std::future::ready(self.tags.create(&name, None, &items)))
+    }
+
+    fn delete_tag(&self, tag: TagId) -> LocalFuture<Result<Vec<DeletedTag>, String>> {
+        Box::pin(std::future::ready(self.tags.delete(tag)))
+    }
+
     fn change(&self, change: LibraryChange) -> LocalFuture<Result<Vec<ItemId>, String>> {
         let changed = match change {
             LibraryChange::MoveToTrash(_) | LibraryChange::Restore(_) => {
                 Ok(self.trash.change(&change))
             }
+            LibraryChange::AddTag { .. }
+            | LibraryChange::RemoveTag { .. }
+            | LibraryChange::RenameTag { .. }
+            | LibraryChange::DeleteTag(_)
+            | LibraryChange::RestoreTags(_) => self.tags.change(change),
             _ => self.albums.change(change),
         };
         Box::pin(std::future::ready(changed))

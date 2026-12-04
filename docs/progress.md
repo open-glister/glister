@@ -414,8 +414,35 @@
   Glister's date back out (`metadata_writer::remove_capture_time`), only where the value is
   the one Glister wrote, checked by parsing again. A sidecar left exactly as Glister's empty
   template is deleted, after the same unchanged-since-read check as a replace; any other keeps
-  its other content (the namespace declaration Glister added stays). Not done: tags (not
-  modelled yet), undo across restarts, a history list, pausing the note while hovered.
+  its other content (the namespace declaration Glister added stays). Not done: undo across
+  restarts, a history list, pausing the note while hovered (tags: see the entry below).
+- 2026-12-04: tags (#11, branch `tags`), a tree. Schema v14 adds
+  `tags.parent_id`; Shotwell's `/A/B` paths become a parent and a child. Each Shotwell tag name
+  maps to the Glister tag it became (`shotwell_tags`), so a tag renamed in Glister is still the
+  one a re-import finds, and Shotwell's links are kept apart, by Shotwell name
+  (`shotwell_item_tags`), so a re-import adds a link only when Shotwell's is new. The store
+  changes a set of items in one call and one transaction (`create_tag`, `add_tag`, `remove_tag`,
+  `rename_tag`, `delete_tag`, `restore_tags`), returning what changed; deleting removes the
+  subtree and restoring brings back the same ids and links. "Add tag…" (Ctrl+T, Shotwell's
+  "Add Tags…" shortcut, also in the viewer) picks a tag, shown with its parents, or names a new
+  one at the top; `|` is not allowed in a typed name (an imported one, or one an undo brings
+  back, keeps it). The sidebar lists the tags as an indented,
+  always expanded tree (the hierarchy stays visible without disclosure clicks, as digiKam's
+  tag tree; the tree is small next to the timeline). A tag's page shows its own pictures, out of
+  the Trash, with "Remove tag", "Rename…" and "Delete tag…", whose confirmation counts the
+  pictures with it or a tag under it, those in the Trash included, and says they stay. The viewer's ⓘ panel lists the
+  picture's tags. Add, remove, rename, delete and the new tag are undoable. Sidecars: an item's
+  tags are edited when their paths differ from Shotwell's for it (renaming or deleting a tag
+  Shotwell gave counts); edited items get `dc:subject` (leaf
+  names) and `lr:hierarchicalSubject` (`A|B` paths) as an `rdf:Bag`, edited as text like the
+  dates and verified by parsing again. Keywords another program wrote stay; schema table
+  `sidecar_keywords` records which values Glister added (claimed before each write, recorded
+  after it, so a stop in between loses nothing), and only those are taken back out, so an
+  undone edit leaves the sidecar as it was. Shotwell-only tags are never written. Not done:
+  creating a tag under another in the UI, reading sidecar keywords back into tags, search (#12),
+  tag colours, drag and drop. A re-import brings a tag deleted in Glister back, with all its
+  Shotwell links, as before this branch: whether a deletion should stick across re-imports is
+  an open question for the maintainer.
 
 - 2026-12-04: folder import (#6, #7, branch `folder-import`). Main menu "Import from Folder…"
   (GTK folder chooser; `win.import-from` takes a path for tests and future device rows). A library

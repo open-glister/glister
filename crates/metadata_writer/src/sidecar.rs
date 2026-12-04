@@ -35,6 +35,10 @@
 //! deleted (`unlink`) only if it is still as read, then the folder is
 //! flushed.
 //!
+//! Keywords merge with those other programs wrote ([`write_keywords`]):
+//! Glister adds the ones it wants that are missing, and removes only those
+//! it added itself, which its caller keeps track of.
+//!
 //! A crash leaves either the old sidecar or the new one, and at worst the
 //! temporary file, which the next write of that sidecar replaces.
 
@@ -50,7 +54,10 @@ use glister_domain::{CaptureTime, RelativePath};
 use jiff::{SignedDuration, civil};
 use tempfile::TempPath;
 
-use crate::xmp_text::{self, DATE_CREATED, DATE_TIME_ORIGINAL, MAX_DOCUMENT_BYTES, Unsupported};
+use crate::xmp_text::{
+    self, DATE_CREATED, DATE_TIME_ORIGINAL, HIERARCHICAL_SUBJECT, MAX_DOCUMENT_BYTES, SUBJECT,
+    Unsupported,
+};
 
 /// The sidecar of the file at `file`: the same path with `.xmp` added.
 pub fn sidecar_path(file: &Path) -> PathBuf {
@@ -145,6 +152,12 @@ impl From<io::Error> for SidecarError {
     }
 }
 
+impl From<Unsupported> for SidecarError {
+    fn from(unsupported: Unsupported) -> Self {
+        refused(unsupported)
+    }
+}
+
 /// Writes `captured` to the sidecar of the library file `file`, under the
 /// library folder `root`, as `exif:DateTimeOriginal` and
 /// `photoshop:DateCreated`: the original date in XMP, as darktable,
@@ -211,6 +224,104 @@ pub fn remove_capture_time(
     })
 }
 
+/// A picture's keywords, as a sidecar states them.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Keywords {
+    /// The names of its tags (`dc:subject`).
+    pub names: Vec<String>,
+    /// The paths of its tags from the top, their levels joined by `|`:
+    /// `Places|Paris` (`lr:hierarchicalSubject`).
+    pub paths: Vec<String>,
+}
+
+impl Keywords {
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty() && self.paths.is_empty()
+    }
+}
+
+/// Merges the keywords Glister `wanted` into the sidecar of the library
+/// file `file`, under `root`, with those already there:
+///
+/// - a keyword wanted and missing is added after the others;
+/// - a keyword no longer wanted is removed only if it is among those
+///   Glister `added` there by its previous write: one another program
+///   wrote stays, as does everything else in the sidecar.
+///
+/// Returns what was done, and the keywords Glister added: those wanted
+/// that were not there before it wrote them, and those it had added
+/// already. The caller keeps them for the next write.
+///
+/// Before the sidecar changes, `claim` is given the keywords Glister will
+/// have added once it has: the caller keeps them at once, so a stop
+/// between this write and its record of it does not make them look like
+/// another program's, which Glister would never take out. Its error
+/// cancels the write.
+///
+/// Nothing wanted and no sidecar: none is created. A sidecar then left
+/// exactly as Glister creates one, holding nothing, is deleted.
+pub fn write_keywords(
+    root: &Path,
+    file: &RelativePath,
+    wanted: &Keywords,
+    added: &Keywords,
+    mut claim: impl FnMut(&Keywords) -> io::Result<()>,
+) -> Result<(Written, Keywords), SidecarError> {
+    let (folder, name) = sidecar_location(root, file)?;
+    let mut now_added = Keywords::default();
+    let written = update(&folder, &name, |current| {
+        let mut text = current.unwrap_or(xmp_text::NEW_SIDECAR).to_owned();
+        let mut changed = false;
+        for (property, wanted, added, now_added) in [
+            (SUBJECT, &wanted.names, &added.names, &mut now_added.names),
+            (
+                HIERARCHICAL_SUBJECT,
+                &wanted.paths,
+                &added.paths,
+                &mut now_added.paths,
+            ),
+        ] {
+            let present = xmp_text::bag_items(&text, property)?;
+            let (items, added) = merge(&present, wanted, added);
+            if let Some(edited) = xmp_text::set_bag(&text, property, &items)? {
+                text = edited;
+                changed = true;
+            }
+            *now_added = added;
+        }
+        if !changed {
+            return Ok(Edit::Keep);
+        }
+        claim(&now_added)?;
+        Ok(if current.is_some() && text == xmp_text::NEW_SIDECAR {
+            Edit::Delete
+        } else {
+            Edit::Replace(text)
+        })
+    })?;
+    Ok((written, now_added))
+}
+
+/// The list `present` in a sidecar once merged with the values Glister
+/// `wanted`, as [`write_keywords`] says, and the values Glister added.
+fn merge(present: &[String], wanted: &[String], added: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut items: Vec<String> = present
+        .iter()
+        .filter(|item| wanted.contains(item) || !added.contains(item))
+        .cloned()
+        .collect();
+    let mut now_added = Vec::new();
+    for value in wanted {
+        if !items.contains(value) {
+            items.push(value.clone());
+        }
+        if (added.contains(value) || !present.contains(value)) && !now_added.contains(value) {
+            now_added.push(value.clone());
+        }
+    }
+    (items, now_added)
+}
+
 /// The XMP date of a wall-clock time: `2024-07-14T18:30:05`, followed by
 /// its offset when known (`+02:00`). An offset that is not a whole number
 /// of minutes, which XMP cannot state, is left out.
@@ -271,7 +382,7 @@ fn sidecar_location(root: &Path, file: &RelativePath) -> Result<(PathBuf, OsStri
 fn update(
     folder: &Path,
     name: &OsStr,
-    mut edit: impl FnMut(Option<&str>) -> Result<Edit, Unsupported>,
+    mut edit: impl FnMut(Option<&str>) -> Result<Edit, SidecarError>,
 ) -> Result<Written, SidecarError> {
     let path = folder.join(name);
     for _ in 0..2 {
@@ -281,7 +392,7 @@ fn update(
             .map(|snapshot| std::str::from_utf8(&snapshot.bytes))
             .transpose()
             .map_err(|_| refused(Unsupported::NotXml))?;
-        let text = match edit(current).map_err(refused)? {
+        let text = match edit(current)? {
             Edit::Keep => return Ok(Written::Unchanged),
             Edit::Replace(text) => text,
             // Only a sidecar that exists, and is still as read.

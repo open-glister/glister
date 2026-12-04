@@ -35,7 +35,9 @@ pub(crate) const DARKTABLE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 "#;
 
 /// A sidecar laid out as digiKam writes one (exiv2, with the packet
-/// wrapper and its padding), holding both dates, tags and a rating.
+/// wrapper and its padding), holding both dates, a rating, and a tag in
+/// digiKam's own list and as keywords, alone and with its place among
+/// the tags.
 pub(crate) const DIGIKAM: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>
 <x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"XMP Core 4.4.0-Exiv2\">
  <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">
@@ -45,6 +47,7 @@ pub(crate) const DIGIKAM: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHz
     xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\"
     xmlns:digiKam=\"http://www.digikam.org/ns/1.0/\"
     xmlns:dc=\"http://purl.org/dc/elements/1.1/\"
+    xmlns:lr=\"http://ns.adobe.com/lightroom/1.0/\"
    xmp:CreateDate=\"2016-05-21T14:03:27\"
    xmp:Rating=\"3\"
    exif:DateTimeOriginal=\"2016-05-21T14:03:27\"
@@ -59,6 +62,11 @@ pub(crate) const DIGIKAM: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHz
      <rdf:li>Beach</rdf:li>
     </rdf:Bag>
    </dc:subject>
+   <lr:hierarchicalSubject>
+    <rdf:Bag>
+     <rdf:li>Places|Beach</rdf:li>
+    </rdf:Bag>
+   </lr:hierarchicalSubject>
   </rdf:Description>
  </rdf:RDF>
 </x:xmpmeta>

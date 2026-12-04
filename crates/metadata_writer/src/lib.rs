@@ -4,7 +4,9 @@
 //! Writes metadata beside the originals, which stay untouched byte for
 //! byte: the values the user edited go to the file's XMP sidecar
 //! ([`write_capture_time`]), with standard properties only, and come back
-//! out of it once they are no longer edits ([`remove_capture_time`]).
+//! out of it once they are no longer edits ([`remove_capture_time`]); the
+//! tags, as keywords merged with those other programs wrote there
+//! ([`write_keywords`]).
 //!
 //! Writing into the files themselves ("Flatten") is a later part of this
 //! crate (`docs/research/metadata-writer.md`).
@@ -15,7 +17,8 @@ mod sidecar;
 mod xmp_text;
 
 pub use sidecar::{
-    Refusal, SidecarError, Written, remove_capture_time, sidecar_path, write_capture_time, xmp_date,
+    Keywords, Refusal, SidecarError, Written, remove_capture_time, sidecar_path,
+    write_capture_time, write_keywords, xmp_date,
 };
 pub use xmp_text::Unsupported;
 

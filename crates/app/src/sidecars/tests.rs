@@ -50,6 +50,7 @@ fn photo(path: &str) -> MediaItem {
 struct Library {
     folder: tempfile::TempDir,
     paths: Vec<PathBuf>,
+    ids: Vec<MediaItemId>,
     /// What undoes the change to 1990.
     undo: Vec<CaptureTimeState>,
 }
@@ -91,6 +92,7 @@ impl Library {
         Self {
             folder,
             paths,
+            ids,
             undo,
         }
     }
@@ -228,4 +230,99 @@ fn an_undone_date_comes_back_out_of_the_sidecars() {
     assert!(!kept.contains("Date"), "{kept}");
     assert!(kept.contains("xmp:Rating=\"4\""), "{kept}");
     library.assert_pictures_untouched();
+}
+
+#[test]
+fn tags_edited_in_glister_go_to_the_sidecars_and_come_back_out() {
+    let library = Library::new(2);
+    let opened = library.open();
+    write_due(&opened, &mut HashSet::new());
+    let dated = sidecar(&library.paths[0]).expect("dated sidecar");
+    let mut store = library.store();
+    let trip = store.create_tag(&tag("Trip", None), &[]).expect("trip");
+    let paris = store
+        .create_tag(&tag("Paris", Some(trip)), &library.ids[..1])
+        .expect("Paris");
+
+    let counts = write_keywords_due(&opened, &mut HashSet::new());
+
+    assert_eq!(counts.written, 1, "{counts:?}");
+    let tagged = sidecar(&library.paths[0]).expect("sidecar");
+    assert!(tagged.contains("<rdf:li>Paris</rdf:li>"), "{tagged}");
+    assert!(tagged.contains("<rdf:li>Trip|Paris</rdf:li>"), "{tagged}");
+    assert!(tagged.contains("1990-03-12"), "{tagged}");
+    assert_eq!(store.keywords_due(), Ok(Vec::new()));
+
+    // Undone: the keywords go, the date stays.
+    store.remove_tag(paris, &library.ids[..1]).expect("removed");
+    let counts = write_keywords_due(&opened, &mut HashSet::new());
+
+    assert_eq!(counts.written, 1, "{counts:?}");
+    assert_eq!(sidecar(&library.paths[0]), Some(dated));
+    assert_eq!(store.keywords_due(), Ok(Vec::new()));
+    library.assert_pictures_untouched();
+}
+
+#[test]
+fn a_failed_keyword_write_stays_due_but_waits_for_the_next_start() {
+    let library = Library::new(1);
+    let opened = library.open();
+    let mut store = library.store();
+    store
+        .create_tag(&tag("Trip", None), &library.ids)
+        .expect("trip");
+    fs::set_permissions(library.album(), fs::Permissions::from_mode(0o555)).expect("read-only");
+    let mut given_up = HashSet::new();
+
+    let counts = write_keywords_due(&opened, &mut given_up);
+    let again = write_keywords_due(&opened, &mut given_up);
+
+    fs::set_permissions(library.album(), fs::Permissions::from_mode(0o755)).expect("writable");
+    assert_eq!(counts.not_written.values().sum::<usize>(), 1, "{counts:?}");
+    assert_eq!(again, SidecarCounts::default());
+    assert_eq!(store.keywords_due().map(|due| due.len()), Ok(1));
+    library.assert_pictures_untouched();
+
+    let counts = write_keywords_due(&opened, &mut HashSet::new());
+    assert_eq!(counts.written, 1, "{counts:?}");
+    assert_eq!(store.keywords_due(), Ok(Vec::new()));
+}
+
+#[test]
+fn keywords_written_just_before_glister_stopped_are_still_its_own_to_take_out() {
+    let library = Library::new(1);
+    let opened = library.open();
+    let mut store = library.store();
+    let trip = store
+        .create_tag(&tag("Trip", None), &library.ids)
+        .expect("trip");
+    let due = store.keywords_due().expect("due");
+    let root = library.folder.path().join("library");
+
+    // Glister writes the sidecar, then stops before it records the write.
+    let (written, _) = write_item_keywords(&opened, &root, &due[0]).expect("written");
+    assert_eq!(written, Written::Created);
+    assert!(sidecar(&library.paths[0]).is_some_and(|text| text.contains("<rdf:li>Trip</rdf:li>")));
+
+    // At the next start the sidecar already holds the keyword: it stays
+    // Glister's, and goes with the tag.
+    let reopened = library.open();
+    let counts = write_keywords_due(&reopened, &mut HashSet::new());
+    assert_eq!(counts.unchanged, 1, "{counts:?}");
+    assert_eq!(store.keywords_due(), Ok(Vec::new()));
+
+    store.remove_tag(trip, &library.ids).expect("removed");
+    let counts = write_keywords_due(&reopened, &mut HashSet::new());
+
+    assert_eq!(counts.written, 1, "{counts:?}");
+    assert_eq!(sidecar(&library.paths[0]), None);
+    assert_eq!(store.keywords_due(), Ok(Vec::new()));
+    library.assert_pictures_untouched();
+}
+
+fn tag(name: &str, parent: Option<glister_domain::TagId>) -> glister_domain::Tag {
+    glister_domain::Tag {
+        name: name.to_owned(),
+        parent,
+    }
 }

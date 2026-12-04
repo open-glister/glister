@@ -8,7 +8,7 @@ use std::{
 
 use glister_domain::{
     Album, CaptureFacts, CaptureModes, CaptureTime, Event, EventId, GeoPoint, LocalDateTime,
-    MediaItem, MediaItemId, MediaKind, Orientation, PixelSize, RelativePath, Tag, UtcOffset,
+    MediaItem, MediaItemId, MediaKind, Orientation, PixelSize, RelativePath, UtcOffset,
 };
 
 use jiff::tz::TimeZone;
@@ -453,52 +453,6 @@ fn moving_an_event_key_item_out_hands_the_key_on() {
     assert_eq!(key_of(&store, second), Some(ids[0]));
 }
 
-#[test]
-fn tags_list_their_counts_by_name() {
-    let mut trashed = photo("trashed.jpg", None);
-    trashed.trashed_at_unix = Some(NOV_28_2026);
-    let (mut store, ids) = store_with(&[photo("a.jpg", None), photo("b.jpg", None), trashed]);
-    let zebra = store
-        .insert_tag(&Tag {
-            name: "zebra".to_owned(),
-        })
-        .expect("zebra");
-    let apple = store
-        .insert_tag(&Tag {
-            name: "Apple".to_owned(),
-        })
-        .expect("apple");
-    let unused = store
-        .insert_tag(&Tag {
-            name: "unused".to_owned(),
-        })
-        .expect("unused");
-    store.tag_items(zebra, &ids).expect("tag zebra");
-    store.tag_items(zebra, &ids[0..1]).expect("tag zebra again");
-    store.tag_items(apple, &ids[1..2]).expect("tag apple");
-
-    assert_eq!(
-        store.tags(),
-        Ok(vec![
-            TagSummary {
-                id: apple,
-                name: "Apple".to_owned(),
-                item_count: 1,
-            },
-            TagSummary {
-                id: unused,
-                name: "unused".to_owned(),
-                item_count: 0,
-            },
-            TagSummary {
-                id: zebra,
-                name: "zebra".to_owned(),
-                item_count: 2,
-            },
-        ])
-    );
-}
-
 fn shotwell_photo(id: i64, path: &str) -> ShotwellItem {
     ShotwellItem {
         source: ShotwellSourceId {
@@ -537,6 +491,117 @@ pub(crate) fn shotwell_batch() -> ShotwellBatch {
             }],
         }],
     }
+}
+
+#[test]
+fn shotwell_tag_paths_become_a_tree_and_a_removed_tag_stays_off() {
+    let mut batch = shotwell_batch();
+    let member = |id| ShotwellSourceId {
+        kind: MediaKind::Photo,
+        id,
+    };
+    batch.tags = vec![
+        ShotwellTag {
+            name: "/Places/Paris".to_owned(),
+            members: vec![member(1), member(2)],
+        },
+        ShotwellTag {
+            name: "/Places".to_owned(),
+            members: vec![member(1)],
+        },
+    ];
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    let counts = store
+        .merge_shotwell(&batch, Path::new("/shotwell"))
+        .expect("merge");
+    assert_eq!((counts.tags_created, counts.tag_links_added), (2, 3));
+    let tags = store.tags().expect("tags");
+    let names: Vec<(&str, bool, u32)> = tags
+        .iter()
+        .map(|tag| (tag.name.as_str(), tag.parent.is_some(), tag.item_count))
+        .collect();
+    assert_eq!(names, [("Places", false, 1), ("Paris", true, 2)]);
+    assert_eq!(tags[1].parent, Some(tags[0].id));
+
+    // Taken off in Glister: a new import leaves it off, but adds what is
+    // new in Shotwell.
+    let paris = tags[1].id;
+    let items = store.tag_items(paris).expect("items");
+    store.remove_tag(paris, &items[..1]).expect("remove");
+    batch.tags[1].members.push(member(2));
+    let counts = store
+        .merge_shotwell(&batch, Path::new("/shotwell"))
+        .expect("merge again");
+    assert_eq!((counts.tags_created, counts.tag_links_added), (0, 1));
+    let counts: Vec<u32> = store
+        .tags()
+        .expect("tags")
+        .iter()
+        .map(|tag| tag.item_count)
+        .collect();
+    assert_eq!(counts, [2, 1]);
+}
+
+#[test]
+fn a_tag_renamed_in_glister_is_still_the_one_a_new_shotwell_import_finds() {
+    let mut batch = shotwell_batch();
+    let member = |id| ShotwellSourceId {
+        kind: MediaKind::Photo,
+        id,
+    };
+    batch.tags = vec![
+        ShotwellTag {
+            name: "/Trips".to_owned(),
+            members: vec![member(1), member(2)],
+        },
+        ShotwellTag {
+            name: "/Trips/Day".to_owned(),
+            members: vec![member(1), member(2)],
+        },
+    ];
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    store
+        .merge_shotwell(&batch, Path::new("/shotwell"))
+        .expect("merge");
+    let tags = store.tags().expect("tags");
+    let (trips, day) = (tags[0].id, tags[1].id);
+    store.rename_tag(trips, "Travel").expect("rename");
+    let items = store.tag_items(day).expect("items");
+    store.remove_tag(day, &items[..1]).expect("remove");
+    let before = store.tags().expect("tags");
+
+    // The same Shotwell library again: nothing changes.
+    let counts = store
+        .merge_shotwell(&batch, Path::new("/shotwell"))
+        .expect("merge again");
+
+    assert_eq!((counts.tags_created, counts.tag_links_added), (0, 0));
+    assert_eq!(store.tags().expect("tags"), before);
+    assert_eq!(store.keywords_due().map(|due| due.len()), Ok(2));
+
+    // A tag new under it in Shotwell goes under the renamed one.
+    batch.tags.push(ShotwellTag {
+        name: "/Trips/Night".to_owned(),
+        members: vec![member(1)],
+    });
+    let counts = store
+        .merge_shotwell(&batch, Path::new("/shotwell"))
+        .expect("merge a new tag");
+    assert_eq!((counts.tags_created, counts.tag_links_added), (1, 1));
+    let names: Vec<(String, Option<glister_domain::TagId>)> = store
+        .tags()
+        .expect("tags")
+        .into_iter()
+        .map(|tag| (tag.name, tag.parent))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("Travel".to_owned(), None),
+            ("Day".to_owned(), Some(trips)),
+            ("Night".to_owned(), Some(trips)),
+        ]
+    );
 }
 
 #[test]

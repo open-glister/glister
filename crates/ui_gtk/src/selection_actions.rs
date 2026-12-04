@@ -5,8 +5,8 @@
 //! [`Action::ALL`], which feeds both the header (while something is
 //! selected) and the pictures' context menu: open, play a slideshow,
 //! change the date, export copies, mark as favourites, add to an album or
-//! take out of the album shown, move to the Trash (or, in the Trash,
-//! restore or delete for good), select.
+//! take out of the album shown, tag or take the tag shown off, move to
+//! the Trash (or, in the Trash, restore or delete for good), select.
 //!
 //! Each action is a window action, `selection.<name>`, enabled while it
 //! applies to the selection: the menu hides the others, and so does the
@@ -36,6 +36,8 @@ pub enum Action {
     RemoveFavourite,
     AddToAlbum,
     RemoveFromAlbum,
+    AddTag,
+    RemoveTag,
     MoveToTrash,
     Restore,
     DeleteForGood,
@@ -69,6 +71,8 @@ pub struct Selected {
     pub favourites: usize,
     /// Whether the timeline shown is an album's.
     pub album: bool,
+    /// Whether the timeline shown is a tag's.
+    pub tag: bool,
     /// Whether the timeline shown is the Trash.
     pub trash: bool,
     /// Whether People is on.
@@ -77,7 +81,7 @@ pub struct Selected {
 
 impl Action {
     /// Every action, in the menu's order; the header keeps it.
-    pub const ALL: [Action; 14] = [
+    pub const ALL: [Action; 16] = [
         Action::Open,
         Action::Faces,
         Action::Slideshow,
@@ -87,6 +91,8 @@ impl Action {
         Action::RemoveFavourite,
         Action::AddToAlbum,
         Action::RemoveFromAlbum,
+        Action::AddTag,
+        Action::RemoveTag,
         Action::MoveToTrash,
         Action::Restore,
         Action::DeleteForGood,
@@ -105,6 +111,8 @@ impl Action {
             Action::RemoveFavourite => "remove-favourite",
             Action::AddToAlbum => "add-to-album",
             Action::RemoveFromAlbum => "remove-from-album",
+            Action::AddTag => "add-tag",
+            Action::RemoveTag => "remove-tag",
             Action::MoveToTrash => "move-to-trash",
             Action::Restore => "restore",
             Action::DeleteForGood => "delete-for-good",
@@ -124,6 +132,8 @@ impl Action {
             Action::RemoveFavourite => "Remove from favourites",
             Action::AddToAlbum => "Add to album…",
             Action::RemoveFromAlbum => "Remove from album",
+            Action::AddTag => "Add tag…",
+            Action::RemoveTag => "Remove tag",
             Action::MoveToTrash => "Move to Trash",
             Action::Restore => "Restore",
             Action::DeleteForGood => "Delete permanently…",
@@ -144,7 +154,9 @@ impl Action {
             Action::AddFavourite
             | Action::RemoveFavourite
             | Action::AddToAlbum
-            | Action::RemoveFromAlbum => 1,
+            | Action::RemoveFromAlbum
+            | Action::AddTag
+            | Action::RemoveTag => 1,
             Action::MoveToTrash | Action::Restore | Action::DeleteForGood => 2,
             Action::SelectAll | Action::SelectNone => SELECTION_SECTION,
         }
@@ -160,6 +172,8 @@ impl Action {
             | Action::Export
             | Action::AddToAlbum
             | Action::RemoveFromAlbum
+            | Action::AddTag
+            | Action::RemoveTag
             | Action::Restore
             | Action::DeleteForGood => InHeader::Label,
             Action::AddFavourite => InHeader::Icon("glister-heart-outline-symbolic"),
@@ -179,6 +193,7 @@ impl Action {
             Action::ChangeDate => Command::ChangeDate,
             Action::Export => Command::Export,
             Action::AddFavourite | Action::RemoveFavourite => Command::Favourite,
+            Action::AddTag => Command::AddTag,
             Action::MoveToTrash | Action::DeleteForGood => Command::Delete,
             Action::SelectAll => Command::SelectAll,
             Action::SelectNone => Command::SelectNone,
@@ -208,8 +223,9 @@ impl Action {
             Action::ChangeDate | Action::Export => organised,
             Action::AddFavourite => organised && selected.favourites < selected.count,
             Action::RemoveFavourite => organised && selected.favourites == selected.count,
-            Action::AddToAlbum | Action::MoveToTrash => organised,
+            Action::AddToAlbum | Action::AddTag | Action::MoveToTrash => organised,
             Action::RemoveFromAlbum => organised && selected.album,
+            Action::RemoveTag => organised && selected.tag,
             Action::Restore | Action::DeleteForGood => trashed,
             Action::SelectAll => selected.count < selected.total,
             Action::SelectNone => selected.count > 0,
@@ -357,6 +373,7 @@ mod tests {
             single,
             favourites: 0,
             album: false,
+            tag: false,
             trash: false,
             people,
         }
@@ -392,6 +409,7 @@ mod tests {
                 Export,
                 AddFavourite,
                 AddToAlbum,
+                AddTag,
                 MoveToTrash,
                 SelectAll,
                 SelectNone
@@ -407,6 +425,7 @@ mod tests {
                 Export,
                 AddFavourite,
                 AddToAlbum,
+                AddTag,
                 MoveToTrash,
                 SelectAll,
                 SelectNone
@@ -421,6 +440,7 @@ mod tests {
                 Export,
                 AddFavourite,
                 AddToAlbum,
+                AddTag,
                 MoveToTrash,
                 SelectAll,
                 SelectNone
@@ -434,6 +454,7 @@ mod tests {
                 Export,
                 AddFavourite,
                 AddToAlbum,
+                AddTag,
                 MoveToTrash,
                 SelectAll,
                 SelectNone
@@ -447,6 +468,7 @@ mod tests {
                 Export,
                 AddFavourite,
                 AddToAlbum,
+                AddTag,
                 MoveToTrash,
                 SelectNone
             ]
@@ -485,5 +507,14 @@ mod tests {
         // Only an album's pictures can leave their album.
         assert!(!favourites(0, false).contains(&Action::RemoveFromAlbum));
         assert!(favourites(0, true).contains(&Action::RemoveFromAlbum));
+        // Only a tag's pictures can lose it.
+        let tagged = |tag: bool| {
+            applying(&Selected {
+                tag,
+                ..selected(3, None, false)
+            })
+        };
+        assert!(!tagged(false).contains(&Action::RemoveTag));
+        assert!(tagged(true).contains(&Action::RemoveTag));
     }
 }

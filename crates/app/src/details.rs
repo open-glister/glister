@@ -64,6 +64,8 @@ pub fn item_details(item: &MediaItem) -> ItemDetails {
                 if location.longitude < 0.0 { 'W' } else { 'E' },
             )
         }),
+        // The library reads them apart: see `StoreSource::details`.
+        tags: Vec::new(),
         pixel_size: item.pixel_size.map(|size| {
             if item.orientation.swaps_axes() {
                 (size.height(), size.width())
