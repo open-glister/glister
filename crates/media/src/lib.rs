@@ -32,7 +32,7 @@ pub mod synthetic;
 mod tests;
 
 pub use cache::{SourceFingerprint, ThumbnailCache};
-pub use edited::Edited;
+pub use edited::{Edited, FaceFrames, Fractions};
 pub use pool::{MediaKind, PoolConfig, ThumbnailPool, ThumbnailResult, ThumbnailTicket};
 pub use thumbnail::{
     PaddedThumbnail, Picture, PictureFormat, THUMBNAIL_SHORT_EDGE, Thumbnail, ThumbnailError,

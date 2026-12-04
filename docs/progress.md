@@ -568,9 +568,17 @@
   On a 52,000-item store with 5,200 edited photos, the edits query takes 3 ms and reading
   them 22 ms (about 4 µs each), on the library thread, per timeline read. Not done: rotations
   made in Shotwell without other edits (the file's orientation still shows), copies an
-  external editor wrote, face boxes on photos cropped or straightened in Shotwell (drawn in
-  the original's frame), a running window seeing edits changed by a re-import before the
+  external editor wrote, a running window seeing edits changed by a re-import before the
   next timeline read.
+- 2026-12-04: faces mode on photos edited in Shotwell (#29 follow-up). Faces stay found and
+  stored in the photo as its file shows it (the scanner and the face crops decode the
+  original, upright by its own orientation); faces mode moves each box into the edited
+  picture (file orientation, straightening, crop, Shotwell's orientation; the box around the
+  moved corners) and a box drawn there back into the original's frame before it is stored.
+  The file's stored size and orientation are read from it on the library or change thread.
+  A face the crop leaves out is not shown. Edited HEIF, AVIF and JPEG XL photos show no boxes
+  (their reader gives the displayed size). Tests pin the frames against pixels: a square is
+  where the scanner's decode shows it and where the mapped box says in the edited render.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

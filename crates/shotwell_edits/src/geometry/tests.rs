@@ -171,3 +171,31 @@ fn only_a_quarter_turn_can_be_straightened() {
     assert!(!is_straightenable(90.5));
     assert!(!is_straightenable(f64::NAN));
 }
+
+#[test]
+fn points_follow_the_straightened_pixels() {
+    // One white pixel on black, turned by 7°: the brightest pixel of the
+    // result is where its centre is mapped to.
+    let (width, height, degrees) = (60, 40, 7.0);
+    let source = image(width, height, |x, y| {
+        if (x, y) == (45, 12) {
+            [255, 255, 255]
+        } else {
+            [0, 0, 0]
+        }
+    });
+    let turned = straighten(&source, degrees);
+    let (x, y) = straightened_point(width, height, degrees, (45.5, 12.5));
+    let brightest = (0..turned.height)
+        .flat_map(|y| (0..turned.width).map(move |x| (x, y)))
+        .max_by_key(|&(x, y)| at(&turned, x, y)[0])
+        .expect("pixels");
+    assert_eq!(brightest, (x.floor() as u32, y.floor() as u32));
+    // And back.
+    let (back_x, back_y) = unstraightened_point(width, height, degrees, (x, y));
+    assert!((back_x - 45.5).abs() < 1e-9 && (back_y - 12.5).abs() < 1e-9);
+    assert_eq!(
+        straightened_point(width, height, 0.0, (3.0, 4.0)),
+        (3.0, 4.0)
+    );
+}

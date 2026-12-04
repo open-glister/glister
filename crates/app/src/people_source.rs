@@ -21,6 +21,13 @@
 //!
 //! Every message about people, the scan and the changes reaches the
 //! interface through [`PeopleSource::changed`].
+//!
+//! Faces are found and stored in the photo as its file shows it: the
+//! scanner and the face crops decode the original, upright by its own
+//! orientation, never with Shotwell's edits. The viewer shows a photo
+//! edited in Shotwell edited, so a photo's faces are moved into the edited
+//! picture for it, and a face drawn there back into the original's frame
+//! before it is stored ([`glister_media::FaceFrames`]).
 
 use std::{
     cell::RefCell,
@@ -37,6 +44,7 @@ use glister_faces::Models;
 use glister_faces::geometry::Rect;
 use glister_faces::people::{Correction, Status, Thresholds};
 use glister_library_store::{FaceDetails, FaceInPhoto, LibraryStore, StoreError};
+use glister_media::{Edited, Fractions};
 use glister_ui_gtk::people_source::{
     FaceBox, FaceId, FaceInfo, FaceRef, Group, GroupId, PeopleChange, PeopleOverview, PeopleSource,
     Person, PersonId, ScanStatus,
@@ -69,7 +77,42 @@ enum Write {
 
 struct WriteJob {
     write: Write,
+    /// For a face drawn on a photo shown with Shotwell's edits: those
+    /// edits and the photo's file, to store the face in the original's
+    /// frame.
+    edited: Option<EditedFile>,
     reply: async_channel::Sender<Result<(), String>>,
+}
+
+/// A photo shown with Shotwell's edits, and its file.
+struct EditedFile {
+    edited: Arc<Edited>,
+    path: PathBuf,
+}
+
+impl EditedFile {
+    /// `face`, found or drawn in the frame `from_original` says, in the
+    /// other frame; `None` when it cannot be placed there.
+    fn moved(&self, face: FaceBox, from_original: bool) -> Option<FaceBox> {
+        let frames = self.edited.face_frames(&self.path)?;
+        let face = Fractions {
+            x: face.x,
+            y: face.y,
+            width: face.width,
+            height: face.height,
+        };
+        let moved = if from_original {
+            frames.to_edited(face)
+        } else {
+            frames.to_original(face)
+        }?;
+        Some(FaceBox {
+            x: moved.x,
+            y: moved.y,
+            width: moved.width,
+            height: moved.height,
+        })
+    }
 }
 
 pub struct StorePeople {
@@ -154,6 +197,16 @@ impl StorePeople {
         self.files.borrow().get(&item).map(|file| file.path.clone())
     }
 
+    /// `item`'s Shotwell edits and file, if it is shown edited.
+    fn edited(&self, item: ItemId) -> Option<EditedFile> {
+        let files = self.files.borrow();
+        let file = files.get(&item)?;
+        Some(EditedFile {
+            edited: Arc::clone(file.edited.as_ref()?),
+            path: file.path.clone(),
+        })
+    }
+
     fn read<T: Send + 'static>(
         &self,
         what: &'static str,
@@ -176,8 +229,16 @@ impl StorePeople {
     }
 
     fn write(&self, write: Write) -> async_channel::Receiver<Result<(), String>> {
+        let edited = match &write {
+            Write::Change(PeopleChange::Draw { item, .. }) => self.edited(*item),
+            _ => None,
+        };
         let (reply, stored) = async_channel::bounded(1);
-        let _ = self.writes.send(WriteJob { write, reply });
+        let _ = self.writes.send(WriteJob {
+            write,
+            edited,
+            reply,
+        });
         until_stored(stored)
     }
 }
@@ -345,11 +406,24 @@ impl PeopleSource for StorePeople {
     }
 
     fn item_faces(&self, item: ItemId) -> LocalFuture<Result<Vec<FaceInfo>, String>> {
+        let edited = self.edited(item);
         let Some(item) = media_item(item) else {
             return Box::pin(std::future::ready(Ok(Vec::new())));
         };
         self.read("photo's faces", move |store| {
-            Ok(face_infos(store.item_faces(item)?))
+            let faces = face_infos(store.item_faces(item)?);
+            let Some(edited) = edited else {
+                return Ok(faces);
+            };
+            // Shown edited: each face where the edits moved it, those the
+            // crop left out not at all.
+            Ok(faces
+                .into_iter()
+                .filter_map(|mut face| {
+                    face.face.bounds = edited.moved(face.face.bounds, true)?;
+                    Some(face)
+                })
+                .collect())
         })
     }
 
@@ -417,7 +491,8 @@ fn spawn_writer(
                 let mut next = Some(job);
                 while let Some(job) = next {
                     let started = std::time::Instant::now();
-                    let result = apply(&mut store, &crops, job.write);
+                    let result = in_original_frame(job.write, job.edited.as_ref())
+                        .and_then(|write| apply(&mut store, &crops, write));
                     glister_profiler::profile!(
                         "people: change stored in {:.1}ms",
                         started.elapsed().as_secs_f64() * 1000.0
@@ -442,6 +517,20 @@ fn spawn_writer(
         })
         .expect("spawn the People change thread");
     jobs
+}
+
+/// `write`, a face drawn on the photo `edited` shows edited moved into the
+/// original's frame, where faces are stored.
+fn in_original_frame(write: Write, edited: Option<&EditedFile>) -> Result<Write, String> {
+    match (write, edited) {
+        (Write::Change(PeopleChange::Draw { item, bounds }), Some(edited)) => {
+            let bounds = edited.moved(bounds, false).ok_or_else(|| {
+                "The face cannot be placed on the original photo; nothing was changed.".to_owned()
+            })?;
+            Ok(Write::Change(PeopleChange::Draw { item, bounds }))
+        }
+        (write, _) => Ok(write),
+    }
 }
 
 /// Stores one write; whether automatic assignments and groups need a

@@ -196,6 +196,56 @@ pub(crate) fn straighten(image: &RgbImage, degrees: f64) -> RgbImage {
     }
 }
 
+/// The centres [`straighten`] turns about: each picture's, by integer
+/// halving, as `rotate_arb` finds them.
+fn centres(width: u32, height: u32, degrees: f64) -> ((f64, f64), (f64, f64)) {
+    let (out_width, out_height) = straightened_size(width, height, degrees);
+    (
+        (f64::from(width / 2), f64::from(height / 2)),
+        (f64::from(out_width / 2), f64::from(out_height / 2)),
+    )
+}
+
+/// Where the point (`x`, `y`) of a `width` × `height` picture, in
+/// coordinates whose unit is a pixel's side, lies once [`straighten`]ed by
+/// `degrees`: Cairo's user-to-device matrix, forward.
+pub(crate) fn straightened_point(
+    width: u32,
+    height: u32,
+    degrees: f64,
+    (x, y): (f64, f64),
+) -> (f64, f64) {
+    if degrees == 0.0 {
+        return (x, y);
+    }
+    let (in_centre, out_centre) = centres(width, height, degrees);
+    let (sin, cos) = degrees_to_radians(degrees).sin_cos();
+    let (dx, dy) = (x - in_centre.0, y - in_centre.1);
+    (
+        dx * cos - dy * sin + out_centre.0,
+        dx * sin + dy * cos + out_centre.1,
+    )
+}
+
+/// [`straightened_point`], backwards: the point of the picture before.
+pub(crate) fn unstraightened_point(
+    width: u32,
+    height: u32,
+    degrees: f64,
+    (x, y): (f64, f64),
+) -> (f64, f64) {
+    if degrees == 0.0 {
+        return (x, y);
+    }
+    let (in_centre, out_centre) = centres(width, height, degrees);
+    let (sin, cos) = degrees_to_radians(degrees).sin_cos();
+    let (dx, dy) = (x - out_centre.0, y - out_centre.1);
+    (
+        dx * cos + dy * sin + in_centre.0,
+        -dx * sin + dy * cos + in_centre.1,
+    )
+}
+
 /// Bilinear sample at (`x`, `y`) in pixel-index space; outside the
 /// picture is black, as Cairo's transparent surround painted over
 /// Shotwell's black canvas is.

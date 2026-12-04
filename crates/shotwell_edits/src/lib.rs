@@ -103,6 +103,38 @@ impl Edits {
             .map_or((width, height), |(_, _, width, height)| (width, height))
     }
 
+    /// Where the point (`x`, `y`) of stored pixels `width` × `height` large
+    /// lies in the picture [`Self::apply_geometry`] makes of them, in
+    /// coordinates whose unit is a pixel's side (the picture's corners are
+    /// at 0 and its size). Red-eye moves nothing.
+    pub fn point_to_geometry(&self, width: u32, height: u32, point: (f64, f64)) -> (f64, f64) {
+        let degrees = self.straighten_degrees.unwrap_or(0.0);
+        let (x, y) = geometry::straightened_point(width, height, degrees, point);
+        let (left, top) = self.crop_offset(width, height);
+        (x - left, y - top)
+    }
+
+    /// [`Self::point_to_geometry`], backwards: the point of the stored
+    /// pixels.
+    pub fn point_from_geometry(&self, width: u32, height: u32, (x, y): (f64, f64)) -> (f64, f64) {
+        let degrees = self.straighten_degrees.unwrap_or(0.0);
+        let (left, top) = self.crop_offset(width, height);
+        geometry::unstraightened_point(width, height, degrees, (x + left, y + top))
+    }
+
+    /// Where the crop starts in the straightened stored pixels.
+    fn crop_offset(&self, width: u32, height: u32) -> (f64, f64) {
+        let (width, height) = match self.straighten_degrees {
+            Some(degrees) => geometry::straightened_size(width, height, degrees),
+            None => (width, height),
+        };
+        self.crop
+            .and_then(|crop| crop.region(width, height))
+            .map_or((0.0, 0.0), |(left, top, _, _)| {
+                (f64::from(left), f64::from(top))
+            })
+    }
+
     /// Step 6: the colour adjustments, on the upright, scaled picture.
     pub fn apply_adjustments(&self, image: &mut RgbImage) {
         if let Some(adjustments) = &self.adjustments {

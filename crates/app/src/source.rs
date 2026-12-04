@@ -72,7 +72,7 @@ pub(crate) struct ThumbnailFile {
     kind: glister_media::MediaKind,
     aspect_ratio: f32,
     /// The edits made in Shotwell, rendered over the photo.
-    edited: Option<Arc<Edited>>,
+    pub(crate) edited: Option<Arc<Edited>>,
 }
 
 type Outcome = Result<PaddedThumbnail, ThumbnailError>;

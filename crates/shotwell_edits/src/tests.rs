@@ -173,3 +173,25 @@ fn fingerprint_follows_what_renders() {
         fnv1a64(&[RENDERING_VERSION])
     );
 }
+
+#[test]
+fn points_map_through_straightening_and_crop() {
+    let (cropped, _) = Edits::from_shotwell("[crop]\nleft=100\ntop=50\nright=299\nbottom=149\n");
+    assert_eq!(
+        cropped.point_to_geometry(400, 300, (150.0, 75.0)),
+        (50.0, 25.0)
+    );
+    assert_eq!(
+        cropped.point_from_geometry(400, 300, (0.0, 0.0)),
+        (100.0, 50.0)
+    );
+    let (edits, _) = Edits::from_shotwell(EDITED);
+    for point in [(0.0, 0.0), (123.5, 45.25), (400.0, 300.0)] {
+        let there = edits.point_to_geometry(400, 300, point);
+        let back = edits.point_from_geometry(400, 300, there);
+        assert!(
+            (back.0 - point.0).abs() < 1e-9 && (back.1 - point.1).abs() < 1e-9,
+            "{point:?} {back:?}"
+        );
+    }
+}
