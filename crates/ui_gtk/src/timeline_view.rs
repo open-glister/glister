@@ -21,6 +21,10 @@
 //! selection changed and when a menu is asked for over an item; the window
 //! shows what can be done with the selection (see
 //! [`crate::selection_actions`]).
+//!
+//! A video plays in its tile while the pointer rests on it
+//! ([`HoverPreview`]), unless its original is missing or the view shows
+//! the Trash.
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -37,13 +41,14 @@ use hashlink::LinkedHashMap;
 use crate::{
     format,
     hover_card::HoverCard,
+    hover_preview::HoverPreview,
     layout::{
         Anchor, Grouping, Layout, LayoutParams, Rect, RowKind, Section, SectionKey, TILE_GAP,
         TileStyle, YearMark,
     },
     selection::Selection,
     shortcuts::{self, Command, Scope},
-    source::{ItemId, LibrarySource, LocalDateTime, NoThumbnail, TimelineItem},
+    source::{ItemId, LibrarySource, LocalDateTime, MediaKind, NoThumbnail, TimelineItem},
     thumbnails::{self, ThumbnailCache},
     tile::Tile,
 };
@@ -301,6 +306,11 @@ mod imp {
         pub(super) rubberband: OnceCell<gtk::Widget>,
         /// Whether a rubber band is scrolling the view.
         pub(super) autoscrolling: Cell<bool>,
+        /// Plays the video under the pointer, for every timeline of the
+        /// window.
+        pub(super) preview: RefCell<Option<Rc<HoverPreview>>>,
+        /// Whether its videos play under the pointer: not in the Trash.
+        pub(super) plays_videos: Cell<bool>,
     }
 
     impl Default for TimelineView {
@@ -320,6 +330,8 @@ mod imp {
                 origin: std::cell::Cell::new(None),
                 rubberband: OnceCell::new(),
                 autoscrolling: Cell::new(false),
+                preview: RefCell::default(),
+                plays_videos: Cell::new(true),
             }
         }
     }
@@ -404,8 +416,15 @@ mod imp {
             let weak = view.downgrade();
             motion.connect_motion(move |_, x, y| {
                 if let Some(view) = weak.upgrade() {
-                    view.imp().state.borrow_mut().pointer = Some((x as f32, y as f32));
+                    let pointer = (x as f32, y as f32);
+                    // GTK may repeat the pointer's place as the content
+                    // moves under it: that is no movement.
+                    let moved =
+                        view.imp().state.borrow_mut().pointer.replace(pointer) != Some(pointer);
                     view.update_hover();
+                    if moved {
+                        view.update_preview();
+                    }
                 }
             });
             let weak = view.downgrade();
@@ -503,6 +522,11 @@ mod imp {
     impl WidgetImpl for TimelineView {
         fn measure(&self, _orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             (0, 0, -1, -1)
+        }
+
+        fn unmap(&self) {
+            self.obj().end_hover();
+            self.parent_unmap();
         }
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
@@ -620,6 +644,20 @@ impl TimelineView {
         drop(guard);
         self.queue_allocate();
         self.emit_by_name::<()>("selection-changed", &[]);
+    }
+
+    /// Plays the video under the pointer with `preview`, which the
+    /// window's timelines share.
+    pub fn set_hover_preview(&self, preview: &Rc<HoverPreview>) {
+        self.imp().preview.replace(Some(Rc::clone(preview)));
+    }
+
+    /// Whether videos play under the pointer: not the Trash's.
+    pub fn set_plays_videos(&self, plays: bool) {
+        self.imp().plays_videos.set(plays);
+        if !plays {
+            self.stop_preview();
+        }
     }
 
     /// Gathers the items by month, the default, or by import.
@@ -954,14 +992,19 @@ impl TimelineView {
             .collect();
 
         let spare_tiles = &mut state.spare_tiles;
+        let preview = imp.preview.borrow();
         state.tiles.retain(|index, tile| {
             let keep = items.contains(index);
             if !keep {
+                if let Some(preview) = preview.as_ref() {
+                    preview.release(tile);
+                }
                 tile.set_child_visible(false);
                 spare_tiles.push(tile.clone());
             }
             keep
         });
+        drop(preview);
         let spare_headers = &mut state.spare_headers;
         state.headers.retain(|index, header| {
             let keep = headings.contains(index);
@@ -1219,6 +1262,44 @@ impl TimelineView {
         imp.state.borrow_mut().hovered = None;
         if let Some(card) = imp.hover_card.get() {
             card.dismiss();
+        }
+        self.stop_preview();
+    }
+
+    /// The pointer moved: the video under it plays once it rests there,
+    /// and any other stops.
+    fn update_preview(&self) {
+        let Some(preview) = self.imp().preview.borrow().clone() else {
+            return;
+        };
+        match self.video_under_pointer() {
+            Some((id, tile)) => preview.rest_on(id, &tile),
+            None => preview.leave(self),
+        }
+    }
+
+    /// The video under the pointer, and its tile, if it can play there:
+    /// its original is there, and no rubber band is dragged.
+    fn video_under_pointer(&self) -> Option<(ItemId, Tile)> {
+        let imp = self.imp();
+        let (x, y) = imp.state.borrow().pointer?;
+        if !imp.plays_videos.get() {
+            return None;
+        }
+        let (index, _, _) = self.index_at(x, y)?;
+        let state = imp.state.borrow();
+        let item = state.items.get(index as usize)?;
+        let playable = matches!(item.kind, MediaKind::Video { .. })
+            && state.band.is_none()
+            && !state.missing.contains_key(&item.id);
+        let tile = state.tiles.get(&index).filter(|_| playable)?;
+        Some((item.id, tile.clone()))
+    }
+
+    /// Stops the video playing in one of the view's tiles, if any.
+    fn stop_preview(&self) {
+        if let Some(preview) = self.imp().preview.borrow().clone() {
+            preview.leave(self);
         }
     }
 

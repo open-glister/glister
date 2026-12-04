@@ -21,6 +21,11 @@
 //! the position back; the bus is watched from the GTK thread, which does
 //! not block. Dropping the player stops its pipeline (`NULL`) on that
 //! thread, then lets go of it on the GTK thread, where the sink was made.
+//!
+//! The timeline's tiles play their videos through the same player
+//! ([`preview`]): looping from the start, and without sound, as the
+//! pipeline has no audio sink (`playbin` still decodes the audio stream
+//! it finds, then drops it).
 
 use std::{
     cell::{Cell, RefCell},
@@ -34,7 +39,10 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 use gtk::{gdk, glib, prelude::*};
 
-use crate::{format, frame_profile, notifications::Notifications, picture_view::PictureView};
+use crate::{
+    format, frame_profile, hover_preview::Playing, notifications::Notifications,
+    picture_view::PictureView, source::LocalFuture,
+};
 
 /// How often the elapsed time and the seek bar follow the video.
 const TICK: Duration = Duration::from_millis(200);
@@ -90,6 +98,15 @@ pub fn pipelines() -> Vec<glib::WeakRef<gst::Element>> {
     PIPELINES.with(|pipelines| pipelines.borrow().clone())
 }
 
+/// What a player does with a video's sound.
+#[derive(Clone, Copy)]
+enum Sound {
+    /// Plays it, muted or not; the mute button switches it.
+    Played { muted: bool },
+    /// Never plays it: the pipeline has no audio sink.
+    Skipped,
+}
+
 /// What the player's thread does, in order.
 enum Step {
     State(gst::State),
@@ -122,13 +139,15 @@ struct Player {
 
 impl Player {
     /// A pipeline for `path`, its frames in its paintable, `playing` or
-    /// paused on its first frame; `event` gets what its bus says and
-    /// `progress` what its thread reports, on the GTK thread. GStreamer
-    /// must be loaded ([`gstreamer`]).
+    /// paused on its first frame, with its `sound`; `looping`, it starts
+    /// over at its end instead of ending. `event` gets what its bus says
+    /// and `progress` what its thread reports, on the GTK thread.
+    /// GStreamer must be loaded ([`gstreamer`]).
     fn start(
         path: &Path,
         playing: bool,
-        muted: bool,
+        sound: Sound,
+        looping: bool,
         event: impl Fn(Event) + 'static,
         progress: impl Fn(Progress) + 'static,
     ) -> Result<Self, String> {
@@ -142,13 +161,21 @@ impl Player {
         let playbin = gst::ElementFactory::make("playbin")
             .property("uri", uri.as_str())
             .property("video-sink", &sink)
-            .property("mute", muted)
             .build()
             .map_err(|error| error.to_string())?;
+        match sound {
+            Sound::Played { muted } => playbin.set_property("mute", muted),
+            Sound::Skipped => without_sound(&playbin)?,
+        }
         let bus = playbin.bus().ok_or("a pipeline without a bus")?;
+        let (steps, received) = mpsc::channel();
+        let restart = steps.clone();
         let watch = bus
             .add_watch_local(move |_, message| {
                 match message.view() {
+                    gst::MessageView::Eos(_) if looping => {
+                        let _ = restart.send(Step::Seek(gst::ClockTime::ZERO));
+                    }
                     gst::MessageView::Eos(_) => event(Event::Ended),
                     gst::MessageView::Error(failure) => {
                         event(Event::Failed(failure.error().to_string()));
@@ -160,7 +187,6 @@ impl Player {
             .map_err(|error| error.to_string())?;
         #[cfg(test)]
         PIPELINES.with(|pipelines| pipelines.borrow_mut().push(playbin.downgrade()));
-        let (steps, received) = mpsc::channel();
         let (report, reports) = async_channel::unbounded();
         std::thread::Builder::new()
             .name("glister-video".to_owned())
@@ -189,6 +215,58 @@ impl Player {
         // The thread lives as long as the player.
         let _ = self.steps.send(step);
     }
+}
+
+/// Takes the audio and subtitle streams out of what `playbin` plays: it
+/// then makes no audio sink.
+fn without_sound(playbin: &gst::Element) -> Result<(), String> {
+    let flags = playbin.property_value("flags");
+    let video_only = glib::FlagsClass::with_type(flags.type_())
+        .and_then(|class| {
+            class
+                .builder_with_value(flags)?
+                .unset_by_nick("audio")
+                .unset_by_nick("text")
+                .build()
+        })
+        .ok_or("playbin without its flags")?;
+    playbin.set_property_from_value("flags", &video_only);
+    Ok(())
+}
+
+/// Runs `then` once `paintable` holds its first frame.
+pub fn on_first_frame(paintable: &gdk::Paintable, then: impl FnOnce() + 'static) {
+    let then = Cell::new(Some(then));
+    let handler: Rc<Cell<Option<glib::SignalHandlerId>>> = Rc::default();
+    let own = Rc::clone(&handler);
+    handler.set(Some(paintable.connect_invalidate_contents(
+        move |paintable| {
+            if paintable.intrinsic_width() <= 0 {
+                return;
+            }
+            if let Some(handler) = own.take() {
+                paintable.disconnect(handler);
+            }
+            if let Some(then) = then.take() {
+                then();
+            }
+        },
+    )));
+}
+
+/// Plays the video `file` for a tile of the timeline: without sound,
+/// looping, its frames in the paintable of what it returns, from the
+/// first one on; dropping that stops and lets go of its pipeline.
+/// Loads GStreamer first if need be, off the GTK thread.
+pub fn preview(file: PathBuf) -> LocalFuture<Result<Playing, String>> {
+    Box::pin(async move {
+        gstreamer().await?;
+        let player = Player::start(&file, true, Sound::Skipped, true, |_| {}, |_| {})?;
+        Ok(Playing {
+            paintable: player.paintable.clone(),
+            pipeline: Box::new(player),
+        })
+    })
 }
 
 impl Drop for Player {
@@ -454,7 +532,10 @@ impl VideoPlayback {
             Player::start(
                 &file,
                 playing,
-                self.mute.is_active(),
+                Sound::Played {
+                    muted: self.mute.is_active(),
+                },
+                false,
                 move |event| {
                     if let Some(playback) = weak.upgrade() {
                         playback.event(item, event);
@@ -476,23 +557,13 @@ impl VideoPlayback {
                 return;
             }
         };
-        // Once: the first frame replaces the poster.
+        // The first frame replaces the poster.
         let weak = Rc::downgrade(self);
-        let handler: Rc<Cell<Option<glib::SignalHandlerId>>> = Rc::default();
-        let own = Rc::clone(&handler);
-        handler.set(Some(player.paintable.connect_invalidate_contents(
-            move |paintable| {
-                if paintable.intrinsic_width() <= 0 {
-                    return;
-                }
-                if let Some(handler) = own.take() {
-                    paintable.disconnect(handler);
-                }
-                if let Some(playback) = weak.upgrade() {
-                    playback.first_frame(item);
-                }
-            },
-        )));
+        on_first_frame(&player.paintable, move || {
+            if let Some(playback) = weak.upgrade() {
+                playback.first_frame(item);
+            }
+        });
         if let Some(open) = self.open.borrow_mut().as_mut() {
             open.player = Some(player);
         }

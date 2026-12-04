@@ -3,6 +3,9 @@
 
 //! One thumbnail of the timeline. The timeline recycles tiles: as one
 //! scrolls out of view it is bound to an item scrolling in.
+//!
+//! A video playing while the pointer rests on it ([`crate::hover_preview`])
+//! is drawn in place of the thumbnail, in the same place.
 
 use std::cell::{Cell, OnceCell, RefCell};
 
@@ -47,6 +50,9 @@ mod imp {
         pub(super) heart: OnceCell<gtk::Image>,
         /// The icon in the middle while the original is missing.
         pub(super) missing: OnceCell<gtk::Image>,
+        /// The video drawn in place of the thumbnail, and the handler that
+        /// redraws the tile at each of its frames.
+        pub(super) video: RefCell<Option<(gdk::Paintable, glib::SignalHandlerId)>>,
     }
 
     #[glib::object_subclass]
@@ -86,6 +92,7 @@ mod imp {
         }
 
         fn dispose(&self) {
+            self.obj().set_video(None);
             if let Some(badge) = self.badge.get() {
                 badge.unparent();
             }
@@ -152,13 +159,24 @@ mod imp {
             if cover {
                 snapshot.push_clip(&graphene::Rect::new(0.0, 0.0, width, height));
             }
-            match self.texture.borrow().as_ref() {
+            let video = self.video.borrow();
+            match (video.as_ref(), self.texture.borrow().as_ref()) {
+                (Some((video, _)), _) => {
+                    snapshot.save();
+                    snapshot.translate(&graphene::Point::new(picture.x(), picture.y()));
+                    video.snapshot(
+                        snapshot,
+                        f64::from(picture.width()),
+                        f64::from(picture.height()),
+                    );
+                    snapshot.restore();
+                }
                 // A plain texture node, which GTK's GPU renderer filters
                 // linearly. It would draw a scaled-texture node through an
                 // offscreen of its own, every frame, at any scale but 1
                 // (HiDPI) and in the header's mirrored backdrop.
-                Some(texture) => snapshot.append_texture(texture, &picture),
-                None => {
+                (None, Some(texture)) => snapshot.append_texture(texture, &picture),
+                (None, None) => {
                     let mut color = tile.color();
                     color.set_alpha(PLACEHOLDER_ALPHA);
                     snapshot.append_color(&color, &picture);
@@ -215,6 +233,7 @@ impl Tile {
         imp.texture.replace(None);
         imp.edge.set(0);
         imp.ready.set(false);
+        self.set_video(None);
         if let Some(badge) = imp.badge.get() {
             match item.kind {
                 MediaKind::Video { duration } => {
@@ -289,6 +308,32 @@ impl Tile {
             self.queue_allocate();
             self.queue_draw();
         }
+    }
+
+    /// Draws `video`'s frames in place of the thumbnail; `None` goes back
+    /// to the thumbnail.
+    pub fn set_video(&self, video: Option<&gdk::Paintable>) {
+        let imp = self.imp();
+        if let Some((old, handler)) = imp.video.take() {
+            old.disconnect(handler);
+        } else if video.is_none() {
+            return;
+        }
+        if let Some(video) = video {
+            let tile = self.downgrade();
+            let handler = video.connect_invalidate_contents(move |_| {
+                if let Some(tile) = tile.upgrade() {
+                    tile.queue_draw();
+                }
+            });
+            imp.video.replace(Some((video.clone(), handler)));
+        }
+        self.queue_draw();
+    }
+
+    /// Whether a video is drawn in place of the thumbnail.
+    pub fn has_video(&self) -> bool {
+        self.imp().video.borrow().is_some()
     }
 
     /// The thumbnail shown, if any.

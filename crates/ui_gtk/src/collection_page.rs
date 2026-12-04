@@ -164,6 +164,8 @@ impl CollectionPage {
     /// [`Self::show`].
     pub fn open(&self, collection: Collection) {
         if self.shown.replace(Some(collection)) != Some(collection) {
+            self.timeline
+                .set_plays_videos(collection != Collection::Trash);
             self.timeline.set_grouping(collection.grouping());
             self.start_over();
         }

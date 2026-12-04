@@ -23,6 +23,7 @@ mod glass;
 mod header;
 mod header_actions;
 mod hover_card;
+mod hover_preview;
 mod import_page;
 mod item_facts;
 pub mod layout;

@@ -12,12 +12,15 @@ use gstreamer::prelude::*;
 use gtk::{glib, prelude::*};
 
 use super::{
-    SmallLibrary, descendants, press_escape, press_in_viewer, run_for, shown_timeline, small_window,
+    SmallLibrary, controller, descendants, press_escape, press_in_viewer, run_for, shown_timeline,
+    small_window, tile_centre,
 };
 use crate::{
     demo::generate_items,
+    hover_preview::DWELL,
     picture_view::PictureView,
     source::{ItemId, MediaKind, TimelineItem},
+    tile::Tile,
     video_player,
 };
 
@@ -294,6 +297,73 @@ fn a_video_turned_a_quarter_plays_upright() {
 
     let pipeline = pipeline_after(before);
     press_escape(&window);
+    assert_torn_down(pipeline);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_video_plays_in_its_tile_without_sound_and_loops() {
+    if let Some(reason) = missing(&[PLAYING, H264]) {
+        eprintln!("{reason}");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let clip = dir.path().join("clip.mp4");
+    encode(&clip, (320, 240), 1, X264, "");
+    let (items, id) = items_with_a_video(1, 4.0 / 3.0);
+    let library = Rc::new(SmallLibrary::new(items));
+    library.video_files.borrow_mut().insert(id, clip);
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let before = video_player::pipelines().len();
+    let index = view
+        .items()
+        .iter()
+        .position(|item| item.id == id)
+        .expect("the item");
+    let tile = descendants::<Tile>(view.upcast_ref())
+        .into_iter()
+        .find(|tile| tile.is_child_visible() && tile.id() == Some(id))
+        .expect("its tile");
+    let motion = controller::<gtk::EventControllerMotion>(&view, |_| true);
+    let (x, y) = tile_centre(&view, index);
+    motion.emit_by_name::<()>("motion", &[&f64::from(x), &f64::from(y)]);
+
+    run_for(DWELL / 2);
+    assert_eq!(video_player::pipelines().len(), before, "not yet");
+    wait_until("the first frame", Duration::from_secs(10), || {
+        tile.has_video()
+    });
+    let pipeline = pipeline_after(before);
+    wait_until("playing", Duration::from_secs(5), || {
+        pipeline.current_state() == gst::State::Playing
+    });
+    // Without sound: no audio sink.
+    let audio = pipeline
+        .downcast_ref::<gst::Bin>()
+        .expect("a bin")
+        .iterate_recurse()
+        .into_iter()
+        .flatten()
+        .filter_map(|element| element.factory())
+        .filter(|factory| {
+            factory
+                .metadata(gst::ELEMENT_METADATA_KLASS)
+                .is_some_and(|klass| klass.contains("Sink") && klass.contains("Audio"))
+        })
+        .count();
+    assert_eq!(audio, 0, "no audio sink");
+
+    // Past its end, it starts over.
+    run_for(Duration::from_millis(2500));
+    assert_eq!(pipeline.current_state(), gst::State::Playing);
+    assert!(tile.has_video());
+    assert_eq!(video_player::pipelines().len(), before + 1);
+
+    // Leaving its tile stops it.
+    motion.emit_by_name::<()>("leave", &[]);
+    assert!(!tile.has_video());
     assert_torn_down(pipeline);
     window.close();
     run_for(Duration::from_millis(50));

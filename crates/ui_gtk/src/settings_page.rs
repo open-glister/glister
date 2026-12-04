@@ -2,9 +2,9 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! Settings: the library folder and whether its files are kept organised
-//! (`library_settings`); the viewer's blurred fill; whether exported
-//! copies list tags; People on or off, the scan's progress, and deleting
-//! every face data.
+//! (`library_settings`); whether videos play on hover; the viewer's
+//! blurred fill; whether exported copies list tags; People on or off, the
+//! scan's progress, and deleting every face data.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -116,6 +116,34 @@ fn setting_card(
     card
 }
 
+/// The browsing card: whether a video plays in its tile while the pointer
+/// rests on it; `play` is told its value once read, and each time it
+/// changes.
+fn browsing_card(
+    source: &Rc<dyn LibrarySource>,
+    notifications: &Notifications,
+    play: impl Fn(bool) + 'static,
+) -> gtk::Box {
+    let source = Rc::clone(source);
+    setting_card(
+        "Play videos on hover",
+        "A video plays in its thumbnail, without sound, once the pointer rests \
+         on it. Off, thumbnails stay still.",
+        source.play_videos_on_hover(),
+        // Unread, videos play, as in a new library.
+        true,
+        move |on| {
+            glister_profiler::profile!(
+                "settings: videos on hover {}",
+                if on { "on" } else { "off" }
+            );
+            source.set_play_videos_on_hover(on)
+        },
+        notifications,
+        play,
+    )
+}
+
 /// The viewer's card: the blurred fill around pictures; `blurred` is told
 /// its value once read, and each time it changes.
 fn viewer_card(
@@ -169,14 +197,16 @@ pub struct SettingsPage {
 }
 
 impl SettingsPage {
-    /// `blurred` is told whether the viewer's fill is blurred, once read
-    /// and on each change; `enabled` when People is turned on or off, or
-    /// deleted. Without `people`, the page has no People section.
+    /// `play` is told whether videos play on hover and `blurred` whether
+    /// the viewer's fill is blurred, once read and on each change;
+    /// `enabled` when People is turned on or off, or deleted. Without
+    /// `people`, the page has no People section.
     pub fn new(
         source: Rc<dyn LibrarySource>,
         people: Option<&Rc<PeopleContext>>,
         notifications: &Notifications,
         top_inset: i32,
+        play: impl Fn(bool) + 'static,
         blurred: impl Fn(bool) + 'static,
         enabled: impl Fn(bool) + 'static,
     ) -> Rc<Self> {
@@ -204,6 +234,8 @@ impl SettingsPage {
         content.set_halign(gtk::Align::Center);
         let library = LibrarySettings::new(Rc::clone(&source), notifications, heading("Library"));
         content.append(&library.widget);
+        content.append(&heading("Browsing"));
+        content.append(&browsing_card(&source, notifications, play));
         content.append(&heading("Viewer"));
         content.append(&viewer_card(&source, notifications, blurred));
         content.append(&heading("Export"));

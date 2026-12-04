@@ -40,6 +40,7 @@ use crate::{
     timeline_view::TimelineView,
 };
 
+mod hover_preview;
 mod missing;
 
 /// A library whose timeline arrives at once, and changes only with a

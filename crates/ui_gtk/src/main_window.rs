@@ -66,6 +66,7 @@ use crate::{
     glass::{GlassFrame, Pane},
     header::{DEFAULT_STYLE, HEADER_HEIGHT, Header, set_view_controls},
     header_actions::{self, HeaderActions},
+    hover_preview::{HoverPreview, Play},
     import_page::ImportPage,
     name_chooser::{self, Choice},
     notifications::{NOTE_RADIUS, Notifications},
@@ -84,6 +85,7 @@ use crate::{
     timeline_view::TimelineView,
     trash,
     undo::{Direction, Entry, History, Step, Taken, Writes},
+    video_player,
     viewer::{Opening, Viewer},
 };
 
@@ -203,6 +205,8 @@ struct Navigation {
     devices: Option<Rc<dyn DeviceSource>>,
     listed_devices: RefCell<Vec<Device>>,
     viewer: Rc<Viewer>,
+    /// The video playing in a timeline's tile under the pointer.
+    preview: Rc<HoverPreview>,
     /// The Photos timeline.
     photos: TimelineView,
     /// The timeline's items, which the other pages take theirs from.
@@ -291,6 +295,7 @@ impl Navigation {
             self.return_focus
                 .replace(focus.map(|widget| widget.downgrade()));
         }
+        self.preview.stop();
         self.content.set_can_focus(false);
         self.header.set_visible(false);
         self.viewer
@@ -2210,6 +2215,25 @@ pub fn build(
     devices: Option<Rc<dyn DeviceSource>>,
     origin: Option<glister_profiler::ProfileScope>,
 ) -> gtk::ApplicationWindow {
+    build_playing(
+        app,
+        source,
+        people,
+        devices,
+        origin,
+        Rc::new(video_player::preview),
+    )
+}
+
+/// The same, with the videos of the timeline's tiles played by `play`.
+pub fn build_playing(
+    app: &gtk::Application,
+    source: Rc<dyn LibrarySource>,
+    people: Option<Rc<dyn PeopleSource>>,
+    devices: Option<Rc<dyn DeviceSource>>,
+    origin: Option<glister_profiler::ProfileScope>,
+    play: Play,
+) -> gtk::ApplicationWindow {
     let window = gtk::ApplicationWindow::new(app);
     window.set_title(Some("Glister"));
     window.set_default_size(DEFAULT_WIDTH, DEFAULT_HEIGHT);
@@ -2290,6 +2314,7 @@ pub fn build(
     stack.add_named(&import.widget, Some(Page::Import.name()));
     let folder_import = FolderImportPage::new(source.clone(), &notifications, top_inset as i32);
     stack.add_named(&folder_import.widget, Some(Page::FolderImport.name()));
+    let preview = HoverPreview::new(source.clone(), play);
     let navigation = Rc::new_cyclic(|weak: &Weak<Navigation>| Navigation {
         stack: stack.clone(),
         back: header.back.clone(),
@@ -2306,6 +2331,7 @@ pub fn build(
         devices: devices.clone(),
         listed_devices: RefCell::default(),
         viewer: Rc::clone(&viewer),
+        preview: Rc::clone(&preview),
         photos: view.clone(),
         items: Rc::clone(&items),
         trash: RefCell::default(),
@@ -2390,11 +2416,17 @@ pub fn build(
     glib::spawn_future_local(navigation.read_trash());
     let weak_viewer = Rc::downgrade(&viewer);
     let weak = Rc::downgrade(&navigation);
+    let weak_preview = Rc::downgrade(&preview);
     let settings = SettingsPage::new(
         source.clone(),
         context.as_ref(),
         &notifications,
         top_inset as i32,
+        move |on| {
+            if let Some(preview) = weak_preview.upgrade() {
+                preview.set_enabled(on);
+            }
+        },
         move |blurred| {
             if let Some(viewer) = weak_viewer.upgrade() {
                 viewer.set_blurred(blurred);
@@ -2585,7 +2617,14 @@ pub fn build(
     });
     for view in &timelines {
         view.set_style(DEFAULT_STYLE);
+        view.set_hover_preview(&preview);
     }
+    // A preview plays only in the window with the focus.
+    window.connect_is_active_notify(move |window| {
+        if !window.is_active() {
+            preview.stop();
+        }
+    });
     for (style, button) in &header.styles {
         let timelines = timelines.clone();
         let style = *style;

@@ -750,6 +750,37 @@
   item still resolves; a second name may stay); a sidecar rewritten between a crash and the
   next run may stay at the old name (reported).
 
+- 2026-12-04: videos play on hover (#68, branch `hoverplay`). A video tile plays its video in
+  place, without sound, looping from the start, once the pointer has rested on it for 500 ms;
+  each real movement starts the wait over (GTK repeating the pointer's place as content
+  scrolls under it is not one), and every scroll step ends it, so a tile carried under a still
+  pointer, or passed over while scrolling, never starts. One plays at most in the window:
+  leaving the tile, scrolling, the tile recycled or unmapped, opening the viewer, the window
+  losing the focus or the setting turned off stop it, and drop its pipeline at once; none
+  starts while the window lacks the focus. The thumbnail stays until the first frame, drawn
+  in the same picture rectangle (no layout change), and returns when it stops. No preview for
+  a missing original or in the Trash. It reuses the viewer's player (`playbin` into
+  `gtk4paintablesink`, state changes on the player's thread, GStreamer loaded off the GTK
+  thread), with the audio and subtitle flags unset: no audio sink, though `playbin` still
+  decodes the audio stream it finds. Frames are not decoded at tile size: no decoder in use
+  does it, and the GPU scales the frames as it draws. Settings, Browsing: "Play videos on
+  hover", on by default (schema v18, `preferences.play_videos_on_hover`). `--profile`
+  landmark: "timeline: video preview, first frame". Widget tests use a stand-in player
+  (`main_window::build_playing`); one more plays a real synthetic clip.
+  Measured (release, power-saver on AC, load average 9–12 from other agents, Xvfb with
+  software rendering, so absolute numbers mean little), scrolling 50,000 items at 1,250 px/s
+  with the pointer moving all along, 4 interleaved runs (`scrolling_frame_times`): previews on
+  14.4–17.8 fps, layout average 1.67–2.55 ms; off 14.2–17.3 fps, layout average 1.49–2.87 ms:
+  no measurable difference (paint, 37–47 ms, is software). Hover to first frame, 1080p H.264
+  (`preview_time_to_first_frame`): handed to the tile 62–129 ms after the rest; painted
+  234–795 ms after it under Xvfb. Not measured: the real desktop (time to first frame and
+  scrolling, which the issue asks for).
+  Reviewed by gpt-6.2-astra high, 4 findings declined: the sink and its paintable are made on
+  the GTK thread, as the sink requires (the viewer's own limit; once a dwell is over, never
+  while scrolling); a window resized under a still pointer keeps the preview of the tile until
+  the pointer moves; an original found missing during the dwell, and a decode error after
+  the first frame, leave a failed pipeline, with nothing shown, until the pointer leaves.
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
