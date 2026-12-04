@@ -31,6 +31,9 @@ export GDK_BACKEND=x11 GSETTINGS_BACKEND=memory
 # environment's locale while other tests format sizes and dates (#70). Pin a
 # locale that formats like "C" so that switch changes nothing.
 export LC_ALL=C.UTF-8
+# GIO on local files only: otherwise the private bus starts gvfsd, whose
+# wsdd outlives the run and announces itself on the network.
+export GIO_USE_VFS=local
 half=$(( $(nproc) / 2 )); [ "$half" -ge 1 ] || half=1
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-$half} RUST_TEST_THREADS=${RUST_TEST_THREADS:-$half}
 
