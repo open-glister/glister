@@ -12,8 +12,9 @@
 //! (`exif:DateTimeOriginal="..."`) or an element holding only text
 //! (`<exif:DateTimeOriginal>...</exif:DateTimeOriginal>`). A property
 //! missing from the document is added as an attribute of the first
-//! `rdf:Description`. Anything else (a property given twice, in another
-//! form, a document that is not XMP) is refused: never guessed at.
+//! `rdf:Description`; a property removed goes with the white space before
+//! it. Anything else (a property given twice, in another form, a document
+//! that is not XMP) is refused: never guessed at.
 
 use std::ops::Range;
 
@@ -118,6 +119,39 @@ pub(crate) fn set_property(
     }
 }
 
+/// `text` without `property`, if it holds exactly `value`: the value
+/// Glister wrote there. `None` when there is nothing to remove: the
+/// property is missing, or holds another value, which another program
+/// wrote and which stays. The property goes with the white space before
+/// it (its line, in a tag or element laid out one per line).
+pub(crate) fn remove_property(
+    text: &str,
+    property: Property,
+    value: &str,
+) -> Result<Option<String>, Unsupported> {
+    let document = parse(text)?;
+    let descriptions = top_level_descriptions(&document)?;
+    let Some(found) = find(text, &descriptions, property)? else {
+        return Ok(None);
+    };
+    if found.value != value {
+        return Ok(None);
+    }
+    // XML's white space only.
+    let start = text[..found.whole.start]
+        .trim_end_matches([' ', '\t', '\r', '\n'])
+        .len();
+    let edited = splice(text, start..found.whole.end, "");
+    // Read the result back: it must parse, still be XMP, and no longer
+    // hold the property.
+    let document = parse(&edited).map_err(|_| Unsupported::NotVerified)?;
+    let descriptions = top_level_descriptions(&document).map_err(|_| Unsupported::NotVerified)?;
+    match find(&edited, &descriptions, property) {
+        Ok(None) => Ok(Some(edited)),
+        _ => Err(Unsupported::NotVerified),
+    }
+}
+
 fn parse(text: &str) -> Result<Document<'_>, Unsupported> {
     if text.len() > MAX_DOCUMENT_BYTES {
         return Err(Unsupported::NotXml);
@@ -160,10 +194,12 @@ fn top_level_descriptions<'a, 'input>(
     Ok(elements)
 }
 
-/// Where a property's value lies in the text, and the value.
+/// Where a property's value lies in the text, the value, and where the
+/// whole property lies: the attribute, or the element.
 struct Found {
     range: Range<usize>,
     value: String,
+    whole: Range<usize>,
 }
 
 /// The one occurrence of `property` among the top-level descriptions.
@@ -181,6 +217,7 @@ fn find(
                 found.push(Found {
                     range: attribute.range_value(),
                     value: attribute.value().to_owned(),
+                    whole: attribute.range(),
                 });
             }
         }
@@ -209,6 +246,7 @@ fn text_element(text: &str, element: Node<'_, '_>) -> Result<Found, Unsupported>
                 Ok(Found {
                     range,
                     value: value.to_owned(),
+                    whole: element.range(),
                 })
             } else {
                 Err(Unsupported::PropertyForm)

@@ -11,6 +11,11 @@
 //! every byte other programs wrote stays. A sidecar that cannot be edited
 //! safely is left as it is, and the write refused.
 //!
+//! When an item's capture time is no longer an edit (its change was
+//! undone), Glister takes the date it wrote back out of the sidecar
+//! ([`remove_capture_time`]). A sidecar left exactly as Glister creates
+//! one, holding nothing, is deleted; any other keeps everything else.
+//!
 //! A write never leaves a half-written sidecar:
 //!
 //! 1. The picture's folder, once its symbolic links are resolved, must lie
@@ -25,6 +30,10 @@
 //! 4. The temporary file replaces the sidecar (`rename`; a new sidecar is
 //!    never put over a file that appeared meanwhile), and the folder is
 //!    flushed, so the rename survives a power cut.
+//!
+//! A sidecar to delete goes through steps 1 and 3 the same way: it is
+//! deleted (`unlink`) only if it is still as read, then the folder is
+//! flushed.
 //!
 //! A crash leaves either the old sidecar or the new one, and at worst the
 //! temporary file, which the next write of that sidecar replaces.
@@ -55,8 +64,22 @@ pub fn sidecar_path(file: &Path) -> PathBuf {
 pub enum Written {
     Created,
     Updated,
+    /// The sidecar held nothing but what was removed, in a file as
+    /// Glister creates one: it is gone.
+    Deleted,
     /// The sidecar held the values already: nothing was written.
     Unchanged,
+}
+
+/// What [`update`] does to a sidecar.
+#[derive(Debug, Eq, PartialEq)]
+enum Edit {
+    /// Nothing: it holds what it should.
+    Keep,
+    /// Replace its content with this text.
+    Replace(String),
+    /// Delete it: it holds nothing worth keeping.
+    Delete,
 }
 
 /// Why a sidecar was not written. Nothing was changed.
@@ -144,7 +167,47 @@ pub fn write_capture_time(
                 changed = true;
             }
         }
-        Ok(changed.then_some(text))
+        Ok(if changed {
+            Edit::Replace(text)
+        } else {
+            Edit::Keep
+        })
+    })
+}
+
+/// Takes the capture time Glister `written` to the sidecar of the library
+/// file `file`, under `root`, back out of it: each of
+/// `exif:DateTimeOriginal` and `photoshop:DateCreated` that still holds
+/// that value goes. A value another program wrote since stays, as does
+/// everything else in the sidecar. A sidecar then left exactly as Glister
+/// creates one, before it adds a date, held nothing but Glister's date:
+/// it is deleted. A sidecar that is missing, or holds neither value, is
+/// left as it is.
+pub fn remove_capture_time(
+    root: &Path,
+    file: &RelativePath,
+    written: CaptureTime,
+) -> Result<Written, SidecarError> {
+    let value = xmp_date(written).ok_or(SidecarError::Refused(Refusal::DateOutOfRange))?;
+    let (folder, name) = sidecar_location(root, file)?;
+    update(&folder, &name, |current| {
+        let Some(mut text) = current.map(str::to_owned) else {
+            return Ok(Edit::Keep);
+        };
+        let mut changed = false;
+        for property in [DATE_TIME_ORIGINAL, DATE_CREATED] {
+            if let Some(edited) = xmp_text::remove_property(&text, property, &value)? {
+                text = edited;
+                changed = true;
+            }
+        }
+        Ok(if !changed {
+            Edit::Keep
+        } else if text == xmp_text::NEW_SIDECAR {
+            Edit::Delete
+        } else {
+            Edit::Replace(text)
+        })
     })
 }
 
@@ -203,13 +266,12 @@ fn sidecar_location(root: &Path, file: &RelativePath) -> Result<(PathBuf, OsStri
     Ok((folder, sidecar))
 }
 
-/// Replaces the sidecar `name` in `folder` with what `edit` makes of its
-/// text (`None` for a sidecar that does not exist yet). `edit` returns
-/// `None` when nothing needs writing.
+/// Replaces or deletes the sidecar `name` in `folder` as `edit` says
+/// from its text (`None` for a sidecar that does not exist yet).
 fn update(
     folder: &Path,
     name: &OsStr,
-    mut edit: impl FnMut(Option<&str>) -> Result<Option<String>, Unsupported>,
+    mut edit: impl FnMut(Option<&str>) -> Result<Edit, Unsupported>,
 ) -> Result<Written, SidecarError> {
     let path = folder.join(name);
     for _ in 0..2 {
@@ -219,8 +281,22 @@ fn update(
             .map(|snapshot| std::str::from_utf8(&snapshot.bytes))
             .transpose()
             .map_err(|_| refused(Unsupported::NotXml))?;
-        let Some(text) = edit(current).map_err(refused)? else {
-            return Ok(Written::Unchanged);
+        let text = match edit(current).map_err(refused)? {
+            Edit::Keep => return Ok(Written::Unchanged),
+            Edit::Replace(text) => text,
+            // Only a sidecar that exists, and is still as read.
+            Edit::Delete if before.is_none() => return Ok(Written::Unchanged),
+            Edit::Delete if Snapshot::read(&path)? != before => continue,
+            Edit::Delete => {
+                match fs::remove_file(&path) {
+                    Ok(()) => {}
+                    // Another program deleted it meanwhile.
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(SidecarError::Io(error)),
+                }
+                File::open(folder)?.sync_all()?;
+                return Ok(Written::Deleted);
+            }
         };
         let (temporary, owner) = write_temporary(folder, name, text.as_bytes(), before.as_ref())?;
         if before.as_ref().is_some_and(|before| before.owner != owner) {

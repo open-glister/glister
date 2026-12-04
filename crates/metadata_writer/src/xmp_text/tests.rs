@@ -200,3 +200,119 @@ fn special_characters_are_escaped() {
     assert!(text.contains("photoshop:DateCreated=\"a &quot;b&quot; &amp; &lt;c&gt;\""));
     assert_eq!(value(&text, DATE_CREATED).as_deref(), Some("a \"b\" & <c>"));
 }
+
+fn remove(text: &str, property: Property) -> String {
+    remove_property(text, property, DATE)
+        .expect("editable")
+        .expect("removed")
+}
+
+#[test]
+fn removing_both_dates_from_a_new_sidecar_gives_it_back_empty() {
+    let text = set(&set(NEW_SIDECAR, DATE_TIME_ORIGINAL), DATE_CREATED);
+
+    let text = remove(&remove(&text, DATE_TIME_ORIGINAL), DATE_CREATED);
+
+    assert_eq!(text, NEW_SIDECAR);
+}
+
+#[test]
+fn removing_the_dates_glister_wrote_keeps_everything_else() {
+    // Only the two properties and the white space before them go. A
+    // namespace Glister declared stays: it is harmless, and another
+    // property may use it by then.
+    let darktable = DARKTABLE
+        .replace("\n   exif:DateTimeOriginal=\"2019:08:01 18:28:42.000\"", "")
+        .replace(
+            "   darktable:history_end=\"1\">",
+            "   darktable:history_end=\"1\"\n   \
+             xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\">",
+        );
+    let digikam = DIGIKAM
+        .replace("\n   exif:DateTimeOriginal=\"2016-05-21T14:03:27\"", "")
+        .replace("\n   photoshop:DateCreated=\"2016-05-21T14:03:27\"", "");
+    for (fixture, expected) in [(DARKTABLE, darktable), (DIGIKAM, digikam)] {
+        let written = set(&set(fixture, DATE_TIME_ORIGINAL), DATE_CREATED);
+
+        let text = remove(&remove(&written, DATE_TIME_ORIGINAL), DATE_CREATED);
+
+        assert_eq!(text, expected);
+    }
+}
+
+#[test]
+fn a_value_another_program_wrote_is_not_removed() {
+    // darktable's own date, and digiKam's.
+    for fixture in [DARKTABLE, DIGIKAM] {
+        assert_eq!(remove_property(fixture, DATE_TIME_ORIGINAL, DATE), Ok(None));
+    }
+    assert_eq!(remove_property(NEW_SIDECAR, DATE_CREATED, DATE), Ok(None));
+}
+
+#[test]
+fn a_value_in_element_form_is_removed_with_its_line() {
+    let original = "<x:xmpmeta xmlns:x='adobe:ns:meta/'>\n <rdf:RDF \
+         xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\n  \
+         <rdf:Description rdf:about='' xmlns:ps='http://ns.adobe.com/photoshop/1.0/'>\n   \
+         <ps:DateCreated>1990-06-15T12:00:00+02:00</ps:DateCreated>\n   \
+         <ps:City>Lyon</ps:City>\n  \
+         </rdf:Description>\n </rdf:RDF>\n</x:xmpmeta>\n";
+
+    let text = remove(original, DATE_CREATED);
+
+    assert_eq!(
+        text,
+        original.replace(
+            "\n   <ps:DateCreated>1990-06-15T12:00:00+02:00</ps:DateCreated>",
+            ""
+        )
+    );
+}
+
+#[test]
+fn an_attribute_on_one_line_goes_with_its_space() {
+    let original = "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' \
+         xmlns:e='http://ns.adobe.com/exif/1.0/'>\
+         <rdf:Description rdf:about='' e:DateTimeOriginal='1990-06-15T12:00:00+02:00' a='b'/>\
+         </rdf:RDF>";
+
+    let text = remove(original, DATE_TIME_ORIGINAL);
+
+    assert_eq!(
+        text,
+        original.replace(" e:DateTimeOriginal='1990-06-15T12:00:00+02:00'", "")
+    );
+}
+
+#[test]
+fn removing_from_documents_glister_cannot_edit_safely_is_refused() {
+    let rdf = "xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'";
+    let exif = "xmlns:exif='http://ns.adobe.com/exif/1.0/'";
+    let cases = [
+        (&DARKTABLE[..DARKTABLE.len() / 2], Unsupported::NotXml),
+        ("<html><body/></html>", Unsupported::NotXmp),
+        (
+            &format!(
+                "<rdf:RDF {rdf} {exif}>\
+                 <rdf:Description exif:DateTimeOriginal='{DATE}'/>\
+                 <rdf:Description exif:DateTimeOriginal='{DATE}'/></rdf:RDF>"
+            ),
+            Unsupported::PropertyForm,
+        ),
+        (
+            &format!(
+                "<rdf:RDF {rdf} {exif}><rdf:Description><exif:DateTimeOriginal>\
+                 <![CDATA[{DATE}]]></exif:DateTimeOriginal>\
+                 </rdf:Description></rdf:RDF>"
+            ),
+            Unsupported::PropertyForm,
+        ),
+    ];
+    for (text, refusal) in cases {
+        assert_eq!(
+            remove_property(text, DATE_TIME_ORIGINAL, DATE),
+            Err(refusal),
+            "{text}"
+        );
+    }
+}

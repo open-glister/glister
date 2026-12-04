@@ -56,6 +56,11 @@ impl Library {
         write_capture_time(self.root.path(), &self.photo, date())
     }
 
+    /// Takes the date [`Library::write`] writes back out.
+    fn remove(&self) -> Result<Written, SidecarError> {
+        remove_capture_time(self.root.path(), &self.photo, date())
+    }
+
     /// The picture is as it was, byte for byte and on disk, and no
     /// temporary file is left.
     fn assert_untouched(&self) {
@@ -77,6 +82,11 @@ impl Library {
 
 fn read(path: &Path) -> String {
     fs::read_to_string(path).expect("sidecar")
+}
+
+/// The edit that sets `photoshop:DateCreated` in `text`.
+fn set_date_created(text: &str) -> Result<Edit, Unsupported> {
+    Ok(xmp_text::set_property(text, DATE_CREATED, DATE)?.map_or(Edit::Keep, Edit::Replace))
 }
 
 #[test]
@@ -241,7 +251,7 @@ fn a_change_by_another_program_is_seen_and_the_edit_made_again() {
         if calls == 1 {
             fs::write(library.sidecar(), &changed).expect("change");
         }
-        xmp_text::set_property(current.expect("existing"), DATE_CREATED, DATE)
+        set_date_created(current.expect("existing"))
     });
 
     assert_eq!(result.expect("written"), Written::Updated);
@@ -262,7 +272,7 @@ fn a_sidecar_changing_during_every_edit_is_given_up() {
         calls += 1;
         let changed = DIGIKAM.replace("xmp:Rating=\"3\"", &format!("xmp:Rating=\"{calls}\""));
         fs::write(library.sidecar(), &changed).expect("change");
-        xmp_text::set_property(current.expect("existing"), DATE_CREATED, DATE)
+        set_date_created(current.expect("existing"))
     });
 
     assert!(
@@ -286,7 +296,7 @@ fn a_sidecar_appearing_during_its_creation_is_not_overwritten() {
             assert_eq!(current, None);
             fs::write(library.sidecar(), DIGIKAM).expect("appears");
         }
-        xmp_text::set_property(current.unwrap_or(xmp_text::NEW_SIDECAR), DATE_CREATED, DATE)
+        set_date_created(current.unwrap_or(xmp_text::NEW_SIDECAR))
     });
 
     assert_eq!(result.expect("written"), Written::Updated);
@@ -337,4 +347,149 @@ fn dates_take_the_xmp_form() {
         Some("9999-12-31T23:59:59")
     );
     assert_eq!(xmp_date(local(253_402_300_800)), None);
+}
+
+#[test]
+fn a_sidecar_glister_created_goes_once_its_date_is_removed() {
+    let library = Library::new();
+    assert_eq!(library.write().expect("written"), Written::Created);
+
+    assert_eq!(library.remove().expect("removed"), Written::Deleted);
+
+    assert!(!library.sidecar().exists());
+    library.assert_untouched();
+    // Nothing is left to remove.
+    assert_eq!(library.remove().expect("removed"), Written::Unchanged);
+    assert!(!library.sidecar().exists());
+}
+
+#[test]
+fn removing_from_another_programs_sidecar_keeps_it_and_everything_else() {
+    for fixture in [DARKTABLE, DIGIKAM] {
+        let library = Library::new();
+        fs::write(library.sidecar(), fixture).expect("sidecar");
+        fs::set_permissions(library.sidecar(), Permissions::from_mode(0o640)).expect("mode");
+        assert_eq!(library.write().expect("written"), Written::Updated);
+        let written = read(&library.sidecar());
+
+        assert_eq!(library.remove().expect("removed"), Written::Updated);
+
+        let removed = read(&library.sidecar());
+        let expected =
+            [DATE_TIME_ORIGINAL, DATE_CREATED]
+                .into_iter()
+                .fold(written, |text, property| {
+                    xmp_text::remove_property(&text, property, DATE)
+                        .expect("editable")
+                        .unwrap_or(text)
+                });
+        assert_eq!(removed, expected);
+        assert!(!removed.contains(DATE));
+        assert!(removed.contains("darktable:operation=\"exposure\"") || fixture == DIGIKAM);
+        assert!(removed.contains("<rdf:li>Places/Beach</rdf:li>") || fixture == DARKTABLE);
+        let mode = fs::metadata(library.sidecar()).expect("sidecar").mode() & 0o7777;
+        assert_eq!(mode, 0o640);
+        library.assert_untouched();
+    }
+}
+
+#[test]
+fn a_date_another_program_wrote_since_stays() {
+    let library = Library::new();
+    library.write().expect("written");
+    // Another program changes one of the two dates.
+    let changed = read(&library.sidecar()).replacen(DATE, "2001-01-01T00:00:00", 1);
+    fs::write(library.sidecar(), &changed).expect("change");
+
+    assert_eq!(library.remove().expect("removed"), Written::Updated);
+
+    let removed = read(&library.sidecar());
+    assert!(removed.contains("exif:DateTimeOriginal=\"2001-01-01T00:00:00\""));
+    assert!(!removed.contains("photoshop:DateCreated"));
+    library.assert_untouched();
+}
+
+#[test]
+fn a_sidecar_with_only_other_dates_or_none_is_left_alone() {
+    let library = Library::new();
+    assert_eq!(library.remove().expect("nothing"), Written::Unchanged);
+    assert!(!library.sidecar().exists());
+
+    fs::write(library.sidecar(), DIGIKAM).expect("sidecar");
+    assert_eq!(library.remove().expect("nothing"), Written::Unchanged);
+    assert_eq!(read(&library.sidecar()), DIGIKAM);
+
+    // An empty sidecar as Glister creates one, which Glister did not just
+    // empty, is not Glister's to delete.
+    fs::write(library.sidecar(), xmp_text::NEW_SIDECAR).expect("sidecar");
+    assert_eq!(library.remove().expect("nothing"), Written::Unchanged);
+    assert!(library.sidecar().exists());
+    library.assert_untouched();
+}
+
+#[test]
+fn removing_from_a_sidecar_glister_cannot_edit_safely_is_refused() {
+    let library = Library::new();
+    let malformed = &DIGIKAM[..DIGIKAM.len() / 2];
+    fs::write(library.sidecar(), malformed).expect("sidecar");
+
+    let result = library.remove();
+
+    assert!(
+        matches!(
+            result,
+            Err(SidecarError::Refused(Refusal::Unsupported(
+                Unsupported::NotXml
+            )))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(read(&library.sidecar()), malformed);
+
+    // A symbolic link or another name of the file is never touched.
+    fs::remove_file(library.sidecar()).expect("remove");
+    let target = library.root.path().join("elsewhere.xmp");
+    library.write().expect("written");
+    fs::rename(library.sidecar(), &target).expect("move");
+    symlink(&target, library.sidecar()).expect("link");
+    assert!(matches!(
+        library.remove(),
+        Err(SidecarError::Refused(Refusal::NotRegularFile))
+    ));
+    assert!(read(&target).contains(DATE));
+    fs::remove_file(library.sidecar()).expect("unlink");
+    fs::hard_link(&target, library.sidecar()).expect("hard link");
+    assert!(matches!(
+        library.remove(),
+        Err(SidecarError::Refused(Refusal::HardLinked))
+    ));
+    assert!(read(&target).contains(DATE));
+    library.assert_untouched();
+}
+
+#[test]
+fn a_sidecar_changed_while_glister_deletes_it_is_read_again() {
+    let library = Library::new();
+    library.write().expect("written");
+    let changed = read(&library.sidecar()).replace(
+        "<rdf:Description rdf:about=\"\"",
+        "<rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmp:Rating=\"4\"",
+    );
+    let mut calls = 0;
+
+    // Another program adds a rating while Glister empties the sidecar.
+    let result = update(&library.folder(), OsStr::new("photo.jpg.xmp"), |current| {
+        calls += 1;
+        if calls == 1 {
+            fs::write(library.sidecar(), &changed).expect("change");
+            return Ok(Edit::Delete);
+        }
+        assert_eq!(current, Some(changed.as_str()));
+        Ok(Edit::Keep)
+    });
+
+    assert_eq!(result.expect("kept"), Written::Unchanged);
+    assert_eq!(calls, 2);
+    assert_eq!(read(&library.sidecar()), changed);
+    library.assert_untouched();
 }

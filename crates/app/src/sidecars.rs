@@ -101,7 +101,7 @@ pub(crate) fn write_due(
         for item in batch {
             match write_capture_time(&root, &item.path, item.captured) {
                 Ok(Written::Unchanged) => counts.unchanged += 1,
-                Ok(Written::Created | Written::Updated) => counts.written += 1,
+                Ok(Written::Created | Written::Updated | Written::Deleted) => counts.written += 1,
                 Err(error) => {
                     given_up.insert((item.id, item.captured));
                     *counts.not_written.entry(error.to_string()).or_default() += 1;
