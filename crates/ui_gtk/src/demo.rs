@@ -517,6 +517,7 @@ impl MemoryAlbums {
             LibraryChange::Favourite { items, .. } => return Ok(items.clone()),
             LibraryChange::MoveToTrash(_)
             | LibraryChange::Restore(_)
+            | LibraryChange::Relink(_)
             | LibraryChange::AddTag { .. }
             | LibraryChange::RemoveTag { .. }
             | LibraryChange::RenameTag { .. }
@@ -550,6 +551,7 @@ impl MemoryAlbums {
             LibraryChange::Favourite { .. }
             | LibraryChange::MoveToTrash(_)
             | LibraryChange::Restore(_)
+            | LibraryChange::Relink(_)
             | LibraryChange::RestoreAlbum { .. }
             | LibraryChange::AddTag { .. }
             | LibraryChange::RemoveTag { .. }
@@ -917,6 +919,16 @@ impl LibrarySource for DemoSource {
             _ => self.albums.change(change),
         };
         Box::pin(std::future::ready(changed))
+    }
+
+    fn relink(
+        &self,
+        _item: ItemId,
+        _file: PathBuf,
+    ) -> LocalFuture<Result<crate::source::Relinked, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library has no files.".to_owned()
+        )))
     }
 
     fn trash(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {

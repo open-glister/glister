@@ -684,6 +684,14 @@
   missing items. Tiles without a thumbnail are asked again when the timeline changes and when
   the window comes back to the front, so a file put back shows without a restart. Export
   already reported a missing original as not exported ("could not be read").
+  Activating a missing item (double click, Enter) offers "Locate Missing Photo/Video", as
+  Sustain does: the file chosen must be inside the library folder and not held by another
+  item. The paths' common tail (`2019/05/a.jpg` found as `Old/2019/05/a.jpg`) gives the folder
+  moved; every other missing item under it is relinked where a file of its recorded size is
+  found at the same place (size only: no hash, which would read every file in full). Only the
+  library's paths change, in one transaction (`UPDATE OR IGNORE`, so a path another item holds
+  is left); the timeline is read again and the indexer reads files it never could. Undo and
+  redo point the library back and forth (`LibraryChange::Relink`).
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

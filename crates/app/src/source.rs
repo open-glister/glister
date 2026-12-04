@@ -21,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use glister_domain::{CaptureTime, MediaItemId, MediaKind, UtcOffset};
+use glister_domain::{CaptureTime, MediaItemId, MediaKind, RelativePath, UtcOffset};
 use glister_face_scanner::Scanner;
 use glister_library_store::DeletedTag as StoreDeletedTag;
 use glister_library_store::{
@@ -36,8 +36,8 @@ use glister_ui_gtk::source::{
     Album, AlbumId, DateChange, DatesChanged, DeletedTag, ExportFailure, ExportMetadata,
     ExportProgress, ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport,
     FolderScan, FolderScanStep, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId,
-    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail, ShotwellLibrary,
-    ShotwellSearch, StoredDate, Tag, TagId, TimelineItem,
+    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail, Relinked,
+    ShotwellLibrary, ShotwellSearch, StoredDate, Tag, TagId, TimelineItem,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -47,7 +47,7 @@ use crate::{
     folder_import::{self, Failure, ImportError},
     import,
     library::{Indexer, Library, Opened},
-    now_unix,
+    missing, now_unix,
     people_source::StorePeople,
     pictures::Pictures,
     shotwell_edits::{self, EditedPhoto},
@@ -555,6 +555,43 @@ impl StoreSource {
                 .map_err(|error| format!("Cannot {doing}: {error}"))
         })
     }
+
+    /// Stores [`LibraryChange::Relink`]: what undoes or redoes a relink.
+    fn relink_to(&self, moves: Vec<(ItemId, PathBuf)>) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let stored = self.library.run(move |opened| {
+            let root = opened
+                .root
+                .clone()
+                .ok_or_else(|| "The library has no folder yet.".to_owned())?;
+            let moves: Vec<(MediaItemId, RelativePath)> = moves
+                .into_iter()
+                .filter_map(|(item, path)| {
+                    let item = *media_items(&[item]).first()?;
+                    Some((item, RelativePath::new(path.strip_prefix(&root).ok()?)?))
+                })
+                .collect();
+            opened
+                .store
+                .relink(&moves)
+                .map_err(|error| format!("Cannot relink: {error}"))
+        });
+        let (library, changed, indexer) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.indexer.clone(),
+        );
+        Box::pin(async move {
+            let moved: Vec<ItemId> = stored
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())??
+                .into_iter()
+                .map(item_id)
+                .collect();
+            relinked(&library, &changed, &indexer);
+            Ok(moved)
+        })
+    }
 }
 
 impl StoreSource {
@@ -678,6 +715,15 @@ fn album_gone<T: 'static>() -> LocalFuture<Result<T, String>> {
     Box::pin(std::future::ready(Err(
         "The album no longer exists.".to_owned()
     )))
+}
+
+/// Items were pointed at other files: the timeline is read again, with
+/// their new files, and every thumbnail shown is asked for again, as one
+/// may now be missing; the indexer reads those it never could.
+fn relinked(library: &Library, changed: &async_channel::Sender<Reload>, indexer: &Indexer) {
+    glister_ui_gtk::thumbnails::forget_all();
+    let _ = changed.try_send(Reload::Now);
+    indexer.request(library, changed);
 }
 
 impl LibrarySource for StoreSource {
@@ -1435,7 +1481,52 @@ impl LibrarySource for StoreSource {
                     store.restore_from_trash(&items).map(ids)
                 })
             }
+            LibraryChange::Relink(moves) => self.relink_to(moves),
         }
+    }
+
+    fn relink(&self, item: ItemId, file: PathBuf) -> LocalFuture<Result<Relinked, String>> {
+        let Some(&wanted) = media_items(&[item]).first() else {
+            return Box::pin(std::future::ready(Err(
+                "That item is no longer in the library.".to_owned(),
+            )));
+        };
+        let started = Instant::now();
+        let relinking = self.library.run(move |opened| {
+            let root = opened
+                .root
+                .clone()
+                .ok_or_else(|| "The library has no folder yet.".to_owned())?;
+            let moved = missing::relink(&mut opened.store, &root, wanted, &file)?;
+            let paths = |path: fn(&missing::Moved) -> &RelativePath| {
+                moved
+                    .iter()
+                    .map(|moved| (item_id(moved.id), path(moved).resolve(&root)))
+                    .collect()
+            };
+            Ok::<_, String>(Relinked {
+                before: paths(|moved| &moved.before),
+                after: paths(|moved| &moved.after),
+            })
+        });
+        let (library, changed, indexer) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.indexer.clone(),
+        );
+        Box::pin(async move {
+            let relinked = relinking
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())??;
+            self::relinked(&library, &changed, &indexer);
+            glister_profiler::profile!(
+                "missing: {} items relinked in {:.1}ms",
+                relinked.after.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            Ok(relinked)
+        })
     }
 
     fn trash(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {

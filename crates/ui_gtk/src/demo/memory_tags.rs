@@ -205,7 +205,8 @@ impl MemoryTags {
             | LibraryChange::DeleteAlbum(_)
             | LibraryChange::RestoreAlbum { .. }
             | LibraryChange::MoveToTrash(_)
-            | LibraryChange::Restore(_) => Ok(Vec::new()),
+            | LibraryChange::Restore(_)
+            | LibraryChange::Relink(_) => Ok(Vec::new()),
         }
     }
 

@@ -1931,6 +1931,8 @@ impl Navigation {
             LibraryChange::Restore(_) => {
                 self.restored(&changed);
             }
+            // The timeline is read again.
+            LibraryChange::Relink(_) => {}
         }
     }
 
@@ -2122,11 +2124,15 @@ fn merge(items: &mut Vec<TimelineItem>, added: &[TimelineItem]) {
     items.sort_by_key(|item| Reverse((item.captured_at, item.id)));
 }
 
-/// Opens the viewer on an item of `view` when it is activated.
+/// Opens the viewer on an item of `view` when it is activated, or offers
+/// to locate its original if it is missing.
 fn open_on_activation(view: &TimelineView, navigation: Weak<Navigation>) {
     view.connect_item_activated(move |view, index| {
         if let Some(navigation) = navigation.upgrade() {
-            navigation.open(view.items(), index as usize, Some(view), Opening::Item);
+            let items = view.items();
+            if !navigation.locate(&items, index as usize, view) {
+                navigation.open(items, index as usize, Some(view), Opening::Item);
+            }
         }
     });
 }

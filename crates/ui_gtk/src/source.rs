@@ -129,6 +129,20 @@ pub enum LibraryChange {
     MoveToTrash(Vec<ItemId>),
     /// These items leave the Trash, back where they were.
     Restore(Vec<ItemId>),
+    /// These items' originals are at these paths, inside the library
+    /// folder: the library points at them. No file moves. A path another
+    /// item holds is left to it. Unlike the other changes, the timeline
+    /// is read again, with every thumbnail asked for again.
+    Relink(Vec<(ItemId, PathBuf)>),
+}
+
+/// Items whose original was found at another path
+/// ([`LibrarySource::relink`]): where the library pointed before, and
+/// where it points now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Relinked {
+    pub before: Vec<(ItemId, PathBuf)>,
+    pub after: Vec<(ItemId, PathBuf)>,
 }
 
 /// Whether an item is a photo or a video.
@@ -687,6 +701,16 @@ pub trait LibrarySource {
     /// timeline is not read again for it: the interface shows the change
     /// itself.
     fn change(&self, change: LibraryChange) -> LocalFuture<Result<Vec<ItemId>, String>>;
+
+    /// Points `item`, whose original is missing, at `file`, which the user
+    /// found inside the library folder; then every other item whose
+    /// original is missing from the same folder at the same place under
+    /// the folder `file` is in, where a file of the size the library
+    /// records is. No file moves, and an item whose original is where the
+    /// library expects it is never relinked. Completes with the items
+    /// relinked, `item` first, or with an error to show; the timeline is
+    /// then read again, as for [`LibraryChange::Relink`].
+    fn relink(&self, item: ItemId, file: PathBuf) -> LocalFuture<Result<Relinked, String>>;
 
     /// The items in the Trash, newest first, as the timeline orders them.
     fn trash(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>>;

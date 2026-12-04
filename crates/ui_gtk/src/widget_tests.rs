@@ -499,6 +499,14 @@ impl LibrarySource for SmallLibrary {
         })
     }
 
+    fn relink(
+        &self,
+        _item: ItemId,
+        _file: PathBuf,
+    ) -> LocalFuture<Result<crate::source::Relinked, String>> {
+        ready(Err("The test library has no files.".to_owned()))
+    }
+
     fn trash(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {
         Box::pin(std::future::ready(Ok(self.trash.items(&self.items))))
     }

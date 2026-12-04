@@ -25,6 +25,7 @@
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, HashSet},
+    path::PathBuf,
     rc::Rc,
     sync::OnceLock,
     time::Instant,
@@ -168,9 +169,10 @@ struct State {
     /// Items the source has no thumbnail for, not to ask again until new
     /// items are set: a file put back then shows.
     no_thumbnail: HashSet<ItemId>,
-    /// Items whose original the source last found missing. Their tiles
-    /// say so, still while they are asked again.
-    missing: HashSet<ItemId>,
+    /// Items whose original the source last found missing, with where
+    /// it expected it. Their tiles say so, still while they are asked
+    /// again.
+    missing: HashMap<ItemId, PathBuf>,
     /// Where the next layout puts the content's top, when new items
     /// replaced the ones the current layout was made for.
     pending_anchor: Option<Anchor>,
@@ -734,6 +736,12 @@ impl TimelineView {
         ))
     }
 
+    /// Where the source expected the original of `id`, if it last found
+    /// it missing.
+    pub fn missing_original(&self, id: ItemId) -> Option<PathBuf> {
+        self.imp().state.borrow().missing.get(&id).cloned()
+    }
+
     /// Asks again for the thumbnails the source had none for, those of
     /// the tiles in view first: a file put back since then shows. Costs
     /// nothing when every thumbnail came.
@@ -1003,7 +1011,7 @@ impl TimelineView {
                             });
                             tile.set_child_visible(true);
                             tile.bind(item, style);
-                            tile.set_missing(state.missing.contains(&item.id));
+                            tile.set_missing(state.missing.contains_key(&item.id));
                             tile
                         });
                         tile.set_selected(state.selection.contains(item.id));
@@ -1094,8 +1102,8 @@ impl TimelineView {
             }
             Err(why) => {
                 state.no_thumbnail.insert(id);
-                if matches!(why, NoThumbnail::Missing(_)) {
-                    state.missing.insert(id);
+                if let NoThumbnail::Missing(path) = why {
+                    state.missing.insert(id, path.clone());
                 } else {
                     state.missing.remove(&id);
                 }
@@ -1108,7 +1116,7 @@ impl TimelineView {
             && tile.id() == Some(id)
             && tile.edge() == edge
         {
-            tile.set_missing(state.missing.contains(&id));
+            tile.set_missing(state.missing.contains_key(&id));
             tile.show_thumbnail(thumbnail.ok());
         }
         self.mark_screen_complete(&state);
