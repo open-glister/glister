@@ -40,8 +40,13 @@ const MOSAIC_MAX_STRETCH: f32 = 1.6;
 /// What a section gathers, which its header names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SectionKey {
-    Month { year: i32, month: u32 },
+    Month {
+        year: i32,
+        month: u32,
+    },
     Import(ImportBatch),
+    /// Every item, largest file first.
+    Largest,
 }
 
 /// The items of one month, or of one import: a run of consecutive items,
@@ -73,6 +78,8 @@ pub enum Grouping {
     Month,
     /// By the import that brought them in.
     Import,
+    /// All in one section, in the order given: largest file first.
+    Largest,
 }
 
 impl Grouping {
@@ -86,6 +93,7 @@ impl Grouping {
                 }
             }
             Grouping::Import => SectionKey::Import(item.import),
+            Grouping::Largest => SectionKey::Largest,
         }
     }
 

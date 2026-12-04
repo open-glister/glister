@@ -16,7 +16,7 @@ use crate::{
         SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL, SCHEMA_V10_SQL, SCHEMA_V11_SQL,
         SCHEMA_V12_SQL, SCHEMA_V13_SQL, SCHEMA_V14_SQL, SCHEMA_V15_SQL, SCHEMA_V16_SQL,
         SCHEMA_V17_SQL, SCHEMA_V18_SQL, SCHEMA_V19_SQL, SCHEMA_V20_SQL, SCHEMA_V21_SQL,
-        SCHEMA_V22_SQL, SCHEMA_V23_SQL, SCHEMA_V24_SQL,
+        SCHEMA_V22_SQL, SCHEMA_V23_SQL, SCHEMA_V24_SQL, SCHEMA_V25_SQL,
     },
     shotwell::shotwell_levels,
 };
@@ -175,9 +175,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V24_SQL,
         then: None,
     },
+    Migration {
+        version: 25,
+        description: "preferences: how heavy pictures are shrunk",
+        sql: SCHEMA_V25_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 24;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 25;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -823,6 +829,31 @@ mod tests {
             })
             .expect("the preference");
         assert!(!faces);
+    }
+
+    #[test]
+    fn a_version_24_library_upgrades_keeping_every_pixel_of_heavy_pictures() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 24).expect("version 24");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let (encoding, long_edge): (u8, u32) = connection
+            .query_row(
+                "SELECT photo_encoding, photo_long_edge FROM preferences",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("the preferences");
+        assert_eq!((encoding, long_edge), (2, 4096));
+        for wrong in [
+            "UPDATE preferences SET photo_encoding = 3",
+            "UPDATE preferences SET photo_long_edge = 2047",
+            "UPDATE preferences SET photo_long_edge = 4100",
+            "UPDATE preferences SET photo_long_edge = 8448",
+        ] {
+            assert!(connection.execute(wrong, []).is_err(), "{wrong}");
+        }
     }
 
     #[test]

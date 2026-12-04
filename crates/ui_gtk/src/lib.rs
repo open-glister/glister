@@ -39,6 +39,7 @@ mod notifications;
 mod people_pages;
 pub mod people_source;
 mod picture_view;
+mod rescaling_settings;
 mod scrubber;
 mod search_field;
 mod selection;

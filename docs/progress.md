@@ -998,6 +998,27 @@
   existing event form their own event (merge them by hand); grouping uses the file's own capture
   time, read at import, not a sidecar's applied later by the indexer.
 
+- 2026-12-04: heavy pictures (#65, branch `heavy`). Schema v25 adds `preferences.photo_encoding`
+  (JPEG, JPEG XL, JPEG XL lossless; default lossless) and `photo_long_edge` (2,048-8,192 by 256,
+  default 4,096). Settings → Rescaling → Photos: three linked toggles and the long-edge slider
+  (stored once it rests 300 ms; insensitive in lossless). Heavy pictures, in LIBRARY before Heavy
+  videos while non-empty, lists photos out of the Trash of at least 1 MiB, largest file first:
+  TIFF or BMP at one byte per pixel or more in every mode, plus TIFF, BMP or JPEG whose long edge
+  exceeds the setting in the two downscaling modes (`glister_domain::rescaling`, the store's
+  `heavy_pictures`). "Shrink…" there, on a selection only, asks with the count, the estimated
+  saving and the Trash's 30 days; the job (`glister_app::heavy`, `glister_media::shrink`) runs
+  one picture at a time on its own thread at idle priority, `cjxl` on half the cores, progress
+  and Stop in the header, then a note and one undo (`PutBack`). Each picture: allowlist (TIFF
+  one page, grey or RGB, 8/16-bit, no alpha, IPTC, Photoshop or unknown tags; BMP sRGB; baseline
+  or progressive 8-bit JPEG with JFIF/Exif/XMP/ICC/Adobe only, no MPF or trailer), pixels kept as
+  stored and orientation carried by EXIF, never upscaled, made in `$XDG_CACHE_HOME/glister/shrink`
+  after checking free space there and in the item's folder; EXIF (dimensions and resolution
+  updated), XMP and ICC carried and checked in the result; lossless must decode bit-identical;
+  JPEG q90 4:4:4 must score SSIMULACRA2 >= 80 and JPEG XL d0.5 e7 >= 85, on every 1,024-px tile
+  against the source resampled to the same size; the result must be at most 90 % of the original.
+  Anything else keeps the item and says why; the shared replacement step alone writes beside it.
+  Not measured on real scans (synthetic tests only).
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

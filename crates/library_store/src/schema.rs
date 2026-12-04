@@ -720,3 +720,16 @@ CREATE TABLE file_replacements (
     CHECK ((sidecar_device IS NULL) = (sidecar_inode IS NULL))
 );
 "#;
+
+/// Migration 25: how heavy pictures are shrunk ("Settings → Rescaling →
+/// Photos").
+pub(crate) const SCHEMA_V25_SQL: &str = r#"
+-- What heavy pictures become (glister_domain::PhotoEncoding): 0 JPEG and
+-- 1 JPEG XL, both downscaled to photo_long_edge, or 2 JPEG XL lossless at
+-- full size, the default, which loses nothing. The settings say how,
+-- never when: pictures are shrunk only when the user asks.
+ALTER TABLE preferences ADD COLUMN photo_encoding INTEGER NOT NULL DEFAULT 2 CHECK (photo_encoding IN (0, 1, 2));
+-- The long edge the downscaling modes fit pictures to, in pixels: 2048
+-- to 8192 in steps of 256. Never upscaled.
+ALTER TABLE preferences ADD COLUMN photo_long_edge INTEGER NOT NULL DEFAULT 4096 CHECK (photo_long_edge BETWEEN 2048 AND 8192 AND photo_long_edge % 256 = 0);
+"#;

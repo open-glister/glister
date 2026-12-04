@@ -246,23 +246,32 @@ fn png_xmp(data: &[u8]) -> Option<Vec<u8>> {
     Some(rest[translated_end + 1..].to_vec())
 }
 
-/// Walks the boxes of a JPEG XL container for its `Exif` box, stored as it
-/// is or Brotli-compressed in a `brob` box, and returns its TIFF structure.
-/// A bare codestream has no boxes, so no EXIF. A truncated file keeps what
-/// was found before the end.
-pub(super) fn scan_jxl<R: Read + Seek>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
-    let mut exif = None;
-    tolerate_truncation(walk_jxl(reader, &mut exif))?;
-    Ok(exif)
+/// The metadata boxes of a JPEG XL container.
+#[derive(Debug, Default)]
+pub(crate) struct JxlFacts {
+    /// The TIFF structure of its `Exif` box.
+    pub(crate) exif: Option<Vec<u8>>,
+    /// Its `xml ` box: an XMP packet.
+    pub(crate) xmp: Option<Vec<u8>>,
 }
 
-fn walk_jxl<R: Read + Seek>(reader: &mut R, exif: &mut Option<Vec<u8>>) -> io::Result<()> {
+/// Walks the boxes of a JPEG XL container for its `Exif` box, stored as it
+/// is or Brotli-compressed in a `brob` box, and its `xml ` box (XMP), each
+/// the first of its kind. A bare codestream has no boxes, so neither. A
+/// truncated file keeps what was found before the end.
+pub(crate) fn scan_jxl<R: Read + Seek>(reader: &mut R) -> io::Result<JxlFacts> {
+    let mut facts = JxlFacts::default();
+    tolerate_truncation(walk_jxl(reader, &mut facts))?;
+    Ok(facts)
+}
+
+fn walk_jxl<R: Read + Seek>(reader: &mut R, facts: &mut JxlFacts) -> io::Result<()> {
     let mut signature = [0; 12];
     reader.read_exact(&mut signature)?;
     if signature != JXL_CONTAINER_SIGNATURE {
         return Ok(());
     }
-    loop {
+    while facts.exif.is_none() || facts.xmp.is_none() {
         let mut header = [0; 8];
         reader.read_exact(&mut header)?;
         let kind = [header[4], header[5], header[6], header[7]];
@@ -284,26 +293,29 @@ fn walk_jxl<R: Read + Seek>(reader: &mut R, exif: &mut Option<Vec<u8>>) -> io::R
             return Ok(());
         };
         let compressed = match &kind {
-            b"Exif" => Some(false),
-            b"brob" if length >= 4 => {
+            b"Exif" if facts.exif.is_none() => Some(false),
+            b"brob" if length >= 4 && facts.exif.is_none() => {
                 let mut inner = [0; 4];
                 reader.read_exact(&mut inner)?;
                 (inner == *b"Exif").then_some(true)
             }
             _ => None,
         };
+        let small = length <= u64::from(MAX_METADATA_BLOCK);
         match compressed {
-            Some(compressed) if length <= u64::from(MAX_METADATA_BLOCK) => {
+            Some(compressed) if small => {
                 let length = end - reader.stream_position()?;
                 let data = read_up_to(reader, length)?;
-                *exif = data.and_then(|data| jxl_exif(data, compressed));
-                return Ok(());
+                facts.exif = data.and_then(|data| jxl_exif(data, compressed));
             }
-            _ => {
-                reader.seek(SeekFrom::Start(end))?;
+            _ if &kind == b"xml " && small && facts.xmp.is_none() => {
+                facts.xmp = read_up_to(reader, length)?;
             }
+            _ => {}
         }
+        reader.seek(SeekFrom::Start(end))?;
     }
+    Ok(())
 }
 
 /// The TIFF structure in an `Exif` box's content: the offset of the TIFF

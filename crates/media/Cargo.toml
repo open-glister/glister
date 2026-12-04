@@ -46,6 +46,11 @@ kamadak-exif = "0.6.2"
 moxcms = "0.8"
 # Namespace-aware XMP parsing (pure Rust).
 roxmltree = "0.21"
+# The perceptual gate of heavy pictures shrunk lossily (`shrink`): the
+# SSIMULACRA 2 score libjxl's authors calibrate JPEG XL against, in pure
+# Rust (rust-av). Without `rayon`: one thread, as the job runs at idle
+# priority and the machine stays the user's.
+ssimulacra2 = { version = "0.5.1", default-features = false }
 tempfile = "3.27"
 # Decodes our own cached thumbnails in process (pure Rust, SIMD).
 zune-jpeg = "0.5.15"

@@ -13,6 +13,7 @@ pub mod export;
 mod face_crops;
 pub mod facts;
 pub mod folder_import;
+pub mod heavy;
 pub mod import;
 pub mod library;
 pub mod missing;

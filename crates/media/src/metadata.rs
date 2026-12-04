@@ -44,7 +44,7 @@
 //!   Motion Photo declarations live in the main packet.
 //! - Compressed PNG `iTXt` XMP is ignored (rare; writers store it plain).
 
-mod container;
+pub(crate) mod container;
 pub(crate) mod xmp;
 
 use std::fs::File;
@@ -333,7 +333,10 @@ pub fn read_photo_metadata(path: &Path) -> Result<PhotoMetadata, MetadataError> 
                 .ok(),
             None,
         ),
-        ImageFormat::Jxl => (container::scan_jxl(&mut reader)?.and_then(parse_exif), None),
+        ImageFormat::Jxl => {
+            let jxl = container::scan_jxl(&mut reader)?;
+            (jxl.exif.and_then(parse_exif), jxl.xmp)
+        }
         ImageFormat::Bmp | ImageFormat::Gif => (None, None),
     };
     let xmp = xmp_packet.as_deref().and_then(Xmp::parse);

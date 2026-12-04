@@ -30,6 +30,10 @@
 //! to the Trash at once; in the Trash, it deletes for good, once
 //! confirmed, as GNOME Files does.
 //!
+//! Heavy pictures lists the photos worth shrinking, largest first;
+//! "Shrink…" makes the selected ones smaller there, once confirmed
+//! (`heavy` here).
+//!
 //! "Hide" in the pictures' menu takes them off the timeline and the views
 //! made from it ([`crate::collection_page`]) into Hidden, where "Unhide"
 //! brings them back; search, albums and tags still show them.
@@ -67,16 +71,21 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     rc::{Rc, Weak},
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
 use gtk::{gio, glib, prelude::*};
 
 mod duplicates;
+mod heavy;
 mod missing;
 mod on_this_day;
 mod replace;
 mod share;
+
+#[cfg(test)]
+pub(crate) use heavy::confirmation_text as shrink_confirmation;
 
 use crate::{
     albums,
@@ -105,8 +114,8 @@ use crate::{
     shortcuts::{self, Command, Scope},
     sidebar::{Destination, Sidebar},
     source::{
-        Album, AlbumId, DeletedTag, Event, EventId, ImportFrom, ItemId, LibraryChange,
-        LibrarySource, LocalFuture, MediaKind, Tag, TagId, TimelineItem,
+        Album, AlbumId, DeletedTag, Event, EventId, HeavyPicture, ImportFrom, ItemId,
+        LibraryChange, LibrarySource, LocalFuture, MediaKind, Tag, TagId, TimelineItem,
     },
     timeline_view::TimelineView,
     trash,
@@ -141,6 +150,8 @@ pub enum Page {
     OnThisDay,
     RecentlyImported,
     NoDate,
+    /// Heavy pictures: the photos worth shrinking, largest first.
+    HeavyPictures,
     /// Missing files: the items whose original is missing.
     Missing,
     /// The groups of copies of one picture.
@@ -172,6 +183,7 @@ impl Page {
             | Page::OnThisDay
             | Page::RecentlyImported
             | Page::NoDate
+            | Page::HeavyPictures
             | Page::Missing
             | Page::Hidden
             | Page::Trash
@@ -200,6 +212,7 @@ impl Page {
             Page::OnThisDay => Some(Collection::OnThisDay),
             Page::RecentlyImported => Some(Collection::RecentlyImported),
             Page::NoDate => Some(Collection::NoDate),
+            Page::HeavyPictures => Some(Collection::HeavyPictures),
             Page::Missing => Some(Collection::Missing),
             Page::Hidden => Some(Collection::Hidden),
             Page::Trash => Some(Collection::Trash),
@@ -219,6 +232,7 @@ impl Page {
             Page::OnThisDay => Some(Destination::OnThisDay),
             Page::RecentlyImported => Some(Destination::RecentlyImported),
             Page::NoDate => Some(Destination::NoDate),
+            Page::HeavyPictures => Some(Destination::HeavyPictures),
             Page::Missing => Some(Destination::Missing),
             Page::Duplicates => Some(Destination::Duplicates),
             Page::Hidden => Some(Destination::Hidden),
@@ -266,6 +280,10 @@ struct Navigation {
     trash: RefCell<Vec<TimelineItem>>,
     /// The items whose original was missing when last looked for.
     missing: RefCell<HashSet<ItemId>>,
+    /// The photos worth shrinking, largest first, as last read.
+    heavy: RefCell<Vec<HeavyPicture>>,
+    /// While shrinking, what stops it.
+    shrinking: RefCell<Option<Arc<AtomicBool>>>,
     /// The items captured on this day in earlier years, as last read.
     on_this_day: RefCell<HashSet<ItemId>>,
     /// Favourites, the Trash, an event, an album or a tag.
@@ -413,6 +431,7 @@ impl Navigation {
                 | Page::OnThisDay
                 | Page::RecentlyImported
                 | Page::NoDate
+                | Page::HeavyPictures
                 | Page::Missing
                 | Page::Hidden
                 | Page::Trash
@@ -499,6 +518,7 @@ impl Navigation {
             Page::NoDate => "No date".to_owned(),
             Page::OnThisDay => "On this day".to_owned(),
             Page::Search => "Search".to_owned(),
+            Page::HeavyPictures => "Heavy pictures".to_owned(),
             Page::Missing => "Missing files".to_owned(),
             Page::Hidden => "Hidden".to_owned(),
             _ => "Favourites".to_owned(),
@@ -613,6 +633,15 @@ impl Navigation {
                 self.collection.show(items);
                 glister_profiler::profile!(
                     "missing files: {count} items shown in {:.2}ms",
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+            Page::HeavyPictures => {
+                let items = self.heavy_items();
+                let count = items.len();
+                self.collection.show(items);
+                glister_profiler::profile!(
+                    "heavy pictures: {count} items shown in {:.2}ms",
                     started.elapsed().as_secs_f64() * 1000.0
                 );
             }
@@ -1455,6 +1484,8 @@ impl Navigation {
             .set_no_date_count(items.iter().filter(|item| !item.dated).count());
         self.sidebar.set_hidden_count(hidden);
         self.sidebar.set_missing_count(self.missing_items().len());
+        self.sidebar
+            .set_heavy_pictures_count(self.heavy_items().len());
         self.photos.set_items(items);
         self.refresh_collection();
         // A date changed, or items came or went: the day is read again,
@@ -2050,6 +2081,9 @@ impl Navigation {
             tag: view == self.collection.timeline && matches!(self.current.get(), Page::Tag(_)),
             trash: view == self.collection.timeline && self.current.get() == Page::Trash,
             missing: view == self.collection.timeline && self.current.get() == Page::Missing,
+            heavy: view == self.collection.timeline
+                && self.current.get() == Page::HeavyPictures
+                && self.shrinking.borrow().is_none(),
             originals_missing: view.selected_missing(&self.missing.borrow()),
             people: self.enabled.get(),
         });
@@ -2269,6 +2303,7 @@ impl Navigation {
             Action::Restore => self.restore(view.selected_items()),
             Action::DeleteForGood => self.delete_for_good(view.selected_items(), false),
             Action::RemoveFromLibrary => self.remove_from_library(view.selected_items()),
+            Action::Shrink => self.shrink(view.selected_items()),
         }
     }
 
@@ -2861,6 +2896,8 @@ pub fn build_with(
         items: Rc::clone(&items),
         trash: RefCell::default(),
         missing: RefCell::default(),
+        heavy: RefCell::default(),
+        shrinking: RefCell::default(),
         on_this_day: RefCell::default(),
         collection,
         events_page: Rc::clone(&events_page),
@@ -2949,6 +2986,15 @@ pub fn build_with(
         }
     });
     let weak = Rc::downgrade(&navigation);
+    navigation
+        .collection
+        .stop_shrinking
+        .connect_clicked(move |_| {
+            if let Some(navigation) = weak.upgrade() {
+                navigation.stop_shrinking();
+            }
+        });
+    let weak = Rc::downgrade(&navigation);
     navigation.collection.empty_trash.connect_clicked(move |_| {
         if let Some(navigation) = weak.upgrade() {
             let trash = navigation.trash.borrow().clone();
@@ -2985,6 +3031,14 @@ pub fn build_with(
         move |on| {
             if let Some(navigation) = weak.upgrade() {
                 navigation.set_enabled(on);
+            }
+        },
+        {
+            let weak = Rc::downgrade(&navigation);
+            move || {
+                if let Some(navigation) = weak.upgrade() {
+                    navigation.look_for_heavy();
+                }
             }
         },
     );
@@ -3162,6 +3216,10 @@ pub fn build_with(
                 Destination::OnThisDay => navigation.go_top(Page::OnThisDay),
                 Destination::RecentlyImported => navigation.go_top(Page::RecentlyImported),
                 Destination::NoDate => navigation.go_top(Page::NoDate),
+                Destination::HeavyPictures => {
+                    navigation.go_top(Page::HeavyPictures);
+                    navigation.look_for_heavy();
+                }
                 Destination::Missing => {
                     navigation.go_top(Page::Missing);
                     navigation.look_for_missing();
@@ -3270,6 +3328,9 @@ pub fn build_with(
                 if looked_for.replace(count) != Some(count) {
                     navigation.look_for_missing();
                 }
+                // Imports, replacements and the indexer's facts change
+                // which photos are heavy.
+                navigation.look_for_heavy();
                 // An import may have brought tags.
                 glib::spawn_future_local(navigation.read_tags());
             }

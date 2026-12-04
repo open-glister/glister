@@ -3,8 +3,9 @@
 
 //! Settings: the library folder and whether its files are kept organised
 //! (`library_settings`); whether videos play on hover; the viewer's
-//! blurred fill; whether exported copies list tags; People on or off, the
-//! scan's progress, and deleting every face data.
+//! blurred fill; whether exported copies list tags; how heavy pictures are
+//! shrunk (`rescaling_settings`); People on or off, the scan's progress,
+//! and deleting every face data.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -15,6 +16,7 @@ use crate::{
     notifications::Notifications,
     people_pages::{PeopleContext, scan_text},
     people_source::ScanStatus,
+    rescaling_settings::{RescalingCard, rescaling_card},
     source::{LibrarySource, LocalFuture},
 };
 
@@ -194,13 +196,16 @@ pub struct SettingsPage {
     status: gtk::Label,
     delete: gtk::Button,
     _library: Rc<LibrarySettings>,
+    _rescaling: RescalingCard,
 }
 
 impl SettingsPage {
     /// `play` is told whether videos play on hover and `blurred` whether
     /// the viewer's fill is blurred, once read and on each change;
-    /// `enabled` when People is turned on or off, or deleted. Without
-    /// `people`, the page has no People section.
+    /// `enabled` when People is turned on or off, or deleted; `rescaled`
+    /// once how heavy pictures are shrunk changed. Without `people`, the
+    /// page has no People section.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         source: Rc<dyn LibrarySource>,
         people: Option<&Rc<PeopleContext>>,
@@ -209,6 +214,7 @@ impl SettingsPage {
         play: impl Fn(bool) + 'static,
         blurred: impl Fn(bool) + 'static,
         enabled: impl Fn(bool) + 'static,
+        rescaled: impl Fn() + 'static,
     ) -> Rc<Self> {
         let (row, switch) = switch_row("Recognise people");
         let status = gtk::Label::new(None);
@@ -240,6 +246,9 @@ impl SettingsPage {
         content.append(&viewer_card(&source, notifications, blurred));
         content.append(&heading("Export"));
         content.append(&export_card(&source, notifications));
+        content.append(&heading("Rescaling"));
+        let rescaling = rescaling_card(&source, notifications, rescaled);
+        content.append(&rescaling.widget);
         if people.is_some() {
             content.append(&heading("People"));
             content.append(&card);
@@ -256,6 +265,7 @@ impl SettingsPage {
             status,
             delete,
             _library: library,
+            _rescaling: rescaling,
         });
         let Some(context) = people else {
             return page;

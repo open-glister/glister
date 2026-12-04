@@ -729,6 +729,79 @@ pub struct ExportReport {
     pub elapsed: Duration,
 }
 
+/// What heavy pictures become, as "Settings → Rescaling → Photos" says:
+/// the library's `glister_domain::PhotoEncoding`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PhotoEncoding {
+    /// JPEG, downscaled to the long edge.
+    Jpeg,
+    /// JPEG XL, visually lossless, downscaled to the long edge.
+    JpegXl,
+    /// JPEG XL lossless, at full size.
+    #[default]
+    JpegXlLossless,
+}
+
+impl PhotoEncoding {
+    /// Whether it downscales to the long edge.
+    pub fn downscales(self) -> bool {
+        self != Self::JpegXlLossless
+    }
+}
+
+/// The long edges the setting offers, in pixels: from, to, by.
+pub const LONG_EDGES: (u32, u32, u32) = (2048, 8192, 256);
+
+/// How heavy pictures are shrunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhotoRescaling {
+    pub encoding: PhotoEncoding,
+    /// The long edge the downscaling modes fit pictures to: one of
+    /// [`LONG_EDGES`].
+    pub long_edge: u32,
+}
+
+impl Default for PhotoRescaling {
+    fn default() -> Self {
+        Self {
+            encoding: PhotoEncoding::default(),
+            long_edge: 4096,
+        }
+    }
+}
+
+/// A photo worth shrinking under the settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeavyPicture {
+    pub id: ItemId,
+    /// Its file's size, in bytes.
+    pub size: u64,
+    /// A rough guess of the bytes shrinking it would save.
+    pub saving: u64,
+}
+
+/// How far shrinking is: `done` of `total` pictures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShrinkProgress {
+    pub done: u32,
+    pub total: u32,
+}
+
+/// What shrinking did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShrinkReport {
+    /// Each picture shrunk, with its original's file, now in the Trash.
+    pub replaced: Vec<(ItemId, ItemId)>,
+    /// The bytes saved.
+    pub saved: u64,
+    /// Pictures kept: their smaller copy saved too little.
+    pub too_small: u32,
+    /// Pictures kept for another reason, each with it.
+    pub kept: Vec<(ItemId, String)>,
+    /// Whether the user stopped it before its last picture.
+    pub cancelled: bool,
+}
+
 /// The library as the user interface sees it.
 pub trait LibrarySource {
     /// Every item on the timeline, newest first. The first call completes
@@ -902,6 +975,28 @@ pub trait LibrarySource {
         progress: Box<dyn Fn(ExportProgress)>,
         cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<ExportReport, String>>;
+
+    /// How heavy pictures are shrunk.
+    fn photo_rescaling(&self) -> LocalFuture<Result<PhotoRescaling, String>>;
+
+    /// Stores how heavy pictures are shrunk.
+    fn set_photo_rescaling(&self, rescaling: PhotoRescaling) -> LocalFuture<Result<(), String>>;
+
+    /// The photos out of the Trash worth shrinking under the settings,
+    /// largest file first.
+    fn heavy_pictures(&self) -> LocalFuture<Result<Vec<HeavyPicture>, String>>;
+
+    /// Shrinks the photos among `items` still worth it, one at a time in
+    /// the background, each replaced by its smaller copy only once that
+    /// passed every quality gate; the originals go to the Trash.
+    /// `progress` is told how far it is. Once `cancel` is set, it stops
+    /// during the current picture, which stays as it is.
+    fn shrink(
+        &self,
+        items: Vec<ItemId>,
+        progress: Box<dyn Fn(ShrinkProgress)>,
+        cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<ShrinkReport, String>>;
 
     /// Every event with an item the timeline shows, the newest first by
     /// its earliest such item.

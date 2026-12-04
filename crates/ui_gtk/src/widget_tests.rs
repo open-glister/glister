@@ -32,9 +32,10 @@ use crate::{
         Album, AlbumId, DateChange, DatesChanged, DeletedTag, DuplicateGroup, DuplicateRemoval,
         EmbeddedVideo, Event, EventId, EventsChanged, ExportFailure, ExportMetadata,
         ExportProgress, ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport,
-        FolderScan, FolderScanStep, FoundFiles, ImportBatch, ImportFrom, ImportReport, ImportStep,
-        ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
-        OrganiseProgress, OrganiseReport, RemovedDuplicates, ShotwellLibrary, ShotwellSearch,
+        FolderScan, FolderScanStep, FoundFiles, HeavyPicture, ImportBatch, ImportFrom,
+        ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime,
+        LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport, PhotoRescaling,
+        RemovedDuplicates, ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport,
         StoredDate, Tag, TagId, TimelineItem,
     },
     tile::Tile,
@@ -44,6 +45,7 @@ use crate::{
 mod duplicates;
 mod events;
 mod header;
+mod heavy;
 mod hidden;
 mod hover_preview;
 mod missing;
@@ -56,6 +58,10 @@ mod smart_albums;
 /// The file in the Trash a replacement took the place of
 /// ([`SmallLibrary`]'s `replace_file`).
 const REPLACED_FILE: ItemId = ItemId(9_999);
+
+/// Where the files in the Trash that shrinking took the place of are
+/// numbered from ([`SmallLibrary`]'s `shrink`).
+const SHRUNK_FILES: u64 = 20_000;
 
 /// A library whose timeline arrives at once, and changes only with a
 /// Shotwell import, which brings in `shotwell_items`, or a change of
@@ -147,6 +153,15 @@ struct SmallLibrary {
     duplicates: RefCell<Vec<DuplicateGroup>>,
     /// Every removal of copies asked for, in order.
     removals: RefCell<Vec<Vec<DuplicateRemoval>>>,
+    /// How heavy pictures are shrunk.
+    photo_rescaling: Cell<PhotoRescaling>,
+    /// The photos worth shrinking, largest first; those shrunk go.
+    heavy: Rc<RefCell<Vec<HeavyPicture>>>,
+    /// Every shrinking asked for, in order.
+    shrinks: RefCell<Vec<Vec<ItemId>>>,
+    /// Shrinking says how far it is, then waits for a message here, when
+    /// set; cancelled meanwhile, it shrinks nothing.
+    shrink_gate: RefCell<Option<async_channel::Receiver<()>>>,
 }
 
 impl SmallLibrary {
@@ -197,6 +212,10 @@ impl SmallLibrary {
             picture_requests: Cell::default(),
             duplicates: RefCell::default(),
             removals: RefCell::default(),
+            photo_rescaling: Cell::default(),
+            heavy: Rc::default(),
+            shrinks: RefCell::default(),
+            shrink_gate: RefCell::default(),
         }
     }
 }
@@ -716,6 +735,65 @@ impl LibrarySource for SmallLibrary {
 
     fn missing_originals(&self) -> LocalFuture<Result<Vec<ItemId>, String>> {
         ready(Ok(self.missing.borrow().keys().copied().collect()))
+    }
+
+    fn photo_rescaling(&self) -> LocalFuture<Result<PhotoRescaling, String>> {
+        ready(Ok(self.photo_rescaling.get()))
+    }
+
+    fn set_photo_rescaling(&self, rescaling: PhotoRescaling) -> LocalFuture<Result<(), String>> {
+        self.photo_rescaling.set(rescaling);
+        ready(Ok(()))
+    }
+
+    fn heavy_pictures(&self) -> LocalFuture<Result<Vec<HeavyPicture>, String>> {
+        ready(Ok(self.heavy.borrow().clone()))
+    }
+
+    /// Each item asked for is shrunk, its original's file numbered
+    /// [`SHRUNK_FILES`] after it, and leaves the heavy pictures.
+    fn shrink(
+        &self,
+        items: Vec<ItemId>,
+        progress: Box<dyn Fn(ShrinkProgress)>,
+        cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<ShrinkReport, String>> {
+        self.shrinks.borrow_mut().push(items.clone());
+        let total = items.len() as u32;
+        let gate = self.shrink_gate.borrow().clone();
+        let heavy = Rc::clone(&self.heavy);
+        let shrunk = {
+            let heavy = heavy.borrow();
+            items
+                .iter()
+                .filter_map(|id| heavy.iter().find(|picture| picture.id == *id))
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        Box::pin(async move {
+            progress(ShrinkProgress { done: 0, total });
+            if let Some(gate) = gate {
+                let _ = gate.recv().await;
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(ShrinkReport {
+                    cancelled: true,
+                    ..ShrinkReport::default()
+                });
+            }
+            heavy
+                .borrow_mut()
+                .retain(|picture| !shrunk.iter().any(|done| done.id == picture.id));
+            progress(ShrinkProgress { done: total, total });
+            Ok(ShrinkReport {
+                replaced: shrunk
+                    .iter()
+                    .map(|picture| (picture.id, ItemId(SHRUNK_FILES + picture.id.0)))
+                    .collect(),
+                saved: shrunk.iter().map(|picture| picture.saving).sum(),
+                ..ShrinkReport::default()
+            })
+        })
     }
 
     /// Those whose original is missing go; nothing reads the timeline

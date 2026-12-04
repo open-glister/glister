@@ -28,6 +28,7 @@ mod jpeg;
 pub mod metadata;
 mod perceptual;
 mod pool;
+pub mod shrink;
 mod thumbnail;
 mod video;
 

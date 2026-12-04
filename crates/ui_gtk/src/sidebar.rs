@@ -95,6 +95,8 @@ pub enum Destination {
     OnThisDay,
     RecentlyImported,
     NoDate,
+    /// The photos worth shrinking, largest first.
+    HeavyPictures,
     /// The items whose original is missing.
     Missing,
     /// The groups of copies of one picture.
@@ -122,6 +124,7 @@ pub struct Sidebar {
     on_this_day: Row,
     recently_imported: Row,
     no_date: Row,
+    heavy_pictures: Row,
     missing: Row,
     duplicates: Row,
     hidden: Row,
@@ -162,6 +165,8 @@ impl Sidebar {
         );
         on_this_day.row.set_visible(false);
         let videos = row(&list, "camera-video-symbolic", "Videos", false);
+        let heavy_pictures = row(&list, "drive-harddisk-symbolic", "Heavy pictures", true);
+        heavy_pictures.row.set_visible(false);
         row(&list, "drive-harddisk-symbolic", "Heavy videos", false);
         let recently_imported = row(
             &list,
@@ -205,6 +210,7 @@ impl Sidebar {
             on_this_day,
             recently_imported,
             no_date,
+            heavy_pictures,
             missing,
             duplicates,
             hidden,
@@ -352,6 +358,13 @@ impl Sidebar {
         self.no_date.count.set_label(&thousands(count));
     }
 
+    /// Shows how many photos are worth shrinking, or hides Heavy pictures
+    /// if none.
+    pub fn set_heavy_pictures_count(&self, count: usize) {
+        self.heavy_pictures.row.set_visible(count > 0);
+        self.heavy_pictures.count.set_label(&thousands(count));
+    }
+
     /// Shows how many items have lost their original, or hides Missing
     /// files if none.
     pub fn set_missing_count(&self, count: usize) {
@@ -422,6 +435,8 @@ impl Sidebar {
                 Destination::RecentlyImported
             } else if *row == sidebar.no_date.row {
                 Destination::NoDate
+            } else if *row == sidebar.heavy_pictures.row {
+                Destination::HeavyPictures
             } else if *row == sidebar.missing.row {
                 Destination::Missing
             } else if *row == sidebar.duplicates.row {
@@ -456,6 +471,7 @@ impl Sidebar {
             Some(Destination::OnThisDay) => Some(self.on_this_day.row.clone()),
             Some(Destination::RecentlyImported) => Some(self.recently_imported.row.clone()),
             Some(Destination::NoDate) => Some(self.no_date.row.clone()),
+            Some(Destination::HeavyPictures) => Some(self.heavy_pictures.row.clone()),
             Some(Destination::Missing) => Some(self.missing.row.clone()),
             Some(Destination::Duplicates) => Some(self.duplicates.row.clone()),
             Some(Destination::Hidden) => Some(self.hidden.row.clone()),

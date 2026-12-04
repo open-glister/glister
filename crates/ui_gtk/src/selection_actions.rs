@@ -10,7 +10,8 @@
 //! event (the menu only), add to an album
 //! or take out of the album shown, tag or take the tag shown off, move to
 //! the Trash (or, in the Trash, restore or delete for good), remove from
-//! the library those whose original is missing, select.
+//! the library those whose original is missing, shrink heavy pictures,
+//! select.
 //!
 //! Each action is a window action, `selection.<name>`, enabled while it
 //! applies to the selection: the menu hides the others, and so does the
@@ -57,6 +58,7 @@ pub enum Action {
     Restore,
     DeleteForGood,
     RemoveFromLibrary,
+    Shrink,
     SelectAll,
     SelectNone,
 }
@@ -104,6 +106,9 @@ pub struct Selected {
     pub trash: bool,
     /// Whether the timeline shown is Missing files.
     pub missing: bool,
+    /// Whether the timeline shown is Heavy pictures, and nothing is being
+    /// shrunk.
+    pub heavy: bool,
     /// How many of the selected items' originals are missing.
     pub originals_missing: usize,
     /// Whether People is on.
@@ -112,7 +117,7 @@ pub struct Selected {
 
 impl Action {
     /// Every action, in the menu's order; the header keeps it.
-    pub const ALL: [Action; 26] = [
+    pub const ALL: [Action; 27] = [
         Action::Open,
         Action::Faces,
         Action::Slideshow,
@@ -137,6 +142,7 @@ impl Action {
         Action::Restore,
         Action::DeleteForGood,
         Action::RemoveFromLibrary,
+        Action::Shrink,
         Action::SelectAll,
         Action::SelectNone,
     ];
@@ -164,6 +170,7 @@ impl Action {
             Action::Restore => "restore",
             Action::DeleteForGood => "delete-for-good",
             Action::RemoveFromLibrary => "remove-from-library",
+            Action::Shrink => "shrink",
             Action::SelectAll => "select-all",
             Action::SelectNone => "select-none",
         }
@@ -192,6 +199,7 @@ impl Action {
             Action::Restore => "Restore",
             Action::DeleteForGood => "Delete permanently…",
             Action::RemoveFromLibrary => "Remove from library…",
+            Action::Shrink => "Shrink…",
             Action::SelectAll => "Select all",
             Action::SelectNone => "Select none",
         }
@@ -233,7 +241,8 @@ impl Action {
             Action::MoveToTrash
             | Action::Restore
             | Action::DeleteForGood
-            | Action::RemoveFromLibrary => 4,
+            | Action::RemoveFromLibrary
+            | Action::Shrink => 4,
             Action::SelectAll | Action::SelectNone => SELECTION_SECTION,
         }
     }
@@ -248,7 +257,8 @@ impl Action {
             | Action::RemoveTag
             | Action::Restore
             | Action::DeleteForGood
-            | Action::RemoveFromLibrary => InHeader::Label,
+            | Action::RemoveFromLibrary
+            | Action::Shrink => InHeader::Label,
             Action::AddToAlbum | Action::AddTag => InHeader::Add,
             // The viewer's faces toggle shows the same icon.
             Action::Faces => InHeader::Icon("auth-face-symbolic"),
@@ -338,6 +348,8 @@ impl Action {
             Action::Restore | Action::DeleteForGood => trashed,
             // Only in Missing files: the library then checks each file.
             Action::RemoveFromLibrary => organised && selected.missing,
+            // Only in Heavy pictures, one run at a time.
+            Action::Shrink => organised && selected.heavy,
             Action::SelectAll => selected.count < selected.total,
             Action::SelectNone => selected.count > 0,
         }
@@ -578,6 +590,7 @@ mod tests {
             tag: false,
             trash: false,
             missing: false,
+            heavy: false,
             originals_missing: 0,
             people,
         }
@@ -828,5 +841,14 @@ mod tests {
             })
             .contains(&Action::RemoveFromLibrary)
         );
+        // Only Heavy pictures' pictures can be shrunk, and only once
+        // selected.
+        assert!(!applying(&selected(3, None, false)).contains(&Action::Shrink));
+        let heavy = |count| Selected {
+            heavy: true,
+            ..selected(count, None, false)
+        };
+        assert!(applying(&heavy(3)).contains(&Action::Shrink));
+        assert!(!applying(&heavy(0)).contains(&Action::Shrink));
     }
 }

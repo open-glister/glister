@@ -12,6 +12,7 @@ mod formats;
 mod id;
 mod item;
 mod organisation;
+mod rescaling;
 mod time;
 
 pub use formats::media_format;
@@ -21,4 +22,8 @@ pub use item::{
     PixelSize, RelativePath, TRASH_RETENTION_SECONDS, displayed_aspect_ratio,
 };
 pub use organisation::{Album, Event, Tag};
+pub use rescaling::{
+    DEFAULT_LONG_EDGE, HeavyFormat, LONG_EDGE_STEP, MAX_LONG_EDGE, MIN_HEAVY_BYTES, MIN_LONG_EDGE,
+    PhotoEncoding, PhotoRescaling,
+};
 pub use time::{CaptureTime, LocalDateTime, UtcOffset};

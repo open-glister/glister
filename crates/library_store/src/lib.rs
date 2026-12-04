@@ -22,6 +22,7 @@ mod duplicates;
 mod edits;
 mod faces;
 mod file_facts;
+mod heavy;
 mod items;
 mod migrations;
 mod missing;
@@ -48,6 +49,7 @@ pub use duplicates::{
 pub use edits::{EditCounts, EditedFacts};
 pub use faces::{FaceStats, FaceToEmbed, UnscannedPhoto};
 pub use file_facts::{FileFacts, UnreadFile};
+pub use heavy::HeavyPicture;
 pub use items::{MonthCount, TimelineEntry};
 pub use missing::StoredFile;
 pub use moves::{FileIdentity, FileMove, PlacedItem};

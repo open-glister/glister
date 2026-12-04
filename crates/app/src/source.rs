@@ -36,10 +36,11 @@ use glister_ui_gtk::source::{
     Album, AlbumId, DateChange, DatesChanged, DeletedTag, DuplicateGroup, DuplicateRemoval,
     EmbeddedVideo, Event, EventId, EventPlacement, EventsChanged, ExportFailure, ExportMetadata,
     ExportProgress, ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport,
-    FolderScan, FolderScanStep, FoundFiles, ImportFrom, ImportReport, ImportStep, ItemDetails,
-    ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
-    OrganiseProgress, OrganiseReport, Relinked, RemovedDuplicates, ShotwellLibrary, ShotwellSearch,
-    StoredDate, Tag, TagId, TimelineItem,
+    FolderScan, FolderScanStep, FoundFiles, HeavyPicture, ImportFrom, ImportReport, ImportStep,
+    ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
+    OrganiseProgress, OrganiseReport, PhotoEncoding, PhotoRescaling, Relinked, RemovedDuplicates,
+    ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, Tag, TagId,
+    TimelineItem,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -47,7 +48,7 @@ use crate::{
     details::{item_details, timeline_item},
     duplicates, export,
     folder_import::{self, Failure, ImportError},
-    import,
+    heavy, import,
     library::{Indexer, Library, Opened},
     missing, now_unix, organise,
     people_source::StorePeople,
@@ -905,6 +906,32 @@ fn replaced(
     }
 }
 
+/// The interface's view of how heavy pictures are shrunk.
+fn photo_rescaling(rescaling: glister_domain::PhotoRescaling) -> PhotoRescaling {
+    use glister_domain::PhotoEncoding as Stored;
+    PhotoRescaling {
+        encoding: match rescaling.encoding {
+            Stored::Jpeg => PhotoEncoding::Jpeg,
+            Stored::JpegXl => PhotoEncoding::JpegXl,
+            Stored::JpegXlLossless => PhotoEncoding::JpegXlLossless,
+        },
+        long_edge: rescaling.long_edge,
+    }
+}
+
+/// The library's view of how heavy pictures are shrunk.
+fn stored_rescaling(rescaling: PhotoRescaling) -> glister_domain::PhotoRescaling {
+    use glister_domain::PhotoEncoding as Stored;
+    glister_domain::PhotoRescaling {
+        encoding: match rescaling.encoding {
+            PhotoEncoding::Jpeg => Stored::Jpeg,
+            PhotoEncoding::JpegXl => Stored::JpegXl,
+            PhotoEncoding::JpegXlLossless => Stored::JpegXlLossless,
+        },
+        long_edge: rescaling.long_edge,
+    }
+}
+
 impl LibrarySource for StoreSource {
     fn timeline(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {
         let first_timeline = self.first_timeline.take();
@@ -1678,6 +1705,142 @@ impl LibrarySource for StoreSource {
                 elapsed.as_secs_f64() * 1000.0
             );
             Ok(export_report(&report, elapsed))
+        })
+    }
+
+    fn photo_rescaling(&self) -> LocalFuture<Result<PhotoRescaling, String>> {
+        let read = self.library.run(|opened| opened.store.photo_rescaling());
+        Box::pin(async move {
+            read.recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map(photo_rescaling)
+                .map_err(|error| format!("Cannot read the settings: {error}"))
+        })
+    }
+
+    fn set_photo_rescaling(&self, rescaling: PhotoRescaling) -> LocalFuture<Result<(), String>> {
+        let rescaling = stored_rescaling(rescaling);
+        let write = self
+            .library
+            .run(move |opened| opened.store.set_photo_rescaling(rescaling));
+        Box::pin(async move {
+            write
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot store the setting: {error}"))
+        })
+    }
+
+    fn heavy_pictures(&self) -> LocalFuture<Result<Vec<HeavyPicture>, String>> {
+        let started = Instant::now();
+        let read = self.library.run(|opened| {
+            let rescaling = opened.store.photo_rescaling()?;
+            let heavy = opened.store.heavy_pictures(rescaling)?;
+            Ok::<_, glister_library_store::StoreError>(
+                heavy
+                    .into_iter()
+                    .map(|picture| {
+                        let (width, height) =
+                            (picture.pixel_size.width(), picture.pixel_size.height());
+                        let estimate = rescaling.estimated_size(picture.file_size, width, height);
+                        HeavyPicture {
+                            id: item_id(picture.id),
+                            size: picture.file_size,
+                            saving: picture.file_size - estimate,
+                        }
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        });
+        Box::pin(async move {
+            let heavy = read
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot read the heavy pictures: {error}"))?;
+            glister_profiler::profile!(
+                "heavy pictures: {} listed in {:.1}ms",
+                heavy.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            Ok(heavy)
+        })
+    }
+
+    fn shrink(
+        &self,
+        items: Vec<ItemId>,
+        progress: Box<dyn Fn(ShrinkProgress)>,
+        cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<ShrinkReport, String>> {
+        let started = Instant::now();
+        let ids = media_items(&items);
+        let (library, cache) = (self.library.clone(), self.cache.clone());
+        // Only the last step matters: a newer one replaces one not shown.
+        let (steps, stepped) = async_channel::bounded(1);
+        // `steps` goes with the job: the channel closes once it is done.
+        let job = on_thread("glister-shrink", move || {
+            // Only when nothing else wants the processor or the disk;
+            // `cjxl` and the decoders inherit it.
+            if let Err(error) = glister_faces::priority::make_current_thread_idle() {
+                eprintln!("glister: shrinking runs at normal priority: {error}");
+            }
+            heavy::shrink(
+                &library,
+                &organise::files::Disk,
+                &folder_import::Disk,
+                &cache,
+                &ids,
+                &glister_media::shrink::work_dir(),
+                &cancel,
+                &|done| {
+                    let _ = steps.force_send(ShrinkProgress {
+                        done: count(done.done),
+                        total: count(done.total),
+                    });
+                },
+            )
+        });
+        let (library, changed, indexer, scanner) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.indexer.clone(),
+            self.scanner.borrow().clone(),
+        );
+        Box::pin(async move {
+            while let Ok(next) = stepped.recv().await {
+                progress(next);
+            }
+            let report = job
+                .recv()
+                .await
+                .map_err(|_| "Cannot shrink the pictures.".to_owned())??;
+            if !report.replaced.is_empty() {
+                replaced(&library, &changed, &indexer, &scanner);
+            }
+            glister_profiler::profile!(
+                "heavy pictures: {} shrunk, {} bytes saved, in {:.1}ms",
+                report.replaced.len(),
+                report.saved,
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            Ok(ShrinkReport {
+                replaced: report
+                    .replaced
+                    .iter()
+                    .map(|&(item, file)| (item_id(item), item_id(file)))
+                    .collect(),
+                saved: report.saved,
+                too_small: count(report.too_small.len()),
+                kept: report
+                    .kept
+                    .into_iter()
+                    .map(|(item, why)| (item_id(item), why))
+                    .collect(),
+                cancelled: report.cancelled,
+            })
         })
     }
 
