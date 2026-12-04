@@ -412,6 +412,26 @@
   its other content (the namespace declaration Glister added stays). Not done: tags (not
   modelled yet), undo across restarts, a history list, pausing the note while hovered.
 
+- 2026-12-04: folder import (#6, #7, branch `folder-import`). Main menu "Import from Folder…"
+  (GTK folder chooser; `win.import-from` takes a path for tests and future device rows). A library
+  without a folder first asks for one (AlertDialog, then a chooser opened on Pictures). The scan
+  skips hidden entries, symbolic links, `.xmp` sidecars and the library folder, and counts new,
+  already in the library (Trash included), repeated in the folder, unsupported and unreadable
+  files. Exact duplicates: SHA-256 (schema v12 `media_items.content_hash`, 32-byte BLOB), computed
+  only for files whose size the library or the folder holds twice, and stored for the library's
+  items as they are hashed. Each new file goes to `Year/Month/Day` from its sidecar or own capture
+  time, else its modification time: a temporary file in that folder, synced, dropped from the page
+  cache and re-hashed, then renamed without replacing (`IMG_1-1.jpg` on a clash; a same-bytes
+  orphan becomes the item), its sidecar first; the folder synced, then the item inserted with
+  `import_batch` and its hash. Crash leftovers (`.glister-import-*`) go at the next import into
+  that folder; a renamed copy whose row was lost is adopted by the next import. Refused: a source
+  inside the library folder, less free space than the copies plus 1 GiB. Progress in files and
+  bytes, Cancel after the current file, a report by reason, then Recently imported. Measured
+  (release example `folder_import_throughput`, 295 unique demo copies, 162 MB, ext4 on NVMe,
+  balanced, AC, load average 9.1-9.6 from another agent's build): scan 142-244 ms, import
+  0.96-1.01 s, 292-308 files/s, 160-169 MB/s. Not done: removable volumes in the sidebar's
+  Devices (GIO VolumeMonitor), hashing the whole library in the background, phone import (#5).
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
