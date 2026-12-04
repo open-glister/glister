@@ -110,7 +110,7 @@ fn the_add_menu_offers_an_album_or_a_tag_from_one_button() {
     run_for(Duration::from_millis(50));
 
     // Folded into "More actions", its menu opens from there.
-    let (window, root) = people_window(Rc::new(FakePeople::new(&items)));
+    let (window, root) = people_window_of(Rc::new(FakePeople::new(&items)), Some(1000));
     let view = shown_timeline(&root);
     click(&view, photos(&view)[0] as usize, NONE);
     assert!(!header_button(&root, "Add").expect("Add").is_drawable());

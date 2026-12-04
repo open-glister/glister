@@ -5598,7 +5598,13 @@ fn esc_in_the_search_field_empties_it_then_goes_back_as_elsewhere() {
     assert_eq!(field.text(), "");
     assert_eq!(header_title(&root), "Settings");
 
-    // Once empty, Esc goes back, and the page takes the keys again.
+    // Once empty, Esc closes it, and the page takes the keys again.
+    let (_, button) = search_slot(&root);
+    assert!(field.is_drawable());
+    assert!(press_escape_in(&field));
+    assert!(!field.is_drawable() && button.is_drawable());
+    assert_eq!(header_title(&root), "Settings");
+    // Closed, Esc goes back as elsewhere.
     assert!(press_escape_in(&field));
     assert_eq!(header_title(&root), "Photos");
     assert_eq!(
@@ -5613,11 +5619,29 @@ fn esc_in_the_search_field_empties_it_then_goes_back_as_elsewhere() {
 fn ctrl_f_puts_the_keys_in_the_search_field() {
     let (window, root) = small_window(Rc::new(SmallLibrary::new(items_without_favourites(20))));
     let field = search_field(&root);
+    let (_, button) = search_slot(&root);
+    // Closed, only its button shows.
+    assert!(!field.is_drawable() && button.is_drawable());
     assert!(press_shortcut(&window, "<Control>f"));
+    run_for(Duration::from_millis(300));
+    assert!(field.is_drawable() && field.ancestor(gtk::Popover::static_type()).is_none());
     assert!(
         GtkWindowExt::focus(&window).is_some_and(|focus| focus.is_ancestor(&field)),
         "the field has the keys"
     );
+    // The button closes it again.
+    button.emit_clicked();
+    run_for(Duration::from_millis(300));
+    assert!(!field.is_drawable() && button.is_drawable());
+    // And opens it.
+    button.emit_clicked();
+    run_for(Duration::from_millis(300));
+    assert!(field.is_drawable());
+    assert!(
+        GtkWindowExt::focus(&window).is_some_and(|focus| focus.is_ancestor(&field)),
+        "the field has the keys"
+    );
+    press_escape_in(&field);
 
     // Over the viewer, which hides the header, it does nothing.
     open_first_photo(&root);
@@ -5640,7 +5664,7 @@ fn search_slot(root: &gtk::Widget) -> (gtk::Widget, gtk::Button) {
 }
 
 #[gtk::test]
-fn a_narrow_header_gives_the_search_field_up_for_a_button_then_for_nothing() {
+fn a_narrow_header_opens_the_search_field_under_its_button_or_shows_nothing() {
     let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
     let (window, root) = small_window(Rc::clone(&library));
     let view = shown_timeline(&root);
@@ -5666,17 +5690,21 @@ fn a_narrow_header_gives_the_search_field_up_for_a_button_then_for_nothing() {
         "the selection does not widen the window"
     );
 
-    // At 1,000 px, the selection's actions leave too little: nothing shows.
+    // At 1,000 px, the closed field shows only its button.
     let field = search_field(&root);
+    assert!(!field.is_drawable() && button.is_drawable());
+    // At the narrowest, the selection's actions leave too little: nothing
+    // shows.
+    window.set_default_size(900, 700);
+    run_for(Duration::from_millis(300));
     assert!(!field.is_drawable() && !button.is_drawable());
-    // A little wider, the button.
-    window.set_default_size(1050, 700);
-    run_for(Duration::from_millis(100));
+    window.set_default_size(1000, 700);
+    run_for(Duration::from_millis(300));
     assert!(!field.is_drawable() && button.is_drawable());
 
     // Ctrl+F opens the field under it, with the keys.
     assert!(press_shortcut(&window, "<Control>f"));
-    run_for(Duration::from_millis(100));
+    run_for(Duration::from_millis(300));
     assert!(field.is_drawable());
     assert!(field.ancestor(gtk::Popover::static_type()).is_some());
     assert!(
@@ -5696,14 +5724,16 @@ fn a_narrow_header_gives_the_search_field_up_for_a_button_then_for_nothing() {
     assert!(!field.is_drawable() && button.is_drawable());
     // The button opens the same field.
     button.emit_clicked();
-    run_for(Duration::from_millis(100));
+    run_for(Duration::from_millis(300));
     assert!(field.is_drawable() && field.ancestor(gtk::Popover::static_type()).is_some());
     assert!(press_escape_in(&field));
 
-    // Wide enough, the field shows in place.
-    window.set_default_size(1400, 700);
-    run_for(Duration::from_millis(100));
-    assert!(field.is_drawable() && !button.is_drawable());
+    // Wide enough, it opens in place, beside its button.
+    window.set_default_size(1200, 700);
+    run_for(Duration::from_millis(300));
+    assert!(press_shortcut(&window, "<Control>f"));
+    run_for(Duration::from_millis(300));
+    assert!(field.is_drawable() && button.is_drawable());
     assert!(field.ancestor(gtk::Popover::static_type()).is_none());
     window.close();
     run_for(Duration::from_millis(50));

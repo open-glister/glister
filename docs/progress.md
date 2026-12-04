@@ -954,8 +954,10 @@
   before the person's actions. `HeaderActions` folds a linked group whole, never split. The
   thumbnail slider stays on faces (style switch hidden) and sizes face circles 64-200 px (96 at
   the default), on a person's and a group's faces. A person's page opens on the view last chosen,
-  stored in schema v22 (`preferences.person_page_faces`). In Xvfb's fonts the slider on Faces
-  leaves room for Confirm only at 1440 px; the rest folds.
+  stored in schema v22 (`preferences.person_page_faces`). Search is a button (Ctrl+F) that opens
+  the field beside it, or in a popover without room, and closes on Esc in the empty field or on
+  the button again; a query keeps it open. The slider has 100 px of track. In Xvfb's fonts, at
+  1440 px every action on one photo shows; on faces "Use as main face" folds below 1488 px.
 
 - 2026-12-03 (branch scroll-perf): scrolling re-measured on AC (balanced, idle, load average
   1.3–2.1 before each run, same harness, 2 runs each), median fps: default window 96–99 in every

@@ -185,7 +185,7 @@ impl Header {
         );
         tile_size.set_value(f64::from(DEFAULT_TILE_SIZE));
         tile_size.set_draw_value(false);
-        tile_size.set_size_request(140, -1);
+        tile_size.set_size_request(100, -1);
         tile_size.set_valign(gtk::Align::Center);
         tile_size.set_tooltip_text(Some("Thumbnail size"));
         // A small and a large picture, as in other photo apps, frame the slider.

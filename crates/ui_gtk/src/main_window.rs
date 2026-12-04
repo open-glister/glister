@@ -379,7 +379,7 @@ impl Navigation {
         if page != Page::Search && !self.history.borrow().contains(&Page::Search) {
             self.searched.take();
             if !self.search.text().is_empty() {
-                self.search.set_text("");
+                self.search_field.close();
             }
         }
         self.back.set_visible(!self.history.borrow().is_empty());
@@ -632,8 +632,8 @@ impl Navigation {
     }
 
     /// Esc in the search field: it empties the field, then, once empty,
-    /// closes the popover the field was opened in, if it was, else does
-    /// what Esc does elsewhere; the keys go back to the page.
+    /// closes it, or else does what Esc does elsewhere; the keys go back
+    /// to the page.
     fn stop_search(self: &Rc<Self>) {
         if !self.search.text().is_empty() {
             self.search.set_text("");
