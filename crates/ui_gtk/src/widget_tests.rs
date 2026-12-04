@@ -3507,3 +3507,54 @@ fn items_deleted_for_good_leave_the_undo_history() {
     window.close();
     run_for(Duration::from_millis(50));
 }
+
+#[gtk::test]
+fn undoing_a_date_puts_the_undated_back_into_no_date() {
+    let items = imported_items();
+    let library = Rc::new(SmallLibrary::new(items.clone()));
+    let (window, root) = small_window(Rc::clone(&library));
+    choose_in_sidebar(&root, "No date");
+    let view = shown_timeline(&root);
+    let undated = [3, 6, 10, 13].map(|index| items[index].id);
+    assert!(press_shortcut(&window, "<Control>a"));
+    assert!(press_shortcut(&window, "<Shift><Control>d"));
+    let dialog = date_dialog(&window)
+        .expect("the dialog")
+        .upcast::<gtk::Widget>();
+    let year = date_field(&dialog, "Year");
+    type_into(&year, "1990");
+    press_enter_in(&year);
+    assert!(ids_of(&view).is_empty());
+
+    assert!(press_shortcut(&window, "<Control>z"));
+    run_for(Duration::from_millis(100));
+
+    // They had no date: they have none again.
+    let restored = library.restored_dates.borrow();
+    assert!(restored[0].iter().all(|date| date.captured.is_none()));
+    assert_eq!(ids_of(&view), undated);
+    assert_eq!(sidebar_count(&root, "No date"), "4");
+    drop(restored);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn an_undone_move_to_the_trash_comes_back_to_recently_imported() {
+    let items = imported_items();
+    let library = Rc::new(SmallLibrary::new(items));
+    let (window, root) = small_window(Rc::clone(&library));
+    choose_in_sidebar(&root, "Recently imported");
+    let view = shown_timeline(&root);
+    let before = ids_of(&view);
+    click(&view, 0, NONE);
+    assert!(press_shortcut(&window, "Delete"));
+    assert_eq!(ids_of(&view), before[1..]);
+
+    assert!(press_shortcut(&window, "<Control>z"));
+
+    assert_eq!(ids_of(&view), before);
+    assert_eq!(sidebar_count(&root, "Trash"), "");
+    window.close();
+    run_for(Duration::from_millis(50));
+}
