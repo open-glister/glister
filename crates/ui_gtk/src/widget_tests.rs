@@ -1243,6 +1243,12 @@ fn assert_faces_under_the_header(root: &gtk::Widget, what: &str) {
         (first_row - (header.y() + inset)).abs() < 0.5,
         "{what}: the first row starts at the header's inset, not at {first_row}"
     );
+    // Its scrollbar starts below the header, where it can be grabbed.
+    assert_eq!(
+        scroller.vscrollbar().margin_top() as f32,
+        inset,
+        "{what}: the scrollbar starts below the header"
+    );
 }
 
 #[gtk::test]

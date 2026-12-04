@@ -482,8 +482,9 @@ pub struct FaceGrid {
 }
 
 impl FaceGrid {
-    /// `automatic` marks the faces the machine assigned.
-    fn new(context: &Rc<PeopleContext>, automatic: bool) -> Self {
+    /// `automatic` marks the faces the machine assigned. The faces scroll
+    /// under the header, `top_inset` tall; the scrollbar starts below it.
+    fn new(context: &Rc<PeopleContext>, automatic: bool, top_inset: f32) -> Self {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let selection = gtk::MultiSelection::new(Some(store.clone()));
         let factory = gtk::SignalListItemFactory::new();
@@ -561,6 +562,7 @@ impl FaceGrid {
         });
         let widget = gtk::ScrolledWindow::new();
         widget.set_hscrollbar_policy(gtk::PolicyType::Never);
+        widget.vscrollbar().set_margin_top(top_inset as i32);
         widget.set_vexpand(true);
         widget.set_child(Some(&view));
 
@@ -739,7 +741,7 @@ impl PersonPage {
         let scroller = gtk::ScrolledWindow::new();
         scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
         scroller.set_child(Some(&timeline));
-        let grid = Rc::new(FaceGrid::new(context, true));
+        let grid = Rc::new(FaceGrid::new(context, true, top_inset));
         let widget = gtk::Stack::new();
         widget.add_named(&scroller, Some("photos"));
         widget.add_named(&grid.widget, Some("faces"));
@@ -1067,8 +1069,8 @@ pub struct GroupPage {
 }
 
 impl GroupPage {
-    fn new(context: &Rc<PeopleContext>) -> Rc<Self> {
-        let grid = Rc::new(FaceGrid::new(context, false));
+    fn new(context: &Rc<PeopleContext>, top_inset: f32) -> Rc<Self> {
+        let grid = Rc::new(FaceGrid::new(context, false, top_inset));
         let question = gtk::Label::new(None);
         question.add_css_class("suggestion-question");
         // A long name shortens rather than widening the header.
@@ -1221,7 +1223,7 @@ impl PeoplePages {
         Rc::new(Self {
             overview: OverviewPage::new(top_inset as i32),
             person: PersonPage::new(&context, library, top_inset, timeline_controls),
-            group: GroupPage::new(&context),
+            group: GroupPage::new(&context, top_inset),
             context,
             sidebar,
             items,
