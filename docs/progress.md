@@ -608,6 +608,15 @@
   A face the crop leaves out is not shown. Edited HEIF, AVIF and JPEG XL photos show no boxes
   (their reader gives the displayed size). Tests pin the frames against pixels: a square is
   where the scanner's decode shows it and where the mapped box says in the edited render.
+- 2026-12-04: tags in exported copies (#11 follow-up, branch `tags`). Schema v15 adds
+  `preferences.export_tags`, off by default (a copy for sharing says only what the user chose);
+  Settings has an "Export" card with "Include tags in exported copies". When on, a copy's XMP
+  lists its picture's tags as in sidecars: names in `dc:subject`, `A|B` paths in
+  `lr:hierarchicalSubject`, each an `rdf:Bag`; a tag name two tags share is one keyword. The
+  tags of every exported item come from one query (`tag_keywords`, a recursive CTE over the
+  tag tree and `rarray` of the ids), in the same library job that reads the items; off, none
+  is run. "Remove all metadata" still leaves the JFIF header and the pixels only; its tooltip
+  now names the tags. The XMP packet is written for a title or tags, and not otherwise.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

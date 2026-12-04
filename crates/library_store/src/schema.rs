@@ -546,3 +546,10 @@ CREATE TABLE sidecar_keywords (
     PRIMARY KEY (item_id, property, value)
 ) WITHOUT ROWID;
 "#;
+
+/// Migration 15: whether exported copies carry the pictures' tags.
+pub(crate) const SCHEMA_V15_SQL: &str = r#"
+-- 1 when an exported copy lists its picture's tags as keywords, 0 (the
+-- default) for none: a copy for sharing says only what the user chose.
+ALTER TABLE preferences ADD COLUMN export_tags INTEGER NOT NULL DEFAULT 0 CHECK (export_tags IN (0, 1));
+"#;

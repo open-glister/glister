@@ -550,3 +550,42 @@ fn an_item_claimed_for_a_write_never_recorded_is_due_again() {
     write_keywords(&mut store, &[]);
     assert_eq!(keywords_due(&store), []);
 }
+
+#[test]
+fn the_keywords_of_several_items_come_in_one_call() {
+    let (mut store, ids) = library(3);
+    let places = create(&mut store, "Places", None);
+    store
+        .create_tag(&tag("Paris", Some(places)), &ids[..2])
+        .expect("Paris");
+    let people = create(&mut store, "People", None);
+    // A name shared by two tags is one keyword, with two paths.
+    store
+        .create_tag(&tag("Paris", Some(people)), &ids[..1])
+        .expect("a person");
+    store
+        .create_tag(&tag("Family", None), &ids[..1])
+        .expect("Family");
+
+    let keywords = store.tag_keywords(&ids).expect("keywords");
+
+    assert_eq!(
+        keywords.get(&ids[0]),
+        Some(&SidecarKeywords {
+            names: vec!["Family".to_owned(), "Paris".to_owned()],
+            paths: vec![
+                "Family".to_owned(),
+                "People|Paris".to_owned(),
+                "Places|Paris".to_owned()
+            ],
+        })
+    );
+    assert_eq!(
+        keywords.get(&ids[1]),
+        Some(&SidecarKeywords {
+            names: vec!["Paris".to_owned()],
+            paths: vec!["Places|Paris".to_owned()],
+        })
+    );
+    assert_eq!(keywords.get(&ids[2]), None, "no tags");
+}

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Settings: the viewer's blurred fill; People on or off, the scan's
-//! progress, and deleting every face data.
+//! Settings: the viewer's blurred fill; whether exported copies list
+//! tags; People on or off, the scan's progress, and deleting every face
+//! data.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -12,7 +13,7 @@ use crate::{
     notifications::Notifications,
     people_pages::{PeopleContext, scan_text},
     people_source::ScanStatus,
-    source::LibrarySource,
+    source::{LibrarySource, LocalFuture},
 };
 
 /// A card's row: a title and its switch.
@@ -45,23 +46,25 @@ fn heading(text: &str) -> gtk::Label {
     label
 }
 
-/// The viewer's card: the blurred fill around pictures, read from the
-/// library and stored there; `blurred` is told its value once read, and
-/// each time it changes.
-fn viewer_card(
-    source: Rc<dyn LibrarySource>,
+/// A card with one switch for a setting the library keeps: `read` gives
+/// its value (`unread` while it cannot be read), `store` stores a new one,
+/// and `changed` is told the value once read and each time it changes.
+/// The switch moves once the value is stored.
+fn setting_card(
+    title: &str,
+    text: &str,
+    read: LocalFuture<Result<bool, String>>,
+    unread: bool,
+    store: impl Fn(bool) -> LocalFuture<Result<(), String>> + 'static,
     notifications: &Notifications,
-    blurred: impl Fn(bool) + 'static,
+    changed: impl Fn(bool) + 'static,
 ) -> gtk::Box {
-    let (row, switch) = switch_row("Blurred background around pictures");
+    let (row, switch) = switch_row(title);
     let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
     card.add_css_class("settings-card");
     card.append(&row);
-    card.append(&explanation(
-        "Fills the space around a picture with the picture itself, blurred. \
-         Off, the space is plain.",
-    ));
-    let blurred = Rc::new(blurred);
+    card.append(&explanation(text));
+    let changed = Rc::new(changed);
     let handler = Rc::new(RefCell::new(None::<glib::SignalHandlerId>));
     let show = {
         let (switch, handler) = (switch.clone(), Rc::clone(&handler));
@@ -75,12 +78,11 @@ fn viewer_card(
         }
     };
     let notifications = notifications.clone();
-    let stored_source = Rc::clone(&source);
-    let on_change = Rc::clone(&blurred);
+    let on_change = Rc::clone(&changed);
     let show_stored = show.clone();
     handler.replace(Some(switch.connect_state_set(move |switch, on| {
-        let stored = stored_source.set_viewer_blurred_fill(on);
-        let (switch, blurred, show, notifications) = (
+        let stored = store(on);
+        let (switch, changed, show, notifications) = (
             switch.clone(),
             Rc::clone(&on_change),
             show_stored.clone(),
@@ -93,7 +95,7 @@ fn viewer_card(
             match result {
                 Ok(()) => {
                     show(on);
-                    blurred(on);
+                    changed(on);
                 }
                 Err(error) => {
                     show(!on);
@@ -104,14 +106,55 @@ fn viewer_card(
         // The switch moves once the setting is stored.
         glib::Propagation::Stop
     })));
-    let read = source.viewer_blurred_fill();
     glib::spawn_future_local(async move {
-        // Unread, the fill stays on, as in a new library.
-        let on = read.await.unwrap_or(true);
+        let on = read.await.unwrap_or(unread);
         show(on);
-        blurred(on);
+        changed(on);
     });
     card
+}
+
+/// The viewer's card: the blurred fill around pictures; `blurred` is told
+/// its value once read, and each time it changes.
+fn viewer_card(
+    source: &Rc<dyn LibrarySource>,
+    notifications: &Notifications,
+    blurred: impl Fn(bool) + 'static,
+) -> gtk::Box {
+    let source = Rc::clone(source);
+    setting_card(
+        "Blurred background around pictures",
+        "Fills the space around a picture with the picture itself, blurred. \
+         Off, the space is plain.",
+        source.viewer_blurred_fill(),
+        // Unread, the fill stays on, as in a new library.
+        true,
+        move |on| source.set_viewer_blurred_fill(on),
+        notifications,
+        blurred,
+    )
+}
+
+/// The export card: whether exported copies list their pictures' tags.
+fn export_card(source: &Rc<dyn LibrarySource>, notifications: &Notifications) -> gtk::Box {
+    let source = Rc::clone(source);
+    setting_card(
+        "Include tags in exported copies",
+        "Copies list their picture's tags as keywords, which other applications \
+         and sites can read. Off, copies carry no tags.",
+        source.export_tags(),
+        // Unread, tags stay out, as in a new library.
+        false,
+        move |on| {
+            glister_profiler::profile!(
+                "settings: tags in exported copies {}",
+                if on { "on" } else { "off" }
+            );
+            source.set_export_tags(on)
+        },
+        notifications,
+        |_| {},
+    )
 }
 
 pub struct SettingsPage {
@@ -157,7 +200,9 @@ impl SettingsPage {
         content.set_size_request(560, -1);
         content.set_halign(gtk::Align::Center);
         content.append(&heading("Viewer"));
-        content.append(&viewer_card(source, notifications, blurred));
+        content.append(&viewer_card(&source, notifications, blurred));
+        content.append(&heading("Export"));
+        content.append(&export_card(&source, notifications));
         if people.is_some() {
             content.append(&heading("People"));
             content.append(&card);

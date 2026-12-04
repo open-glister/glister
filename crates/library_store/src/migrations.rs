@@ -12,7 +12,7 @@ use crate::{
     schema::{
         SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
         SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL, SCHEMA_V10_SQL, SCHEMA_V11_SQL,
-        SCHEMA_V12_SQL, SCHEMA_V13_SQL, SCHEMA_V14_SQL,
+        SCHEMA_V12_SQL, SCHEMA_V13_SQL, SCHEMA_V14_SQL, SCHEMA_V15_SQL,
     },
     shotwell::shotwell_levels,
 };
@@ -111,9 +111,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V14_SQL,
         then: Some(shotwell_paths_to_tree),
     },
+    Migration {
+        version: 15,
+        description: "whether exported copies carry tags",
+        sql: SCHEMA_V15_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 14;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 15;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -431,6 +437,19 @@ mod tests {
             })
             .expect("the preference");
         assert!(on);
+    }
+
+    #[test]
+    fn a_version_14_library_upgrades_with_tags_left_out_of_exports() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 14).expect("version 14");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let on: bool = connection
+            .query_row("SELECT export_tags FROM preferences", [], |row| row.get(0))
+            .expect("the preference");
+        assert!(!on);
     }
 
     #[test]

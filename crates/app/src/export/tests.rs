@@ -257,6 +257,7 @@ impl Fixture {
             ),
             path,
             edited: None,
+            tags: SidecarKeywords::default(),
         }
     }
 
@@ -380,6 +381,7 @@ fn a_copy_is_upright_with_orientation_one() {
         path,
         item: library_item("turned.jpg", 400, 200, Orientation::Rotate90),
         edited: None,
+        tags: SidecarKeywords::default(),
     };
 
     let report = run(
@@ -421,6 +423,7 @@ fn a_copy_shows_the_edits_made_in_shotwell() {
         path,
         item: library_item("edited.jpg", 400, 200, Orientation::Rotate90),
         edited: Some(std::sync::Arc::new(edited)),
+        tags: SidecarKeywords::default(),
     };
 
     let report = run(
@@ -719,6 +722,7 @@ fn failures_are_reported_and_leave_nothing_behind() {
         path: fixture.originals.join("gone.jpg"),
         item: library_item("gone.jpg", 64, 48, Orientation::Normal),
         edited: None,
+        tags: SidecarKeywords::default(),
     };
     let video = Original {
         path: fixture.originals.join("clip.mp4"),
@@ -727,6 +731,7 @@ fn failures_are_reported_and_leave_nothing_behind() {
             ..library_item("clip.mp4", 64, 48, Orientation::Normal)
         },
         edited: None,
+        tags: SidecarKeywords::default(),
     };
     let settings = fixture.settings(None, MetadataChoice::RemoveLocation);
     let cancel = AtomicBool::new(false);
@@ -800,4 +805,109 @@ fn the_originals_come_from_the_library_in_the_order_asked() {
         .map(|original| original.path)
         .collect();
     assert_eq!(paths, [root.join("b/c.jpg"), root.join("a.jpg")]);
+}
+
+#[test]
+fn tags_reach_the_originals_only_once_turned_on() {
+    let dir = tempfile::tempdir().expect("temporary folder");
+    let root = dir.path().join("library");
+    fs::create_dir_all(&root).expect("library folder");
+    let (library, opened) = Library::open(dir.path().join("library.db"), |_| Ok(()));
+    opened.recv_blocking().expect("opened").expect("open");
+    set_library_folder(&library, root).expect("library folder");
+    let items = vec![
+        library_item("a.jpg", 64, 48, Orientation::Normal),
+        library_item("b.jpg", 64, 48, Orientation::Normal),
+    ];
+    let ids = library
+        .run(move |opened| {
+            let ids = opened.store.insert_items(&items)?;
+            let places = opened.store.create_tag(
+                &glister_domain::Tag {
+                    name: "Places".to_owned(),
+                    parent: None,
+                },
+                &[],
+            )?;
+            opened.store.create_tag(
+                &glister_domain::Tag {
+                    name: "Paris".to_owned(),
+                    parent: Some(places),
+                },
+                &ids[..1],
+            )?;
+            Ok::<_, glister_library_store::StoreError>(ids)
+        })
+        .recv_blocking()
+        .expect("ran")
+        .expect("insert");
+    let tags = |library: &Library| {
+        originals(library, ids.clone())
+            .expect("originals")
+            .into_iter()
+            .map(|original| original.tags)
+            .collect::<Vec<_>>()
+    };
+
+    // Off in a new library: no copy lists tags.
+    assert_eq!(
+        tags(&library),
+        [SidecarKeywords::default(), SidecarKeywords::default()]
+    );
+
+    library
+        .run(|opened| opened.store.set_export_tags(true))
+        .recv_blocking()
+        .expect("ran")
+        .expect("stored");
+    assert_eq!(
+        tags(&library),
+        [
+            SidecarKeywords {
+                names: vec!["Paris".to_owned()],
+                paths: vec!["Places|Paris".to_owned()],
+            },
+            SidecarKeywords::default(),
+        ]
+    );
+}
+
+#[test]
+fn a_copy_lists_its_tags_unless_all_metadata_is_removed() {
+    let fixture = Fixture::new();
+    let untagged = fixture.original("IMG_1.jpg", 64, 48);
+    let tagged = Original {
+        tags: SidecarKeywords {
+            names: vec!["Paris".to_owned()],
+            paths: vec!["Places|Paris".to_owned()],
+        },
+        ..fixture.original("IMG_2.jpg", 64, 48)
+    };
+
+    run(
+        &[untagged, tagged.clone()],
+        &fixture.settings(None, MetadataChoice::RemoveLocation),
+    );
+    run(
+        &[tagged],
+        &fixture.settings(None, MetadataChoice::RemoveAll),
+    );
+
+    let untagged = fixture.copy("IMG_1.jpg");
+    assert!(contains(header(&untagged), "Holiday"), "the title is there");
+    assert!(!contains(header(&untagged), "subject"), "no keywords");
+    let tagged = fixture.copy("IMG_2.jpg");
+    assert!(contains(
+        header(&tagged),
+        "<dc:subject><rdf:Bag><rdf:li>Paris</rdf:li></rdf:Bag></dc:subject>"
+    ));
+    assert!(contains(
+        header(&tagged),
+        "<lr:hierarchicalSubject><rdf:Bag><rdf:li>Places|Paris</rdf:li></rdf:Bag>\
+         </lr:hierarchicalSubject>"
+    ));
+    let bare = fixture.copy("IMG_2-1.jpg");
+    for word in ["xmp", "subject", "Paris"] {
+        assert!(!contains(header(&bare), word), "{word} in the copy");
+    }
 }

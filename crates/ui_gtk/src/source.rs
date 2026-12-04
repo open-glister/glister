@@ -552,6 +552,11 @@ pub trait LibrarySource {
 
     fn set_viewer_blurred_fill(&self, on: bool) -> LocalFuture<Result<(), String>>;
 
+    /// Whether exported copies list their pictures' tags as keywords.
+    fn export_tags(&self) -> LocalFuture<Result<bool, String>>;
+
+    fn set_export_tags(&self, on: bool) -> LocalFuture<Result<(), String>>;
+
     /// Whether there is a Shotwell library on this computer, and what it
     /// holds.
     fn shotwell(&self) -> LocalFuture<Result<ShotwellSearch, String>>;

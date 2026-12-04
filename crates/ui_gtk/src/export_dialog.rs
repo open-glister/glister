@@ -381,7 +381,9 @@ impl Dialog {
         remove_location.set_active(true);
         remove_location.set_tooltip_text(Some("GPS position and place names"));
         let remove_all = gtk::CheckButton::with_label("Remove all metadata");
-        remove_all.set_tooltip_text(Some("Also the date, the camera, the title and the comment"));
+        remove_all.set_tooltip_text(Some(
+            "Also the date, the camera, the title, the comment and the tags",
+        ));
         let metadata = gtk::Box::new(gtk::Orientation::Vertical, 4);
         metadata.append(&remove_location);
         metadata.append(&remove_all);

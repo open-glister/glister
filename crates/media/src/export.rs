@@ -36,7 +36,8 @@
 //! - GPS IFD, only for [`CopyMetadata::gps`]: `GPSVersionID`,
 //!   `GPSLatitudeRef`, `GPSLatitude`, `GPSLongitudeRef`, `GPSLongitude`,
 //!   and `GPSAltitudeRef`, `GPSAltitude` when the altitude is known.
-//! - XMP, only for a title: `dc:title`.
+//! - XMP, only for a title or keywords: `dc:title`, `dc:subject` (the
+//!   keywords) and `lr:hierarchicalSubject` (their paths).
 //!
 //! Each optional field is written only when known. Without metadata
 //! (`None`), the copy holds the encoder's JFIF header and the pixels only.
@@ -47,7 +48,7 @@ use std::path::Path;
 use exif::{Context, Field, In, Rational, Tag, Value};
 use jpeg_encoder::{ColorType, Encoder};
 
-use crate::metadata::xmp::NS_DC;
+use crate::metadata::xmp::{NS_DC, NS_LIGHTROOM};
 use crate::metadata::{CaptureTime, GpsPosition};
 use crate::thumbnail::{Fit, Thumbnail, ThumbnailError, decode_original};
 
@@ -72,6 +73,11 @@ pub struct CopyMetadata {
     pub gps: Option<GpsPosition>,
     pub title: Option<String>,
     pub comment: Option<String>,
+    /// The picture's tags' names, for `dc:subject`.
+    pub keywords: Vec<String>,
+    /// The paths of its tags from the top, levels joined by `|`, for
+    /// `lr:hierarchicalSubject`.
+    pub keyword_paths: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -132,12 +138,8 @@ pub fn encode_copy(
         encoder
             .add_exif_metadata(&exif_block(metadata, image.width, image.height)?)
             .map_err(encoder_error)?;
-        if let Some(title) = &metadata.title {
-            let packet = [
-                b"http://ns.adobe.com/xap/1.0/\0".as_slice(),
-                xmp_packet(title).as_bytes(),
-            ]
-            .concat();
+        if let Some(xmp) = xmp_packet(metadata) {
+            let packet = [b"http://ns.adobe.com/xap/1.0/\0".as_slice(), xmp.as_bytes()].concat();
             encoder.add_app_segment(1, packet).map_err(encoder_error)?;
         }
     }
@@ -328,18 +330,50 @@ pub(crate) fn dms(degrees: f64) -> Value {
     ])
 }
 
-/// The XMP packet of a copy with a title: `dc:title` alone.
-fn xmp_packet(title: &str) -> String {
-    format!(
+/// The XMP packet of a copy: its title (`dc:title`), its keywords
+/// (`dc:subject`) and their paths (`lr:hierarchicalSubject`); `None`
+/// without any of them.
+fn xmp_packet(metadata: &CopyMetadata) -> Option<String> {
+    let mut properties = String::new();
+    if let Some(title) = &metadata.title {
+        properties.push_str(&format!(
+            "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt></dc:title>",
+            xml_text(title)
+        ));
+    }
+    if !metadata.keywords.is_empty() {
+        properties.push_str(&format!(
+            "<dc:subject>{}</dc:subject>",
+            xml_bag(&metadata.keywords)
+        ));
+    }
+    if !metadata.keyword_paths.is_empty() {
+        properties.push_str(&format!(
+            "<lr:hierarchicalSubject>{}</lr:hierarchicalSubject>",
+            xml_bag(&metadata.keyword_paths)
+        ));
+    }
+    if properties.is_empty() {
+        return None;
+    }
+    Some(format!(
         "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
          <x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n\
          <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n\
-         <rdf:Description rdf:about=\"\" xmlns:dc=\"{NS_DC}\">\
-         <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt></dc:title>\
+         <rdf:Description rdf:about=\"\" xmlns:dc=\"{NS_DC}\" xmlns:lr=\"{NS_LIGHTROOM}\">\
+         {properties}\
          </rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n\
-         <?xpacket end=\"w\"?>",
-        xml_text(title)
-    )
+         <?xpacket end=\"w\"?>"
+    ))
+}
+
+/// `values` as an XMP unordered array: an `rdf:Bag` of `rdf:li`.
+fn xml_bag(values: &[String]) -> String {
+    let items: String = values
+        .iter()
+        .map(|value| format!("<rdf:li>{}</rdf:li>", xml_text(value)))
+        .collect();
+    format!("<rdf:Bag>{items}</rdf:Bag>")
 }
 
 /// `text` as XML character data. Control characters, which XML 1.0 does

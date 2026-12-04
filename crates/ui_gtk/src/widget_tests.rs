@@ -52,6 +52,7 @@ struct SmallLibrary {
     delivered: Cell<bool>,
     details_delay: Cell<Option<async_channel::Receiver<()>>>,
     blurred_fill: Cell<bool>,
+    export_tags: Cell<bool>,
     shotwell: Option<ShotwellLibrary>,
     shotwell_items: Vec<TimelineItem>,
     /// Each timeline after the first, as it changes.
@@ -102,6 +103,7 @@ impl SmallLibrary {
             delivered: Cell::new(false),
             details_delay: Cell::new(None),
             blurred_fill: Cell::new(true),
+            export_tags: Cell::new(false),
             shotwell: None,
             shotwell_items: Vec::new(),
             reloads: async_channel::unbounded(),
@@ -197,6 +199,15 @@ impl LibrarySource for SmallLibrary {
 
     fn set_viewer_blurred_fill(&self, on: bool) -> LocalFuture<Result<(), String>> {
         self.blurred_fill.set(on);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn export_tags(&self) -> LocalFuture<Result<bool, String>> {
+        Box::pin(std::future::ready(Ok(self.export_tags.get())))
+    }
+
+    fn set_export_tags(&self, on: bool) -> LocalFuture<Result<(), String>> {
+        self.export_tags.set(on);
         Box::pin(std::future::ready(Ok(())))
     }
 
@@ -1446,6 +1457,36 @@ fn the_blurred_fill_is_a_setting_on_by_default_even_without_people() {
     run_for(Duration::from_millis(100));
     assert!(!library.blurred_fill.get(), "stored");
     assert!(!switch.state());
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn tags_in_exported_copies_are_a_setting_off_by_default() {
+    crate::style::install();
+    let app = test_application();
+    let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
+    let window = crate::main_window::build(&app, library.clone(), None, None, None);
+    window.present();
+    run_for(Duration::from_millis(200));
+    WidgetExt::activate_action(&window, "win.settings", None).expect("settings");
+    run_for(Duration::from_millis(100));
+    let root = window.clone().upcast::<gtk::Widget>();
+    let switch = descendants::<gtk::Switch>(&root)
+        .into_iter()
+        .find(|switch| {
+            switch.is_drawable()
+                && switch
+                    .parent()
+                    .is_some_and(|row| label_shown(&row, "Include tags in exported copies"))
+        })
+        .expect("the switch");
+    assert!(!switch.is_active());
+
+    switch.set_active(true);
+    run_for(Duration::from_millis(100));
+    assert!(library.export_tags.get(), "stored");
+    assert!(switch.state());
     window.close();
     run_for(Duration::from_millis(50));
 }

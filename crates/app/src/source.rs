@@ -797,6 +797,29 @@ impl LibrarySource for StoreSource {
         })
     }
 
+    fn export_tags(&self) -> LocalFuture<Result<bool, String>> {
+        let read = self.library.run(|opened| opened.store.export_tags());
+        Box::pin(async move {
+            read.recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot read the settings: {error}"))
+        })
+    }
+
+    fn set_export_tags(&self, on: bool) -> LocalFuture<Result<(), String>> {
+        let write = self
+            .library
+            .run(move |opened| opened.store.set_export_tags(on));
+        Box::pin(async move {
+            write
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot store the setting: {error}"))
+        })
+    }
+
     fn is_empty(&self) -> LocalFuture<Result<bool, String>> {
         let read = self.library.run(|opened| opened.store.is_empty());
         Box::pin(async move {

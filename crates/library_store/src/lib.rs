@@ -246,6 +246,20 @@ impl LibraryStore {
             .execute("UPDATE preferences SET viewer_blurred_fill = ?1", [on])?;
         Ok(())
     }
+
+    /// Whether exported copies list their pictures' tags as keywords. Off
+    /// in a new library.
+    pub fn export_tags(&self) -> StoreResult<bool> {
+        Ok(self
+            .connection
+            .query_row("SELECT export_tags FROM preferences", [], |row| row.get(0))?)
+    }
+
+    pub fn set_export_tags(&mut self, on: bool) -> StoreResult<()> {
+        self.connection
+            .execute("UPDATE preferences SET export_tags = ?1", [on])?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -12,7 +12,10 @@
 //! A copy's metadata is built from what the library holds, its edits
 //! included (a capture time set in Glister), never copied from the file.
 //! [`MetadataChoice`] says how much: everything Glister knows, the same
-//! without the location (the default), or nothing at all.
+//! without the location (the default), or nothing at all. The pictures'
+//! tags are among it only when the user turned that setting on (off in a
+//! new library): their names in `dc:subject` and their paths in
+//! `lr:hierarchicalSubject`, as in sidecars.
 //!
 //! [`export`] writes each copy to a temporary file in the folder, syncs
 //! it, then renames it to the original's name with `.jpg`, or the first
@@ -32,6 +35,7 @@ use std::{
 };
 
 use glister_domain::{MediaItem, MediaItemId, MediaKind};
+use glister_library_store::SidecarKeywords;
 use glister_media::{
     Edited,
     export::{CopyMetadata, decode_copy, encode_copy},
@@ -91,6 +95,8 @@ pub struct Original {
     pub item: MediaItem,
     /// The edits made in Shotwell, rendered over the copy.
     pub edited: Option<Arc<Edited>>,
+    /// Its tags, for the copy: none unless the user includes them.
+    pub tags: SidecarKeywords,
 }
 
 /// How far an export is: `done` of `total` photos.
@@ -165,8 +171,8 @@ impl fmt::Display for ExportError {
 }
 
 /// The originals of `ids` that the library holds, in the order of `ids`,
-/// with the edits made in Shotwell, read in two queries on the library
-/// thread.
+/// with the edits made in Shotwell and, when the user includes them, their
+/// tags, read in a few queries on the library thread.
 pub fn originals(library: &Library, ids: Vec<MediaItemId>) -> Result<Vec<Original>, ExportError> {
     let read = library
         .run(move |opened| {
@@ -187,11 +193,24 @@ pub fn originals(library: &Library, ids: Vec<MediaItemId>) -> Result<Vec<Origina
             items.sort_by_key(|(id, _)| order.get(id).copied());
             let mut edited =
                 shotwell_edits::read(&opened.store).map_err(|error| error.to_string())?;
+            let mut tags = if opened
+                .store
+                .export_tags()
+                .map_err(|error| error.to_string())?
+            {
+                opened
+                    .store
+                    .tag_keywords(&ids)
+                    .map_err(|error| error.to_string())?
+            } else {
+                std::collections::HashMap::new()
+            };
             Ok(items
                 .into_iter()
                 .map(|(id, item)| Original {
                     path: item.path.resolve(&root),
                     edited: edited.remove(&id).map(|photo| photo.edited),
+                    tags: tags.remove(&id).unwrap_or_default(),
                     item,
                 })
                 .collect())
@@ -306,7 +325,7 @@ fn export_one(
         None => decode_copy(&photo.path, cancellable, settings.long_edge),
     }
     .map_err(|error| PhotoError::Failed(Failure::Read, error.to_string()))?;
-    let metadata = copy_metadata(&photo.item, settings.metadata);
+    let metadata = copy_metadata(photo, settings.metadata);
     let bytes = encode_copy(&image, settings.quality, metadata.as_ref())
         .map_err(|error| PhotoError::Failed(Failure::Encode, error.to_string()))?;
     let name = copy_name(&photo.path);
@@ -318,9 +337,10 @@ fn export_one(
     })
 }
 
-/// What a copy of `item` states about itself under `choice`: built from
+/// What a copy of `photo` states about itself under `choice`: built from
 /// the library's values, never read from the file.
-fn copy_metadata(item: &MediaItem, choice: MetadataChoice) -> Option<CopyMetadata> {
+fn copy_metadata(photo: &Original, choice: MetadataChoice) -> Option<CopyMetadata> {
+    let item = &photo.item;
     let location = match choice {
         MetadataChoice::KeepLocation => item.facts.location,
         MetadataChoice::RemoveLocation => None,
@@ -347,6 +367,8 @@ fn copy_metadata(item: &MediaItem, choice: MetadataChoice) -> Option<CopyMetadat
         }),
         title: item.title.clone(),
         comment: item.comment.clone(),
+        keywords: photo.tags.names.clone(),
+        keyword_paths: photo.tags.paths.clone(),
     })
 }
 

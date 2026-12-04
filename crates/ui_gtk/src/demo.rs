@@ -464,6 +464,8 @@ pub struct DemoSource {
     queue: Arc<PaintQueue>,
     /// The viewer's blurred fill, for this run only.
     blurred_fill: Cell<bool>,
+    /// Whether exported copies list tags, for this run only.
+    export_tags: Cell<bool>,
     albums: MemoryAlbums,
     tags: MemoryTags,
     trash: MemoryTrash,
@@ -660,6 +662,7 @@ impl DemoSource {
             generated,
             queue,
             blurred_fill: Cell::new(true),
+            export_tags: Cell::new(false),
             albums: MemoryAlbums::default(),
             tags: demo_tags(),
             trash: MemoryTrash::default(),
@@ -757,6 +760,15 @@ impl LibrarySource for DemoSource {
 
     fn set_viewer_blurred_fill(&self, on: bool) -> LocalFuture<Result<(), String>> {
         self.blurred_fill.set(on);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn export_tags(&self) -> LocalFuture<Result<bool, String>> {
+        Box::pin(std::future::ready(Ok(self.export_tags.get())))
+    }
+
+    fn set_export_tags(&self, on: bool) -> LocalFuture<Result<(), String>> {
+        self.export_tags.set(on);
         Box::pin(std::future::ready(Ok(())))
     }
 

@@ -25,7 +25,7 @@ use glister_domain::{MediaItemId, Tag, TagId};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::{
-    LibraryStore, StoreError, StoreResult,
+    LibraryStore, SidecarKeywords, StoreError, StoreResult,
     codec::{id_from_db, optional_id_from_db},
     items::id_array,
 };
@@ -360,6 +360,44 @@ impl LibraryStore {
             .query_map([item.get()], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<String>>>()?;
         Ok(names)
+    }
+
+    /// The keywords of the tags of `items`, by item, in one query: each
+    /// tag's name and its path from the top, as a sidecar holds them. An
+    /// item without tags is left out.
+    pub fn tag_keywords(
+        &self,
+        items: &[MediaItemId],
+    ) -> StoreResult<HashMap<MediaItemId, SidecarKeywords>> {
+        let mut statement = self.connection.prepare_cached(
+            "WITH RECURSIVE \
+             paths (id, path) AS ( \
+                 SELECT id, name FROM tags WHERE parent_id IS NULL \
+                 UNION ALL \
+                 SELECT tags.id, paths.path || '|' || tags.name \
+                 FROM tags JOIN paths ON tags.parent_id = paths.id) \
+             SELECT item_tags.item_id, tags.name, paths.path \
+             FROM item_tags \
+             JOIN tags ON tags.id = item_tags.tag_id \
+             JOIN paths ON paths.id = item_tags.tag_id \
+             WHERE item_tags.item_id IN rarray(?1)",
+        )?;
+        let mut rows = statement.query([id_array(items)])?;
+        let mut keywords: HashMap<MediaItemId, SidecarKeywords> = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let item = keywords
+                .entry(id_from_db(row, 0, MediaItemId::new)?)
+                .or_default();
+            item.names.push(row.get(1)?);
+            item.paths.push(row.get(2)?);
+        }
+        for item in keywords.values_mut() {
+            // Two tags in different places may share a name.
+            item.names.sort();
+            item.names.dedup();
+            item.paths.sort();
+        }
+        Ok(keywords)
     }
 }
 

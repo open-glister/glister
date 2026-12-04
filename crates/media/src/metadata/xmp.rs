@@ -12,6 +12,7 @@ pub(crate) const NS_XMP: &str = "http://ns.adobe.com/xap/1.0/";
 pub(crate) const NS_EXIF: &str = "http://ns.adobe.com/exif/1.0/";
 pub(crate) const NS_PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
 pub(crate) const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
+pub(crate) const NS_LIGHTROOM: &str = "http://ns.adobe.com/lightroom/1.0/";
 const NS_XML: &str = "http://www.w3.org/XML/1998/namespace";
 /// Adobe gain map namespace used by Ultra HDR.
 pub(crate) const NS_HDRGM: &str = "http://ns.adobe.com/hdr-gain-map/1.0/";

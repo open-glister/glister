@@ -53,6 +53,8 @@ fn full_metadata() -> CopyMetadata {
         }),
         title: Some("Tom & Jerry <3".into()),
         comment: Some("Ciel dégagé".into()),
+        keywords: vec!["Family".into(), "Tom & Jerry".into()],
+        keyword_paths: vec!["Cartoons|Tom & Jerry".into(), "Family".into()],
     }
 }
 
@@ -68,6 +70,25 @@ fn exif_block_of(jpeg: &[u8]) -> Option<Vec<u8>> {
         .into_iter()
         .find(|(marker, payload)| *marker == APP1 && payload.starts_with(b"Exif\0\0"))
         .map(|(_, payload)| payload[6..].to_vec())
+}
+
+/// The values of the array `namespace`:`name` in a JPEG's XMP packet,
+/// read as XML.
+fn xmp_array(jpeg: &[u8], namespace: &str, name: &str) -> Vec<String> {
+    const XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+    let (_, payload) = jpeg_segments(jpeg)
+        .into_iter()
+        .find(|(marker, payload)| *marker == APP1 && payload.starts_with(XMP_HEADER))
+        .expect("an XMP packet");
+    let text = std::str::from_utf8(&payload[XMP_HEADER.len()..]).expect("UTF-8");
+    let document = roxmltree::Document::parse(text).expect("well-formed XML");
+    document
+        .descendants()
+        .filter(|node| node.has_tag_name((namespace, name)))
+        .flat_map(|property| property.descendants())
+        .filter(|node| node.has_tag_name(("http://www.w3.org/1999/02/22-rdf-syntax-ns#", "li")))
+        .filter_map(|item| item.text().map(str::to_owned))
+        .collect()
 }
 
 #[test]
@@ -106,8 +127,38 @@ fn every_field_given_reads_back() {
     assert!((gps.latitude - 48.858_37).abs() < 1e-6 && (gps.longitude + 2.294_48).abs() < 1e-6);
     assert_eq!(read.title.as_deref(), Some("Tom & Jerry <3"));
     assert_eq!(read.comment.as_deref(), Some("Ciel dégagé"));
+    assert_eq!(
+        xmp_array(&bytes, NS_DC, "subject"),
+        ["Family", "Tom & Jerry"]
+    );
+    assert_eq!(
+        xmp_array(&bytes, NS_LIGHTROOM, "hierarchicalSubject"),
+        ["Cartoons|Tom & Jerry", "Family"]
+    );
     let exif = exif_block_of(&bytes).expect("an EXIF block");
     assert!(ifd0_tags(&exif).contains(&GPS_IFD_POINTER));
+}
+
+#[test]
+fn the_xmp_packet_is_there_only_for_a_title_or_keywords() {
+    let xmp_segments = |metadata: &CopyMetadata| {
+        let bytes = encode_copy(&image(16, 16), 90, Some(metadata)).expect("encode");
+        jpeg_segments(&bytes)
+            .into_iter()
+            .filter(|(marker, payload)| {
+                *marker == APP1 && payload.starts_with(b"http://ns.adobe.com/xap/1.0/\0")
+            })
+            .count()
+    };
+    let keywords_only = CopyMetadata {
+        keywords: vec!["Family".into()],
+        keyword_paths: vec!["Family".into()],
+        ..CopyMetadata::default()
+    };
+    assert_eq!(xmp_segments(&keywords_only), 1);
+    let bytes = encode_copy(&image(16, 16), 90, Some(&keywords_only)).expect("encode");
+    assert_eq!(xmp_array(&bytes, NS_DC, "subject"), ["Family"]);
+    assert_eq!(xmp_segments(&CopyMetadata::default()), 0);
 }
 
 #[test]
