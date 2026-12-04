@@ -171,7 +171,6 @@ fn main() -> ExitCode {
         eprintln!("glister: cannot create the library: {error}");
         return ExitCode::FAILURE;
     }
-    // Stops, storing what it found, when the window closes.
     let source = Rc::new(StoreSource::open(
         database.clone(),
         ThumbnailCache::in_user_cache(),
@@ -179,7 +178,11 @@ fn main() -> ExitCode {
     ));
     let people = Rc::new(source.people(&database, options.models));
     glister_profiler::profile_mark!(origin, "library opening started");
-    glister_ui_gtk::run(source, Some(people), origin).into()
+    let exit = glister_ui_gtk::run(source, Some(people.clone()), origin);
+    // The application has quit, but its tasks still hold People, which is
+    // never dropped: stop the face scanner here, storing what it found.
+    people.stop_scanner();
+    exit.into()
 }
 
 fn import_shotwell(database: &Path, library_root: Option<PathBuf>, shotwell: &Path) -> ExitCode {

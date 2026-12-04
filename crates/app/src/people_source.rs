@@ -55,6 +55,10 @@ use crate::{
 /// How long a change waits for the face scanner's write lock before it
 /// fails: far longer than a batch holds it.
 const CHANGE_BUSY_TIMEOUT: Duration = Duration::from_mins(2);
+/// How long quitting waits for the face scanner to store the answers it
+/// received and for its worker to exit. Answers not stored by then are
+/// scanned again at the next launch.
+const SCANNER_STOP_WAIT: Duration = Duration::from_secs(5);
 
 /// What the change thread does.
 enum Write {
@@ -76,7 +80,7 @@ pub struct StorePeople {
     crops: FaceCrops,
     status: Arc<Mutex<ScanStatus>>,
     events: async_channel::Receiver<()>,
-    /// Stops when the last handle is dropped, as the application exits.
+    /// Stopped by [`StorePeople::stop_scanner`] as the application exits.
     scanner: Option<Rc<Scanner>>,
 }
 
@@ -124,6 +128,20 @@ impl StorePeople {
             status,
             events,
             scanner,
+        }
+    }
+
+    /// Stops the face scanner for good, as the application exits, waiting
+    /// a few seconds at most for it to store what it found.
+    pub fn stop_scanner(&self) {
+        if let Some(scanner) = &self.scanner
+            && !scanner.stop(SCANNER_STOP_WAIT)
+        {
+            eprintln!(
+                "glister: the face scanner did not stop within {} s; its last answers will be \
+                 scanned again",
+                SCANNER_STOP_WAIT.as_secs()
+            );
         }
     }
 

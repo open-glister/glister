@@ -103,6 +103,11 @@
   Open: a correction still waits behind the scanner's batch recompute, which holds the write lock
   and grows as n² (#56 stays open); a 5 s busy timeout on the scanner side means a very long user
   recompute can stop a scan until the next rescan request.
+  The window never drops People, so the scanner's stop-on-drop never ran: quitting lost the last
+  unstored batch, scanned again at the next launch. `main` now stops it once the application has
+  quit, waiting at most 5 s to store what it found (#62). Headless check, 30 synthetic photos and
+  a stand-in worker taking 0.3 s a photo, Ctrl+Q after 5 s: 16 scans stored (0 before), exit 1.2 s
+  after the key.
 
 - 2026-12-03: M0 re-measured on an idle machine (release cb692b4, synthetic 52,000 items, headless
   GNOME Shell, **on battery, balanced**: the earlier figures were on AC, so the two sets do not

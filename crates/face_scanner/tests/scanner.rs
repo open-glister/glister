@@ -406,6 +406,47 @@ fn dropping_the_scanner_stops_the_worker_and_keeps_what_it_found() {
 }
 
 #[test]
+fn stopping_waits_at_most_the_time_given_then_finishes_on_its_own() {
+    let folder = tempfile::tempdir().expect("folder");
+    let database = library(folder.path(), folder.path(), &FILES, true);
+    let worker = fake_worker(folder.path(), "");
+    // Each answer takes half a second, so the photos in progress take
+    // longer to finish than the first stop waits.
+    let script = std::fs::read_to_string(&worker).expect("script");
+    let script = script.replace("printf '{\"faces\"", "sleep 0.5; printf '{\"faces\"");
+    std::fs::write(&worker, script).expect("script");
+    let (sender, started) = std::sync::mpsc::channel();
+    let scanner = Scanner::start(config(database.clone(), worker), move |state| {
+        let _ = sender.send(state);
+    });
+    assert!(
+        matches!(
+            started.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(ScanState::Scanning(_))
+        ),
+        "started"
+    );
+    // The first answer is in.
+    std::thread::sleep(std::time::Duration::from_millis(800));
+
+    let stopping = std::time::Instant::now();
+    assert!(
+        !scanner.stop(std::time::Duration::from_millis(100)),
+        "still stopping"
+    );
+    assert!(stopping.elapsed() < std::time::Duration::from_secs(1));
+    assert!(scanner.stop(std::time::Duration::from_secs(10)), "stopped");
+
+    // What the worker answered before it was asked to stop is stored.
+    let store = LibraryStore::open(&database).expect("store");
+    let left = store
+        .unscanned_photos(Models::EMBEDDER_ID)
+        .expect("list")
+        .len();
+    assert!(left < FILES.len(), "{left} photos left");
+}
+
+#[test]
 fn the_scanner_stops_even_if_its_last_answers_cannot_be_stored() {
     let folder = tempfile::tempdir().expect("folder");
     let files: Vec<String> = (0..40).map(|i| format!("{i}.jpg")).collect();

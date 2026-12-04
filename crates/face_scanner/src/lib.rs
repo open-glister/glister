@@ -28,9 +28,9 @@
 //!   could not read are counted and left for the next scan.
 //! - **Again**: [`Scanner::rescan`] asks a running scanner to look for work
 //!   again, e.g. after the user drew a box or turned People on.
-//! - **Stop**: [`Scanner`] stops when dropped, as the application exits:
-//!   results already received are stored, the worker's input is closed, and
-//!   it exits after the photos in progress.
+//! - **Stop**: [`Scanner::stop`], as the application exits, or dropping the
+//!   [`Scanner`]: results already received are stored, the worker's input
+//!   is closed, and it exits after the photos in progress.
 
 #![forbid(unsafe_code)]
 
@@ -41,7 +41,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use glister_domain::MediaItemId;
@@ -188,10 +188,11 @@ pub fn scan(
     run(config, &sender, &events, &mut progress)
 }
 
-/// Scans in the background, again on request, until dropped.
+/// Scans in the background, again on request, until stopped or dropped.
 pub struct Scanner {
     events: Sender<Event>,
-    thread: Option<JoinHandle<()>>,
+    /// Disconnected once the scanner's thread has ended.
+    ended: Receiver<()>,
 }
 
 impl Scanner {
@@ -201,9 +202,12 @@ impl Scanner {
     pub fn start(config: ScanConfig, mut state: impl FnMut(ScanState) + Send + 'static) -> Self {
         let (sender, events) = mpsc::channel();
         let own = sender.clone();
-        let thread = thread::Builder::new()
+        let (ending, ended) = mpsc::channel::<()>();
+        thread::Builder::new()
             .name("glister-faces".to_owned())
             .spawn(move || {
+                // Dropped as the thread ends, however it ends.
+                let _ending = ending;
                 loop {
                     let mut progress = |progress: &Progress| state(ScanState::Scanning(*progress));
                     match run(&config, &own, &events, &mut progress) {
@@ -227,7 +231,7 @@ impl Scanner {
             .expect("spawn the face scanner thread");
         Self {
             events: sender,
-            thread: Some(thread),
+            ended,
         }
     }
 
@@ -236,14 +240,25 @@ impl Scanner {
     pub fn rescan(&self) {
         let _ = self.events.send(Event::Rescan);
     }
+
+    /// Stops scanning for good, storing the answers received, and waits up
+    /// to `within` for the worker to finish the photos in progress and
+    /// exit. Returns whether the scanner has stopped; if not, it goes on
+    /// stopping on its own thread.
+    pub fn stop(&self, within: Duration) -> bool {
+        let _ = self.events.send(Event::Stop);
+        matches!(
+            self.ended.recv_timeout(within),
+            Err(RecvTimeoutError::Disconnected)
+        )
+    }
 }
 
 impl Drop for Scanner {
+    /// Stops, waiting as long as stopping takes.
     fn drop(&mut self) {
         let _ = self.events.send(Event::Stop);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        let _ = self.ended.recv();
     }
 }
 
