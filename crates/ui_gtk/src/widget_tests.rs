@@ -57,6 +57,9 @@ struct SmallLibrary {
     trash: MemoryTrash,
     /// Every change stored, in order.
     changes: RefCell<Vec<LibraryChange>>,
+    /// When set, a change's result waits for a message here, as if the
+    /// library thread were busy.
+    change_gate: RefCell<Option<async_channel::Receiver<()>>>,
     /// Every deletion for good asked for, in order.
     deletions: RefCell<Vec<Vec<ItemId>>>,
     /// Items whose file cannot be deleted: they stay in the Trash.
@@ -80,6 +83,7 @@ impl SmallLibrary {
             albums: MemoryAlbums::default(),
             trash: MemoryTrash::default(),
             changes: RefCell::default(),
+            change_gate: RefCell::default(),
             deletions: RefCell::default(),
             undeletable: RefCell::default(),
         }
@@ -279,7 +283,13 @@ impl LibrarySource for SmallLibrary {
             }
             _ => self.albums.change(change),
         };
-        Box::pin(std::future::ready(changed))
+        let gate = self.change_gate.borrow().clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.recv().await;
+            }
+            changed
+        })
     }
 
     fn trash(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {
@@ -3136,6 +3146,94 @@ fn ctrl_z_undoes_a_move_to_the_trash_and_ctrl_shift_z_redoes_it() {
     assert!(label_shown(&root, "Redid: moved 2 photos to the Trash."));
     assert_eq!(view.item_count(), 18);
     assert_eq!(sidebar_count(&root, "Trash"), "2");
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn ctrl_z_while_a_move_is_stored_undoes_that_move() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let pictures = photos(&view);
+    let (favourite, moved) = (
+        view.items()[pictures[0] as usize].id,
+        view.items()[pictures[1] as usize].id,
+    );
+    click(&view, pictures[0] as usize, NONE);
+    assert!(press_shortcut(&window, "<Control>d"));
+    // The library is slow to store the move.
+    let (open, gate) = async_channel::unbounded();
+    library.change_gate.replace(Some(gate));
+    click(&view, pictures[1] as usize, NONE);
+    assert!(press_shortcut(&window, "Delete"));
+
+    assert!(press_shortcut(&window, "<Control>z"));
+
+    // Ctrl+Z waits for the move, the last action, instead of undoing the
+    // favourite before it.
+    assert_eq!(library.changes.borrow().len(), 2);
+    library.change_gate.take();
+    open.try_send(()).expect("open");
+    run_for(Duration::from_millis(100));
+    assert_eq!(
+        *library.changes.borrow(),
+        [
+            LibraryChange::Favourite {
+                items: vec![favourite],
+                favourite: true
+            },
+            LibraryChange::MoveToTrash(vec![moved]),
+            LibraryChange::Restore(vec![moved]),
+        ]
+    );
+    assert!(label_shown(&root, "Undid: moved 1 photo to the Trash."));
+    assert_eq!(view.item_count(), 20);
+    assert_eq!(hearts_shown(&view).len(), 1);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn ctrl_z_takes_the_undo_button_away_at_once() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let pictures = photos(&view);
+    let (favourite, moved) = (
+        view.items()[pictures[0] as usize].id,
+        view.items()[pictures[1] as usize].id,
+    );
+    click(&view, pictures[0] as usize, NONE);
+    assert!(press_shortcut(&window, "<Control>d"));
+    click(&view, pictures[1] as usize, NONE);
+    assert!(press_shortcut(&window, "Delete"));
+    let button = undo_button(&root).expect("Undo");
+    // The library is slow to store the undo.
+    let (open, gate) = async_channel::unbounded();
+    library.change_gate.replace(Some(gate));
+
+    assert!(press_shortcut(&window, "<Control>z"));
+
+    assert!(undo_button(&root).is_none());
+    // A click that made it in time undoes nothing else, such as the
+    // favourite underneath.
+    button.emit_clicked();
+    library.change_gate.take();
+    open.try_send(()).expect("open");
+    run_for(Duration::from_millis(100));
+    assert_eq!(
+        *library.changes.borrow(),
+        [
+            LibraryChange::Favourite {
+                items: vec![favourite],
+                favourite: true
+            },
+            LibraryChange::MoveToTrash(vec![moved]),
+            LibraryChange::Restore(vec![moved]),
+        ]
+    );
+    assert_eq!(hearts_shown(&view).len(), 1);
     window.close();
     run_for(Duration::from_millis(50));
 }

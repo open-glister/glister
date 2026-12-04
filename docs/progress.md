@@ -398,7 +398,10 @@
   `UPDATE … FROM json_each` for any number of items, 5,000 items well under the test's 2 s).
   Ctrl+Z undoes and Ctrl+Shift+Z redoes, outside text fields; the note after an action carries
   an Undo button, and undo or redo says what it did ("Undid: moved 3 photos to the Trash.").
-  Favourites, renames and new albums have no note, so they take the button away. Deleting for
+  Favourites, renames and new albums have no note, so they take the button away. The changes
+  the history follows, undo, redo and deleting for good included, run one at a time in the
+  order asked, so Ctrl+Z right after an action undoes that action once stored; a note's button
+  undoes its own action only, and goes as soon as another change is asked. Deleting for
   good and emptying the Trash stay irreversible: the deleted ids leave every entry at once
   (`media_items` ids can be reused by a later import), an entry left with no item leaves the
   history, and nothing is recreated. Imports are not undoable. Redoing a restore restarts the 30-day Trash clock.

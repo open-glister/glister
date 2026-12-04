@@ -59,7 +59,7 @@ use crate::{
     },
     timeline_view::TimelineView,
     trash,
-    undo::{Direction, Entry, History, Step},
+    undo::{Direction, Entry, History, Step, Taken, Writes},
     viewer::Viewer,
 };
 
@@ -181,6 +181,8 @@ struct Navigation {
     date_mode: Rc<Cell<date_dialog::Mode>>,
     /// The changes Ctrl+Z undoes and Ctrl+Shift+Z redoes.
     undo_history: RefCell<History>,
+    /// Those changes, and undo and redo, one at a time in the order asked.
+    writes: Rc<Writes>,
 }
 
 impl Navigation {
@@ -447,8 +449,17 @@ impl Navigation {
         self.sidebar.select(current.destination());
     }
 
-    /// Stores `change`, then calls `done` with the items it changed; shows
-    /// the error instead if it could not be stored.
+    /// Runs `write`, a change the undo history follows, once those asked
+    /// before it ran. Any Undo button shown goes: the next undo would no
+    /// longer undo its action.
+    fn write(&self, write: impl Future<Output = ()> + 'static) {
+        self.notifications.withdraw_undo();
+        self.writes.push(Box::pin(write));
+    }
+
+    /// Stores `change`, after the changes asked before it, then calls
+    /// `done` with the items it changed; shows the error instead if it
+    /// could not be stored.
     fn store(
         self: &Rc<Self>,
         change: LibraryChange,
@@ -456,7 +467,7 @@ impl Navigation {
     ) {
         let source = self.source.clone();
         let navigation = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
+        self.write(async move {
             let result = source.change(change).await;
             let Some(navigation) = navigation.upgrade() else {
                 return;
@@ -602,7 +613,7 @@ impl Navigation {
                 let what = albums::items_text(items);
                 let source = self.source.clone();
                 let navigation = Rc::downgrade(self);
-                glib::spawn_future_local(async move {
+                self.write(async move {
                     let result = source.create_album(name.clone(), ids.clone()).await;
                     let Some(navigation) = navigation.upgrade() else {
                         return;
@@ -837,41 +848,48 @@ impl Navigation {
             if !trash::confirm_delete(parent, &items, all).await {
                 return;
             }
-            let started = Instant::now();
-            let result = source
-                .delete_for_good(items.iter().map(|item| item.id).collect())
-                .await;
-            let Some(navigation) = navigation.upgrade() else {
+            let Some(asked) = navigation.upgrade() else {
                 return;
             };
-            let deleted: HashSet<ItemId> = match result {
-                Ok(deleted) => deleted.into_iter().collect(),
-                Err(error) => {
-                    navigation.notifications.show(&error);
+            // After the changes asked before: the history then holds
+            // none of them in flight.
+            asked.write(async move {
+                let started = Instant::now();
+                let result = source
+                    .delete_for_good(items.iter().map(|item| item.id).collect())
+                    .await;
+                let Some(navigation) = navigation.upgrade() else {
                     return;
-                }
-            };
-            // Undo can no longer bring them back, nor reach new items
-            // given their ids.
-            navigation.undo_history.borrow_mut().deleted(&deleted);
-            let (gone, kept): (Vec<TimelineItem>, Vec<TimelineItem>) = items
-                .into_iter()
-                .partition(|item| deleted.contains(&item.id));
-            let mut remaining = navigation.trash.take();
-            remaining.retain(|item| !deleted.contains(&item.id));
-            navigation.set_trash(remaining);
-            navigation.refresh_collection();
-            navigation.viewer.remove(&deleted);
-            navigation.update_selection();
-            navigation
-                .notifications
-                .show(&trash::deleted_note(&gone, &kept));
-            glister_profiler::profile!(
-                "trash: {} items deleted for good, {} kept, in {:.2}ms",
-                gone.len(),
-                kept.len(),
-                started.elapsed().as_secs_f64() * 1000.0
-            );
+                };
+                let deleted: HashSet<ItemId> = match result {
+                    Ok(deleted) => deleted.into_iter().collect(),
+                    Err(error) => {
+                        navigation.notifications.show(&error);
+                        return;
+                    }
+                };
+                // Undo can no longer bring them back, nor reach new items
+                // given their ids.
+                navigation.undo_history.borrow_mut().deleted(&deleted);
+                let (gone, kept): (Vec<TimelineItem>, Vec<TimelineItem>) = items
+                    .into_iter()
+                    .partition(|item| deleted.contains(&item.id));
+                let mut remaining = navigation.trash.take();
+                remaining.retain(|item| !deleted.contains(&item.id));
+                navigation.set_trash(remaining);
+                navigation.refresh_collection();
+                navigation.viewer.remove(&deleted);
+                navigation.update_selection();
+                navigation
+                    .notifications
+                    .show(&trash::deleted_note(&gone, &kept));
+                glister_profiler::profile!(
+                    "trash: {} items deleted for good, {} kept, in {:.2}ms",
+                    gone.len(),
+                    kept.len(),
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+            });
         });
     }
 
@@ -900,11 +918,10 @@ impl Navigation {
             let Some(navigation) = navigation.upgrade() else {
                 return;
             };
-            let source = navigation.source.clone();
-            let navigation = Rc::downgrade(&navigation);
-            glib::spawn_future_local(async move {
+            let (source, weak) = (navigation.source.clone(), Rc::downgrade(&navigation));
+            navigation.write(async move {
                 let result = source.create_album(name.clone(), Vec::new()).await;
-                let Some(navigation) = navigation.upgrade() else {
+                let Some(navigation) = weak.upgrade() else {
                     return;
                 };
                 match result {
@@ -1120,15 +1137,13 @@ impl Navigation {
         let changing = items.clone();
         let mode = Rc::clone(&self.date_mode);
         date_dialog::open(&window, items, mode, move |ids, change| {
-            let Some(changes) = navigation
-                .upgrade()
-                .map(|navigation| navigation.source.change_dates(ids, change))
-            else {
+            let Some(asked) = navigation.upgrade() else {
                 return;
             };
+            let source = asked.source.clone();
             let (navigation, items) = (navigation.clone(), changing.clone());
-            glib::spawn_future_local(async move {
-                let changed = changes.await;
+            asked.write(async move {
+                let changed = source.change_dates(ids, change).await;
                 let Some(navigation) = navigation.upgrade() else {
                     return;
                 };
@@ -1163,32 +1178,56 @@ impl Navigation {
     }
 
     /// Records `entry`, an action just done, as the next to undo. `noted`:
-    /// a note says what it did, with an Undo button. Otherwise any Undo
-    /// button shown goes, as it would now undo this action instead.
+    /// a note says what it did, with an Undo button unless more changes
+    /// wait to run (the button would then undo another action). Otherwise
+    /// any Undo button shown goes, as it would now undo this action
+    /// instead.
     fn record(self: &Rc<Self>, entry: Entry, noted: bool) {
-        if noted {
-            let navigation = Rc::downgrade(self);
-            self.notifications
-                .show_undoable(&sentence(&entry.what), move || {
-                    if let Some(navigation) = navigation.upgrade() {
-                        navigation.undo_or_redo(Direction::Undo);
-                    }
-                });
-        } else {
+        let what = sentence(&entry.what);
+        let id = self.undo_history.borrow_mut().record(entry);
+        if !noted {
             self.notifications.withdraw_undo();
+        } else if self.writes.none_waiting() {
+            let navigation = Rc::downgrade(self);
+            self.notifications.show_undoable(&what, move || {
+                if let Some(navigation) = navigation.upgrade() {
+                    navigation.go_through_history(Direction::Undo, move |history| {
+                        history.take_to_undo(id)
+                    });
+                }
+            });
+        } else {
+            self.notifications.show(&what);
         }
-        self.undo_history.borrow_mut().record(entry);
     }
 
-    /// Undoes the last action done, or redoes the last one undone, then
-    /// says so.
+    /// Undoes the last action done, or redoes the last one undone, once
+    /// the changes asked before are stored, then says so.
     fn undo_or_redo(self: &Rc<Self>, direction: Direction) {
-        let started = Instant::now();
-        let Some(entry) = self.undo_history.borrow_mut().take(direction) else {
-            return;
-        };
-        let step = entry.step(direction).clone();
-        self.apply(step, move |navigation, result| {
+        self.go_through_history(direction, move |history| history.take(direction));
+    }
+
+    /// Takes `direction` the entry `take` gives, once the changes asked
+    /// before are stored, then says so.
+    fn go_through_history(
+        self: &Rc<Self>,
+        direction: Direction,
+        take: impl FnOnce(&mut History) -> Option<Taken> + 'static,
+    ) {
+        let navigation = Rc::downgrade(self);
+        self.write(async move {
+            let started = Instant::now();
+            let Some(taken) = navigation
+                .upgrade()
+                .and_then(|navigation| take(&mut navigation.undo_history.borrow_mut()))
+            else {
+                return;
+            };
+            let step = taken.entry.step(direction).clone();
+            let result = Self::apply(navigation.clone(), step).await;
+            let (Some(navigation), Some(result)) = (navigation.upgrade(), result) else {
+                return;
+            };
             let mut history = navigation.undo_history.borrow_mut();
             match result {
                 Ok(()) => {
@@ -1198,52 +1237,41 @@ impl Navigation {
                     };
                     navigation
                         .notifications
-                        .show(&format!("{done}: {}.", entry.what));
+                        .show(&format!("{done}: {}.", taken.entry.what));
                     glister_profiler::profile!(
                         "undo: {done} {} items in {:.2}ms",
-                        entry.items.len(),
+                        taken.entry.items.len(),
                         started.elapsed().as_secs_f64() * 1000.0
                     );
-                    history.finished(entry, direction);
+                    history.finished(taken, direction);
                 }
                 Err(error) => {
                     navigation.notifications.show(&error);
-                    history.failed(entry, direction);
+                    history.failed(taken, direction);
                 }
             }
         });
     }
 
-    /// Stores `step` and shows it everywhere, then calls `done` with
-    /// whether it was stored, or the error.
-    fn apply(
-        self: &Rc<Self>,
-        step: Step,
-        done: impl FnOnce(&Rc<Self>, Result<(), String>) + 'static,
-    ) {
-        let source = self.source.clone();
-        let navigation = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
+    /// Stores `step` and shows it everywhere: whether it was stored, or
+    /// the error. `None` once the window is gone.
+    fn apply(navigation: Weak<Self>, step: Step) -> LocalFuture<Option<Result<(), String>>> {
+        Box::pin(async move {
+            let source = navigation.upgrade()?.source.clone();
             match step {
                 Step::Change(change) => {
                     let result = source.change(change.clone()).await;
-                    let Some(navigation) = navigation.upgrade() else {
-                        return;
-                    };
-                    let result = result.map(|changed| navigation.show_change(&change, changed));
-                    done(&navigation, result);
+                    let navigation = navigation.upgrade()?;
+                    Some(result.map(|changed| navigation.show_change(&change, changed)))
                 }
                 Step::Dates(dates) => {
                     let result = source.restore_dates(dates).await;
-                    let Some(navigation) = navigation.upgrade() else {
-                        return;
-                    };
                     // The timeline is read again, with the dates put back.
-                    let result = result.map(|times| navigation.viewer.dates_changed(&times));
-                    done(&navigation, result);
+                    let navigation = navigation.upgrade()?;
+                    Some(result.map(|times| navigation.viewer.dates_changed(&times)))
                 }
             }
-        });
+        })
     }
 
     /// `change`, stored, changed `changed`: every view shows it.
@@ -1509,6 +1537,7 @@ pub fn build(
         notifications: notifications.clone(),
         date_mode: Rc::default(),
         undo_history: RefCell::default(),
+        writes: Rc::default(),
     });
     window.insert_action_group(selection_actions::GROUP, Some(&navigation.selection.group));
     navigation

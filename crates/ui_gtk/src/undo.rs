@@ -14,10 +14,21 @@
 //! history. Items deleted for good leave every entry at once, as their ids
 //! may be given to new items; an entry left with none of its items leaves
 //! the history. The library never brings a deleted item back for it.
+//!
+//! The changes the history follows, undo and redo included, run one at a
+//! time in the order asked ([`Writes`]): the history's order is the
+//! actions' order, and Ctrl+Z right after an action undoes that action,
+//! once stored.
 
-use std::collections::HashSet;
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashSet, VecDeque},
+    rc::Rc,
+};
 
-use crate::source::{ItemId, LibraryChange, StoredDate};
+use gtk::glib;
+
+use crate::source::{ItemId, LibraryChange, LocalFuture, StoredDate};
 
 /// A change to the library that undoes or redoes an action.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,53 +97,111 @@ impl Entry {
     }
 }
 
+/// Which entry, as [`History::record`] numbered it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntryId(u64);
+
+/// An entry taken out of the history to go one way.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Taken {
+    id: EntryId,
+    pub entry: Entry,
+}
+
 /// The actions done and undone this session.
 #[derive(Default)]
 pub struct History {
     /// The last one last.
-    done: Vec<Entry>,
+    done: Vec<Taken>,
     /// The last one undone last; cleared by a new action.
-    undone: Vec<Entry>,
+    undone: Vec<Taken>,
+    /// The last id given.
+    last: u64,
 }
 
 impl History {
     /// Records an action just done: it is the next to undo, and nothing
     /// undone before it can be redone any more.
-    pub fn record(&mut self, entry: Entry) {
-        self.done.push(entry);
+    pub fn record(&mut self, entry: Entry) -> EntryId {
+        self.last += 1;
+        let id = EntryId(self.last);
+        self.done.push(Taken { id, entry });
         self.undone.clear();
+        id
     }
 
     /// `gone` were deleted for good: no entry undoes or redoes anything
     /// to them any more, and those left with nothing to do leave.
     pub fn deleted(&mut self, gone: &HashSet<ItemId>) {
-        self.done.retain_mut(|entry| entry.forget(gone));
-        self.undone.retain_mut(|entry| entry.forget(gone));
+        self.done.retain_mut(|taken| taken.entry.forget(gone));
+        self.undone.retain_mut(|taken| taken.entry.forget(gone));
     }
 
     /// The next entry to take `direction`, out of the history until
     /// [`History::finished`] or [`History::failed`] puts it back.
-    pub fn take(&mut self, direction: Direction) -> Option<Entry> {
+    pub fn take(&mut self, direction: Direction) -> Option<Taken> {
         match direction {
             Direction::Undo => self.done.pop(),
             Direction::Redo => self.undone.pop(),
         }
     }
 
-    /// `entry` went `direction`: it is the next to go the other way.
-    pub fn finished(&mut self, entry: Entry, direction: Direction) {
+    /// The entry `id`, to undo, if it is still the next to undo.
+    pub fn take_to_undo(&mut self, id: EntryId) -> Option<Taken> {
+        if self.done.last()?.id != id {
+            return None;
+        }
+        self.done.pop()
+    }
+
+    /// `taken` went `direction`: it is the next to go the other way.
+    pub fn finished(&mut self, taken: Taken, direction: Direction) {
         match direction {
-            Direction::Undo => self.undone.push(entry),
-            Direction::Redo => self.done.push(entry),
+            Direction::Undo => self.undone.push(taken),
+            Direction::Redo => self.done.push(taken),
         }
     }
 
-    /// `entry` could not go `direction`: it is back where it was.
-    pub fn failed(&mut self, entry: Entry, direction: Direction) {
+    /// `taken` could not go `direction`: it is back where it was.
+    pub fn failed(&mut self, taken: Taken, direction: Direction) {
         match direction {
-            Direction::Undo => self.done.push(entry),
-            Direction::Redo => self.undone.push(entry),
+            Direction::Undo => self.done.push(taken),
+            Direction::Redo => self.undone.push(taken),
         }
+    }
+}
+
+/// The library changes the history follows, run one at a time in the
+/// order asked, each waiting for the one before to be stored and shown.
+#[derive(Default)]
+pub struct Writes {
+    waiting: RefCell<VecDeque<LocalFuture<()>>>,
+    running: Cell<bool>,
+}
+
+impl Writes {
+    /// Runs `write` once those asked before it ran.
+    pub fn push(self: &Rc<Self>, write: LocalFuture<()>) {
+        self.waiting.borrow_mut().push_back(write);
+        if self.running.replace(true) {
+            return;
+        }
+        let writes = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            loop {
+                let next = writes.waiting.borrow_mut().pop_front();
+                let Some(write) = next else {
+                    break;
+                };
+                write.await;
+            }
+            writes.running.set(false);
+        });
+    }
+
+    /// Whether no write waits for its turn (the one running aside).
+    pub fn none_waiting(&self) -> bool {
+        self.waiting.borrow().is_empty()
     }
 }
 
@@ -151,31 +220,39 @@ mod tests {
         }
     }
 
-    fn take(history: &mut History, direction: Direction) -> Entry {
+    /// What the next entry to go `direction` did.
+    fn next(history: &mut History, direction: Direction) -> Option<String> {
+        history.take(direction).map(|taken| taken.entry.what)
+    }
+
+    fn take(history: &mut History, direction: Direction) -> Taken {
         history.take(direction).expect("an entry")
     }
 
     #[test]
     fn undo_goes_back_one_action_at_a_time_and_redo_forward() {
         let mut history = History::default();
-        assert_eq!(history.take(Direction::Undo), None);
+        assert_eq!(next(&mut history, Direction::Undo), None);
         history.record(entry("first", &[1]));
         history.record(entry("second", &[2]));
 
         let second = take(&mut history, Direction::Undo);
-        assert_eq!(second.what, "second");
+        assert_eq!(second.entry.what, "second");
         history.finished(second, Direction::Undo);
         let first = take(&mut history, Direction::Undo);
         history.finished(first, Direction::Undo);
-        assert_eq!(history.take(Direction::Undo), None);
+        assert_eq!(next(&mut history, Direction::Undo), None);
 
         let first = take(&mut history, Direction::Redo);
-        assert_eq!(first.what, "first");
+        assert_eq!(first.entry.what, "first");
         history.finished(first, Direction::Redo);
         // A new action ends what could be redone.
         history.record(entry("third", &[3]));
-        assert_eq!(history.take(Direction::Redo), None);
-        assert_eq!(take(&mut history, Direction::Undo).what, "third");
+        assert_eq!(next(&mut history, Direction::Redo), None);
+        assert_eq!(
+            next(&mut history, Direction::Undo).as_deref(),
+            Some("third")
+        );
     }
 
     #[test]
@@ -184,7 +261,29 @@ mod tests {
         history.record(entry("first", &[1]));
         let first = take(&mut history, Direction::Undo);
         history.failed(first, Direction::Undo);
-        assert_eq!(take(&mut history, Direction::Undo).what, "first");
+        assert_eq!(
+            next(&mut history, Direction::Undo).as_deref(),
+            Some("first")
+        );
+    }
+
+    #[test]
+    fn a_notes_undo_reaches_its_own_entry_only() {
+        let mut history = History::default();
+        let first = history.record(entry("first", &[1]));
+        let second = history.record(entry("second", &[2]));
+        // Not the next to undo: nothing.
+        assert_eq!(history.take_to_undo(first), None);
+
+        let taken = history.take_to_undo(second).expect("second");
+        assert_eq!(taken.entry.what, "second");
+        history.finished(taken, Direction::Undo);
+        // Undone already: nothing, though "first" is next now.
+        assert_eq!(history.take_to_undo(second), None);
+        assert_eq!(
+            next(&mut history, Direction::Undo).as_deref(),
+            Some("first")
+        );
     }
 
     #[test]
@@ -210,21 +309,21 @@ mod tests {
         history.deleted(&[ItemId(2), ItemId(3), ItemId(4)].into_iter().collect());
 
         // Nothing is left to redo, and "all" is gone.
-        assert_eq!(history.take(Direction::Redo), None);
+        assert_eq!(next(&mut history, Direction::Redo), None);
         let some = take(&mut history, Direction::Undo);
-        assert_eq!(some, entry("some", &[1]));
+        assert_eq!(some.entry, entry("some", &[1]));
         // The album comes back without the deleted picture, whose id a
         // new one may have since.
         let album = take(&mut history, Direction::Undo);
         assert_eq!(
-            album.undo,
+            album.entry.undo,
             Step::Change(LibraryChange::RestoreAlbum {
                 album: AlbumId(1),
                 name: "Trip".to_owned(),
                 items: vec![ItemId(1)],
             })
         );
-        assert_eq!(history.take(Direction::Undo), None);
+        assert_eq!(next(&mut history, Direction::Undo), None);
     }
 
     #[test]
@@ -244,8 +343,39 @@ mod tests {
 
         history.deleted(&[ItemId(1)].into_iter().collect());
 
-        let entry = take(&mut history, Direction::Undo);
-        assert_eq!(entry.undo, Step::Dates(vec![date(2)]));
-        assert_eq!(entry.redo, Step::Dates(vec![date(2)]));
+        let taken = take(&mut history, Direction::Undo);
+        assert_eq!(taken.entry.undo, Step::Dates(vec![date(2)]));
+        assert_eq!(taken.entry.redo, Step::Dates(vec![date(2)]));
+    }
+
+    #[test]
+    fn writes_run_one_at_a_time_in_the_order_asked() {
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let writes = Rc::new(Writes::default());
+                let order = Rc::new(RefCell::new(Vec::new()));
+                let (open, gate) = async_channel::bounded::<()>(1);
+                let first = Rc::clone(&order);
+                writes.push(Box::pin(async move {
+                    // Stored late.
+                    let _ = gate.recv().await;
+                    first.borrow_mut().push("first");
+                }));
+                let second = Rc::clone(&order);
+                writes.push(Box::pin(async move {
+                    second.borrow_mut().push("second");
+                }));
+                assert!(!writes.none_waiting());
+                while context.iteration(false) {}
+                assert!(order.borrow().is_empty(), "the second waits");
+
+                open.try_send(()).expect("open");
+                while context.iteration(false) {}
+
+                assert_eq!(*order.borrow(), ["first", "second"]);
+                assert!(writes.none_waiting());
+            })
+            .expect("thread default context");
     }
 }
