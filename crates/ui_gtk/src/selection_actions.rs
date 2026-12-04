@@ -80,7 +80,8 @@ pub struct Selected {
     pub single: Option<TimelineItem>,
     /// How many of the selected items are favourites.
     pub favourites: usize,
-    /// Whether the timeline shown is an album's.
+    /// Whether the timeline shown is an album's made by hand: a smart
+    /// album's pictures never leave it by hand.
     pub album: bool,
     /// Whether the timeline shown is a tag's.
     pub tag: bool,

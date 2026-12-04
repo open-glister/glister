@@ -874,6 +874,19 @@
   its top padding (style.css, the header's inset) sits inside the scrolled content, as the
   timeline's inset does; the hint line, a leftover of the in-window action bar, is gone. A widget
   test checks both pages. The overview already scrolled under the header.
+- 2026-12-04: smart albums (#24, branch `smart`). Schema v20 adds `albums.search_query` (NULL for
+  an album made by hand, never empty): a smart album is an album row that stores the query as
+  typed, never its items, so rename, delete, undo and the sidebar's ordering are the albums'
+  own. `LibraryStore::album_items` of a smart album runs `search` on its query, so its results
+  are found again on every open and follow tags, titles, albums, events and the Trash; adding to
+  one stores nothing. The Search page's header has "Save as smart album…", which asks for a name
+  (the query by default) and opens the album. The sidebar lists smart albums among the albums by
+  name with `folder-saved-search-symbolic`; their page is the collection page (`SmartAlbum`
+  collection, landmark "smart album: N items shown"), with Rename and Delete, "Nothing found"
+  while the search finds nothing, no "Remove from album", and no place in "Add to album…"'s
+  chooser. Like the Search page, an open smart album is read again after a tag or album change.
+  Not measured: opening one costs one search (13–20 ms at 52,000 items, measured for #12) plus a
+  primary-key read. Not done: no editing of a smart album's query (save a new search instead).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

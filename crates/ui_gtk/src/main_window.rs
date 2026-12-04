@@ -36,6 +36,8 @@
 //! own, among the timeline's items, in place of the page shown, which back
 //! or an empty field returns to; Esc in the field empties it, then closes
 //! it if it was opened from its button, else does what Esc does elsewhere.
+//! "Save as smart album…" saves its query as an album, which shows what the
+//! query finds each time it opens.
 //!
 //! F5 plays a slideshow full screen: of the selection, or of the whole
 //! timeline shown (Photos, an album, Favourites, a person's photos) from
@@ -351,6 +353,7 @@ impl Navigation {
         }
         self.back.set_visible(!self.history.borrow().is_empty());
         let mut timeline = page == Page::Photos || page.collection().is_some();
+        let collection = self.collection_of(page);
         let mut actions = Vec::new();
         // A person's Photos/Faces switch comes first, then the thumbnail
         // controls, the most permanent, next to the menu. With a person's
@@ -400,7 +403,7 @@ impl Navigation {
             actions = self.selection.header_items();
             controls.push(self.timeline_controls.clone().upcast());
         }
-        if let Some(collection) = page.collection() {
+        if let Some(collection) = collection {
             self.collection.open(collection);
             actions = self.collection.header_items(self.selection.header_items());
             controls.push(self.timeline_controls.clone().upcast());
@@ -448,6 +451,35 @@ impl Navigation {
             .iter()
             .find(|known| known.id == album)
             .map(|known| known.name.clone())
+    }
+
+    /// The search `album` saves, if it is a smart album.
+    fn album_query(&self, album: AlbumId) -> Option<String> {
+        self.albums
+            .borrow()
+            .iter()
+            .find(|known| known.id == album)
+            .and_then(|known| known.query.clone())
+    }
+
+    /// The collection `page` shows, if it shows one: an album's is a smart
+    /// album's when the album saves a search.
+    fn collection_of(&self, page: Page) -> Option<Collection> {
+        match page {
+            Page::Album(album) if self.album_query(album).is_some() => {
+                Some(Collection::SmartAlbum(album))
+            }
+            _ => page.collection(),
+        }
+    }
+
+    /// Whether the page shown shows what a search finds: Search's, or a
+    /// smart album's, which a change to names or tags may change.
+    fn shows_search(&self) -> bool {
+        matches!(
+            self.collection_of(self.current.get()),
+            Some(Collection::Search | Collection::SmartAlbum(_))
+        )
     }
 
     fn tag_name(&self, tag: TagId) -> Option<String> {
@@ -630,8 +662,8 @@ impl Navigation {
                     return;
                 }
             };
-            let Some(collection) = page
-                .collection()
+            let Some(collection) = navigation
+                .collection_of(page)
                 .filter(|_| navigation.current.get() == page)
             else {
                 return;
@@ -679,7 +711,7 @@ impl Navigation {
             _ => true,
         });
         // A search may find albums by name.
-        if self.current.get() == Page::Search {
+        if self.shows_search() {
             self.refresh_collection();
         }
     }
@@ -837,10 +869,12 @@ impl Navigation {
         let Some(button) = self.selection.button(Action::AddToAlbum) else {
             return;
         };
+        // A smart album takes nothing by hand.
         let entries = self
             .albums
             .borrow()
             .iter()
+            .filter(|album| album.query.is_none())
             .map(|album| (album.id, album.name.clone()))
             .collect();
         let navigation = Rc::downgrade(self);
@@ -865,7 +899,7 @@ impl Navigation {
                 let change = LibraryChange::AddToAlbum { album, items: ids };
                 self.store(change, move |navigation, added| {
                     // A search may find the album by name.
-                    if navigation.current.get() == Page::Search {
+                    if navigation.shows_search() {
                         navigation.refresh_collection();
                     }
                     if added.is_empty() {
@@ -911,6 +945,7 @@ impl Navigation {
                                     redo: Step::Change(LibraryChange::RestoreAlbum {
                                         album,
                                         name,
+                                        query: None,
                                         items: ids,
                                     }),
                                     items: Vec::new(),
@@ -1205,7 +1240,7 @@ impl Navigation {
     /// inspector follow.
     fn tags_changed(self: &Rc<Self>) {
         glib::spawn_future_local(self.read_tags());
-        if let Page::Tag(_) | Page::Search = self.current.get() {
+        if matches!(self.current.get(), Page::Tag(_)) || self.shows_search() {
             self.refresh_collection();
         }
         self.viewer.tags_changed();
@@ -1463,39 +1498,74 @@ impl Navigation {
             "Album name",
             "Create",
             move |name| {
-                let Some(navigation) = navigation.upgrade() else {
-                    return;
-                };
-                let (source, weak) = (navigation.source.clone(), Rc::downgrade(&navigation));
-                navigation.write(async move {
-                    let result = source.create_album(name.clone(), Vec::new()).await;
-                    let Some(navigation) = weak.upgrade() else {
-                        return;
-                    };
-                    match result {
-                        Ok(album) => {
-                            // Its page shows it: no note.
-                            navigation.record(
-                                Entry {
-                                    what: format!("created the album “{name}”"),
-                                    undo: Step::Change(LibraryChange::DeleteAlbum(album)),
-                                    redo: Step::Change(LibraryChange::RestoreAlbum {
-                                        album,
-                                        name,
-                                        items: Vec::new(),
-                                    }),
-                                    items: Vec::new(),
-                                },
-                                false,
-                            );
-                            navigation.read_albums().await;
-                            navigation.go_top(Page::Album(album));
-                        }
-                        Err(error) => navigation.notifications.show(&error),
-                    }
-                });
+                if let Some(navigation) = navigation.upgrade() {
+                    navigation.create_album(name, None);
+                }
             },
         );
+    }
+
+    /// Asks for a name for a smart album saving the search shown, from its
+    /// "Save as smart album…", starting from the query, then opens it.
+    fn save_search(self: &Rc<Self>) {
+        let query = self.search.text().trim().to_owned();
+        if self.current.get() != Page::Search || query.is_empty() {
+            return;
+        }
+        let navigation = Rc::downgrade(self);
+        albums::ask_name(
+            &header_actions::anchor(&self.collection.save_search),
+            &query.clone(),
+            "Album name",
+            "Save",
+            move |name| {
+                if let Some(navigation) = navigation.upgrade() {
+                    navigation.create_album(name, Some(query.clone()));
+                }
+            },
+        );
+    }
+
+    /// Creates an empty album named `name`, or a smart album saving
+    /// `query`, then opens it.
+    fn create_album(self: &Rc<Self>, name: String, query: Option<String>) {
+        let (source, weak) = (self.source.clone(), Rc::downgrade(self));
+        self.write(async move {
+            let result = match query.clone() {
+                Some(query) => source.create_smart_album(name.clone(), query).await,
+                None => source.create_album(name.clone(), Vec::new()).await,
+            };
+            let Some(navigation) = weak.upgrade() else {
+                return;
+            };
+            match result {
+                Ok(album) => {
+                    let kind = if query.is_some() {
+                        "smart album"
+                    } else {
+                        "album"
+                    };
+                    // Its page shows it: no note.
+                    navigation.record(
+                        Entry {
+                            what: format!("created the {kind} “{name}”"),
+                            undo: Step::Change(LibraryChange::DeleteAlbum(album)),
+                            redo: Step::Change(LibraryChange::RestoreAlbum {
+                                album,
+                                name,
+                                query,
+                                items: Vec::new(),
+                            }),
+                            items: Vec::new(),
+                        },
+                        false,
+                    );
+                    navigation.read_albums().await;
+                    navigation.go_top(Page::Album(album));
+                }
+                Err(error) => navigation.notifications.show(&error),
+            }
+        });
     }
 
     /// Asks for the album shown's new name, from its Rename button.
@@ -1542,6 +1612,7 @@ impl Navigation {
             return;
         };
         let name = self.album_name(album).unwrap_or_default();
+        let query = self.album_query(album);
         let parent = self.stack.root().and_downcast::<gtk::Window>();
         let navigation = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -1558,6 +1629,7 @@ impl Navigation {
                                 undo: Step::Change(LibraryChange::RestoreAlbum {
                                     album,
                                     name: name.clone(),
+                                    query: query.clone(),
                                     items: held,
                                 }),
                                 redo: Step::Change(LibraryChange::DeleteAlbum(album)),
@@ -1626,7 +1698,12 @@ impl Navigation {
             total: view.item_count(),
             single: view.single_selected().map(|(_, item)| item),
             favourites: view.selected_favourites(),
-            album: view == self.collection.timeline && matches!(self.current.get(), Page::Album(_)),
+            // A smart album's pictures never leave it by hand.
+            album: view == self.collection.timeline
+                && matches!(
+                    self.collection_of(self.current.get()),
+                    Some(Collection::Album(_))
+                ),
             tag: view == self.collection.timeline && matches!(self.current.get(), Page::Tag(_)),
             trash: view == self.collection.timeline && self.current.get() == Page::Trash,
             missing: view == self.collection.timeline && self.current.get() == Page::Missing,
@@ -2467,6 +2544,12 @@ pub fn build_with(
     navigation.collection.delete.connect_clicked(move |_| {
         if let Some(navigation) = weak.upgrade() {
             navigation.delete_album();
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
+    navigation.collection.save_search.connect_clicked(move |_| {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.save_search();
         }
     });
     let weak = Rc::downgrade(&navigation);

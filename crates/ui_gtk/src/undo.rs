@@ -309,6 +309,7 @@ mod tests {
             undo: Step::Change(LibraryChange::RestoreAlbum {
                 album: AlbumId(1),
                 name: "Trip".to_owned(),
+                query: None,
                 items: vec![ItemId(1), ItemId(2)],
             }),
             redo: Step::Change(LibraryChange::DeleteAlbum(AlbumId(1))),
@@ -335,6 +336,7 @@ mod tests {
             Step::Change(LibraryChange::RestoreAlbum {
                 album: AlbumId(1),
                 name: "Trip".to_owned(),
+                query: None,
                 items: vec![ItemId(1)],
             })
         );

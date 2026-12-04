@@ -40,6 +40,10 @@ pub struct AlbumId(pub u64);
 pub struct Album {
     pub id: AlbumId,
     pub name: String,
+    /// The search a smart album saves: its items are what the search
+    /// finds each time it opens, and none are added or removed by hand.
+    /// `None` for an album made by hand.
+    pub query: Option<String>,
 }
 
 /// The library's identifier of a tag. A deleted tag's id is never used
@@ -98,11 +102,12 @@ pub enum LibraryChange {
     },
     /// The album goes; its items stay in the library.
     DeleteAlbum(AlbumId),
-    /// The deleted album comes back with its id and name, holding those
-    /// of `items` still in the library: what undoes its deletion.
+    /// The deleted album comes back with its id, name and query, holding
+    /// those of `items` still in the library: what undoes its deletion.
     RestoreAlbum {
         album: AlbumId,
         name: String,
+        query: Option<String>,
         items: Vec<ItemId>,
     },
     AddTag {
@@ -765,7 +770,8 @@ pub trait LibrarySource {
     /// Every album, by name.
     fn albums(&self) -> LocalFuture<Result<Vec<Album>, String>>;
 
-    /// The items of `album`, out of the Trash; none for an album that is
+    /// The items of `album`, out of the Trash: for a smart album, what its
+    /// query finds now, as [`Self::search`]; none for an album that is
     /// gone.
     fn album_items(&self, album: AlbumId) -> LocalFuture<Result<Vec<ItemId>, String>>;
 
@@ -774,6 +780,13 @@ pub trait LibrarySource {
         &self,
         name: String,
         items: Vec<ItemId>,
+    ) -> LocalFuture<Result<AlbumId, String>>;
+
+    /// A new smart album named `name`, saving the search `query`.
+    fn create_smart_album(
+        &self,
+        name: String,
+        query: String,
     ) -> LocalFuture<Result<AlbumId, String>>;
 
     /// Every tag, as a tree: each after the tag it sits under, those beside

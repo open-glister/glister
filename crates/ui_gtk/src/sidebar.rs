@@ -11,6 +11,8 @@
 //! done when it is empty, as Shotwell's "No Event". On this day shows only
 //! on days with something from earlier years: an empty row would invite a
 //! click to nothing every other day.
+//! Smart albums, which save a search, sit among the albums by name, with an
+//! icon of their own.
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -209,7 +211,12 @@ impl Sidebar {
         }
         let mut rows = Vec::with_capacity(albums.len());
         for album in albums {
-            let row = new_row("folder-pictures-symbolic", &album.name, true).row;
+            let icon = if album.query.is_some() {
+                "folder-saved-search-symbolic"
+            } else {
+                "folder-pictures-symbolic"
+            };
+            let row = new_row(icon, &album.name, true).row;
             self.list.insert(&row, self.new_album.row.index());
             rows.push((album.id, row));
         }

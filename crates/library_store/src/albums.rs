@@ -1,25 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Albums: collections the user makes by hand. They live in the database
-//! only; deleting one never deletes its items.
+//! Albums: collections the user makes by hand, and smart albums, which
+//! save a search. They live in the database only; deleting one never
+//! deletes its items.
+//!
+//! A smart album stores its query, not its items: what it holds is what
+//! [`LibraryStore::search`] finds each time it is read, so it follows the
+//! library. Items are never added to it by hand.
 //!
 //! Each change is one call over a set of items, in one transaction, and
 //! returns the items it changed, so that it can be undone exactly. A
-//! deleted album comes back with its id, name and items
+//! deleted album comes back with its id, name, query and items
 //! ([`LibraryStore::restore_album`]).
 
 use glister_domain::{Album, AlbumId, MediaItemId};
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::{LibraryStore, StoreError, StoreResult, codec::id_from_db, items::id_array};
 
-/// An album as the sidebar lists it, with the number of its items not in
-/// the Trash.
+/// An album as the sidebar lists it, with the number of the items it
+/// holds by hand not in the Trash: none for a smart album, whose items are
+/// counted only once searched.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AlbumSummary {
     pub id: AlbumId,
     pub name: String,
+    /// The search a smart album saves; `None` for an album made by hand.
+    pub query: Option<String>,
     pub item_count: u32,
 }
 
@@ -38,7 +46,7 @@ fn check_album(transaction: &Transaction<'_>, album: AlbumId) -> StoreResult<()>
 }
 
 /// Adds `items` to `album`, skipping those already in it or gone from the
-/// library. Returns those added.
+/// library, and all of them for a smart album. Returns those added.
 fn add_items(
     transaction: &Transaction<'_>,
     album: AlbumId,
@@ -47,6 +55,7 @@ fn add_items(
     let mut statement = transaction.prepare_cached(
         "INSERT INTO album_items (album_id, item_id) \
          SELECT ?1, id FROM media_items WHERE id IN rarray(?2) \
+           AND (SELECT search_query FROM albums WHERE id = ?1) IS NULL \
          ON CONFLICT DO NOTHING \
          RETURNING item_id",
     )?;
@@ -59,11 +68,14 @@ fn add_items(
 }
 
 impl LibraryStore {
-    /// A new album holding `items`, in one transaction. Its id is never
-    /// used again once it is deleted.
+    /// A new album holding `items`, in one transaction; a smart album
+    /// takes none. Its id is never used again once it is deleted.
     pub fn create_album(&mut self, album: &Album, items: &[MediaItemId]) -> StoreResult<AlbumId> {
         let transaction = self.connection.transaction()?;
-        transaction.execute("INSERT INTO albums (name) VALUES (?1)", [&album.name])?;
+        transaction.execute(
+            "INSERT INTO albums (name, search_query) VALUES (?1, ?2)",
+            params![album.name, album.query],
+        )?;
         let id = AlbumId::new(transaction.last_insert_rowid()).expect("SQLite rowids are positive");
         add_items(&transaction, id, items)?;
         transaction.commit()?;
@@ -82,7 +94,8 @@ impl LibraryStore {
     }
 
     /// Deletes `album`. Its items stay in the library. Returns the items
-    /// it held, those in the Trash included, in no particular order.
+    /// it held, those in the Trash included, in no particular order: none
+    /// for a smart album.
     pub fn delete_album(&mut self, album: AlbumId) -> StoreResult<Vec<MediaItemId>> {
         let transaction = self.connection.transaction()?;
         check_album(&transaction, album)?;
@@ -98,10 +111,11 @@ impl LibraryStore {
         Ok(held)
     }
 
-    /// Brings back the deleted album `id`, named as `album`, holding those
-    /// of `items` still in the library, in one transaction: what undoes
-    /// its deletion. Ids are never reused, so `id` is free unless the album
-    /// was restored already, which fails. Returns the items it holds.
+    /// Brings back the deleted album `id`, named and saving the query of
+    /// `album`, holding those of `items` still in the library, in one
+    /// transaction: what undoes its deletion. Ids are never reused, so
+    /// `id` is free unless the album was restored already, which fails.
+    /// Returns the items it holds.
     pub fn restore_album(
         &mut self,
         id: AlbumId,
@@ -110,15 +124,16 @@ impl LibraryStore {
     ) -> StoreResult<Vec<MediaItemId>> {
         let transaction = self.connection.transaction()?;
         transaction.execute(
-            "INSERT INTO albums (id, name) VALUES (?1, ?2)",
-            params![id.get(), album.name],
+            "INSERT INTO albums (id, name, search_query) VALUES (?1, ?2, ?3)",
+            params![id.get(), album.name, album.query],
         )?;
         let added = add_items(&transaction, id, items)?;
         transaction.commit()?;
         Ok(added)
     }
 
-    /// Adds `items` to `album`. Returns those that were not in it yet.
+    /// Adds `items` to `album`. Returns those that were not in it yet:
+    /// none for a smart album.
     pub fn add_to_album(
         &mut self,
         album: AlbumId,
@@ -155,10 +170,10 @@ impl LibraryStore {
         Ok(removed)
     }
 
-    /// Every album, by name, with its item count.
+    /// Every album, by name, with its query and item count.
     pub fn albums(&self) -> StoreResult<Vec<AlbumSummary>> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT a.id, a.name, COUNT(m.id) \
+            "SELECT a.id, a.name, a.search_query, COUNT(m.id) \
              FROM albums AS a \
              LEFT JOIN album_items AS ai ON ai.album_id = a.id \
              LEFT JOIN media_items AS m ON m.id = ai.item_id AND m.trashed_at_unix IS NULL \
@@ -170,16 +185,31 @@ impl LibraryStore {
                 Ok(AlbumSummary {
                     id: id_from_db(row, 0, AlbumId::new)?,
                     name: row.get(1)?,
-                    item_count: row.get(2)?,
+                    query: row.get(2)?,
+                    item_count: row.get(3)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(albums)
     }
 
-    /// The items of `album` not in the Trash, in timeline order: newest
-    /// first. Empty for an album that does not exist.
+    /// The items of `album` not in the Trash: an album's made by hand in
+    /// timeline order, newest first; a smart album's, what its search
+    /// finds now, in no particular order ([`Self::search`]). Empty for an
+    /// album that does not exist.
     pub fn album_items(&self, album: AlbumId) -> StoreResult<Vec<MediaItemId>> {
+        let query: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT search_query FROM albums WHERE id = ?1",
+                [album.get()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        if let Some(query) = query {
+            return self.search(&query);
+        }
         let mut statement = self.connection.prepare_cached(
             "SELECT m.id FROM album_items AS ai \
              JOIN media_items AS m ON m.id = ai.item_id \

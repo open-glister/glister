@@ -15,9 +15,13 @@
 //! "On this day" keeps the timeline's months: all its pictures share one
 //! month, so each section is one year, the latest first.
 //!
-//! An album's or a tag's own actions, Rename and Delete, and the Trash's,
-//! Empty Trash, sit in the header after the selection's
-//! ([`CollectionPage::header_items`]); the main window does what they ask.
+//! A smart album shows what its saved search finds, found again each time
+//! it opens; nothing is added to or removed from it by hand.
+//!
+//! An album's or a tag's own actions, Rename and Delete, the Trash's,
+//! Empty Trash, and the search's, Save as smart album, sit in the header
+//! after the selection's ([`CollectionPage::header_items`]); the main
+//! window does what they ask.
 
 use std::rc::Rc;
 
@@ -37,6 +41,8 @@ pub enum Collection {
     /// The items deleted, until the Trash is emptied.
     Trash,
     Album(crate::source::AlbumId),
+    /// What the album's saved search finds, out of the Trash.
+    SmartAlbum(crate::source::AlbumId),
     /// The items with the tag, not counting the tags under it.
     Tag(crate::source::TagId),
     /// The items without a capture time, which the timeline places at
@@ -60,6 +66,7 @@ impl Collection {
             Collection::Favourites => "favourites",
             Collection::Trash => "trash",
             Collection::Album(_) => "album",
+            Collection::SmartAlbum(_) => "smart album",
             Collection::Tag(_) => "tag",
             Collection::NoDate => "no date",
             Collection::Missing => "missing files",
@@ -75,6 +82,7 @@ impl Collection {
             Collection::Favourites
             | Collection::Trash
             | Collection::Album(_)
+            | Collection::SmartAlbum(_)
             | Collection::Tag(_)
             | Collection::Search
             | Collection::Missing
@@ -97,6 +105,7 @@ impl Collection {
             Collection::RecentlyImported => Some(by_import(items.iter())),
             Collection::Trash
             | Collection::Album(_)
+            | Collection::SmartAlbum(_)
             | Collection::Tag(_)
             | Collection::Search
             | Collection::Missing
@@ -126,6 +135,8 @@ pub struct CollectionPage {
     pub delete: gtk::Button,
     pub delete_tag: gtk::Button,
     pub empty_trash: gtk::Button,
+    /// Saves the search shown as a smart album.
+    pub save_search: gtk::Button,
     shown: std::cell::Cell<Option<Collection>>,
 }
 
@@ -164,6 +175,7 @@ impl CollectionPage {
             delete: gtk::Button::with_label("Delete album…"),
             delete_tag: gtk::Button::with_label("Delete tag…"),
             empty_trash: gtk::Button::with_label("Empty Trash…"),
+            save_search: gtk::Button::with_label("Save as smart album…"),
             shown: std::cell::Cell::new(None),
         }
     }
@@ -195,6 +207,11 @@ impl CollectionPage {
                 Some(Collection::Album(_)) => (
                     "This album is empty",
                     "Select photos or videos in Photos, then choose “Add to album…”.",
+                ),
+                Some(Collection::SmartAlbum(_)) => (
+                    "Nothing found",
+                    "This smart album shows what its search finds each time it opens: \
+                     photos and videos appear here once they match.",
                 ),
                 Some(Collection::Tag(_)) => (
                     "Nothing has this tag",
@@ -247,11 +264,14 @@ impl CollectionPage {
         self.timeline.set_items(items);
     }
 
-    /// The page's actions, for the header: `selection`'s, then an album's
-    /// or the Trash's own.
+    /// The page's actions, for the header: `selection`'s, then an album's,
+    /// a tag's, the Trash's or the search's own.
     pub fn header_items(&self, selection: Vec<HeaderItem>) -> Vec<HeaderItem> {
         let own = match self.shown.get() {
-            Some(Collection::Album(_)) => vec![&self.rename, &self.delete],
+            Some(Collection::Album(_) | Collection::SmartAlbum(_)) => {
+                vec![&self.rename, &self.delete]
+            }
+            Some(Collection::Search) => vec![&self.save_search],
             Some(Collection::Tag(_)) => vec![&self.rename, &self.delete_tag],
             Some(Collection::Trash) => vec![&self.empty_trash],
             _ => Vec::new(),

@@ -505,10 +505,30 @@ impl MemoryAlbums {
     }
 
     pub fn create(&self, name: String, items: Vec<ItemId>) -> AlbumId {
+        self.push(name, None, items)
+    }
+
+    /// A new smart album named `name`, saving the search `query`.
+    pub fn create_smart(&self, name: String, query: String) -> AlbumId {
+        self.push(name, Some(query), Vec::new())
+    }
+
+    fn push(&self, name: String, query: Option<String>, items: Vec<ItemId>) -> AlbumId {
         let id = AlbumId(self.last_id.get() + 1);
         self.last_id.set(id.0);
-        self.albums.borrow_mut().push((Album { id, name }, items));
+        self.albums
+            .borrow_mut()
+            .push((Album { id, name, query }, items));
         id
+    }
+
+    /// The search `album` saves, if it is a smart album.
+    pub fn query(&self, album: AlbumId) -> Option<String> {
+        self.albums
+            .borrow()
+            .iter()
+            .find(|(known, _)| known.id == album)
+            .and_then(|(known, _)| known.query.clone())
     }
 
     /// Applies `change`; returns the items it changed. Favourites need
@@ -525,7 +545,12 @@ impl MemoryAlbums {
             | LibraryChange::RenameTag { .. }
             | LibraryChange::DeleteTag(_)
             | LibraryChange::RestoreTags(_) => return Ok(Vec::new()),
-            LibraryChange::RestoreAlbum { album, name, items } => {
+            LibraryChange::RestoreAlbum {
+                album,
+                name,
+                query,
+                items,
+            } => {
                 let mut albums = self.albums.borrow_mut();
                 if albums.iter().any(|(known, _)| known.id == *album) {
                     return Err("The album exists already.".to_owned());
@@ -533,9 +558,16 @@ impl MemoryAlbums {
                 let restored = Album {
                     id: *album,
                     name: name.clone(),
+                    query: query.clone(),
+                };
+                // A smart album holds no item by hand.
+                let items = if query.is_some() {
+                    Vec::new()
+                } else {
+                    items.clone()
                 };
                 albums.push((restored, items.clone()));
-                return Ok(items.clone());
+                return Ok(items);
             }
             LibraryChange::AddToAlbum { album, .. }
             | LibraryChange::RemoveFromAlbum { album, .. }
@@ -560,7 +592,7 @@ impl MemoryAlbums {
             | LibraryChange::RenameTag { .. }
             | LibraryChange::DeleteTag(_)
             | LibraryChange::RestoreTags(_) => {}
-            LibraryChange::AddToAlbum { items, .. } => {
+            LibraryChange::AddToAlbum { items, .. } if album.query.is_none() => {
                 for item in items {
                     if !held.contains(&item) {
                         held.push(item);
@@ -568,6 +600,8 @@ impl MemoryAlbums {
                     }
                 }
             }
+            // A smart album takes none.
+            LibraryChange::AddToAlbum { .. } => {}
             LibraryChange::RemoveFromAlbum { items, .. } => {
                 changed = items
                     .into_iter()
@@ -927,7 +961,10 @@ impl LibrarySource for DemoSource {
     }
 
     fn album_items(&self, album: AlbumId) -> LocalFuture<Result<Vec<ItemId>, String>> {
-        Box::pin(std::future::ready(Ok(self.albums.items(album))))
+        match self.albums.query(album) {
+            Some(query) => self.search(query),
+            None => Box::pin(std::future::ready(Ok(self.albums.items(album)))),
+        }
     }
 
     fn create_album(
@@ -936,6 +973,16 @@ impl LibrarySource for DemoSource {
         items: Vec<ItemId>,
     ) -> LocalFuture<Result<AlbumId, String>> {
         Box::pin(std::future::ready(Ok(self.albums.create(name, items))))
+    }
+
+    fn create_smart_album(
+        &self,
+        name: String,
+        query: String,
+    ) -> LocalFuture<Result<AlbumId, String>> {
+        Box::pin(std::future::ready(Ok(self
+            .albums
+            .create_smart(name, query))))
     }
 
     fn tags(&self) -> LocalFuture<Result<Vec<Tag>, String>> {

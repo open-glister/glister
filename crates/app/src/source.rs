@@ -1535,6 +1535,7 @@ impl LibrarySource for StoreSource {
                 .map(|album| Album {
                     id: AlbumId(album.id.get() as u64),
                     name: album.name,
+                    query: album.query,
                 })
                 .collect())
         })
@@ -1556,8 +1557,22 @@ impl LibrarySource for StoreSource {
     ) -> LocalFuture<Result<AlbumId, String>> {
         let items = media_items(&items);
         self.with_store("create the album", move |store| {
-            let album = store.create_album(&glister_domain::Album { name }, &items)?;
+            let album = store.create_album(&glister_domain::Album { name, query: None }, &items)?;
             Ok(AlbumId(album.get() as u64))
+        })
+    }
+
+    fn create_smart_album(
+        &self,
+        name: String,
+        query: String,
+    ) -> LocalFuture<Result<AlbumId, String>> {
+        self.with_store("save the search", move |store| {
+            let album = glister_domain::Album {
+                name,
+                query: Some(query),
+            };
+            Ok(AlbumId(store.create_album(&album, &[])?.get() as u64))
         })
     }
 
@@ -1656,13 +1671,18 @@ impl LibrarySource for StoreSource {
                     store.delete_album(album).map(ids)
                 })
             }
-            LibraryChange::RestoreAlbum { album, name, items } => {
+            LibraryChange::RestoreAlbum {
+                album,
+                name,
+                query,
+                items,
+            } => {
                 let (Some(album), items) = (store_album(album), media_items(&items)) else {
                     return album_gone();
                 };
                 self.with_store("restore the album", move |store| {
                     store
-                        .restore_album(album, &glister_domain::Album { name }, &items)
+                        .restore_album(album, &glister_domain::Album { name, query }, &items)
                         .map(ids)
                 })
             }

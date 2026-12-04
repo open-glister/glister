@@ -15,7 +15,7 @@ use crate::{
         SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
         SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL, SCHEMA_V10_SQL, SCHEMA_V11_SQL,
         SCHEMA_V12_SQL, SCHEMA_V13_SQL, SCHEMA_V14_SQL, SCHEMA_V15_SQL, SCHEMA_V16_SQL,
-        SCHEMA_V17_SQL, SCHEMA_V18_SQL, SCHEMA_V19_SQL,
+        SCHEMA_V17_SQL, SCHEMA_V18_SQL, SCHEMA_V19_SQL, SCHEMA_V20_SQL,
     },
     shotwell::shotwell_levels,
 };
@@ -144,9 +144,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V19_SQL,
         then: None,
     },
+    Migration {
+        version: 20,
+        description: "smart albums: an album's saved search",
+        sql: SCHEMA_V20_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 19;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 20;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -567,6 +573,47 @@ mod tests {
             .query_row("SELECT export_tags FROM preferences", [], |row| row.get(0))
             .expect("the preference");
         assert!(!on);
+    }
+
+    #[test]
+    fn a_version_19_library_keeps_its_albums_as_made_by_hand() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 19).expect("version 19");
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
+                    imported_at_unix) VALUES (1, 0, X'61', 10, 'image/jpeg', 0);
+                 INSERT INTO albums (id, name) VALUES (1, 'Trip');
+                 INSERT INTO album_items (album_id, item_id) VALUES (1, 1);",
+            )
+            .expect("insert");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let (query, held): (Option<String>, i64) = connection
+            .query_row(
+                "SELECT search_query, (SELECT COUNT(*) FROM album_items WHERE album_id = 1) \
+                 FROM albums WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("the album");
+        assert_eq!((query, held), (None, 1));
+        connection
+            .execute(
+                "INSERT INTO albums (name, search_query) VALUES ('Beach', 'beach 2019')",
+                [],
+            )
+            .expect("a smart album");
+        assert!(
+            connection
+                .execute(
+                    "INSERT INTO albums (name, search_query) VALUES ('Empty', '')",
+                    []
+                )
+                .is_err(),
+            "a saved search is never empty"
+        );
     }
 
     #[test]

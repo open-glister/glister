@@ -428,6 +428,7 @@ mod tests {
             .create_album(
                 &Album {
                     name: "Best of".to_owned(),
+                    query: None,
                 },
                 &[ids[3]],
             )
@@ -518,6 +519,7 @@ mod tests {
             .create_album(
                 &Album {
                     name: "Holidays".to_owned(),
+                    query: None,
                 },
                 &[ids[1]],
             )

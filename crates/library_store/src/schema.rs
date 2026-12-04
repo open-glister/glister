@@ -611,3 +611,11 @@ CREATE INDEX media_items_month_day
     ON media_items (strftime('%m-%d', captured_local, 'unixepoch'))
     WHERE trashed_at_unix IS NULL AND captured_local IS NOT NULL;
 "#;
+
+/// Migration 20: smart albums, which save a search.
+pub(crate) const SCHEMA_V20_SQL: &str = r#"
+-- The search a smart album saves, as the user typed it: its items are what
+-- the search finds each time it is read, and it has no rows in
+-- album_items. NULL for an album assembled by hand.
+ALTER TABLE albums ADD COLUMN search_query TEXT CHECK (search_query <> '');
+"#;

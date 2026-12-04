@@ -19,10 +19,14 @@ pub struct Event {
     pub key_item: Option<MediaItemId>,
 }
 
-/// A collection the user assembles by hand.
+/// A collection the user assembles by hand, or a smart album: a saved
+/// search, whose items are what the search finds each time it is read.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Album {
     pub name: String,
+    /// The search a smart album saves, as the user typed it; `None` for an
+    /// album assembled by hand. A smart album holds no item by hand.
+    pub query: Option<String>,
 }
 
 /// A label, at the top of the tags or under another tag: Shotwell's

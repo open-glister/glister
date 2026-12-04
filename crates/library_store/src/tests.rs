@@ -7,8 +7,9 @@ use std::{
 };
 
 use glister_domain::{
-    Album, CaptureFacts, CaptureModes, CaptureTime, Event, EventId, GeoPoint, LocalDateTime,
-    MediaItem, MediaItemId, MediaKind, Orientation, PixelSize, RelativePath, UtcOffset,
+    Album, AlbumId, CaptureFacts, CaptureModes, CaptureTime, Event, EventId, GeoPoint,
+    LocalDateTime, MediaItem, MediaItemId, MediaKind, Orientation, PixelSize, RelativePath, Tag,
+    UtcOffset,
 };
 
 use jiff::tz::TimeZone;
@@ -2135,6 +2136,7 @@ fn favourites_change_in_one_call_and_report_what_changed() {
 fn album(name: &str) -> Album {
     Album {
         name: name.to_owned(),
+        query: None,
     }
 }
 
@@ -2162,11 +2164,13 @@ fn an_album_holds_items_in_timeline_order_without_the_trash() {
             AlbumSummary {
                 id: empty,
                 name: "Empty".to_owned(),
+                query: None,
                 item_count: 0,
             },
             AlbumSummary {
                 id: holiday,
                 name: "holiday".to_owned(),
+                query: None,
                 item_count: 2,
             },
         ])
@@ -2242,6 +2246,107 @@ fn an_album_needs_a_name_and_a_failed_creation_stores_nothing() {
         Err(StoreError::Database(_))
     ));
     assert_eq!(store.albums().expect("albums")[0].name, "A");
+}
+
+fn smart_album(name: &str, query: &str) -> Album {
+    Album {
+        name: name.to_owned(),
+        query: Some(query.to_owned()),
+    }
+}
+
+/// What `album` holds now, sorted: a smart album's come in no order.
+fn held(store: &LibraryStore, album: AlbumId) -> Vec<MediaItemId> {
+    let mut items = store.album_items(album).expect("the album's items");
+    items.sort_unstable();
+    items
+}
+
+#[test]
+fn a_smart_album_saves_its_search_and_follows_the_library() {
+    let (mut store, ids) = store_with(&[
+        photo("a.jpg", Some(NOV_28_2026)),
+        photo("b.jpg", Some(NOV_28_2026 + DAY)),
+        photo("c.jpg", Some(NOV_28_2026 + 2 * DAY)),
+    ]);
+    let beach = store
+        .create_album(&smart_album("By the sea", "beach"), &ids)
+        .expect("save");
+
+    // It takes no item by hand, at creation or later.
+    assert_eq!(held(&store, beach), Vec::new());
+    assert_eq!(store.add_to_album(beach, &ids), Ok(Vec::new()));
+    assert_eq!(store.remove_from_album(beach, &ids), Ok(Vec::new()));
+    assert_eq!(
+        store.albums(),
+        Ok(vec![AlbumSummary {
+            id: beach,
+            name: "By the sea".to_owned(),
+            query: Some("beach".to_owned()),
+            item_count: 0,
+        }])
+    );
+
+    // What it holds is what its search finds now.
+    let tag = store
+        .create_tag(
+            &Tag {
+                name: "Beach".to_owned(),
+                parent: None,
+            },
+            &ids[..2],
+        )
+        .expect("tag");
+    assert_eq!(held(&store, beach), ids[..2]);
+    store.remove_tag(tag, &[ids[0]]).expect("untag");
+    store
+        .connection
+        .execute(
+            "UPDATE media_items SET title = 'Beach day' WHERE id = ?1",
+            [ids[2].get()],
+        )
+        .expect("title");
+    assert_eq!(held(&store, beach), [ids[1], ids[2]]);
+    store.move_to_trash(&[ids[1]], NOV_28_2026).expect("trash");
+    assert_eq!(held(&store, beach), [ids[2]]);
+    // Hand albums keep their own items.
+    let hand = store
+        .create_album(&album("Hand"), &ids[..1])
+        .expect("create");
+    assert_eq!(held(&store, hand), [ids[0]]);
+}
+
+#[test]
+fn a_smart_album_is_renamed_and_deleted_without_its_items_and_comes_back() {
+    let (mut store, ids) = store_with(&[
+        photo("beach.jpg", Some(NOV_28_2026)),
+        photo("city.jpg", Some(NOV_28_2026 + DAY)),
+    ]);
+    let beach = store
+        .create_album(&smart_album("Beach", "beach"), &[])
+        .expect("save");
+    assert_eq!(held(&store, beach), [ids[0]]);
+
+    store.rename_album(beach, "Seaside").expect("rename");
+    assert_eq!(store.albums().expect("albums")[0].name, "Seaside");
+    assert_eq!(held(&store, beach), [ids[0]], "the search stays");
+
+    assert_eq!(store.delete_album(beach), Ok(Vec::new()));
+    assert_eq!(store.albums(), Ok(Vec::new()));
+    assert_eq!(store.timeline().expect("timeline").len(), 2);
+    store
+        .restore_album(beach, &smart_album("Seaside", "beach"), &[])
+        .expect("restore");
+    assert_eq!(
+        store.albums().expect("albums")[0].query.as_deref(),
+        Some("beach")
+    );
+    assert_eq!(held(&store, beach), [ids[0]]);
+
+    assert!(matches!(
+        store.create_album(&smart_album("Empty", ""), &[]),
+        Err(StoreError::Database(_))
+    ));
 }
 
 /// The capture time `due` is to write.

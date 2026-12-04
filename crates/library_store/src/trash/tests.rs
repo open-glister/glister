@@ -113,6 +113,7 @@ fn trashed_items_leave_albums_and_months_until_restored() {
         .create_album(
             &Album {
                 name: "Trip".to_owned(),
+                query: None,
             },
             &[id(1), id(2)],
         )
@@ -168,6 +169,7 @@ fn a_deleted_item_takes_its_faces_and_memberships_along() {
         .create_album(
             &Album {
                 name: "Trip".to_owned(),
+                query: None,
             },
             &[id(1), id(2)],
         )

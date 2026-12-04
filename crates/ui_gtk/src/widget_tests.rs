@@ -45,6 +45,7 @@ mod missing;
 mod on_this_day;
 mod people_changes;
 mod share;
+mod smart_albums;
 
 /// A library whose timeline arrives at once, and changes only with a
 /// Shotwell import, which brings in `shotwell_items`, or a change of
@@ -563,7 +564,10 @@ impl LibrarySource for SmallLibrary {
     }
 
     fn album_items(&self, album: AlbumId) -> LocalFuture<Result<Vec<ItemId>, String>> {
-        Box::pin(std::future::ready(Ok(self.albums.items(album))))
+        match self.albums.query(album) {
+            Some(query) => self.search(query),
+            None => Box::pin(std::future::ready(Ok(self.albums.items(album)))),
+        }
     }
 
     fn create_album(
@@ -572,6 +576,16 @@ impl LibrarySource for SmallLibrary {
         items: Vec<ItemId>,
     ) -> LocalFuture<Result<AlbumId, String>> {
         Box::pin(std::future::ready(Ok(self.albums.create(name, items))))
+    }
+
+    fn create_smart_album(
+        &self,
+        name: String,
+        query: String,
+    ) -> LocalFuture<Result<AlbumId, String>> {
+        Box::pin(std::future::ready(Ok(self
+            .albums
+            .create_smart(name, query))))
     }
 
     fn tags(&self) -> LocalFuture<Result<Vec<Tag>, String>> {
@@ -3202,6 +3216,11 @@ fn choose_in_sidebar(root: &gtk::Widget, text: &str) {
 
 /// The labels of the sidebar's album rows, in order.
 fn sidebar_albums(root: &gtk::Widget) -> Vec<String> {
+    sidebar_rows_with_icon(root, "folder-pictures-symbolic")
+}
+
+/// The labels of the sidebar's rows with the icon `icon`, in order.
+fn sidebar_rows_with_icon(root: &gtk::Widget, icon: &str) -> Vec<String> {
     let list = descendants::<gtk::ListBox>(root)
         .into_iter()
         .find(|list| list.has_css_class("sidebar-list"))
@@ -3210,10 +3229,10 @@ fn sidebar_albums(root: &gtk::Widget) -> Vec<String> {
     let mut index = 0;
     while let Some(row) = list.row_at_index(index) {
         index += 1;
-        let icon = descendants::<gtk::Image>(row.upcast_ref())
+        let shown = descendants::<gtk::Image>(row.upcast_ref())
             .first()
             .and_then(|image| image.icon_name());
-        if icon.as_deref() == Some("folder-pictures-symbolic") {
+        if shown.as_deref() == Some(icon) {
             let label = descendants::<gtk::Label>(row.upcast_ref())
                 .into_iter()
                 .find(|label| !label.label().is_empty())
@@ -4153,6 +4172,7 @@ fn a_deleted_album_comes_back_with_its_pictures() {
         Some(&LibraryChange::RestoreAlbum {
             album: trip,
             name: "Trip".to_owned(),
+            query: None,
             items: held.clone(),
         })
     );
@@ -4329,6 +4349,7 @@ fn items_deleted_for_good_leave_the_undo_history() {
         Some(&LibraryChange::RestoreAlbum {
             album: trip,
             name: "Trip".to_owned(),
+            query: None,
             items: vec![second],
         })
     );

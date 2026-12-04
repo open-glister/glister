@@ -191,6 +191,7 @@ fn main() {
             .create_album(
                 &Album {
                     name: format!("Album {album}"),
+                    query: None,
                 },
                 &pick(300),
             )
