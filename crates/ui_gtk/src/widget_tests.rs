@@ -2880,6 +2880,43 @@ fn delete_in_the_viewer_of_the_trash_deletes_for_good_once_confirmed() {
 }
 
 #[gtk::test]
+fn undoing_a_move_to_the_trash_takes_it_out_of_the_trash_viewer() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let photos = photos(&view);
+    let (first, second) = (
+        view.items()[photos[0] as usize].id,
+        view.items()[photos[1] as usize].id,
+    );
+    click(&view, photos[0] as usize, NONE);
+    click(&view, photos[1] as usize, CTRL);
+    assert!(press_shortcut(&window, "Delete"));
+    choose_in_sidebar(&root, "Trash");
+    let trash = shown_timeline(&root);
+    let shown = trash.items()[0].id;
+    trash.emit_by_name::<()>("item-activated", &[&0u32]);
+    run_for(Duration::from_millis(100));
+    assert!(viewer_shown(&root));
+
+    assert!(press_shortcut(&window, "<Control>z"));
+    // Past the viewer's closing transition.
+    run_for(Duration::from_millis(400));
+
+    assert!(!viewer_shown(&root), "nothing is left in the Trash to show");
+    assert!(label_shown(&root, "The Trash is empty"));
+    // Delete now has nothing to move to the Trash again.
+    assert!(!press_shortcut(&window, "Delete"));
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::Restore(vec![first, second]))
+    );
+    assert!([first, second].contains(&shown));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
 fn a_person_loses_the_photos_moved_to_the_trash() {
     let items = generate_items(20, 7);
     let people = Rc::new(FakePeople::new(&items));

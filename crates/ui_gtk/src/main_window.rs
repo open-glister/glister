@@ -802,7 +802,8 @@ impl Navigation {
     }
 
     /// `back` left the Trash: back into the timeline and the pages that
-    /// show it. Returns those of them the Trash held.
+    /// show it, and out of the viewer of the Trash. Returns those of them
+    /// the Trash held.
     fn restored(self: &Rc<Self>, back: &HashSet<ItemId>) -> Vec<TimelineItem> {
         let (items, kept): (Vec<TimelineItem>, Vec<TimelineItem>) = self
             .trash
@@ -810,6 +811,8 @@ impl Navigation {
             .into_iter()
             .partition(|item| back.contains(&item.id));
         self.set_trash(kept);
+        // Out of the Trash's viewer; no other one shows them.
+        self.viewer.remove(back);
         if items.is_empty() {
             return items;
         }
