@@ -705,6 +705,48 @@
   be undone (the history forgets those items). A missing video does not try to play: its
   controls would lie over the message. Not done: a "Locate…" button in the viewer's message.
 
+- 2026-12-04: library modes (#4, branch `modes`). Schema v17 adds `preferences.keep_organised`
+  (off: "Don't touch my files") and `file_moves`, the journal of moves under way (item, old and
+  new relative path, the file's and its sidecar's device and inode; no foreign key, so a row
+  outlives its item). Settings opens on a Library section: the library folder (shown, chosen,
+  changed), "Look for New Files", and the two modes as radio buttons with a line each.
+  Turning "Keep my library organised" on asks first, saying that every file and its XMP
+  sidecar moves into Year/Month/Day folders, nothing is copied or replaced, and files imported
+  from Shotwell will no longer be where Shotwell expects them (Shotwell's database is never
+  written). A file goes to the day folder of its capture time; an item without one, by its
+  file's modification time on this computer's clock: the rule a folder import already uses,
+  so both agree. A file already in its day folder stays, whatever its name; the Trash stays;
+  a missing file is left. Names as an import names a copy (`IMG.jpg`, `IMG-1.jpg`…), free
+  on disk for the file and its sidecar and held by no item.
+  Moves follow Sustain's managed library (ported, no dependency): preflight refusing SMB/CIFS,
+  FUSE, FAT and exFAT by `statfs` magic, then a probe in `.glister-probe` (write, hard link,
+  link and `RENAME_NOREPLACE` onto a taken name must fail, unlink, folder sync, read back);
+  each batch of 64 is planned, journaled with `synchronous = FULL`, hard-linked (sidecar
+  first, never replacing a name), then settled: folders synced, items pointed at the new path
+  in one transaction (compare-and-set on either end), the old names removed by renaming them
+  aside (`.glister-unlink-<id>`) and unlinking only if still the same inode, folders synced
+  again, journal rows deleted, empty folders pruned. Recovery is the same settle, run in either
+  mode at startup: a crash at any disk step of a test library leaves every
+  item pointing at its own bytes, and the next run ends as an uninterrupted one (tested by a
+  disk double that dies at step k, for every k). `RENAME_EXCHANGE` is not needed: nothing
+  replaces a file. Runs off the main loop (`glister-organise`), with progress, Pause (between
+  batches) and Stop (after the current file); a files lock is shared with the sidecar writer,
+  a folder import's place-and-store, and adding found files. The timeline reloads per batch;
+  thumbnails stay valid (same inode, size and time).
+  Changing the library folder never moves a file, in either mode: the library is told its
+  folder moved (another place, another disk), accepted once the new folder holds every file
+  the old one still holds, and at least one; a library kept organised also needs the new disk
+  to pass the preflight. "Look for New Files" lists the library folder as an import lists a
+  folder (hidden entries skipped), leaves out paths an item holds and files whose bytes an
+  item holds, then adds the rest where they are under the files lock, read once as the
+  indexer reads a file (sidecar date included), as one import batch; a library kept organised
+  then files them.
+  Not done or limits: a date edited later moves its file at the next start or run, not at
+  once; no undo of a move; not measured on a large or real library; after a crash, a
+  removable disk back with another device number leaves its unfinished moves unsettled (each
+  item still resolves; a second name may stay); a sidecar rewritten between a crash and the
+  next run may stay at the old name (reported).
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

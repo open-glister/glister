@@ -12,7 +12,7 @@
 //!
 //! A run first settles the moves an earlier run left unfinished (see
 //! below), then moves the files not in their day folder, a batch of
-//! [`BATCH`] items at a time, under the library's files lock (no sidecar is
+//! `BATCH` (64) items at a time, under the library's files lock (no sidecar is
 //! written meanwhile), each batch in this order:
 //!
 //! 1. **Plan**: each file's day folder (made if missing), and its first
