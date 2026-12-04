@@ -168,9 +168,10 @@ const KEPT_BACKUPS: usize = 3;
 ///
 /// The copy is written under a name no one else uses, then renamed to
 /// its own, which no one else uses either. It is kept only if it holds the
-/// version read here: another connection may have migrated the library
-/// meanwhile, after making its own copy. If no copy can be made, the
-/// library is not upgraded.
+/// version read here: another process may have migrated the library
+/// meanwhile, after making its own copy (connections of one process take
+/// turns, see `LibraryStore::from_connection`). If no copy can be made,
+/// the library is not upgraded.
 pub(crate) fn back_up_before_migrating(connection: &Connection, file: &Path) -> StoreResult<()> {
     let current = user_version(connection)?;
     if current == 0 || current >= CURRENT_SCHEMA_VERSION {
@@ -772,7 +773,7 @@ mod tests {
     }
 
     #[test]
-    fn two_connections_upgrading_at_once_keep_only_copies_as_it_was() {
+    fn two_connections_upgrading_at_once_keep_one_copy_as_it_was() {
         let dir = tempfile::tempdir().expect("dir");
         let file = library_at(dir.path(), 15);
         let open = |path: std::path::PathBuf| {
@@ -782,15 +783,11 @@ mod tests {
         assert_eq!(first.join().expect("no panic"), Ok(()));
         assert_eq!(second.join().expect("no panic"), Ok(()));
 
+        // One copy: they upgrade in turn, and the second finds nothing to
+        // do. Another process could still make a second, of the same state.
         let kept = copies(dir.path());
-        assert!(!kept.is_empty() && kept.len() <= 2, "{kept:?}");
-        for name in &kept {
-            assert_eq!(
-                version_and_albums(&dir.path().join(name)),
-                (15, 1),
-                "{name}"
-            );
-        }
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(version_and_albums(&dir.path().join(&kept[0])), (15, 1));
     }
 
     #[test]

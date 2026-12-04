@@ -210,10 +210,18 @@ impl LibraryStore {
         // connection committed in between: take the write lock up front,
         // waiting for it (rusqlite's busy timeout, 5 s).
         connection.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
+        // One connection of this process at a time copies and upgrades
+        // the library: the others then find it up to date, and make no
+        // copy of their own.
+        static UPGRADING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let upgrading = UPGRADING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(file) = file {
             migrations::back_up_before_migrating(&connection, file)?;
         }
         migrations::apply_pending(&mut connection)?;
+        drop(upgrading);
         Ok(Self { connection })
     }
 
