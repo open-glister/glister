@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Favourites, the Trash, an album, a tag, the pictures without a date,
-//! every picture by import, what a search found, what was captured on
-//! this day in earlier years, or the hidden pictures: some of the
+//! Favourites, the Trash, an event, an album, a tag, the pictures without a
+//! date, every picture by import, what a search found, what was captured
+//! on this day in earlier years, or the hidden pictures: some of the
 //! library's pictures in the timeline layout, newest first. One page serves
 //! them all, as the person page serves every person; while the collection
 //! is empty, it says how to fill it instead.
 //!
 //! Hidden items stay out of the views made from the timeline (Favourites,
-//! No date, Recently imported, On this day, Missing files), as out of the
-//! timeline; those the user asks for by name (an album, a tag, a search, a
-//! smart album) show them, and so do Hidden and the Trash.
+//! an event, No date, Recently imported, On this day, Missing files), as
+//! out of the timeline; those the user asks for by name (an album, a tag, a
+//! search, a smart album) show them, and so do Hidden and the Trash.
 //!
 //! "No date" and "Recently imported" gather their pictures by import,
 //! newest import first, so a scanned set is selected with a click on its
@@ -23,10 +23,10 @@
 //! A smart album shows what its saved search finds, found again each time
 //! it opens; nothing is added to or removed from it by hand.
 //!
-//! An album's or a tag's own actions, Rename and Delete, the Trash's,
-//! Empty Trash, and the search's, Save as smart album, sit in the header
-//! after the selection's ([`CollectionPage::header_items`]); the main
-//! window does what they ask.
+//! An album's or a tag's own actions, Rename and Delete, an event's,
+//! Rename, the Trash's, Empty Trash, and the search's, Save as smart
+//! album, sit in the header after the selection's
+//! ([`CollectionPage::header_items`]); the main window does what they ask.
 
 use std::rc::Rc;
 
@@ -45,6 +45,8 @@ pub enum Collection {
     Favourites,
     /// The items deleted, until the Trash is emptied.
     Trash,
+    /// The event's items the timeline shows.
+    Event(crate::source::EventId),
     Album(crate::source::AlbumId),
     /// What the album's saved search finds, out of the Trash.
     SmartAlbum(crate::source::AlbumId),
@@ -72,6 +74,7 @@ impl Collection {
         match self {
             Collection::Favourites => "favourites",
             Collection::Trash => "trash",
+            Collection::Event(_) => "event",
             Collection::Album(_) => "album",
             Collection::SmartAlbum(_) => "smart album",
             Collection::Tag(_) => "tag",
@@ -89,6 +92,7 @@ impl Collection {
             Collection::NoDate | Collection::RecentlyImported => Grouping::Import,
             Collection::Favourites
             | Collection::Trash
+            | Collection::Event(_)
             | Collection::Album(_)
             | Collection::SmartAlbum(_)
             | Collection::Tag(_)
@@ -112,6 +116,7 @@ impl Collection {
             Collection::RecentlyImported => Some(by_import(shown())),
             Collection::Hidden => Some(items.iter().filter(|item| item.hidden).cloned().collect()),
             Collection::Trash
+            | Collection::Event(_)
             | Collection::Album(_)
             | Collection::SmartAlbum(_)
             | Collection::Tag(_)
@@ -138,7 +143,7 @@ pub struct CollectionPage {
     scroller: gtk::ScrolledWindow,
     empty_title: gtk::Label,
     empty_hint: gtk::Label,
-    /// Renames the album or the tag shown.
+    /// Renames the event, the album or the tag shown.
     pub rename: gtk::Button,
     pub delete: gtk::Button,
     pub delete_tag: gtk::Button,
@@ -212,6 +217,10 @@ impl CollectionPage {
     pub fn show(&self, items: Vec<TimelineItem>) {
         if items.is_empty() {
             let (title, hint) = match self.shown.get() {
+                Some(Collection::Event(_)) => (
+                    "Nothing left in this event",
+                    "Its photos and videos are hidden or in the Trash.",
+                ),
                 Some(Collection::Album(_)) => (
                     "This album is empty",
                     "Select photos or videos in Photos, then choose “Add to album…”.",
@@ -277,13 +286,14 @@ impl CollectionPage {
         self.timeline.set_items(items);
     }
 
-    /// The page's actions, for the header: `selection`'s, then an album's,
-    /// a tag's, the Trash's or the search's own.
+    /// The page's actions, for the header: `selection`'s, then an event's,
+    /// an album's, a tag's, the Trash's or the search's own.
     pub fn header_items(&self, selection: Vec<HeaderItem>) -> Vec<HeaderItem> {
         let own = match self.shown.get() {
             Some(Collection::Album(_) | Collection::SmartAlbum(_)) => {
                 vec![&self.rename, &self.delete]
             }
+            Some(Collection::Event(_)) => vec![&self.rename],
             Some(Collection::Search) => vec![&self.save_search],
             Some(Collection::Tag(_)) => vec![&self.rename, &self.delete_tag],
             Some(Collection::Trash) => vec![&self.empty_trash],

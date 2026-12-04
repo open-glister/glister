@@ -4,19 +4,20 @@
 //! Search over the memory library of the demo and the tests, by the
 //! library's rules as far as its items have the facts: every word must
 //! match, ignoring case, the item's camera, its kind ("photo", "video"),
-//! the path of one of its tags or the name of one of its albums, or, for a
-//! date (2019, 2019-07, 2019-07-14), its capture date. The Trash is left
-//! out. Its names are plain ASCII: accents are not folded. "On this day"
+//! the path of one of its tags, the name of one of its albums or of its
+//! event, or, for a date (2019, 2019-07, 2019-07-14), its capture date.
+//! The Trash is left out. Its names are plain ASCII: accents are not folded. "On this day"
 //! follows the library's rule too.
 
 use std::collections::HashSet;
 
-use super::{MemoryAlbums, MemoryTags, MemoryTrash, camera_for};
+use super::{MemoryAlbums, MemoryEvents, MemoryTags, MemoryTrash, camera_for};
 use crate::source::{ItemId, LocalDateTime, MediaKind, TimelineItem};
 
 /// The items of `library` out of `trash` that match `query`.
 pub(crate) fn search(
     library: &[TimelineItem],
+    events: &MemoryEvents,
     albums: &MemoryAlbums,
     tags: &MemoryTags,
     trash: &MemoryTrash,
@@ -28,7 +29,7 @@ pub(crate) fn search(
     }
     let paths = tags.lowercase_paths();
     let listed = albums.albums();
-    // Per word, the items one of their tags or albums gives it.
+    // Per word, the items one of their tags, albums or events gives it.
     let named: Vec<HashSet<ItemId>> = words
         .iter()
         .map(|word| {
@@ -40,7 +41,10 @@ pub(crate) fn search(
                 .iter()
                 .filter(|album| album.name.to_lowercase().contains(word.as_str()))
                 .flat_map(|album| albums.items(album.id));
-            tagged.chain(in_albums).collect()
+            tagged
+                .chain(in_albums)
+                .chain(events.items_named(word))
+                .collect()
         })
         .collect();
     let trashed: HashSet<ItemId> = trash.items(library).iter().map(|item| item.id).collect();

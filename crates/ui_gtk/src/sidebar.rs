@@ -2,11 +2,11 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! The sidebar: the library's views, devices, albums, tags, and people.
-//! Photos, Favourites, On this day, Recently imported, No date, Hidden, the
-//! Trash, the devices connected, the albums, the tags and People work; the
-//! other rows are placeholders for what the plan puts there. The tags show
-//! as a tree, always open, each indented under the tag it sits in, as
-//! Shotwell's and digiKam's. People shows only while it is on, and No date
+//! Photos, Events, Favourites, On this day, Recently imported, No date,
+//! Hidden, the Trash, the devices connected, the albums, the tags and People
+//! work; the other rows are placeholders for what the plan puts there. The
+//! tags show as a tree, always open, each indented under the tag it sits
+//! in, as Shotwell's and digiKam's. People shows only while it is on, and No date
 //! only while some item has no date: it is a list of work to do, which is
 //! done when it is empty, as Shotwell's "No Event". On this day shows only
 //! on days with something from earlier years: an empty row would invite a
@@ -88,6 +88,8 @@ fn new_row(icon: &str, name: &str, enabled: bool) -> Row {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Destination {
     Photos,
+    /// Every event, and each event's photos.
+    Events,
     Favourites,
     /// The items captured on today's month and day in earlier years.
     OnThisDay,
@@ -112,6 +114,7 @@ pub struct Sidebar {
     pub widget: gtk::ScrolledWindow,
     list: gtk::ListBox,
     photos: Row,
+    events: Row,
     videos: gtk::Label,
     favourites: Row,
     on_this_day: Row,
@@ -146,7 +149,7 @@ impl Sidebar {
 
         heading(&list, "Library", None);
         let photos = row(&list, "image-x-generic-symbolic", "Photos", true);
-        row(&list, "x-office-calendar-symbolic", "Events", false);
+        let events = row(&list, "x-office-calendar-symbolic", "Events", true);
         let favourites = row(&list, "glister-heart-filled-symbolic", "Favourites", true);
         let on_this_day = row(
             &list,
@@ -191,6 +194,7 @@ impl Sidebar {
             widget,
             list,
             photos,
+            events,
             videos: videos.count,
             favourites,
             on_this_day,
@@ -311,6 +315,15 @@ impl Sidebar {
         self.videos.set_label(&thousands(videos));
     }
 
+    /// Shows how many events the library lists, if any.
+    pub fn set_events_count(&self, count: usize) {
+        self.events.count.set_label(&if count > 0 {
+            thousands(count)
+        } else {
+            String::new()
+        });
+    }
+
     /// Shows how many items are in the Trash, if any.
     pub fn set_trash_count(&self, count: usize) {
         self.trash.count.set_label(&if count > 0 {
@@ -386,6 +399,8 @@ impl Sidebar {
                 .map(|(id, _)| *id);
             let destination = if *row == sidebar.photos.row {
                 Destination::Photos
+            } else if *row == sidebar.events.row {
+                Destination::Events
             } else if *row == sidebar.favourites.row {
                 Destination::Favourites
             } else if *row == sidebar.on_this_day.row {
@@ -421,6 +436,7 @@ impl Sidebar {
     pub fn select(&self, destination: Option<Destination>) {
         let row = match destination {
             Some(Destination::Photos) => Some(self.photos.row.clone()),
+            Some(Destination::Events) => Some(self.events.row.clone()),
             Some(Destination::Favourites) => Some(self.favourites.row.clone()),
             Some(Destination::OnThisDay) => Some(self.on_this_day.row.clone()),
             Some(Destination::RecentlyImported) => Some(self.recently_imported.row.clone()),

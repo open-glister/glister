@@ -406,7 +406,8 @@ stack.pages,
 .people-view,
 .people-view > viewport,
 .people-page,
-.face-grid {
+.face-grid,
+.events-list {
     background-color: @theme_base_color;
 }
 
@@ -468,6 +469,41 @@ faceavatar {
 
 .face-grid > child {
     border-radius: 12px;
+}
+
+/* Events (events_page.rs): rows of cards under year headings, under the
+   header too, as a grid of faces. The rows are only a layout: no hover or
+   selection of their own. */
+.events-list {
+    padding: 58px 24px 24px 24px;
+}
+
+.events-list > row,
+.events-list > row:hover,
+.events-list > row:selected {
+    padding: 0;
+    background: none;
+}
+
+.event-row {
+    margin-bottom: 14px;
+}
+
+.event-card {
+    padding: 6px;
+    border-radius: 12px;
+}
+
+/* The cover is cropped to its corners; its background shows while it
+   loads, or when no thumbnail comes. */
+eventcover {
+    border-radius: 8px;
+    background-color: alpha(@theme_fg_color, 0.08);
+}
+
+.event-count {
+    font-size: 0.9em;
+    color: alpha(@theme_fg_color, 0.6);
 }
 
 .face-grid > child:selected {

@@ -6,8 +6,8 @@
 //! selected) and the pictures' context menu: open, play a slideshow,
 //! change the date, export copies, share (send by email, open with, copy
 //! the originals, set as wallpaper: [`crate::share`]), mark as favourites,
-//! hide or show again, add to an album or take out of the album shown, tag
-//! or take the tag shown off, move to
+//! hide or show again, make the cover of the event shown, add to an album
+//! or take out of the album shown, tag or take the tag shown off, move to
 //! the Trash (or, in the Trash, restore or delete for good), remove from
 //! the library those whose original is missing, select.
 //!
@@ -44,6 +44,7 @@ pub enum Action {
     RemoveFavourite,
     Hide,
     Unhide,
+    SetEventCover,
     AddToAlbum,
     RemoveFromAlbum,
     AddTag,
@@ -85,6 +86,8 @@ pub struct Selected {
     pub favourites: usize,
     /// How many of the selected items are hidden.
     pub hidden: usize,
+    /// Whether the timeline shown is an event's.
+    pub event: bool,
     /// Whether the timeline shown is an album's made by hand: a smart
     /// album's pictures never leave it by hand.
     pub album: bool,
@@ -102,7 +105,7 @@ pub struct Selected {
 
 impl Action {
     /// Every action, in the menu's order; the header keeps it.
-    pub const ALL: [Action; 23] = [
+    pub const ALL: [Action; 24] = [
         Action::Open,
         Action::Faces,
         Action::Slideshow,
@@ -116,6 +119,7 @@ impl Action {
         Action::RemoveFavourite,
         Action::Hide,
         Action::Unhide,
+        Action::SetEventCover,
         Action::AddToAlbum,
         Action::RemoveFromAlbum,
         Action::AddTag,
@@ -140,6 +144,7 @@ impl Action {
             Action::RemoveFavourite => "remove-favourite",
             Action::Hide => "hide",
             Action::Unhide => "unhide",
+            Action::SetEventCover => "set-event-cover",
             Action::AddToAlbum => "add-to-album",
             Action::RemoveFromAlbum => "remove-from-album",
             Action::AddTag => "add-tag",
@@ -165,6 +170,7 @@ impl Action {
             Action::RemoveFavourite => "Remove from favourites",
             Action::Hide => "Hide",
             Action::Unhide => "Unhide",
+            Action::SetEventCover => "Set as event cover",
             Action::AddToAlbum => "Add to album…",
             Action::RemoveFromAlbum => "Remove from album",
             Action::AddTag => "Add tag…",
@@ -194,6 +200,7 @@ impl Action {
             | Action::RemoveFavourite
             | Action::Hide
             | Action::Unhide
+            | Action::SetEventCover
             | Action::AddToAlbum
             | Action::RemoveFromAlbum
             | Action::AddTag
@@ -228,7 +235,7 @@ impl Action {
             // header offer it.
             Action::Slideshow | Action::SelectAll => InHeader::No,
             // The header stays uncrowded: the menu offers them.
-            Action::Hide | Action::Unhide => InHeader::No,
+            Action::Hide | Action::Unhide | Action::SetEventCover => InHeader::No,
             Action::SelectNone => InHeader::Icon("window-close-symbolic"),
             Action::Share(_) => InHeader::Share,
         }
@@ -282,6 +289,7 @@ impl Action {
             Action::Hide => organised && selected.hidden < selected.count,
             Action::Unhide => organised && selected.hidden > 0,
             Action::AddToAlbum | Action::AddTag | Action::MoveToTrash => organised,
+            Action::SetEventCover => selected.event && !selected.trash && selected.single.is_some(),
             Action::RemoveFromAlbum => organised && selected.album,
             Action::RemoveTag => organised && selected.tag,
             Action::Restore | Action::DeleteForGood => trashed,
@@ -490,6 +498,7 @@ mod tests {
             single,
             favourites: 0,
             hidden: 0,
+            event: false,
             album: false,
             tag: false,
             trash: false,
@@ -655,6 +664,26 @@ mod tests {
         assert_eq!(offered(1, false), (true, true));
         assert_eq!(offered(3, false), (false, true));
         assert_eq!(offered(3, true), (false, false));
+    }
+
+    #[test]
+    fn only_one_picture_of_the_event_shown_becomes_its_cover() {
+        let photo = generate_items(20, 3)
+            .into_iter()
+            .find(|item| item.kind == MediaKind::Photo);
+        let offered = |count: usize, single: Option<TimelineItem>, event: bool, trash: bool| {
+            applying(&Selected {
+                event,
+                trash,
+                ..selected(count, single, false)
+            })
+            .contains(&Action::SetEventCover)
+        };
+        assert!(offered(1, photo.clone(), true, false));
+        assert!(!offered(1, photo.clone(), false, false));
+        assert!(!offered(2, None, true, false));
+        assert!(!offered(1, photo, true, true));
+        assert!(matches!(Action::SetEventCover.in_header(), InHeader::No));
     }
 
     #[test]

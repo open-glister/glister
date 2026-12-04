@@ -3,9 +3,10 @@
 
 //! The main window: the sidebar and the page shown, with the frosted
 //! header and notes floating over their top and bottom. The pages are the
-//! timeline, Favourites, Recently imported, No date, Hidden, the Trash, the
-//! albums and the tags, People and its people and groups, the settings, and the
-//! Shotwell import, which an empty library opens. The viewer opens over them, from a timeline or a face.
+//! timeline, the events and each event's photos, Favourites, Recently
+//! imported, No date, Hidden, the Trash, the albums and the tags, People and
+//! its people and groups, the settings, and the Shotwell import, which an
+//! empty library opens. The viewer opens over them, from a timeline or a face.
 //!
 //! Going back is one path, for Esc and the back buttons alike: out of the
 //! viewer's faces mode, out of the viewer, then to the previous page. On a
@@ -32,8 +33,14 @@
 //! made from it ([`crate::collection_page`]) into Hidden, where "Unhide"
 //! brings them back; search, albums and tags still show them.
 //!
-//! Ctrl+Z undoes the last change to favourites, hidden items, albums,
-//! tags, the Trash or dates, and Ctrl+Shift+Z redoes it
+//! Events ([`crate::events_page`]) lists every event; a card opens its
+//! photos, whose page renames the event ("Rename…") and whose pictures'
+//! menu makes one of them its cover ("Set as event cover"). The events are
+//! read again whenever the timeline changes: hiding, trashing or dating
+//! items changes their counts and covers.
+//!
+//! Ctrl+Z undoes the last change to favourites, hidden items, events,
+//! albums, tags, the Trash or dates, and Ctrl+Shift+Z redoes it
 //! ([`crate::undo`]); the note after such a change offers to undo it.
 //!
 //! The header's search field (Ctrl+F) shows what it finds as a page of its
@@ -71,6 +78,7 @@ use crate::{
     collection_page::{Collection, CollectionPage},
     date_dialog,
     device_source::{Device, DeviceId, DeviceSource},
+    events_page::{EventsPage, event_title},
     export_dialog,
     folder_import_page::{self, FolderImportPage},
     frame_profile,
@@ -91,8 +99,8 @@ use crate::{
     shortcuts::{self, Command, Scope},
     sidebar::{Destination, Sidebar},
     source::{
-        Album, AlbumId, DeletedTag, ImportFrom, ItemId, LibraryChange, LibrarySource, LocalFuture,
-        MediaKind, Tag, TagId, TimelineItem,
+        Album, AlbumId, DeletedTag, Event, EventId, ImportFrom, ItemId, LibraryChange,
+        LibrarySource, LocalFuture, MediaKind, Tag, TagId, TimelineItem,
     },
     timeline_view::TimelineView,
     trash,
@@ -118,6 +126,10 @@ const PEOPLE_READ_PAUSE: Duration = Duration::from_millis(500);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Photos,
+    /// Every event, as cards.
+    Events,
+    /// An event's photos.
+    Event(EventId),
     Favourites,
     /// The items captured on today's month and day in earlier years.
     OnThisDay,
@@ -146,7 +158,9 @@ impl Page {
     fn name(self) -> &'static str {
         match self {
             Page::Photos => "photos",
-            Page::Favourites
+            Page::Events => "events",
+            Page::Event(_)
+            | Page::Favourites
             | Page::OnThisDay
             | Page::RecentlyImported
             | Page::NoDate
@@ -172,6 +186,7 @@ impl Page {
     /// The collection this page shows, if it shows one.
     fn collection(self) -> Option<Collection> {
         match self {
+            Page::Event(event) => Some(Collection::Event(event)),
             Page::Favourites => Some(Collection::Favourites),
             Page::OnThisDay => Some(Collection::OnThisDay),
             Page::RecentlyImported => Some(Collection::RecentlyImported),
@@ -190,6 +205,7 @@ impl Page {
     fn destination(self) -> Option<Destination> {
         match self {
             Page::Photos => Some(Destination::Photos),
+            Page::Events | Page::Event(_) => Some(Destination::Events),
             Page::Favourites => Some(Destination::Favourites),
             Page::OnThisDay => Some(Destination::OnThisDay),
             Page::RecentlyImported => Some(Destination::RecentlyImported),
@@ -239,8 +255,12 @@ struct Navigation {
     missing: RefCell<HashSet<ItemId>>,
     /// The items captured on this day in earlier years, as last read.
     on_this_day: RefCell<HashSet<ItemId>>,
-    /// Favourites, the Trash, an album or a tag.
+    /// Favourites, the Trash, an event, an album or a tag.
     collection: CollectionPage,
+    /// Every event, as cards.
+    events_page: Rc<EventsPage>,
+    /// Every event listed, as last read.
+    events: RefCell<Vec<Event>>,
     /// Every album, by name, as last read.
     albums: RefCell<Vec<Album>>,
     /// Every tag, as a tree, as last read.
@@ -370,8 +390,10 @@ impl Navigation {
         let mut controls: Vec<gtk::Widget> = Vec::new();
         let title = match (page, &self.people) {
             (Page::Photos, _) => "Photos".to_owned(),
+            (Page::Events, _) => "Events".to_owned(),
             (
-                Page::Favourites
+                Page::Event(_)
+                | Page::Favourites
                 | Page::OnThisDay
                 | Page::RecentlyImported
                 | Page::NoDate
@@ -443,6 +465,10 @@ impl Navigation {
     /// The title of a collection's page.
     fn collection_title(&self, page: Page) -> String {
         match page {
+            Page::Event(event) => self
+                .event(event)
+                .map(|event| event_title(&event))
+                .unwrap_or_default(),
             Page::Album(album) => self.album_name(album).unwrap_or_default(),
             Page::Tag(tag) => self.tag_name(tag).unwrap_or_default(),
             Page::Trash => "Trash".to_owned(),
@@ -454,6 +480,15 @@ impl Navigation {
             Page::Hidden => "Hidden".to_owned(),
             _ => "Favourites".to_owned(),
         }
+    }
+
+    /// `event`, as last read, if listed.
+    fn event(&self, event: EventId) -> Option<Event> {
+        self.events
+            .borrow()
+            .iter()
+            .find(|known| known.id == event)
+            .cloned()
     }
 
     fn album_name(&self, album: AlbumId) -> Option<String> {
@@ -519,7 +554,8 @@ impl Navigation {
 
     /// Shows the pictures of the collection shown, if one is: those taken
     /// from the timeline's items (the favourites, the undated, every item
-    /// by import), the Trash's, or the album's or the tag's, read again.
+    /// by import), the Trash's, or the event's, the album's or the tag's,
+    /// read again.
     fn refresh_collection(self: &Rc<Self>) {
         let page = self.current.get();
         let started = Instant::now();
@@ -566,6 +602,7 @@ impl Navigation {
                     started.elapsed().as_secs_f64() * 1000.0
                 );
             }
+            Page::Event(event) => self.show_listed(page, self.source.event_items(event), started),
             Page::Album(album) => self.show_listed(page, self.source.album_items(album), started),
             Page::Tag(tag) => self.show_listed(page, self.source.tag_items(tag), started),
             Page::Search => self.show_found(started),
@@ -696,6 +733,34 @@ impl Navigation {
         });
     }
 
+    /// Reads the events again, for their page, the sidebar and the titles;
+    /// leaves the page of an event that is no longer listed.
+    fn read_events(self: &Rc<Self>) -> LocalFuture<()> {
+        let source = self.source.clone();
+        let navigation = Rc::downgrade(self);
+        Box::pin(async move {
+            let result = source.events().await;
+            let Some(navigation) = navigation.upgrade() else {
+                return;
+            };
+            match result {
+                Ok(events) => navigation.events_read(events),
+                Err(error) => navigation.notifications.show(&error),
+            }
+        })
+    }
+
+    fn events_read(self: &Rc<Self>, events: Vec<Event>) {
+        self.sidebar.set_events_count(events.len());
+        let known: HashSet<EventId> = events.iter().map(|event| event.id).collect();
+        self.events.replace(events.clone());
+        self.events_page.show(events);
+        self.pages_changed(|page| match page {
+            Page::Event(event) => known.contains(event),
+            _ => true,
+        });
+    }
+
     /// Reads the albums again, for the sidebar and the titles; leaves the
     /// page of an album that is gone.
     fn read_albums(self: &Rc<Self>) -> LocalFuture<()> {
@@ -754,17 +819,21 @@ impl Navigation {
         });
     }
 
-    /// The albums or the tags were read again: the pages of those gone
-    /// leave the way back, the page shown goes to Photos if it is one of
-    /// them, or else shows its name again.
+    /// The events, the albums or the tags were read again: the pages of
+    /// those gone leave the way back, the page shown goes to Events, for an
+    /// event's, or to Photos if it is one of them, or else shows its name
+    /// again.
     fn pages_changed(self: &Rc<Self>, exists: impl Fn(&Page) -> bool) {
         self.history.borrow_mut().retain(&exists);
         let current = self.current.get();
         if !exists(&current) {
-            self.go_top(Page::Photos);
+            self.go_top(match current {
+                Page::Event(_) => Page::Events,
+                _ => Page::Photos,
+            });
             return;
         }
-        if let Page::Album(_) | Page::Tag(_) = current {
+        if let Page::Event(_) | Page::Album(_) | Page::Tag(_) = current {
             self.title.set_label(&self.collection_title(current));
         }
         self.back.set_visible(!self.history.borrow().is_empty());
@@ -1365,8 +1434,10 @@ impl Navigation {
         self.sidebar.set_missing_count(self.missing_items().len());
         self.photos.set_items(items);
         self.refresh_collection();
-        // A date changed, or items came or went: the day is read again.
+        // A date changed, or items came or went: the day is read again,
+        // and the events' counts and covers.
         self.read_on_this_day();
+        glib::spawn_future_local(self.read_events());
     }
 
     /// Moves `items` to the Trash, then out of every other view, the
@@ -1648,6 +1719,91 @@ impl Navigation {
         });
     }
 
+    /// Asks for the event shown's new name, from its Rename button.
+    fn rename_event(self: &Rc<Self>) {
+        let Page::Event(event) = self.current.get() else {
+            return;
+        };
+        let Some(known) = self.event(event) else {
+            return;
+        };
+        let old = event_title(&known);
+        let current = known.name.clone().unwrap_or_default();
+        let navigation = Rc::downgrade(self);
+        albums::ask_name(
+            &header_actions::anchor(&self.collection.rename),
+            &current,
+            "Event name",
+            "Rename",
+            move |name| {
+                let Some(navigation) = navigation
+                    .upgrade()
+                    .filter(|_| Some(&name) != known.name.as_ref())
+                else {
+                    return;
+                };
+                let change = LibraryChange::RenameEvent {
+                    event,
+                    name: Some(name.clone()),
+                };
+                let (old, before) = (old.clone(), known.name.clone());
+                navigation.store(change, move |navigation, _| {
+                    // The title shows it: no note.
+                    navigation.record(
+                        Entry {
+                            what: format!("renamed the event “{old}” to “{name}”"),
+                            undo: Step::Change(LibraryChange::RenameEvent {
+                                event,
+                                name: before,
+                            }),
+                            redo: Step::Change(LibraryChange::RenameEvent {
+                                event,
+                                name: Some(name),
+                            }),
+                            items: Vec::new(),
+                        },
+                        false,
+                    );
+                    glib::spawn_future_local(navigation.read_events());
+                });
+            },
+        );
+    }
+
+    /// Makes `item` the cover of the event shown, from its pictures' menu.
+    fn set_event_cover(self: &Rc<Self>, item: ItemId) {
+        let Page::Event(event) = self.current.get() else {
+            return;
+        };
+        let Some(known) = self.event(event) else {
+            return;
+        };
+        let (before, title) = (known.key, event_title(&known));
+        let change = LibraryChange::SetEventKey {
+            event,
+            item: Some(item),
+        };
+        self.store(change, move |navigation, _| {
+            // Nothing on the page shows it: a note says so.
+            navigation.record(
+                Entry {
+                    what: format!("set the cover of “{title}”"),
+                    undo: Step::Change(LibraryChange::SetEventKey {
+                        event,
+                        item: before,
+                    }),
+                    redo: Step::Change(LibraryChange::SetEventKey {
+                        event,
+                        item: Some(item),
+                    }),
+                    items: Vec::new(),
+                },
+                true,
+            );
+            glib::spawn_future_local(navigation.read_events());
+        });
+    }
+
     /// Asks for the album shown's new name, from its Rename button.
     fn rename_album(self: &Rc<Self>) {
         let Page::Album(album) = self.current.get() else {
@@ -1779,6 +1935,7 @@ impl Navigation {
             single: view.single_selected().map(|(_, item)| item),
             favourites: view.selected_favourites(),
             hidden: view.selected_hidden(),
+            event: view == self.collection.timeline && matches!(self.current.get(), Page::Event(_)),
             // A smart album's pictures never leave it by hand.
             album: view == self.collection.timeline
                 && matches!(
@@ -1968,6 +2125,11 @@ impl Navigation {
             Action::Hide | Action::Unhide => {
                 let ids = view.selected_items().iter().map(|item| item.id).collect();
                 self.set_hidden(ids, action == Action::Hide);
+            }
+            Action::SetEventCover => {
+                if let Some((_, item)) = view.single_selected() {
+                    self.set_event_cover(item.id);
+                }
             }
             Action::AddToAlbum => self.choose_album(view.selected_items()),
             Action::RemoveFromAlbum => {
@@ -2165,6 +2327,9 @@ impl Navigation {
             }
             LibraryChange::Hidden { hidden, .. } => {
                 self.hidden_changed(&changed, *hidden);
+            }
+            LibraryChange::RenameEvent { .. } | LibraryChange::SetEventKey { .. } => {
+                glib::spawn_future_local(self.read_events());
             }
             LibraryChange::AddToAlbum { .. } | LibraryChange::RemoveFromAlbum { .. } => {
                 self.refresh_collection();
@@ -2532,6 +2697,8 @@ pub fn build_with(
     let collection_host = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     collection_host.append(&collection.widget);
     stack.add_named(&collection_host, Some(Page::Favourites.name()));
+    let events_page = EventsPage::new(source.clone(), top_inset);
+    stack.add_named(&events_page.widget, Some(Page::Events.name()));
     let pages = context.as_ref().map(|context| {
         PeoplePages::new(
             Rc::clone(context),
@@ -2570,6 +2737,8 @@ pub fn build_with(
         missing: RefCell::default(),
         on_this_day: RefCell::default(),
         collection,
+        events_page: Rc::clone(&events_page),
+        events: RefCell::default(),
         albums: RefCell::default(),
         tags: RefCell::default(),
         search_field: header.search.clone(),
@@ -2616,10 +2785,17 @@ pub fn build_with(
     navigation.collection.rename.connect_clicked(move |_| {
         if let Some(navigation) = weak.upgrade() {
             match navigation.current.get() {
+                Page::Event(_) => navigation.rename_event(),
                 Page::Album(_) => navigation.rename_album(),
                 Page::Tag(_) => navigation.rename_tag(),
                 _ => {}
             }
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
+    events_page.connect_open(move |event| {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.go(Page::Event(event));
         }
     });
     let weak = Rc::downgrade(&navigation);
@@ -2848,6 +3024,7 @@ pub fn build_with(
         if let Some(navigation) = weak.upgrade() {
             match destination {
                 Destination::Photos => navigation.go_top(Page::Photos),
+                Destination::Events => navigation.go_top(Page::Events),
                 Destination::Favourites => navigation.go_top(Page::Favourites),
                 Destination::OnThisDay => navigation.go_top(Page::OnThisDay),
                 Destination::RecentlyImported => navigation.go_top(Page::RecentlyImported),

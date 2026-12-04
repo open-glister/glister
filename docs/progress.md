@@ -900,6 +900,23 @@
   header button, no shortcut), with a note and undo. Not measured: the timeline query reads one
   more column, and Photos takes the timeline's items through one filter, as it cloned them before.
 
+- 2026-12-04: events, first part (#14, branch `events`), no migration. An Events row in LIBRARY,
+  after Photos, with the count; its page lists a card per event, the newest first, under year
+  headings with their count: the cover (the key photo, else the event's first), the name (else
+  its date) and "N photos and M videos". Hidden and trashed items count nowhere and are never a
+  cover; an event left with nothing shown is not listed. A card opens the event's photos as a
+  collection page (grouped by month, selection, viewer, slideshow); "Rename…" sits in its header,
+  "Set as event cover" in the menu of one selected picture there; both are undone. The store reads
+  the list in one query: a CTE over the shown items grouped by event (count, videos, and the
+  earliest item through SQLite's bare column beside `MIN`), joined to `events`, the key item
+  accepted only if still in the event and shown. The events are read again with the timeline.
+  The page is a `ListView` of rows of cards (the columns follow its width), so only the rows on
+  screen hold widgets; covers come from the thumbnail pool through a 64 MiB cache. Search already
+  matched event names in the store; the demo's and the tests' search now do too, and the demo
+  groups its items into events at gaps over 4 hours. Measured (release, `examples/search_timing`,
+  about 50,000 synthetic items in about 5,000 events, load average 7–10 from other builds): 10.5 ms median
+  (10.3–11.5). Not done: merging, splitting, events made at import (#14's next parts).
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
@@ -947,6 +964,8 @@
   deletion marker is kept. Accepted by the maintainer for his test phase (2026-12-04).
 - A running window does not see a Shotwell import made by another `glister` process.
 - Importing a database onto itself (`--import-shotwell` pointing at Glister's own database).
+- A Shotwell re-import overwrites an event's name and key photo changed in Glister: the import
+  updates both from Shotwell every time, as it did before events could be edited.
 
 ## Backlog
 GitHub issues on open-glister/glister (milestones M0–M5, labels `alpha`, `alpha-nice`, `later`,

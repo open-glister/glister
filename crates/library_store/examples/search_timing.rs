@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Times searches over a synthetic library of the reference size: 50,000
-//! photos and 2,000 videos, with titles, comments, cameras, a tag tree,
-//! albums and named events, in a database file.
+//! Times searches, and the list of events, over a synthetic library of the
+//! reference size: 50,000 photos and 2,000 videos, with titles, comments,
+//! cameras, a tag tree, albums and named events, in a database file.
 //!
 //! `cargo run --release -p glister-library-store --example search_timing`.
 //! A search is the store's whole call, names included; the budget it
@@ -234,4 +234,22 @@ fn main() {
             ms(times[RUNS - 1])
         );
     }
+
+    // The Events page's one query: every event, its count and its cover.
+    let mut times = Vec::with_capacity(RUNS);
+    let mut listed = 0;
+    for _ in 0..RUNS {
+        let start = Instant::now();
+        listed = black_box(store.events().expect("the events")).len();
+        times.push(start.elapsed());
+    }
+    times.sort();
+    let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+    println!(
+        "  {:>22}: {:6.2} ms ({:.2}-{:.2}), {listed} listed",
+        "events",
+        ms(times[RUNS / 2]),
+        ms(times[0]),
+        ms(times[RUNS - 1])
+    );
 }

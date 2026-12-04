@@ -61,8 +61,16 @@ impl Step {
                     tag.items.retain(kept);
                 }
             }
+            // A cover deleted for good is no longer one: the event falls
+            // back to its first picture.
+            Step::Change(LibraryChange::SetEventKey { item, .. }) => {
+                if item.is_some_and(|item| !kept(&item)) {
+                    *item = None;
+                }
+            }
             Step::Change(
-                LibraryChange::RenameAlbum { .. }
+                LibraryChange::RenameEvent { .. }
+                | LibraryChange::RenameAlbum { .. }
                 | LibraryChange::DeleteAlbum(_)
                 | LibraryChange::RenameTag { .. }
                 | LibraryChange::DeleteTag(_),

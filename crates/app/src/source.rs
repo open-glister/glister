@@ -4,7 +4,7 @@
 //! The user interface's view of the library: the timeline and the hover
 //! card's facts from the library thread, thumbnails from the thumbnail
 //! pool, full pictures from the viewer's decoders, and the Shotwell import,
-//! favourites, albums and the Trash on the library thread. Everything is
+//! favourites, events, albums and the Trash on the library thread. Everything is
 //! awaited on the GTK main loop; nothing here blocks it.
 //!
 //! Once the library is open, after its first timeline, the Trash empties
@@ -33,12 +33,12 @@ use glister_media::{
 };
 use glister_shotwell_import::{ImportOptions, import_shotwell, survey_shotwell};
 use glister_ui_gtk::source::{
-    Album, AlbumId, DateChange, DatesChanged, DeletedTag, EmbeddedVideo, ExportFailure,
-    ExportMetadata, ExportProgress, ExportReport, ExportSettings, FolderFailure, FolderProgress,
-    FolderReport, FolderScan, FolderScanStep, FoundFiles, ImportFrom, ImportReport, ImportStep,
-    ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
-    OrganiseProgress, OrganiseReport, Relinked, ShotwellLibrary, ShotwellSearch, StoredDate, Tag,
-    TagId, TimelineItem,
+    Album, AlbumId, DateChange, DatesChanged, DeletedTag, EmbeddedVideo, Event, EventId,
+    ExportFailure, ExportMetadata, ExportProgress, ExportReport, ExportSettings, FolderFailure,
+    FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, ImportFrom, ImportReport,
+    ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture,
+    NoThumbnail, OrganiseProgress, OrganiseReport, Relinked, ShotwellLibrary, ShotwellSearch,
+    StoredDate, Tag, TagId, TimelineItem,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -709,6 +709,17 @@ fn capture_time_state(date: StoredDate) -> Option<CaptureTimeState> {
         captured,
         edited: EditedFacts::from_bits(date.marks),
     })
+}
+
+/// The store's id of `event`; `None` for one it never gave.
+fn store_event(event: EventId) -> Option<glister_domain::EventId> {
+    glister_domain::EventId::new(i64::try_from(event.0).ok()?)
+}
+
+fn event_gone<T: 'static>() -> LocalFuture<Result<T, String>> {
+    Box::pin(std::future::ready(Err(
+        "The event no longer exists.".to_owned()
+    )))
 }
 
 /// The store's id of `album`; `None` for one it never gave.
@@ -1527,6 +1538,40 @@ impl LibrarySource for StoreSource {
         })
     }
 
+    fn events(&self) -> LocalFuture<Result<Vec<Event>, String>> {
+        self.with_store("read the events", |store| {
+            let started = Instant::now();
+            let events: Vec<Event> = store
+                .events()?
+                .into_iter()
+                .map(|event| Event {
+                    id: EventId(event.id.get() as u64),
+                    name: event.name,
+                    key: event.key_item.map(item_id),
+                    cover: item_id(event.cover),
+                    photos: event.item_count - event.videos,
+                    videos: event.videos,
+                    start: LocalDateTime(event.first.seconds()),
+                })
+                .collect();
+            glister_profiler::profile!(
+                "events: {} read in {:.2}ms",
+                events.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            Ok(events)
+        })
+    }
+
+    fn event_items(&self, event: EventId) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let Some(event) = store_event(event) else {
+            return Box::pin(std::future::ready(Ok(Vec::new())));
+        };
+        self.with_store("read the event", move |store| {
+            Ok(store.event_items(event)?.into_iter().map(item_id).collect())
+        })
+    }
+
     fn albums(&self) -> LocalFuture<Result<Vec<Album>, String>> {
         self.with_store("read the albums", |store| {
             Ok(store
@@ -1659,6 +1704,25 @@ impl LibrarySource for StoreSource {
                 };
                 self.with_store("remove from the album", move |store| {
                     store.remove_from_album(album, &items).map(ids)
+                })
+            }
+            LibraryChange::RenameEvent { event, name } => {
+                let Some(event) = store_event(event) else {
+                    return event_gone();
+                };
+                self.with_store("rename the event", move |store| {
+                    store
+                        .rename_event(event, name.as_deref())
+                        .map(|()| Vec::new())
+                })
+            }
+            LibraryChange::SetEventKey { event, item } => {
+                let Some(event) = store_event(event) else {
+                    return event_gone();
+                };
+                let item = item.and_then(|item| media_items(&[item]).first().copied());
+                self.with_store("change the event's cover", move |store| {
+                    store.set_event_key(event, item).map(|()| Vec::new())
                 })
             }
             LibraryChange::RenameAlbum { album, name } => {

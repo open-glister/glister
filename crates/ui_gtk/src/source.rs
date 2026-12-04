@@ -2,9 +2,9 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! What the user interface needs from a library: the timeline rows, the
-//! facts the hover card shows, thumbnails, full pictures, albums, tags, the
-//! Trash, search, and the user's changes to favourites, hidden items,
-//! albums, tags and the Trash. The application implements
+//! facts the hover card shows, thumbnails, full pictures, events, albums,
+//! tags, the Trash, search, and the user's changes to favourites, hidden
+//! items, events, albums, tags and the Trash. The application implements
 //! [`LibrarySource`] over the library store, the thumbnail cache and the
 //! originals;
 //! `glister --demo` runs the interface over a synthetic library.
@@ -65,6 +65,30 @@ pub struct Tag {
     pub count: u32,
 }
 
+/// The library's identifier of an event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EventId(pub u64);
+
+/// An event, as the Events page lists it: over the items the timeline
+/// shows, out of the Trash and not hidden. An event without any is not
+/// listed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Event {
+    pub id: EventId,
+    /// `None` for an event never named: it shows its date.
+    pub name: Option<String>,
+    /// The key item the event records, shown or not: what undoes a new
+    /// cover.
+    pub key: Option<ItemId>,
+    /// The item that stands for it: its key item while shown, else its
+    /// earliest item shown.
+    pub cover: ItemId,
+    pub photos: u32,
+    pub videos: u32,
+    /// When its earliest item shown was captured: its date, and its year.
+    pub start: LocalDateTime,
+}
+
 /// A deleted tag, with what brings it back as it was: its id, its place,
 /// its items, and the Shotwell names that led to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,9 +102,9 @@ pub struct DeletedTag {
 }
 
 /// A change the user makes to the library, over a set of items at once.
-/// Favourites, hidden items, albums, tags and the Trash live in the library
-/// database: no change is written to the files, nor deletes one. Tags
-/// edited also go to the files' XMP sidecars, beside them.
+/// Favourites, hidden items, events, albums, tags and the Trash live in the
+/// library database: no change is written to the files, nor deletes one.
+/// Tags edited also go to the files' XMP sidecars, beside them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LibraryChange {
     /// These items become favourites, or stop being ones.
@@ -108,6 +132,17 @@ pub enum LibraryChange {
     },
     /// The album goes; its items stay in the library.
     DeleteAlbum(AlbumId),
+    /// The event is named, or unnamed with `None`: it then shows its date.
+    RenameEvent {
+        event: EventId,
+        name: Option<String>,
+    },
+    /// The item, one of the event's, stands for it; with `None`, its
+    /// earliest item does.
+    SetEventKey {
+        event: EventId,
+        item: Option<ItemId>,
+    },
     /// The deleted album comes back with its id, name and query, holding
     /// those of `items` still in the library: what undoes its deletion.
     RestoreAlbum {
@@ -775,6 +810,14 @@ pub trait LibrarySource {
         progress: Box<dyn Fn(ExportProgress)>,
         cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<ExportReport, String>>;
+
+    /// Every event with an item the timeline shows, the newest first by
+    /// its earliest such item.
+    fn events(&self) -> LocalFuture<Result<Vec<Event>, String>>;
+
+    /// The items of `event` the timeline shows (out of the Trash, not
+    /// hidden); none for an event that is gone.
+    fn event_items(&self, event: EventId) -> LocalFuture<Result<Vec<ItemId>, String>>;
 
     /// Every album, by name.
     fn albums(&self) -> LocalFuture<Result<Vec<Album>, String>>;

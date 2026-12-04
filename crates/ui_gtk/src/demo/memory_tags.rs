@@ -207,7 +207,9 @@ impl MemoryTags {
             | LibraryChange::RestoreAlbum { .. }
             | LibraryChange::MoveToTrash(_)
             | LibraryChange::Restore(_)
-            | LibraryChange::Relink(_) => Ok(Vec::new()),
+            | LibraryChange::Relink(_)
+            | LibraryChange::RenameEvent { .. }
+            | LibraryChange::SetEventKey { .. } => Ok(Vec::new()),
         }
     }
 

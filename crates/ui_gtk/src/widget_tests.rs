@@ -19,7 +19,7 @@ use std::{
 use gtk::{gdk, glib, prelude::*};
 
 use crate::{
-    demo::{MemoryAlbums, MemoryTags, MemoryTrash, details_for, generate_items},
+    demo::{MemoryAlbums, MemoryEvents, MemoryTags, MemoryTrash, details_for, generate_items},
     face_avatar::FaceAvatar,
     header_actions::HeaderActions,
     layout::TileStyle,
@@ -29,8 +29,8 @@ use crate::{
     },
     shortcuts::{self, Scope},
     source::{
-        Album, AlbumId, DateChange, DatesChanged, DeletedTag, EmbeddedVideo, ExportFailure,
-        ExportMetadata, ExportProgress, ExportReport, ExportSettings, FolderFailure,
+        Album, AlbumId, DateChange, DatesChanged, DeletedTag, EmbeddedVideo, Event, EventId,
+        ExportFailure, ExportMetadata, ExportProgress, ExportReport, ExportSettings, FolderFailure,
         FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, ImportBatch,
         ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource,
         LocalDateTime, LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport, ShotwellLibrary,
@@ -40,6 +40,7 @@ use crate::{
     timeline_view::TimelineView,
 };
 
+mod events;
 mod hidden;
 mod hover_preview;
 mod missing;
@@ -76,6 +77,7 @@ struct SmallLibrary {
     ),
     /// The import's last step waits for a message here, when set.
     import_gate: Option<async_channel::Receiver<()>>,
+    events: MemoryEvents,
     albums: MemoryAlbums,
     tags: MemoryTags,
     trash: MemoryTrash,
@@ -147,6 +149,7 @@ impl SmallLibrary {
             shotwell_items: Vec::new(),
             reloads: async_channel::unbounded(),
             import_gate: None,
+            events: MemoryEvents::default(),
             albums: MemoryAlbums::default(),
             tags: MemoryTags::default(),
             trash: MemoryTrash::default(),
@@ -560,6 +563,18 @@ impl LibrarySource for SmallLibrary {
         })
     }
 
+    fn events(&self) -> LocalFuture<Result<Vec<Event>, String>> {
+        ready(Ok(self.events.events(&self.current.borrow(), &self.trash)))
+    }
+
+    fn event_items(&self, event: EventId) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        ready(Ok(self.events.items(
+            event,
+            &self.current.borrow(),
+            &self.trash,
+        )))
+    }
+
     fn albums(&self) -> LocalFuture<Result<Vec<Album>, String>> {
         Box::pin(std::future::ready(Ok(self.albums.albums())))
     }
@@ -623,6 +638,9 @@ impl LibrarySource for SmallLibrary {
             | LibraryChange::RenameTag { .. }
             | LibraryChange::DeleteTag(_)
             | LibraryChange::RestoreTags(_) => self.tags.change(change),
+            LibraryChange::RenameEvent { .. } | LibraryChange::SetEventKey { .. } => {
+                self.events.change(change)
+            }
             _ => self.albums.change(change),
         };
         let gate = self.change_gate.borrow().clone();
@@ -665,6 +683,7 @@ impl LibrarySource for SmallLibrary {
         self.searches.borrow_mut().push(query.clone());
         let found = crate::demo::search(
             &self.current.borrow(),
+            &self.events,
             &self.albums,
             &self.tags,
             &self.trash,

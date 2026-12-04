@@ -352,41 +352,48 @@ fn months_count_photos_and_videos_newest_first() {
 }
 
 #[test]
-fn events_list_their_counts_key_and_span() {
-    let mut trashed = photo("trashed.jpg", Some(NOV_28_2026 + 9 * DAY));
+fn events_list_what_the_timeline_shows_newest_first() {
+    let year = 365 * DAY;
+    let mut trashed = photo("trashed.jpg", Some(NOV_28_2026 - year - 31 * DAY));
     trashed.trashed_at_unix = Some(NOV_28_2026);
+    let mut hidden = photo("hidden.jpg", Some(NOV_28_2026 - 2 * year - DAY));
+    hidden.hidden = true;
     let items = [
-        photo("old-a.jpg", Some(NOV_28_2026 - 30 * DAY)),
-        photo("old-b.jpg", Some(NOV_28_2026 - 29 * DAY)),
-        photo("new.jpg", Some(NOV_28_2026)),
+        // Last year's event: its key is in the Trash.
         trashed,
+        photo("old-a.jpg", Some(NOV_28_2026 - year - 30 * DAY)),
+        video("old-b.mp4", NOV_28_2026 - year - 29 * DAY),
+        // This year's, named, with its key shown.
+        photo("new-a.jpg", Some(NOV_28_2026)),
+        photo("new-b.jpg", Some(NOV_28_2026 + 60)),
+        // Two years back: its earliest is hidden, and it has no key.
+        hidden,
+        photo("older.jpg", Some(NOV_28_2026 - 2 * year)),
+        // Only hidden or trashed items: not listed.
+        MediaItem {
+            hidden: true,
+            ..photo("gone.jpg", Some(NOV_28_2026 + DAY))
+        },
         photo("loose.jpg", Some(NOV_28_2026)),
     ];
     let (mut store, ids) = store_with(&items);
-    let old = store
-        .insert_event(&Event {
-            name: None,
-            key_item: Some(ids[1]),
-        })
-        .expect("old event");
-    let new = store
-        .insert_event(&Event {
-            name: Some("Named".to_owned()),
-            key_item: Some(ids[2]),
-        })
-        .expect("new event");
-    let empty = store
-        .insert_event(&Event {
-            name: None,
-            key_item: None,
-        })
-        .expect("empty event");
-    store
-        .set_items_event(Some(old), &ids[0..2])
-        .expect("fill old");
-    store
-        .set_items_event(Some(new), &ids[2..4])
-        .expect("fill new");
+    let mut event = |name: Option<&str>, key: Option<usize>, members: std::ops::Range<usize>| {
+        let event = store
+            .insert_event(&Event {
+                name: name.map(str::to_owned),
+                key_item: key.map(|index| ids[index]),
+            })
+            .expect("event");
+        store
+            .set_items_event(Some(event), &ids[members])
+            .expect("fill");
+        event
+    };
+    let old = event(None, Some(0), 0..3);
+    let new = event(Some("Named"), Some(4), 3..5);
+    let older = event(None, None, 5..7);
+    let gone = event(Some("Gone"), Some(7), 7..8);
+    event(None, None, 0..0);
 
     let events = store.events().expect("events");
 
@@ -396,32 +403,86 @@ fn events_list_their_counts_key_and_span() {
             EventSummary {
                 id: new,
                 name: Some("Named".to_owned()),
-                key_item: Some(ids[2]),
-                item_count: 1,
-                first: Some(LocalDateTime::from_seconds(NOV_28_2026)),
-                last: Some(LocalDateTime::from_seconds(NOV_28_2026)),
+                key_item: Some(ids[4]),
+                cover: ids[4],
+                item_count: 2,
+                videos: 0,
+                first: LocalDateTime::from_seconds(NOV_28_2026),
             },
             EventSummary {
                 id: old,
                 name: None,
-                key_item: Some(ids[1]),
+                key_item: Some(ids[0]),
+                cover: ids[1],
                 item_count: 2,
-                first: Some(LocalDateTime::from_seconds(NOV_28_2026 - 30 * DAY)),
-                last: Some(LocalDateTime::from_seconds(NOV_28_2026 - 29 * DAY)),
+                videos: 1,
+                first: LocalDateTime::from_seconds(NOV_28_2026 - year - 30 * DAY),
             },
             EventSummary {
-                id: empty,
+                id: older,
                 name: None,
                 key_item: None,
-                item_count: 0,
-                first: None,
-                last: None,
+                cover: ids[6],
+                item_count: 1,
+                videos: 0,
+                first: LocalDateTime::from_seconds(NOV_28_2026 - 2 * year),
             },
         ]
     );
+    // The year each is listed under comes from its first item.
+    let years: Vec<i16> = events
+        .iter()
+        .map(|event| {
+            let time = jiff::Timestamp::from_second(event.first.seconds()).expect("a time");
+            jiff::tz::Offset::UTC.to_datetime(time).date().year()
+        })
+        .collect();
+    assert_eq!(years, [2026, 2025, 2024]);
+    assert_eq!(store.event_items(old), Ok(vec![ids[2], ids[1]]));
+    assert_eq!(store.event_items(older), Ok(vec![ids[6]]));
+    assert_eq!(store.event_items(gone), Ok(Vec::new()));
     assert_eq!(
-        store.item(ids[0]).expect("item").map(|item| item.event),
+        store.item(ids[1]).expect("item").map(|item| item.event),
         Some(Some(old))
+    );
+}
+
+#[test]
+fn an_event_is_renamed_and_given_another_cover() {
+    let items = [
+        photo("a.jpg", Some(NOV_28_2026)),
+        photo("b.jpg", Some(NOV_28_2026 + 60)),
+    ];
+    let (mut store, ids) = store_with(&items);
+    let event = store
+        .insert_event(&Event {
+            name: None,
+            key_item: None,
+        })
+        .expect("event");
+    store.set_items_event(Some(event), &ids).expect("fill");
+    let summary = |store: &LibraryStore| store.events().expect("events")[0].clone();
+    assert_eq!(summary(&store).cover, ids[0]);
+
+    store.rename_event(event, Some("Picnic")).expect("rename");
+    store.set_event_key(event, Some(ids[1])).expect("key");
+    assert_eq!(summary(&store).name.as_deref(), Some("Picnic"));
+    assert_eq!(summary(&store).cover, ids[1]);
+
+    // Undone, as the interface undoes it.
+    store.rename_event(event, None).expect("unname");
+    store.set_event_key(event, None).expect("no key");
+    assert_eq!(summary(&store).name, None);
+    assert_eq!(summary(&store).cover, ids[0]);
+
+    let unknown = EventId::new(event.get() + 1).expect("an id");
+    assert_eq!(
+        store.rename_event(unknown, Some("Lost")),
+        Err(StoreError::UnknownEvent(unknown))
+    );
+    assert_eq!(
+        store.set_event_key(unknown, None),
+        Err(StoreError::UnknownEvent(unknown))
     );
 }
 

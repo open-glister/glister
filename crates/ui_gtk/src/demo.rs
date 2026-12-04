@@ -25,15 +25,18 @@ use gtk::{gdk, glib, prelude::*};
 
 use crate::source::{
     Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, DateChange, DatesChanged, DeletedTag,
-    EmbeddedVideo, ExportProgress, ExportReport, ExportSettings, FolderProgress, FolderReport,
-    FolderScan, FolderScanStep, FoundFiles, ImportBatch, ImportFrom, ImportReport, ImportStep,
-    ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, MediaKind,
-    OrganiseProgress, OrganiseReport, ShotwellSearch, StoredDate, Tag, TagId, TimelineItem,
+    EmbeddedVideo, Event, EventId, ExportProgress, ExportReport, ExportSettings, FolderProgress,
+    FolderReport, FolderScan, FolderScanStep, FoundFiles, ImportBatch, ImportFrom, ImportReport,
+    ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture,
+    MediaKind, OrganiseProgress, OrganiseReport, ShotwellSearch, StoredDate, Tag, TagId,
+    TimelineItem,
 };
 
+mod memory_events;
 mod memory_search;
 mod memory_tags;
 
+pub(crate) use memory_events::MemoryEvents;
 pub(crate) use memory_search::{on_this_day, search};
 pub(crate) use memory_tags::MemoryTags;
 
@@ -471,6 +474,8 @@ pub struct DemoSource {
     export_tags: Cell<bool>,
     /// Whether videos play on hover, for this run only.
     play_videos_on_hover: Cell<bool>,
+    /// Made from the items' gaps once they are generated.
+    events: std::cell::OnceCell<MemoryEvents>,
     albums: MemoryAlbums,
     tags: MemoryTags,
     trash: MemoryTrash,
@@ -543,6 +548,8 @@ impl MemoryAlbums {
             LibraryChange::MoveToTrash(_)
             | LibraryChange::Restore(_)
             | LibraryChange::Relink(_)
+            | LibraryChange::RenameEvent { .. }
+            | LibraryChange::SetEventKey { .. }
             | LibraryChange::AddTag { .. }
             | LibraryChange::RemoveTag { .. }
             | LibraryChange::RenameTag { .. }
@@ -590,6 +597,8 @@ impl MemoryAlbums {
             | LibraryChange::MoveToTrash(_)
             | LibraryChange::Restore(_)
             | LibraryChange::Relink(_)
+            | LibraryChange::RenameEvent { .. }
+            | LibraryChange::SetEventKey { .. }
             | LibraryChange::RestoreAlbum { .. }
             | LibraryChange::AddTag { .. }
             | LibraryChange::RemoveTag { .. }
@@ -708,9 +717,21 @@ impl DemoSource {
             blurred_fill: Cell::new(true),
             export_tags: Cell::new(false),
             play_videos_on_hover: Cell::new(true),
+            events: std::cell::OnceCell::new(),
             albums: MemoryAlbums::default(),
             tags: demo_tags(),
             trash: MemoryTrash::default(),
+        }
+    }
+
+    /// The library and its events, once generated.
+    fn library(&self) -> (&[TimelineItem], Option<&MemoryEvents>) {
+        match self.items.get() {
+            Some(items) => (
+                items,
+                Some(self.events.get_or_init(|| MemoryEvents::by_gaps(items))),
+            ),
+            None => (&[], None),
         }
     }
 
@@ -960,6 +981,19 @@ impl LibrarySource for DemoSource {
         )))
     }
 
+    fn events(&self) -> LocalFuture<Result<Vec<Event>, String>> {
+        let (library, events) = self.library();
+        let listed = events.map_or_else(Vec::new, |events| events.events(library, &self.trash));
+        Box::pin(std::future::ready(Ok(listed)))
+    }
+
+    fn event_items(&self, event: EventId) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let (library, events) = self.library();
+        let items =
+            events.map_or_else(Vec::new, |events| events.items(event, library, &self.trash));
+        Box::pin(std::future::ready(Ok(items)))
+    }
+
     fn albums(&self) -> LocalFuture<Result<Vec<Album>, String>> {
         Box::pin(std::future::ready(Ok(self.albums.albums())))
     }
@@ -1019,6 +1053,12 @@ impl LibrarySource for DemoSource {
             | LibraryChange::RenameTag { .. }
             | LibraryChange::DeleteTag(_)
             | LibraryChange::RestoreTags(_) => self.tags.change(change),
+            LibraryChange::RenameEvent { .. } | LibraryChange::SetEventKey { .. } => {
+                match self.library().1 {
+                    Some(events) => events.change(change),
+                    None => Err("The event no longer exists.".to_owned()),
+                }
+            }
             _ => self.albums.change(change),
         };
         Box::pin(std::future::ready(changed))
@@ -1049,8 +1089,10 @@ impl LibrarySource for DemoSource {
     }
 
     fn search(&self, query: String) -> LocalFuture<Result<Vec<ItemId>, String>> {
-        let items = self.items.get().map(Vec::as_slice).unwrap_or_default();
-        let found = search(items, &self.albums, &self.tags, &self.trash, &query);
+        let (items, events) = self.library();
+        let no_events = MemoryEvents::default();
+        let events = events.unwrap_or(&no_events);
+        let found = search(items, events, &self.albums, &self.tags, &self.trash, &query);
         Box::pin(std::future::ready(Ok(found)))
     }
 

@@ -89,6 +89,8 @@ pub enum StoreError {
     UnknownAlbum(glister_domain::AlbumId),
     /// A change names a tag that no longer exists.
     UnknownTag(glister_domain::TagId),
+    /// A change names an event that no longer exists.
+    UnknownEvent(glister_domain::EventId),
     /// Another tag beside it has that name.
     TagExists(String),
     /// A tag name must hold something.
@@ -141,6 +143,7 @@ impl std::fmt::Display for StoreError {
             Self::UnknownPerson(id) => write!(f, "person {id} no longer exists"),
             Self::UnknownAlbum(id) => write!(f, "album {} no longer exists", id.get()),
             Self::UnknownTag(id) => write!(f, "tag {} no longer exists", id.get()),
+            Self::UnknownEvent(id) => write!(f, "event {} no longer exists", id.get()),
             Self::TagExists(name) => write!(f, "a tag named “{name}” exists already there"),
             Self::InvalidTagName(name) => write!(
                 f,
