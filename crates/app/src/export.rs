@@ -171,7 +171,12 @@ pub fn originals(library: &Library, ids: Vec<MediaItemId>) -> Result<Vec<Origina
                 .items(&ids)
                 .map_err(|error| error.to_string())?;
             // The order asked for: the timeline's.
-            items.sort_by_key(|(id, _)| ids.iter().position(|asked| asked == id));
+            let order: std::collections::HashMap<MediaItemId, usize> = ids
+                .iter()
+                .enumerate()
+                .map(|(index, id)| (*id, index))
+                .collect();
+            items.sort_by_key(|(id, _)| order.get(id).copied());
             Ok(items
                 .into_iter()
                 .map(|(_, item)| Original {
