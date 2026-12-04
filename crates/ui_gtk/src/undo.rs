@@ -11,9 +11,9 @@
 //! history lives in memory for the session only.
 //!
 //! Deleting for good and imports cannot be undone, and do not clear the
-//! history. An entry whose items were all deleted for good since can no
-//! longer be undone or redone: it says so and leaves the history. The
-//! library never brings a deleted item back for it.
+//! history. Items deleted for good leave every entry at once, as their ids
+//! may be given to new items; an entry left with none of its items leaves
+//! the history. The library never brings a deleted item back for it.
 
 use std::collections::HashSet;
 
@@ -25,6 +25,25 @@ pub enum Step {
     Change(LibraryChange),
     /// Puts these dates back.
     Dates(Vec<StoredDate>),
+}
+
+impl Step {
+    /// Leaves `gone` out.
+    fn forget(&mut self, gone: &HashSet<ItemId>) {
+        let kept = |item: &ItemId| !gone.contains(item);
+        match self {
+            Step::Change(
+                LibraryChange::Favourite { items, .. }
+                | LibraryChange::AddToAlbum { items, .. }
+                | LibraryChange::RemoveFromAlbum { items, .. }
+                | LibraryChange::RestoreAlbum { items, .. }
+                | LibraryChange::MoveToTrash(items)
+                | LibraryChange::Restore(items),
+            ) => items.retain(kept),
+            Step::Change(LibraryChange::RenameAlbum { .. } | LibraryChange::DeleteAlbum(_)) => {}
+            Step::Dates(dates) => dates.retain(|date| kept(&date.id)),
+        }
+    }
 }
 
 /// One action, as the history keeps it.
@@ -55,6 +74,16 @@ impl Entry {
             Direction::Redo => &self.redo,
         }
     }
+
+    /// Leaves `gone` out. Whether anything is left to undo or redo: an
+    /// entry about items has some left; one about an album always has.
+    fn forget(&mut self, gone: &HashSet<ItemId>) -> bool {
+        let about_items = !self.items.is_empty();
+        self.items.retain(|item| !gone.contains(item));
+        self.undo.forget(gone);
+        self.redo.forget(gone);
+        !about_items || !self.items.is_empty()
+    }
 }
 
 /// The actions done and undone this session.
@@ -64,8 +93,6 @@ pub struct History {
     done: Vec<Entry>,
     /// The last one undone last; cleared by a new action.
     undone: Vec<Entry>,
-    /// The items deleted for good this session.
-    deleted: HashSet<ItemId>,
 }
 
 impl History {
@@ -76,10 +103,11 @@ impl History {
         self.undone.clear();
     }
 
-    /// `items` were deleted for good: entries about them alone cannot be
-    /// undone or redone any more.
-    pub fn deleted(&mut self, items: impl IntoIterator<Item = ItemId>) {
-        self.deleted.extend(items);
+    /// `gone` were deleted for good: no entry undoes or redoes anything
+    /// to them any more, and those left with nothing to do leave.
+    pub fn deleted(&mut self, gone: &HashSet<ItemId>) {
+        self.done.retain_mut(|entry| entry.forget(gone));
+        self.undone.retain_mut(|entry| entry.forget(gone));
     }
 
     /// The next entry to take `direction`, out of the history until
@@ -89,12 +117,6 @@ impl History {
             Direction::Undo => self.done.pop(),
             Direction::Redo => self.undone.pop(),
         }
-    }
-
-    /// Whether all the items `entry` changed were deleted for good since:
-    /// it can no longer go either way.
-    pub fn all_deleted(&self, entry: &Entry) -> bool {
-        !entry.items.is_empty() && entry.items.iter().all(|item| self.deleted.contains(item))
     }
 
     /// `entry` went `direction`: it is the next to go the other way.
@@ -117,6 +139,7 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::AlbumId;
 
     fn entry(what: &str, items: &[u64]) -> Entry {
         let items: Vec<ItemId> = items.iter().copied().map(ItemId).collect();
@@ -165,20 +188,64 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_whose_items_were_all_deleted_cannot_be_undone() {
+    fn items_deleted_for_good_leave_every_entry() {
         let mut history = History::default();
-        history.record(entry("album", &[]));
+        let album = Entry {
+            what: "deleted the album".to_owned(),
+            undo: Step::Change(LibraryChange::RestoreAlbum {
+                album: AlbumId(1),
+                name: "Trip".to_owned(),
+                items: vec![ItemId(1), ItemId(2)],
+            }),
+            redo: Step::Change(LibraryChange::DeleteAlbum(AlbumId(1))),
+            items: Vec::new(),
+        };
+        history.record(album);
         history.record(entry("some", &[1, 2]));
         history.record(entry("all", &[3, 4]));
-        history.deleted([ItemId(2), ItemId(3), ItemId(4)]);
+        history.record(entry("undone", &[2]));
+        let undone = take(&mut history, Direction::Undo);
+        history.finished(undone, Direction::Undo);
 
-        let all = take(&mut history, Direction::Undo);
-        assert!(history.all_deleted(&all));
-        // Those left are undone; an album's change always comes back.
+        history.deleted(&[ItemId(2), ItemId(3), ItemId(4)].into_iter().collect());
+
+        // Nothing is left to redo, and "all" is gone.
+        assert_eq!(history.take(Direction::Redo), None);
         let some = take(&mut history, Direction::Undo);
-        assert!(!history.all_deleted(&some));
+        assert_eq!(some, entry("some", &[1]));
+        // The album comes back without the deleted picture, whose id a
+        // new one may have since.
         let album = take(&mut history, Direction::Undo);
-        assert!(!history.all_deleted(&album));
+        assert_eq!(
+            album.undo,
+            Step::Change(LibraryChange::RestoreAlbum {
+                album: AlbumId(1),
+                name: "Trip".to_owned(),
+                items: vec![ItemId(1)],
+            })
+        );
         assert_eq!(history.take(Direction::Undo), None);
+    }
+
+    #[test]
+    fn deleted_dates_leave_too() {
+        let mut history = History::default();
+        let date = |id| StoredDate {
+            id: ItemId(id),
+            captured: None,
+            marks: 0,
+        };
+        history.record(Entry {
+            what: "changed the date".to_owned(),
+            undo: Step::Dates(vec![date(1), date(2)]),
+            redo: Step::Dates(vec![date(1), date(2)]),
+            items: vec![ItemId(1), ItemId(2)],
+        });
+
+        history.deleted(&[ItemId(1)].into_iter().collect());
+
+        let entry = take(&mut history, Direction::Undo);
+        assert_eq!(entry.undo, Step::Dates(vec![date(2)]));
+        assert_eq!(entry.redo, Step::Dates(vec![date(2)]));
     }
 }

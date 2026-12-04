@@ -3337,20 +3337,42 @@ fn a_date_already_set_records_nothing_and_keeps_redo() {
 }
 
 #[gtk::test]
-fn undoing_after_a_deletion_for_good_says_the_items_are_gone() {
+fn items_deleted_for_good_leave_the_undo_history() {
     let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
+    let photo_ids: Vec<ItemId> = library
+        .items
+        .iter()
+        .filter(|item| item.kind == crate::source::MediaKind::Photo)
+        .map(|item| item.id)
+        .collect();
+    let (first, second) = (photo_ids[0], photo_ids[1]);
+    let trip = library
+        .albums
+        .create("Trip".to_owned(), vec![first, second]);
     let (window, root) = small_window(Rc::clone(&library));
+    // The album deleted, then a favourite, then a move to the Trash.
+    choose_in_sidebar(&root, "Trip");
+    header_button(&root, "Delete album…")
+        .expect("Delete album")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    dialog_button("Delete the album “Trip”?", "Delete")
+        .1
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    choose_in_sidebar(&root, "Photos");
     let view = shown_timeline(&root);
-    let photos = photos(&view);
-    let (first, second) = (
-        view.items()[photos[0] as usize].id,
-        view.items()[photos[1] as usize].id,
-    );
-    // A favourite first, then a move to the Trash.
-    click(&view, photos[1] as usize, NONE);
+    let at = |id: ItemId| {
+        view.items()
+            .iter()
+            .position(|item| item.id == id)
+            .expect("shown")
+    };
+    click(&view, at(second), NONE);
     assert!(press_shortcut(&window, "<Control>d"));
-    click(&view, photos[0] as usize, NONE);
+    click(&view, at(first), NONE);
     assert!(press_shortcut(&window, "Delete"));
+    // The first photo is deleted for good: a new one may get its id.
     choose_in_sidebar(&root, "Trash");
     let trash = shown_timeline(&root);
     click(&trash, 0, NONE);
@@ -3361,17 +3383,8 @@ fn undoing_after_a_deletion_for_good_says_the_items_are_gone() {
         .emit_clicked();
     run_for(Duration::from_millis(100));
     assert_eq!(*library.deletions.borrow(), [vec![first]]);
-    let stored = library.changes.borrow().len();
-    let photos_count = sidebar_count(&root, "Photos");
 
-    assert!(press_shortcut(&window, "<Control>z"));
-
-    // Nothing is asked of the library, and nothing comes back.
-    assert!(label_shown(&root, "Can’t undo: the items were deleted."));
-    assert_eq!(library.changes.borrow().len(), stored);
-    assert_eq!(trash.item_count(), 0);
-    assert_eq!(sidebar_count(&root, "Photos"), photos_count);
-    // The deletion is not undone either; the next Ctrl+Z goes on to the
+    // The move to the Trash left the history with it: Ctrl+Z undoes the
     // favourite.
     assert!(press_shortcut(&window, "<Control>z"));
     assert_eq!(
@@ -3381,6 +3394,18 @@ fn undoing_after_a_deletion_for_good_says_the_items_are_gone() {
             favourite: false
         })
     );
+    assert_eq!(trash.item_count(), 0);
+    // The album comes back without the deleted photo's id.
+    assert!(press_shortcut(&window, "<Control>z"));
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::RestoreAlbum {
+            album: trip,
+            name: "Trip".to_owned(),
+            items: vec![second],
+        })
+    );
+    assert_eq!(library.albums.items(trip), [second]);
     window.close();
     run_for(Duration::from_millis(50));
 }

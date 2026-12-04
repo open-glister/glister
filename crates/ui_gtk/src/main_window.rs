@@ -851,11 +851,9 @@ impl Navigation {
                     return;
                 }
             };
-            // Undo can no longer bring them back.
-            navigation
-                .undo_history
-                .borrow_mut()
-                .deleted(deleted.iter().copied());
+            // Undo can no longer bring them back, nor reach new items
+            // given their ids.
+            navigation.undo_history.borrow_mut().deleted(&deleted);
             let (gone, kept): (Vec<TimelineItem>, Vec<TimelineItem>) = items
                 .into_iter()
                 .partition(|item| deleted.contains(&item.id));
@@ -1183,23 +1181,12 @@ impl Navigation {
     }
 
     /// Undoes the last action done, or redoes the last one undone, then
-    /// says so. One whose items were all deleted for good since says it
-    /// cannot, and leaves the history.
+    /// says so.
     fn undo_or_redo(self: &Rc<Self>, direction: Direction) {
         let started = Instant::now();
-        let mut history = self.undo_history.borrow_mut();
-        let Some(entry) = history.take(direction) else {
+        let Some(entry) = self.undo_history.borrow_mut().take(direction) else {
             return;
         };
-        if history.all_deleted(&entry) {
-            // It leaves the history: it would fail again.
-            self.notifications.show(match direction {
-                Direction::Undo => "Can’t undo: the items were deleted.",
-                Direction::Redo => "Can’t redo: the items were deleted.",
-            });
-            return;
-        }
-        drop(history);
         let step = entry.step(direction).clone();
         self.apply(step, move |navigation, result| {
             let mut history = navigation.undo_history.borrow_mut();

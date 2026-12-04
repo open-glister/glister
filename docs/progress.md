@@ -399,9 +399,9 @@
   Ctrl+Z undoes and Ctrl+Shift+Z redoes, outside text fields; the note after an action carries
   an Undo button, and undo or redo says what it did ("Undid: moved 3 photos to the Trash.").
   Favourites, renames and new albums have no note, so they take the button away. Deleting for
-  good and emptying the Trash stay irreversible: an entry whose items are all gone says "Can’t
-  undo: the items were deleted." and is dropped, one partly gone undoes the rest; nothing is
-  recreated. Imports are not undoable. Redoing a restore restarts the 30-day Trash clock.
+  good and emptying the Trash stay irreversible: the deleted ids leave every entry at once
+  (`media_items` ids can be reused by a later import), an entry left with no item leaves the
+  history, and nothing is recreated. Imports are not undoable. Redoing a restore restarts the 30-day Trash clock.
   Sidecars follow: a date undone to another edit is written again; one undone to no edit takes
   Glister's date back out (`metadata_writer::remove_capture_time`), only where the value is
   the one Glister wrote, checked by parsing again. A sidecar left exactly as Glister's empty
