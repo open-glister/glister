@@ -802,6 +802,31 @@
   `jpegenc` still and an H.264 clip with sound, turned a quarter) through GStreamer, and a
   broken and a cut clip. Not measured: the cost added to each step of the viewer (one
   thread reading a photo's header segments), nor time to the first frame on the real desktop.
+- 2026-12-04: sharing (#35, branch `share`), no migration. A drag from a selected picture takes
+  the whole selection out of the window, and a drag from the fitted picture in the viewer takes
+  it; Ctrl+C (and "Copy") copies them. Both offer the originals as a `gdk::FileList`
+  (`text/uri-list`), as a copy only, never a move. A drag from a picture not selected, or from
+  empty space, still draws a rubber band; so a plain click on a selected picture now narrows the
+  selection on release, not on press (a drag, a double click, or a release as far from the press
+  as a drag would start, keeps it; holding the press longer does not). "Send by email…" (Email
+  portal, the files passed as descriptors), "Open with…" (`gtk::FileLauncher`, always asking) and
+  "Set as wallpaper…" (Wallpaper portal, with its preview; one photo) join the selection's menu in
+  their own section, and a labelled "Share" button in the header, and in the viewer's, opens them
+  as a menu; like the other labelled actions it folds into "More actions" when the header is
+  narrow, so the header's minimum width does not grow. The portals are called through GIO's D-Bus,
+  no new crate, and sit behind `share::Desktop`, so widget tests record the requests and never
+  reach a portal (`main_window::build_with`). The source gains `originals(ids)`, answered from
+  memory so a drag can name its files as it starts. Decision: what is shared is the original as it
+  is on disk, location included, without the Shotwell edits, everywhere: a drag cannot wait for
+  rendered copies, and one rule for every way is clearer; "Export…" stays the way to send edited
+  copies without location. Nothing in the Trash or whose original is missing is shared: one
+  missing original disables sharing for the whole selection. `--profile` landmark: "share: <way>
+  for N items". Not done: the email and wallpaper dialogs are not attached to the window (naming
+  it to a portal needs `gdk4-wayland`/`gdk4-x11`); no picture on the clipboard for a single photo
+  (it would need the full decode, or a custom lazy content provider); Print is #36 (fit or fill
+  and paper size are its own design); no landmark numbers yet for a drag of a very large selection
+  (one `GFile` per item). A drag from a selected picture in the Trash does nothing (it drew a band
+  before).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
