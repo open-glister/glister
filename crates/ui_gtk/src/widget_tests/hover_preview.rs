@@ -170,7 +170,7 @@ fn window(
         None,
         None,
         player.play(),
-        Rc::new(super::share::RecordingDesktop::default()),
+        super::share::recording(library).0,
     );
     window.set_default_size(1000, 700);
     window.present();
@@ -518,7 +518,7 @@ fn scrolling_frame_times_with_previews_on_and_off() {
             None,
             None,
             player.play(),
-            Rc::new(super::share::RecordingDesktop::default()),
+            super::share::recording(&library).0,
         );
         crate::frame_profile::install(&window);
         window.set_default_size(1400, 900);

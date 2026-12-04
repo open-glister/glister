@@ -140,10 +140,12 @@ impl Navigation {
         self.notifications.show("Removing the location…");
         let navigation = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let made = gio::spawn_blocking(|| {
-                share::new_copies_folder(&share::copies_root(), share::oldest_kept())
-            })
-            .await;
+            let Some(root) = navigation.upgrade().map(|strong| strong.copies.clone()) else {
+                return;
+            };
+            let made =
+                gio::spawn_blocking(move || share::new_copies_folder(&root, share::oldest_kept()))
+                    .await;
             let Some(strong) = navigation.upgrade() else {
                 return;
             };
@@ -212,13 +214,13 @@ impl Navigation {
 /// Removes `folder`, copies made for a share nothing will read, away from
 /// the main loop.
 fn discard(folder: PathBuf) {
-    drop(gio::spawn_blocking(move || std::fs::remove_dir_all(folder)));
+    drop(gio::spawn_blocking(move || share::remove_set(&folder)));
 }
 
-/// Removes the copies kept longer than [`share::COPIES_KEPT`], away from
-/// the main loop.
-pub(super) fn remove_old_copies() {
-    drop(gio::spawn_blocking(|| {
-        share::remove_copies_before(&share::copies_root(), share::oldest_kept());
+/// Removes the copies under `root` kept longer than
+/// [`share::COPIES_KEPT`], away from the main loop.
+pub(super) fn remove_old_copies(root: PathBuf) {
+    drop(gio::spawn_blocking(move || {
+        share::remove_copies_before(&root, share::oldest_kept());
     }));
 }

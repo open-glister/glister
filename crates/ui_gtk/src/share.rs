@@ -41,7 +41,7 @@
 use std::{
     cell::{Cell, RefCell},
     fs, io,
-    os::unix::fs::DirBuilderExt,
+    os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, SystemTime},
@@ -300,6 +300,48 @@ pub fn oldest_kept() -> SystemTime {
         .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
+/// Where pictures shared go: the desktop, and the folder copies made
+/// without location wait in.
+pub struct Sharing {
+    pub desktop: Rc<dyn Desktop>,
+    /// [`copies_root`], or a test's own folder.
+    pub copies: PathBuf,
+}
+
+impl Sharing {
+    /// The desktop's portals, the copies in the user's cache.
+    pub fn portals() -> Self {
+        Self {
+            desktop: Rc::new(Portals),
+            copies: copies_root(),
+        }
+    }
+}
+
+/// The start of the name of a set of copies, before a random UUID.
+const SET_PREFIX: &str = "copies-";
+
+/// Whether `name` is one [`new_copies_folder`] gives: [`SET_PREFIX`] and
+/// a UUID.
+fn is_set_name(name: &str) -> bool {
+    name.strip_prefix(SET_PREFIX).is_some_and(|uuid| {
+        uuid.len() == 36
+            && uuid.char_indices().all(|(index, c)| match index {
+                8 | 13 | 18 | 23 => c == '-',
+                _ => c.is_ascii_hexdigit(),
+            })
+    })
+}
+
+/// Whether `metadata`, read without following a link, is a folder of the
+/// user's own: never a link to one.
+fn own_folder(metadata: &fs::Metadata) -> bool {
+    metadata.file_type().is_dir()
+        && gio::Credentials::new()
+            .unix_user()
+            .is_ok_and(|user| user == metadata.uid())
+}
+
 /// Removes the sets of copies under `root` last changed before `cutoff`,
 /// then makes a new, empty folder for the next set and returns it. Blocks
 /// on the disk: for a worker thread.
@@ -309,26 +351,52 @@ pub fn new_copies_folder(root: &Path, cutoff: SystemTime) -> io::Result<PathBuf>
         .recursive(true)
         .mode(0o700)
         .create(root)?;
-    let folder = root.join(format!("copies-{}", glib::uuid_string_random()));
+    let folder = root.join(format!("{SET_PREFIX}{}", glib::uuid_string_random()));
     fs::DirBuilder::new().mode(0o700).create(&folder)?;
     Ok(folder)
 }
 
 /// Removes the sets of copies under `root` last changed before `cutoff`;
-/// one that cannot be removed waits for the next time. Blocks on the disk.
+/// one that cannot be removed waits for the next time. Only a real folder
+/// of the user's is looked into, and only its folders named as sets are
+/// removed: a link, there or in place of `root`, is never followed. Blocks
+/// on the disk.
 pub fn remove_copies_before(root: &Path, cutoff: SystemTime) {
+    if !fs::symlink_metadata(root).is_ok_and(|metadata| own_folder(&metadata)) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
     for entry in entries.flatten() {
-        let old = entry
-            .metadata()
-            .and_then(|metadata| metadata.modified())
-            .is_ok_and(|modified| modified < cutoff);
-        if old && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            let _ = fs::remove_dir_all(entry.path());
+        let path = entry.path();
+        let set = entry.file_name().to_str().is_some_and(is_set_name);
+        let old = fs::symlink_metadata(&path).is_ok_and(|metadata| {
+            own_folder(&metadata) && metadata.modified().is_ok_and(|modified| modified < cutoff)
+        });
+        if set && old {
+            remove_set(&path);
         }
     }
+}
+
+/// Removes the set of copies `folder`: its files, and any link in it
+/// itself, never what it points to, then the folder. A folder within it,
+/// which Glister never makes, keeps it there. Blocks on the disk.
+pub fn remove_set(folder: &Path) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        // The entry's own type: a link is not followed.
+        if entry
+            .file_type()
+            .is_ok_and(|kind| kind.is_file() || kind.is_symlink())
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    let _ = fs::remove_dir(folder);
 }
 
 /// The id of the "Remove location" check in a Share menu's model.
@@ -527,5 +595,45 @@ mod tests {
         assert!(third.is_dir() && root.join("note").is_file());
         // A root not made yet is no error.
         remove_copies_before(&dir.path().join("none"), SystemTime::now());
+    }
+
+    #[test]
+    fn removing_old_copies_follows_no_link_and_spares_other_folders() {
+        let later = SystemTime::now() + Duration::from_mins(1);
+        let dir = tempfile::tempdir().expect("temporary folder");
+        // Somewhere a link might point to: a folder named as a set.
+        let elsewhere = dir.path().join("elsewhere");
+        let precious = elsewhere.join(format!("{SET_PREFIX}{}", glib::uuid_string_random()));
+        fs::create_dir_all(&precious).expect("a folder");
+        fs::write(precious.join("photo.jpg"), b"keep").expect("a file");
+
+        // The root itself a link: left alone, and what it points to.
+        let linked_root = dir.path().join("linked");
+        std::os::unix::fs::symlink(&elsewhere, &linked_root).expect("a link");
+        remove_copies_before(&linked_root, later);
+        assert!(precious.join("photo.jpg").is_file());
+        assert!(linked_root.is_symlink());
+
+        // In a real root: a link named as a set, and a folder of another
+        // name, stay; a set holding a link loses the link, not its target.
+        let root = dir.path().join("shared");
+        let set = new_copies_folder(&root, SystemTime::UNIX_EPOCH).expect("a set");
+        fs::write(set.join("IMG_1.jpg"), b"copy").expect("a copy");
+        std::os::unix::fs::symlink(precious.join("photo.jpg"), set.join("link.jpg"))
+            .expect("a link");
+        let linked_set = root.join(format!("{SET_PREFIX}{}", glib::uuid_string_random()));
+        std::os::unix::fs::symlink(&precious, &linked_set).expect("a link");
+        let foreign = root.join("copies-mine");
+        fs::create_dir(&foreign).expect("a folder");
+        fs::write(foreign.join("photo.jpg"), b"keep").expect("a file");
+
+        remove_copies_before(&root, later);
+        assert!(!set.exists(), "the set goes");
+        assert!(linked_set.is_symlink() && precious.join("photo.jpg").is_file());
+        assert!(foreign.join("photo.jpg").is_file());
+        assert!(is_set_name(
+            &set.file_name().expect("a name").to_string_lossy()
+        ));
+        assert!(!is_set_name("copies-mine"));
     }
 }

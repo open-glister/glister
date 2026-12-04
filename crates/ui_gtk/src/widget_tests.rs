@@ -110,6 +110,8 @@ struct SmallLibrary {
     folder_gate: Option<async_channel::Receiver<()>>,
     /// Every export asked for, in order.
     exports: RefCell<Vec<(Vec<ItemId>, ExportSettings)>>,
+    /// The test's own folder: the only place its exports write to.
+    scratch: tempfile::TempDir,
     /// An export makes half its copies, then waits for a message here,
     /// when set; cancelled meanwhile, it stops there.
     export_gate: Option<async_channel::Receiver<()>>,
@@ -160,6 +162,7 @@ impl SmallLibrary {
             scanned: RefCell::default(),
             folder_gate: None,
             exports: RefCell::default(),
+            scratch: tempfile::tempdir().expect("a temporary folder"),
             export_gate: None,
             picture_gate: RefCell::default(),
             video_files: RefCell::default(),
@@ -509,16 +512,23 @@ impl LibrarySource for SmallLibrary {
         cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<ExportReport, String>> {
         let total = items.len() as u32;
-        // A small file for each photo, into a folder that exists.
+        // A small new file for each photo, only into a folder of the
+        // test's own: never over a file, never in the user's.
         let copies: Vec<PathBuf> = items
             .iter()
             .filter(|id| {
-                self.items
-                    .iter()
-                    .any(|item| item.id == **id && item.kind == crate::source::MediaKind::Photo)
+                settings.folder.starts_with(self.scratch.path())
+                    && self
+                        .items
+                        .iter()
+                        .any(|item| item.id == **id && item.kind == crate::source::MediaKind::Photo)
             })
             .map(|id| settings.folder.join(format!("{}.jpg", id.0)))
-            .filter(|copy| settings.folder.is_dir() && std::fs::write(copy, b"copy").is_ok())
+            .filter(|copy| {
+                std::fs::File::create_new(copy)
+                    .and_then(|mut file| std::io::Write::write_all(&mut file, b"copy"))
+                    .is_ok()
+            })
             .collect();
         self.exports.borrow_mut().push((items, settings));
         let gate = self.export_gate.clone();

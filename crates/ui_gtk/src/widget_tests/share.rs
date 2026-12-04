@@ -23,7 +23,7 @@ use super::{
     shown_timeline, test_application, tile_centre, viewer_widget,
 };
 use crate::{
-    share::{COPY_QUALITY, Desktop, copies_root},
+    share::{COPY_QUALITY, Desktop, Sharing},
     source::{ExportMetadata, LocalFuture, MediaKind, TimelineItem},
     timeline_view::TimelineView,
 };
@@ -75,12 +75,23 @@ impl Desktop for RecordingDesktop {
     }
 }
 
+/// Sharing with a recording desktop, the copies in `library`'s own
+/// temporary folder.
+pub(super) fn recording(library: &SmallLibrary) -> (Sharing, Rc<RecordingDesktop>) {
+    let desktop = Rc::new(RecordingDesktop::default());
+    let sharing = Sharing {
+        desktop: Rc::clone(&desktop) as _,
+        copies: library.scratch.path().join("shared"),
+    };
+    (sharing, desktop)
+}
+
 /// The main window over `library`, sharing with a recording desktop.
 fn share_window(
     library: Rc<SmallLibrary>,
 ) -> (gtk::ApplicationWindow, gtk::Widget, Rc<RecordingDesktop>) {
     crate::style::install();
-    let desktop = Rc::new(RecordingDesktop::default());
+    let (sharing, desktop) = recording(&library);
     let window = crate::main_window::build_with(
         &test_application(),
         library,
@@ -88,7 +99,7 @@ fn share_window(
         None,
         None,
         Rc::new(crate::video_player::preview),
-        Rc::clone(&desktop) as _,
+        sharing,
     );
     window.set_default_size(1000, 700);
     window.present();
@@ -313,15 +324,18 @@ fn close_menu(menu: &gtk::PopoverMenu) {
     run_for(Duration::from_millis(50));
 }
 
-/// Where the stand-in library wrote the copy of `item`: in a folder of
+/// Where the stand-in `library` wrote the copy of `item`: in a folder of
 /// its own under the copies' root, which holds it.
-fn assert_copy_of(file: &Path, item: &TimelineItem) {
+fn assert_copy_of(library: &SmallLibrary, file: &Path, item: &TimelineItem) {
     assert_eq!(
         file.file_name(),
         Some(std::ffi::OsStr::new(&format!("{}.jpg", item.id.0)))
     );
     let folder = file.parent().expect("its folder");
-    assert_eq!(folder.parent(), Some(copies_root().as_path()));
+    assert_eq!(
+        folder.parent(),
+        Some(library.scratch.path().join("shared").as_path())
+    );
     assert!(file.is_file(), "the copy waits for its reader");
 }
 
@@ -357,8 +371,8 @@ fn the_share_actions_ask_the_desktop_for_what_they_suit() {
     let asked_now = asked();
     let requests: Vec<&str> = asked_now.iter().map(|(what, _)| *what).collect();
     assert_eq!(requests, ["email", "open with", "wallpaper"]);
-    assert_copy_of(&asked_now[0].1[0], &items[photo]);
-    assert_copy_of(&asked_now[1].1[0], &items[photo]);
+    assert_copy_of(&library, &asked_now[0].1[0], &items[photo]);
+    assert_copy_of(&library, &asked_now[1].1[0], &items[photo]);
     assert_ne!(asked_now[0].1, asked_now[1].1, "each its own copies");
     assert_eq!(asked_now[2].1, [original(&items[photo])]);
     for (ids, settings) in library.exports.borrow().iter() {
@@ -380,7 +394,7 @@ fn the_share_actions_ask_the_desktop_for_what_they_suit() {
     assert_eq!(asked_now.len(), 1);
     assert_eq!(asked_now[0].0, "email");
     assert_eq!(asked_now[0].1.len(), 1);
-    assert_copy_of(&asked_now[0].1[0], &items[photo]);
+    assert_copy_of(&library, &asked_now[0].1[0], &items[photo]);
     assert!(note_says(
         &root,
         "Made 1 copy without location. 1 video left out: Glister cannot remove a video's \
@@ -437,7 +451,7 @@ fn the_share_actions_ask_the_desktop_for_what_they_suit() {
     let asked_now = asked();
     assert_eq!(asked_now[0], ("wallpaper", vec![original(&items[photo])]));
     assert_eq!(asked_now[1].0, "email");
-    assert_copy_of(&asked_now[1].1[0], &items[photo]);
+    assert_copy_of(&library, &asked_now[1].1[0], &items[photo]);
     window.close();
     run_for(Duration::from_millis(50));
 }

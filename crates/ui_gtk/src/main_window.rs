@@ -81,7 +81,7 @@ use crate::{
     search_field::SearchField,
     selection_actions::{self, Action, Selected, SelectionActions},
     settings_page::SettingsPage,
-    share::{Desktop, Portals, Share},
+    share::{Desktop, Share, Sharing},
     shortcuts::{self, Command, Scope},
     sidebar::{Destination, Sidebar},
     source::{
@@ -266,6 +266,8 @@ struct Navigation {
     writes: Rc<Writes>,
     /// What sharing asks of the desktop.
     desktop: Rc<dyn Desktop>,
+    /// Where copies made without location wait for their reader.
+    copies: PathBuf,
 }
 
 impl Navigation {
@@ -2262,12 +2264,12 @@ pub fn build(
         devices,
         origin,
         Rc::new(video_player::preview),
-        Rc::new(Portals),
+        Sharing::portals(),
     )
 }
 
 /// The same, with the videos of the timeline's tiles played by `play`,
-/// and what is shared handed to `desktop`.
+/// and what is shared handed as `sharing` says.
 pub fn build_with(
     app: &gtk::Application,
     source: Rc<dyn LibrarySource>,
@@ -2275,7 +2277,7 @@ pub fn build_with(
     devices: Option<Rc<dyn DeviceSource>>,
     origin: Option<glister_profiler::ProfileScope>,
     play: Play,
-    desktop: Rc<dyn Desktop>,
+    sharing: Sharing,
 ) -> gtk::ApplicationWindow {
     let window = gtk::ApplicationWindow::new(app);
     window.set_title(Some("Glister"));
@@ -2408,10 +2410,11 @@ pub fn build_with(
         export_choices: Rc::default(),
         undo_history: RefCell::default(),
         writes: Rc::default(),
-        desktop,
+        desktop: sharing.desktop,
+        copies: sharing.copies,
     });
     window.insert_action_group(selection_actions::GROUP, Some(&navigation.selection.group));
-    share::remove_old_copies();
+    share::remove_old_copies(navigation.copies.clone());
     navigation
         .actions
         .set_items(navigation.selection.header_items());
