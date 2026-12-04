@@ -109,6 +109,22 @@ impl LibraryStore {
             .optional()?)
     }
 
+    /// Everything the library knows about each of `ids` that exists,
+    /// trashed or not, in one query and in no particular order.
+    pub fn items(&self, ids: &[MediaItemId]) -> StoreResult<Vec<(MediaItemId, MediaItem)>> {
+        let mut statement = self.connection.prepare_cached(concat!(
+            "SELECT ",
+            item_columns!(),
+            ", id FROM media_items WHERE id IN rarray(?1)"
+        ))?;
+        let items = statement
+            .query_map([id_array(ids)], |row| {
+                Ok((id_from_db(row, 28, MediaItemId::new)?, item_from_row(row)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(items)
+    }
+
     /// Whether the library holds no item, not even in the Trash.
     pub fn is_empty(&self) -> StoreResult<bool> {
         Ok(self

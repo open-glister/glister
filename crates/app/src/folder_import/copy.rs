@@ -212,7 +212,7 @@ pub(super) fn remove_leftovers(folder: &Path) -> io::Result<usize> {
 
 /// The `number`th name to try for a file named `name`: `name` itself,
 /// then `IMG_1-1.jpg`, `IMG_1-2.jpg`… for `IMG_1.jpg`.
-pub(super) fn candidate_name(name: &OsStr, number: u32) -> OsString {
+pub(crate) fn candidate_name(name: &OsStr, number: u32) -> OsString {
     if number == 0 {
         return name.to_owned();
     }

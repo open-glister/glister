@@ -70,6 +70,7 @@ mod copy;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use copy::candidate_name;
 use copy::{AtName, Copied, CopyError};
 pub use copy::{Disk, Storage};
 

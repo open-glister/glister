@@ -163,6 +163,25 @@ fn an_item_round_trips_every_field() {
 }
 
 #[test]
+fn a_set_of_items_reads_in_one_call() {
+    let first = photo("a.jpg", Some(NOV_28_2026));
+    let second = video("b.mp4", NOV_28_2026 + DAY);
+    let (mut store, ids) = store_with(&[first.clone(), second.clone(), photo("c.jpg", None)]);
+    store.move_to_trash(&[ids[1]], NOV_28_2026).expect("trash");
+    let gone = MediaItemId::new(ids[2].get() + 1).expect("id");
+
+    let mut read = store.items(&[ids[0], ids[1], gone]).expect("items");
+    read.sort_by_key(|(id, _)| *id);
+
+    let trashed = MediaItem {
+        trashed_at_unix: Some(NOV_28_2026),
+        ..second
+    };
+    assert_eq!(read, [(ids[0], first), (ids[1], trashed)]);
+    assert_eq!(store.items(&[]), Ok(Vec::new()));
+}
+
+#[test]
 fn a_failed_batch_inserts_nothing() {
     let mut store = LibraryStore::open_in_memory().expect("store");
 
