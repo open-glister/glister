@@ -12,7 +12,7 @@ use crate::{
     schema::{
         SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
         SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL, SCHEMA_V10_SQL, SCHEMA_V11_SQL,
-        SCHEMA_V12_SQL, SCHEMA_V13_SQL, SCHEMA_V14_SQL, SCHEMA_V15_SQL,
+        SCHEMA_V12_SQL, SCHEMA_V13_SQL, SCHEMA_V14_SQL, SCHEMA_V15_SQL, SCHEMA_V16_SQL,
     },
     shotwell::shotwell_levels,
 };
@@ -117,9 +117,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V15_SQL,
         then: None,
     },
+    Migration {
+        version: 16,
+        description: "videos from Shotwell read again for their rotation",
+        sql: SCHEMA_V16_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 15;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 16;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -450,6 +456,37 @@ mod tests {
             .query_row("SELECT export_tags FROM preferences", [], |row| row.get(0))
             .expect("the preference");
         assert!(!on);
+    }
+
+    #[test]
+    fn a_version_15_library_reads_its_shotwell_videos_again() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 15).expect("version 15");
+        // 1 is a photo and 2 a video from Shotwell; 3 is a video from
+        // elsewhere. All were read.
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
+                    imported_at_unix, file_facts_read) \
+                    VALUES (1, 0, X'61', 10, 'image/jpeg', 0, 1), \
+                           (2, 1, X'62', 10, 'video/mp4', 0, 1), \
+                           (3, 1, X'63', 10, 'video/mp4', 0, 1); \
+                 INSERT INTO shotwell_items (shotwell_kind, shotwell_id, item_id, \
+                    shotwell_path, flags, rating) \
+                    VALUES (0, 1, 1, X'2F61', 0, 0), (1, 1, 2, X'2F62', 0, 0);",
+            )
+            .expect("insert");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let unread: Vec<i64> = connection
+            .prepare("SELECT id FROM media_items WHERE file_facts_read = 0 ORDER BY id")
+            .expect("prepare")
+            .query_map([], |row| row.get(0))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows");
+        assert_eq!(unread, [2]);
     }
 
     #[test]

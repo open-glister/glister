@@ -49,8 +49,9 @@ pub struct FileFacts {
     pub mime_type: Option<String>,
     pub captured: Option<CaptureTime>,
     pub pixel_size: Option<PixelSize>,
-    /// Kept only for items not from Shotwell, whose orientation holds the
-    /// rotations made there.
+    /// Kept for photos from Shotwell, whose orientation holds the rotations
+    /// made there; Shotwell does not rotate videos, so a video's comes from
+    /// its file.
     pub orientation: Option<Orientation>,
     pub video_duration: Option<Duration>,
     /// The camera, exposure and capture modes, when the file's metadata
@@ -133,7 +134,8 @@ impl LibraryStore {
                     mime_type = COALESCE(?3, mime_type), \
                     width = COALESCE(?4, width), height = COALESCE(?5, height), \
                     orientation = CASE \
-                        WHEN EXISTS (SELECT 1 FROM shotwell_items WHERE item_id = ?1) \
+                        WHEN kind = 0 \
+                         AND EXISTS (SELECT 1 FROM shotwell_items WHERE item_id = ?1) \
                         THEN orientation ELSE COALESCE(?6, orientation) END, \
                     video_duration_ms = COALESCE(?7, video_duration_ms), \
                     camera_make = CASE WHEN ?8 THEN ?9 ELSE camera_make END, \

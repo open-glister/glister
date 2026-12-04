@@ -553,3 +553,11 @@ pub(crate) const SCHEMA_V15_SQL: &str = r#"
 -- default) for none: a copy for sharing says only what the user chose.
 ALTER TABLE preferences ADD COLUMN export_tags INTEGER NOT NULL DEFAULT 0 CHECK (export_tags IN (0, 1));
 "#;
+
+/// Migration 16: videos from Shotwell read again, to take their rotation
+/// from the file (Shotwell does not rotate videos).
+pub(crate) const SCHEMA_V16_SQL: &str = r#"
+UPDATE media_items SET file_facts_read = 0
+WHERE kind = 1 AND file_facts_read = 1
+  AND id IN (SELECT item_id FROM shotwell_items);
+"#;

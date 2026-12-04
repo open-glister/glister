@@ -1037,6 +1037,45 @@ fn an_item_not_from_shotwell_takes_the_files_orientation() {
 }
 
 #[test]
+fn a_video_from_shotwell_takes_the_files_orientation() {
+    // Shotwell does not rotate videos: a phone's portrait video is
+    // known only from its file.
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    let mut clip = shotwell_photo(3, "c.mp4");
+    clip.source.kind = MediaKind::Video;
+    clip.item = video("c.mp4", NOV_28_2026);
+    let batch = ShotwellBatch {
+        items: vec![clip],
+        events: Vec::new(),
+        tags: Vec::new(),
+    };
+    store
+        .merge_shotwell(&batch, Path::new("/shotwell"))
+        .expect("merge");
+    let id = store.unread_files().expect("unread")[0].id;
+
+    let facts = FileFacts {
+        mime_type: Some("video/mp4".to_owned()),
+        pixel_size: PixelSize::new(1920, 1080),
+        orientation: Some(Orientation::Rotate90),
+        ..FileFacts::default()
+    };
+    store
+        .record_file_facts(&[(id, facts)], &TimeZone::UTC)
+        .expect("facts");
+
+    let item = store.item(id).expect("item").expect("c.mp4");
+    assert_eq!(item.orientation, Orientation::Rotate90);
+
+    // Importing the same Shotwell library again keeps it.
+    store
+        .merge_shotwell(&batch, Path::new("/shotwell"))
+        .expect("merge again");
+    let item = store.item(id).expect("item").expect("c.mp4");
+    assert_eq!(item.orientation, Orientation::Rotate90);
+}
+
+#[test]
 fn an_unreadable_file_keeps_every_stored_fact() {
     let (mut store, ids) = store_with(&[photo("a.raw", Some(NOV_28_2026))]);
     let before = store.item(ids[0]).expect("item");
