@@ -63,6 +63,8 @@ struct SmallLibrary {
     missing: RefCell<std::collections::HashMap<ItemId, PathBuf>>,
     /// How many thumbnails were asked for.
     thumbnails_asked: Cell<usize>,
+    /// The thumbnails that decode; the others cannot be made.
+    thumbnails: RefCell<std::collections::HashMap<ItemId, gdk::Texture>>,
     delivered: Cell<bool>,
     details_delay: Cell<Option<async_channel::Receiver<()>>>,
     blurred_fill: Cell<bool>,
@@ -139,6 +141,7 @@ impl SmallLibrary {
             restored_dates: RefCell::default(),
             missing: RefCell::default(),
             thumbnails_asked: Cell::new(0),
+            thumbnails: RefCell::default(),
             items,
             delivered: Cell::new(false),
             details_delay: Cell::new(None),
@@ -222,6 +225,9 @@ impl LibrarySource for SmallLibrary {
 
     fn thumbnail(&self, id: ItemId, _edge: u32) -> LocalFuture<Result<gdk::Texture, NoThumbnail>> {
         self.thumbnails_asked.set(self.thumbnails_asked.get() + 1);
+        if let Some(texture) = self.thumbnails.borrow().get(&id) {
+            return ready(Ok(texture.clone()));
+        }
         ready(Err(match self.missing.borrow().get(&id) {
             Some(path) => NoThumbnail::Missing(path.clone()),
             None => NoThumbnail::Unavailable,

@@ -917,6 +917,15 @@
   about 50,000 synthetic items in about 5,000 events, load average 7–10 from other builds): 10.5 ms median
   (10.3–11.5). Not done: merging, splitting, events made at import (#14's next parts).
 
+- 2026-12-04: skimming an event's cover (#14, branch `skim`), no migration. Moving the pointer
+  across a card's cover shows the event's items as the event's page orders them (hidden and
+  trashed left out), the left edge the oldest and the right edge the newest; leaving brings the
+  cover back. The first move over a cover reads the event's item ids in the event page's one
+  query (landmark `events: N items to skim read`); each picture then comes from the covers'
+  thumbnail requests and 64 MiB cache at the card's size, asynchronously, the last one shown
+  staying meanwhile and a superseded request dropped. Videos show their poster thumbnail. No
+  position bar. Not measured.
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

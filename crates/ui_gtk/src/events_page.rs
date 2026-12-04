@@ -11,6 +11,13 @@
 //! changes how many cards a row holds. A card asks the source for its
 //! cover's thumbnail when it shows, keeps the recent ones, and drops the
 //! request when it scrolls away.
+//!
+//! Moving the pointer across a cover skims the event, as iPhoto did: its
+//! left edge shows the event's first picture, its right edge the last. The
+//! event's items are read once, when the pointer enters, and a picture
+//! comes through the same thumbnails as the covers; the one shown stays
+//! until the next arrives, and the cover comes back when the pointer
+//! leaves.
 
 use std::{
     cell::{Cell, RefCell},
@@ -196,6 +203,32 @@ struct Shared {
 /// What a card's click calls.
 type OpenEvent = Rc<dyn Fn(EventId)>;
 
+/// The item of `items` shown with the pointer `at` a fraction of the
+/// cover's width: the first at 0, the last at 1.
+fn skimmed(items: &[ItemId], at: f64) -> Option<ItemId> {
+    let last = items.len().checked_sub(1)?;
+    // A negative or NaN place converts to 0.
+    let index = (at * items.len() as f64) as usize;
+    items.get(index.min(last)).copied()
+}
+
+/// A skim, while the pointer is over a cover: the event's items once
+/// read, and where the pointer is across the cover, from 0 to 1.
+struct Skim {
+    items: Vec<ItemId>,
+    at: f64,
+    /// Reading the items.
+    query: Option<glib::JoinHandle<()>>,
+}
+
+impl Drop for Skim {
+    fn drop(&mut self) {
+        if let Some(query) = self.query.take() {
+            query.abort();
+        }
+    }
+}
+
 /// A card: the cover, the title and the count, in a slot of its row that
 /// keeps its place while it shows no event.
 struct Card {
@@ -204,10 +237,12 @@ struct Card {
     cover: EventCover,
     title: gtk::Label,
     subtitle: gtk::Label,
-    event: Cell<Option<EventId>>,
-    /// The cover shown or asked for, at its size.
+    /// The event shown, with its cover.
+    event: Cell<Option<(EventId, ItemId)>>,
+    /// The picture shown or asked for, at its size.
     shown: Cell<Option<(ItemId, u32)>>,
     request: RefCell<Option<glib::JoinHandle<()>>>,
+    skim: RefCell<Option<Skim>>,
 }
 
 impl Card {
@@ -240,6 +275,7 @@ impl Card {
             event: Cell::default(),
             shown: Cell::default(),
             request: RefCell::default(),
+            skim: RefCell::default(),
         });
         let (weak_card, weak_shared) = (Rc::downgrade(&card), Rc::downgrade(shared));
         card.button.connect_clicked(move |_| {
@@ -247,46 +283,157 @@ impl Card {
                 return;
             };
             let open = shared.open.borrow().clone();
-            if let (Some(event), Some(open)) = (card.event.get(), open) {
+            if let (Some((event, _)), Some(open)) = (card.event.get(), open) {
                 open(event);
             }
         });
+        card.connect_skimming(shared);
         card
     }
 
-    /// Shows `event`, or nothing, keeping the card's place.
+    /// Skims the event while the pointer is over the cover.
+    fn connect_skimming(self: &Rc<Self>, shared: &Rc<Shared>) {
+        let upgrade = {
+            let (card, shared) = (Rc::downgrade(self), Rc::downgrade(shared));
+            move || Some((card.upgrade()?, shared.upgrade()?))
+        };
+        let motion = gtk::EventControllerMotion::new();
+        let entered = upgrade.clone();
+        motion.connect_enter(move |_, x, _| {
+            if let Some((card, shared)) = entered() {
+                card.skim_at(x, &shared);
+            }
+        });
+        let moved = upgrade.clone();
+        motion.connect_motion(move |_, x, _| {
+            if let Some((card, shared)) = moved() {
+                card.skim_at(x, &shared);
+            }
+        });
+        motion.connect_leave(move |_| {
+            if let Some((card, shared)) = upgrade() {
+                card.end_skim(&shared);
+            }
+        });
+        self.cover.add_controller(motion);
+    }
+
+    /// The pointer is over the cover at `x`: shows the item there, once
+    /// the event's items are read. The first move reads them, as does
+    /// the first after the card shows another event under a still pointer.
+    fn skim_at(self: &Rc<Self>, x: f64, shared: &Rc<Shared>) {
+        let at = x / f64::from(self.cover.width().max(1));
+        let skimming = self
+            .skim
+            .borrow_mut()
+            .as_mut()
+            .map(|skim| skim.at = at)
+            .is_some();
+        if skimming {
+            self.show_skimmed(shared);
+        } else {
+            self.start_skim(at, shared);
+        }
+    }
+
+    /// Reads the event's items, to skim them from `at`.
+    fn start_skim(self: &Rc<Self>, at: f64, shared: &Rc<Shared>) {
+        let Some((event, _)) = self.event.get() else {
+            return;
+        };
+        let started = Instant::now();
+        let items = shared.source.event_items(event);
+        let (weak_card, weak_shared) = (Rc::downgrade(self), Rc::downgrade(shared));
+        let query = glib::spawn_future_local(async move {
+            // Unread, the cover stays.
+            let Ok(items) = items.await else {
+                return;
+            };
+            glister_profiler::profile!(
+                "events: {} items to skim read in {:.2}ms",
+                items.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            let (Some(card), Some(shared)) = (weak_card.upgrade(), weak_shared.upgrade()) else {
+                return;
+            };
+            if let Some(skim) = card.skim.borrow_mut().as_mut() {
+                // The event page lists them newest first; skimming runs
+                // as time does, the oldest at the left.
+                skim.items = items.into_iter().rev().collect();
+                skim.query = None;
+            }
+            card.show_skimmed(&shared);
+        });
+        self.skim.replace(Some(Skim {
+            items: Vec::new(),
+            at,
+            query: Some(query),
+        }));
+    }
+
+    /// Shows the item under the pointer, once the items are read.
+    fn show_skimmed(&self, shared: &Rc<Shared>) {
+        let item = self
+            .skim
+            .borrow()
+            .as_ref()
+            .and_then(|skim| skimmed(&skim.items, skim.at));
+        if let Some(item) = item {
+            self.show_cover(item, shared.edge.get(), shared);
+        }
+    }
+
+    /// The pointer left: the cover comes back.
+    fn end_skim(&self, shared: &Rc<Shared>) {
+        self.skim.take();
+        if let Some((_, cover)) = self.event.get() {
+            self.show_cover(cover, shared.edge.get(), shared);
+        }
+    }
+
+    /// Shows `event`, or nothing, keeping the card's place. A skim ends.
     fn show(&self, event: Option<&Event>, shared: &Rc<Shared>) {
+        self.skim.take();
         self.button.set_visible(event.is_some());
-        self.event.set(event.map(|event| event.id));
+        let shown = event.map(|event| (event.id, event.cover));
+        let previous = self.event.replace(shown);
+        if previous.map(|(id, _)| id) != shown.map(|(id, _)| id) {
+            // Another event's picture never stands for this one.
+            self.shown.set(None);
+            if let Some(request) = self.request.take() {
+                request.abort();
+            }
+            self.cover.set_texture(None);
+        }
         let Some(event) = event else {
-            self.show_cover(None, shared);
             return;
         };
         self.title.set_label(&event_title(event));
         self.subtitle
             .set_label(&format::photos_and_videos(event.photos, event.videos));
-        self.show_cover(Some((event.cover, shared.edge.get())), shared);
+        self.show_cover(event.cover, shared.edge.get(), shared);
     }
 
-    /// Shows the thumbnail of `cover`, at its size, kept or asked for;
-    /// a request for another one is dropped.
-    fn show_cover(&self, cover: Option<(ItemId, u32)>, shared: &Rc<Shared>) {
-        if self.shown.replace(cover) == cover {
+    /// Shows the thumbnail of `item`, one of the event's, `edge` large,
+    /// kept or asked for; a request for another one is dropped. The
+    /// picture shown stays until the one asked for comes.
+    fn show_cover(&self, item: ItemId, edge: u32, shared: &Rc<Shared>) {
+        if self.shown.replace(Some((item, edge))) == Some((item, edge)) {
             return;
         }
         if let Some(request) = self.request.take() {
             request.abort();
         }
-        let kept = cover.and_then(|(item, edge)| shared.cache.borrow_mut().get(item, edge));
-        self.cover.set_texture(kept.as_ref());
-        let Some((item, edge)) = cover.filter(|_| kept.is_none()) else {
+        if let Some(kept) = shared.cache.borrow_mut().get(item, edge) {
+            self.cover.set_texture(Some(&kept));
             return;
-        };
+        }
         let thumbnail = shared.source.thumbnail(item, edge);
         let (weak_cover, weak_shared) = (self.cover.downgrade(), Rc::downgrade(shared));
         self.request
             .replace(Some(glib::spawn_future_local(async move {
-                // No thumbnail: the cover's background stays.
+                // No thumbnail: what the cover shows stays.
                 let Ok(texture) = thumbnail.await else {
                     return;
                 };
@@ -690,6 +837,20 @@ mod tests {
         // on a scaled display.
         assert_eq!(cover_edge(48 + 190, 1, 1), 256);
         assert_eq!(cover_edge(48 + 190, 1, 2), 512);
+    }
+
+    #[test]
+    fn the_pointer_across_the_cover_picks_an_item() {
+        let items = [ItemId(1), ItemId(2), ItemId(3), ItemId(4)];
+        assert_eq!(skimmed(&items, 0.0), Some(ItemId(1)));
+        assert_eq!(skimmed(&items, 0.24), Some(ItemId(1)));
+        assert_eq!(skimmed(&items, 0.25), Some(ItemId(2)));
+        assert_eq!(skimmed(&items, 0.5), Some(ItemId(3)));
+        assert_eq!(skimmed(&items, 0.99), Some(ItemId(4)));
+        // Past either edge, as a pointer leaving can report.
+        assert_eq!(skimmed(&items, 1.0), Some(ItemId(4)));
+        assert_eq!(skimmed(&items, -0.1), Some(ItemId(1)));
+        assert_eq!(skimmed(&[], 0.5), None);
     }
 
     #[test]
