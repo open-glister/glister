@@ -9,8 +9,9 @@
 //! - EXIF: `kamadak-exif`, the mature pure-Rust reader. It reads JPEG, PNG
 //!   (`eXIf`), TIFF, HEIF/AVIF and WebP. `gufo` (glycin's own metadata crate)
 //!   needs the whole file in memory and has no HEIF support; `nom-exif` adds
-//!   video containers we do not need here. JPEG XL's `Exif` box, usually
-//!   Brotli-compressed (`brob`), is found by the `container` module.
+//!   video containers we do not need here. WebP's `EXIF` chunk and JPEG
+//!   XL's `Exif` box, usually Brotli-compressed (`brob`), are found by the
+//!   `container` module, which bounds them.
 //!   BMP and GIF carry no EXIF.
 //! - XMP: no pure-Rust crate reads XMP from all these containers, so
 //!   the `container` module locates the packet (JPEG `APP1`, PNG `iTXt`, TIFF tag 700)
@@ -317,7 +318,13 @@ pub fn read_photo_metadata(path: &Path) -> Result<PhotoMetadata, MetadataError> 
                 (exif, xmp)
             }
         }
-        ImageFormat::Heif | ImageFormat::Avif | ImageFormat::Webp => (
+        // kamadak-exif would read through the image data, and an EXIF chunk
+        // of any size; the container walk seeks and bounds it.
+        ImageFormat::Webp => (
+            container::scan_webp(&mut reader)?.and_then(parse_exif),
+            None,
+        ),
+        ImageFormat::Heif | ImageFormat::Avif => (
             exif::Reader::new()
                 .continue_on_error(true)
                 .read_from_container(&mut reader)

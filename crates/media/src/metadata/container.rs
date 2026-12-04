@@ -2,11 +2,12 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! Container walking: finds the EXIF and XMP blocks of JPEG and PNG files,
-//! the EXIF box of JPEG XL files, the MPF image index, and checks that
-//! appended payloads really exist.
+//! the EXIF chunk of WebP files and the EXIF box of JPEG XL files, the MPF
+//! image index, and checks that appended payloads really exist.
 //!
 //! Only metadata segments are read into memory, each bounded by its format
-//! (JPEG segments are at most 64 KiB); image data is skipped with seeks.
+//! (JPEG segments are at most 64 KiB) or by [`MAX_METADATA_BLOCK`]; image
+//! data is skipped with seeks.
 
 use std::io::{self, Read, Seek, SeekFrom};
 
@@ -22,13 +23,13 @@ const JPEG_ISO_GAIN_MAP_SIGNATURE: &[u8] = b"urn:iso:std:iso:ts:21496:-1\0";
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const PNG_XMP_KEYWORD: &[u8] = b"XML:com.adobe.xmp";
-/// PNG metadata chunks larger than this are skipped, not read.
-const PNG_MAX_METADATA_CHUNK: u32 = 4 * 1024 * 1024;
+
+/// PNG and WebP metadata chunks and JPEG XL metadata boxes (compressed or
+/// not) larger than this are skipped, not read.
+const MAX_METADATA_BLOCK: u32 = 4 * 1024 * 1024;
 
 /// The JPEG XL container's signature box (ISO/IEC 18181-2, 9.1).
 const JXL_CONTAINER_SIGNATURE: &[u8] = b"\0\0\0\x0cJXL \r\n\x87\n";
-/// JPEG XL metadata boxes larger than this, compressed or not, are skipped.
-const JXL_MAX_METADATA_BOX: u64 = 4 * 1024 * 1024;
 
 /// What the segments of a JPEG primary image say before its scan data.
 #[derive(Debug, Default)]
@@ -213,7 +214,7 @@ fn walk_png<R: Read + Seek>(reader: &mut R, facts: &mut PngFacts) -> io::Result<
         }
         let wanted =
             (kind == b"eXIf" && facts.exif.is_none()) || (kind == b"iTXt" && facts.xmp.is_none());
-        if wanted && length <= PNG_MAX_METADATA_CHUNK {
+        if wanted && length <= MAX_METADATA_BLOCK {
             let mut data = vec![0; length as usize];
             reader.read_exact(&mut data)?;
             if kind == b"eXIf" {
@@ -291,10 +292,10 @@ fn walk_jxl<R: Read + Seek>(reader: &mut R, exif: &mut Option<Vec<u8>>) -> io::R
             _ => None,
         };
         match compressed {
-            Some(compressed) if length <= JXL_MAX_METADATA_BOX => {
-                let mut data = vec![0; (end - reader.stream_position()?) as usize];
-                reader.read_exact(&mut data)?;
-                *exif = jxl_exif(data, compressed);
+            Some(compressed) if length <= u64::from(MAX_METADATA_BLOCK) => {
+                let length = end - reader.stream_position()?;
+                let data = read_up_to(reader, length)?;
+                *exif = data.and_then(|data| jxl_exif(data, compressed));
                 return Ok(());
             }
             _ => {
@@ -308,18 +309,65 @@ fn walk_jxl<R: Read + Seek>(reader: &mut R, exif: &mut Option<Vec<u8>>) -> io::R
 /// header (usually 0), then the EXIF block.
 fn jxl_exif(mut data: Vec<u8>, compressed: bool) -> Option<Vec<u8>> {
     if compressed {
-        let mut plain = Vec::new();
-        brotli_decompressor::Decompressor::new(data.as_slice(), 4096)
-            .take(JXL_MAX_METADATA_BOX + 1)
-            .read_to_end(&mut plain)
-            .ok()?;
-        if plain.len() as u64 > JXL_MAX_METADATA_BOX {
-            return None;
-        }
-        data = plain;
+        data = decompress_brotli(&data)?;
     }
     let offset = u32::from_be_bytes(data.get(..4)?.try_into().ok()?) as usize;
     Some(data.get(offset.checked_add(4)?..)?.to_vec())
+}
+
+/// A Brotli stream (RFC 7932) of at most [`MAX_METADATA_BLOCK`] bytes once
+/// decompressed, or `None`. Large-window streams (windows up to 1 GiB, an
+/// extension the decoder accepts by default) are refused: JPEG XL boxes
+/// are RFC 7932 streams, whose windows are at most 16 MiB.
+pub(super) fn decompress_brotli(compressed: &[u8]) -> Option<Vec<u8>> {
+    let mut decoder = brotli_decompressor::Decompressor::new(compressed, 4096);
+    if !decoder.set_parameter(
+        brotli_decompressor::BrotliDecoderParameter::BROTLI_DECODER_PARAM_LARGE_WINDOW,
+        0,
+    ) {
+        return None;
+    }
+    let mut plain = Vec::new();
+    decoder
+        .take(u64::from(MAX_METADATA_BLOCK) + 1)
+        .read_to_end(&mut plain)
+        .ok()?;
+    (plain.len() <= MAX_METADATA_BLOCK as usize).then_some(plain)
+}
+
+/// Walks the chunks of a WebP file (RIFF) for its `EXIF` chunk, a TIFF
+/// structure. A truncated file keeps what was found before the end.
+pub(super) fn scan_webp<R: Read + Seek>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
+    let mut exif = None;
+    tolerate_truncation(walk_webp(reader, &mut exif))?;
+    Ok(exif)
+}
+
+fn walk_webp<R: Read + Seek>(reader: &mut R, exif: &mut Option<Vec<u8>>) -> io::Result<()> {
+    let mut header = [0; 12];
+    reader.read_exact(&mut header)?;
+    if &header[..4] != b"RIFF" || &header[8..] != b"WEBP" {
+        return Ok(());
+    }
+    loop {
+        let mut chunk = [0; 8];
+        reader.read_exact(&mut chunk)?;
+        let size = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        if &chunk[..4] == b"EXIF" && size <= MAX_METADATA_BLOCK {
+            *exif = read_up_to(reader, u64::from(size))?;
+            return Ok(());
+        }
+        // Chunks are padded to an even size.
+        reader.seek(SeekFrom::Current(i64::from(size) + i64::from(size % 2)))?;
+    }
+}
+
+/// The next `length` bytes, or `None` if the file ends before them. Memory
+/// grows with the bytes read, never with a length the file claims.
+fn read_up_to<R: Read>(reader: &mut R, length: u64) -> io::Result<Option<Vec<u8>>> {
+    let mut data = Vec::new();
+    reader.take(length).read_to_end(&mut data)?;
+    Ok((data.len() as u64 == length).then_some(data))
 }
 
 /// Places GContainer directory items: everything after the primary item is

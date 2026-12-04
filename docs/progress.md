@@ -489,7 +489,11 @@
   `reader_type` leaves the reader, and the metadata reader rewound it first; every WebP lost its
   date, size and orientation. JPEG XL now reads its `Exif` box, stored or Brotli-compressed
   (`brob`, as `cjxl` writes it; `brotli-decompressor`, pure Rust, no unsafe code, output capped
-  at 4 MiB); the codestream's orientation wins over the EXIF one, as for HEIF. Folder import,
+  at 4 MiB, large-window streams refused); the codestream's orientation wins over the EXIF one,
+  as for HEIF. WebP's `EXIF` chunk is found by seeking past the RIFF chunks and read only up to
+  4 MiB (kamadak-exif would read through the image data and any chunk size). Reviewed by
+  gpt-6.2-astra high: those two bounds fixed; a budget for JPEG XL files made of endless empty
+  padding boxes declined. Folder import,
   the Shotwell import (it maps Shotwell's own format codes, no filter), the indexer, thumbnails,
   the viewer and export needed no other change. `synthetic::format_samples` gives one 128 x 64
   photo per format (JPEG, PNG, TIFF and BMP written in Rust; WebP, HEIC, AVIF, JPEG XL and GIF

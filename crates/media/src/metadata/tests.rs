@@ -498,3 +498,79 @@ fn a_sidecar_states_its_original_date_but_not_the_digitised_one() {
     let malformed = write_fixture(&dir, "malformed.jpg.xmp", b"<x:xmpmeta");
     assert_eq!(read_sidecar_capture_time(&malformed), None);
 }
+
+/// A WebP file of `chunks` (four-character code, payload), each padded to
+/// an even size, after a `VP8X` header for a 64 × 48 image.
+fn webp(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    let vp8x: &[u8] = &[0, 0, 0, 0, 63, 0, 0, 47, 0, 0];
+    let mut body = b"WEBP".to_vec();
+    for (kind, payload) in std::iter::once((b"VP8X", vp8x)).chain(chunks.iter().copied()) {
+        body.extend_from_slice(kind);
+        body.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        body.extend_from_slice(payload);
+        if payload.len() % 2 == 1 {
+            body.push(0);
+        }
+    }
+    let mut file = b"RIFF".to_vec();
+    file.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    file.extend_from_slice(&body);
+    file
+}
+
+/// The EXIF block (TIFF structure) a JPEG of `metadata` carries.
+fn exif_block(metadata: &PhotoMetadata) -> Vec<u8> {
+    let jpeg = synthetic::jpeg(&pixels(), 64, 48, metadata, None).expect("encode");
+    synthetic::jpeg_segments(&jpeg)
+        .into_iter()
+        .find_map(|(marker, payload)| {
+            let exif = payload.strip_prefix(b"Exif\0\0")?;
+            (marker == 0xE1).then(|| exif.to_vec())
+        })
+        .expect("EXIF segment")
+}
+
+/// The `EXIF` chunk is found past other chunks, odd-sized ones padded; one
+/// that claims more than the file holds, or more than 4 MiB, is not read.
+#[test]
+fn a_webp_exif_chunk_is_found_and_bounded() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let exif = exif_block(&full_metadata());
+    let found = webp(&[(b"ICCP", &b"odd"[..]), (b"EXIF", &exif)]);
+    let read = read_photo_metadata(&write_fixture(&dir, "a.webp", &found)).expect("read");
+    assert_eq!(read.format, ImageFormat::Webp);
+    assert_eq!(read.display_size(), (48, 64));
+    assert_eq!(read.captured, full_metadata().captured);
+
+    // A header claiming 1 GiB over 16 bytes of data.
+    let mut claimed = webp(&[(b"EXIF", &[0; 16])]);
+    let at = claimed.len() - 16 - 4;
+    claimed[at..at + 4].copy_from_slice(&(1u32 << 30).to_le_bytes());
+    let oversized = webp(&[(b"EXIF", &vec![0; 4 * 1024 * 1024 + 2])]);
+    for (name, bytes) in [("claimed.webp", claimed), ("oversized.webp", oversized)] {
+        let read = read_photo_metadata(&write_fixture(&dir, name, &bytes)).expect(name);
+        assert_eq!(
+            (read.format, read.display_size(), read.captured),
+            (ImageFormat::Webp, (64, 48), None),
+            "{name}"
+        );
+    }
+}
+
+/// RFC 7932 streams decode; large-window ones, which the decoder accepts
+/// unless told otherwise, are refused.
+#[test]
+fn brotli_large_window_streams_are_refused() {
+    use std::io::Read as _;
+
+    // An empty stream, 64 KiB window: WBITS 0, then ISLAST and ISLASTEMPTY.
+    assert_eq!(container::decompress_brotli(&[0x06]), Some(Vec::new()));
+    // The same with the large-window marker (WBITS 0x11) and a 1 GiB window.
+    let large = [0x11, 0b1101_1110];
+    let mut default = Vec::new();
+    brotli_decompressor::Decompressor::new(&large[..], 4096)
+        .read_to_end(&mut default)
+        .expect("the decoder's default accepts large windows");
+    assert!(default.is_empty());
+    assert_eq!(container::decompress_brotli(&large), None);
+}
