@@ -179,15 +179,26 @@ pub enum DateChange {
     Year(i32),
 }
 
+/// An import into the library, named by the Unix second it started:
+/// items imported together share it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ImportBatch(pub i64);
+
 /// One photo or video on the timeline.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TimelineItem {
     pub id: ItemId,
+    /// The capture time, or the import time, read on the same clock, for
+    /// an item without one.
     pub captured_at: LocalDateTime,
     /// Width over height as displayed, after the orientation flag.
     pub aspect_ratio: f32,
     pub kind: MediaKind,
     pub favourite: bool,
+    /// Whether the item has a capture time.
+    pub dated: bool,
+    /// The import that brought it in.
+    pub import: ImportBatch,
 }
 
 /// What a capture-mode badge says about how the item was taken.

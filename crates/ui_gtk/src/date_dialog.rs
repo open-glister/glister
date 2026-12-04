@@ -496,6 +496,8 @@ mod tests {
                 MediaKind::Photo
             },
             favourite: false,
+            dated: true,
+            import: crate::source::ImportBatch(0),
         }
     }
 

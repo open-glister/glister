@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Where every month header and thumbnail of the timeline goes, as pure
+//! Where every section header and thumbnail of the timeline goes, as pure
 //! geometry: no GTK, so it is tested on its own.
 //!
-//! The timeline is a column of rows: a header row opens each month, then
-//! rows of tiles follow. A layout depends only on the items, the width,
-//! the tile size and the style, so the view rebuilds it whenever one of
-//! them changes. Building it is linear in the number of items and keeps
+//! The timeline is a column of rows: a header row opens each month, or
+//! each import, then rows of tiles follow. A layout depends only on the
+//! items, the width, the tile size and the style, so the view rebuilds it
+//! whenever one of them changes. Building it is linear in the number of items and keeps
 //! one small record per row, not per tile: a row's tiles are placed when
 //! it scrolls into view.
 
 use std::ops::Range;
 
-use crate::source::{MediaKind, TimelineItem};
+use crate::source::{ImportBatch, MediaKind, TimelineItem};
 
 /// How tiles show their picture.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -37,13 +37,19 @@ pub const HEADER_HEIGHT: f32 = 46.0;
 /// before it takes one picture fewer.
 const MOSAIC_MAX_STRETCH: f32 = 1.6;
 
-/// The items of one calendar month: a run of consecutive items, since the
-/// timeline is sorted by capture time.
+/// What a section gathers, which its header names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectionKey {
+    Month { year: i32, month: u32 },
+    Import(ImportBatch),
+}
+
+/// The items of one month, or of one import: a run of consecutive items,
+/// as the items are sorted by it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Section {
-    pub year: i32,
-    pub month: u32,
-    /// Index of the month's first item.
+    pub key: SectionKey,
+    /// Index of the section's first item.
     pub first: u32,
     pub len: u32,
     pub videos: u32,
@@ -59,27 +65,52 @@ impl Section {
     }
 }
 
-/// The months of `items`, in timeline order.
-pub fn group_by_month(items: &[TimelineItem]) -> Vec<Section> {
-    let mut sections: Vec<Section> = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        let date = item.captured_at.civil();
-        let is_video = matches!(item.kind, MediaKind::Video { .. });
-        match sections.last_mut() {
-            Some(section) if section.year == date.year && section.month == date.month => {
-                section.len += 1;
-                section.videos += u32::from(is_video);
+/// How a view gathers its items into sections.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Grouping {
+    /// By the month of their capture time: the timeline's.
+    #[default]
+    Month,
+    /// By the import that brought them in.
+    Import,
+}
+
+impl Grouping {
+    fn key(self, item: &TimelineItem) -> SectionKey {
+        match self {
+            Grouping::Month => {
+                let date = item.captured_at.civil();
+                SectionKey::Month {
+                    year: date.year,
+                    month: date.month,
+                }
             }
-            _ => sections.push(Section {
-                year: date.year,
-                month: date.month,
-                first: index as u32,
-                len: 1,
-                videos: u32::from(is_video),
-            }),
+            Grouping::Import => SectionKey::Import(item.import),
         }
     }
-    sections
+
+    /// The sections of `items`, in their order: each run of items with
+    /// the same month, or import, is one.
+    pub fn sections(self, items: &[TimelineItem]) -> Vec<Section> {
+        let mut sections: Vec<Section> = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            let key = self.key(item);
+            let is_video = matches!(item.kind, MediaKind::Video { .. });
+            match sections.last_mut() {
+                Some(section) if section.key == key => {
+                    section.len += 1;
+                    section.videos += u32::from(is_video);
+                }
+                _ => sections.push(Section {
+                    key,
+                    first: index as u32,
+                    len: 1,
+                    videos: u32::from(is_video),
+                }),
+            }
+        }
+        sections
+    }
 }
 
 /// What a layout is built for.
@@ -387,10 +418,13 @@ impl Layout {
 
     /// Where each year starts: the scroll offset that brings its first
     /// month's header to the top of the content, below `top_inset`.
+    /// Imports mark no year.
     pub fn year_marks(&self, sections: &[Section]) -> Vec<YearMark> {
         let mut marks: Vec<YearMark> = Vec::new();
         for row in self.rows.iter().filter(|row| row.kind == RowKind::Header) {
-            let year = sections[row.section as usize].year;
+            let SectionKey::Month { year, .. } = sections[row.section as usize].key else {
+                continue;
+            };
             if marks.last().is_none_or(|mark| mark.year != year) {
                 marks.push(YearMark {
                     year,
@@ -516,6 +550,8 @@ mod tests {
                 MediaKind::Photo
             },
             favourite: false,
+            dated: true,
+            import: ImportBatch(0),
         }
     }
 
@@ -547,17 +583,18 @@ mod tests {
             item(2025, 11, 30, 1.0, true),
             item(2025, 11, 1, 1.0, false),
         ];
-        let sections = group_by_month(&items);
+        let sections = Grouping::Month.sections(&items);
         let summary: Vec<_> = sections
             .iter()
-            .map(|s| (s.year, s.month, s.first, s.len, s.videos))
+            .map(|s| (s.key, s.first, s.len, s.videos))
             .collect();
+        let month = |year, month| SectionKey::Month { year, month };
         assert_eq!(
             summary,
             [
-                (2026, 12, 0, 2, 1),
-                (2026, 11, 2, 1, 0),
-                (2025, 11, 3, 2, 1)
+                (month(2026, 12), 0, 2, 1),
+                (month(2026, 11), 2, 1, 0),
+                (month(2025, 11), 3, 2, 1)
             ]
         );
         assert_eq!(sections[0].photos(), 1);
@@ -568,7 +605,7 @@ mod tests {
         // 10 items in one month, then 3 in the next.
         let mut items = vec![item(2026, 12, 1, 1.5, false); 10];
         items.extend(vec![item(2026, 11, 1, 0.75, false); 3]);
-        let sections = group_by_month(&items);
+        let sections = Grouping::Month.sections(&items);
         let aspects: Vec<f32> = items.iter().map(|i| i.aspect_ratio).collect();
         // 4 cells of 100 and 3 gaps need 409 px; 420 px holds 4 cells.
         for style in [TileStyle::Square, TileStyle::Whole] {
@@ -590,7 +627,7 @@ mod tests {
     #[test]
     fn rows_stack_below_the_inset_with_headers_between_months() {
         let items = vec![item(2026, 12, 1, 1.0, false), item(2026, 11, 1, 1.0, false)];
-        let sections = group_by_month(&items);
+        let sections = Grouping::Month.sections(&items);
         let layout = Layout::new(
             &sections,
             &[1.0, 1.0],
@@ -663,7 +700,7 @@ mod tests {
     fn mosaic_rows_restart_at_each_month() {
         let mut items = vec![item(2026, 12, 1, 1.0, false); 5];
         items.extend(vec![item(2026, 11, 1, 1.0, false); 5]);
-        let sections = group_by_month(&items);
+        let sections = Grouping::Month.sections(&items);
         let aspects = vec![1.0; 10];
         let layout = Layout::new(&sections, &aspects, params(320.0, 100.0, TileStyle::Mosaic));
         // Three squares per row; each month ends with its own short row.
@@ -673,7 +710,7 @@ mod tests {
     #[test]
     fn hit_testing_finds_the_tile_under_the_pointer() {
         let items = vec![item(2026, 12, 1, 1.0, false); 6];
-        let sections = group_by_month(&items);
+        let sections = Grouping::Month.sections(&items);
         let aspects = vec![1.0; 6];
         let layout = Layout::new(&sections, &aspects, params(306.0, 100.0, TileStyle::Square));
         let tile_top = 50.0 + HEADER_HEIGHT;
@@ -699,7 +736,7 @@ mod tests {
         // Two months of 6 squares, in rows of 3 cells of 100.
         let mut items = vec![item(2026, 12, 1, 1.0, false); 6];
         items.extend(vec![item(2026, 11, 1, 1.0, false); 6]);
-        let sections = group_by_month(&items);
+        let sections = Grouping::Month.sections(&items);
         let aspects = vec![1.0; 12];
         for style in [TileStyle::Square, TileStyle::Whole, TileStyle::Mosaic] {
             let layout = Layout::new(&sections, &aspects, params(306.0, 100.0, style));
@@ -735,7 +772,7 @@ mod tests {
     fn a_click_on_a_header_row_finds_its_month() {
         let mut items = vec![item(2026, 12, 1, 1.0, false); 4];
         items.extend(vec![item(2026, 11, 1, 1.0, false); 4]);
-        let sections = group_by_month(&items);
+        let sections = Grouping::Month.sections(&items);
         let aspects = vec![1.0; 8];
         let layout = Layout::new(&sections, &aspects, params(412.0, 100.0, TileStyle::Square));
         assert_eq!(layout.header_at(50.0 + 10.0), Some(0));
@@ -753,7 +790,7 @@ mod tests {
         let old_items: Vec<_> = (0..20)
             .map(|index| item(2026, if index < 10 { 12 } else { 11 }, 1, 1.0, false))
             .collect();
-        let old_sections = group_by_month(&old_items);
+        let old_sections = Grouping::Month.sections(&old_items);
         let aspects = vec![1.0; 25];
         let old = Layout::new(
             &old_sections,
@@ -773,7 +810,7 @@ mod tests {
         let new_items: Vec<_> = (0..25)
             .map(|index| item(2026, if index < 15 { 12 } else { 11 }, 1, 1.0, false))
             .collect();
-        let new_sections = group_by_month(&new_items);
+        let new_sections = Grouping::Month.sections(&new_items);
         let new = Layout::new(
             &new_sections,
             &aspects,
@@ -790,7 +827,7 @@ mod tests {
     #[test]
     fn an_anchor_keeps_its_item_in_view_across_layouts() {
         let items = vec![item(2026, 12, 1, 1.0, false); 100];
-        let sections = group_by_month(&items);
+        let sections = Grouping::Month.sections(&items);
         let aspects = vec![1.0; 100];
         let wide = Layout::new(
             &sections,
@@ -816,7 +853,7 @@ mod tests {
     #[test]
     fn visible_rows_are_found_by_band() {
         let items = vec![item(2026, 12, 1, 1.0, false); 40];
-        let sections = group_by_month(&items);
+        let sections = Grouping::Month.sections(&items);
         let aspects = vec![1.0; 40];
         let layout = Layout::new(&sections, &aspects, params(400.0, 100.0, TileStyle::Square));
         let range = layout.rows_between(300.0, 500.0);
@@ -828,12 +865,48 @@ mod tests {
     }
 
     #[test]
+    fn items_group_into_imports_which_mark_no_year() {
+        let imported = |batch, video| TimelineItem {
+            import: ImportBatch(batch),
+            ..item(2026, 1, 1, 1.0, video)
+        };
+        let items = [
+            imported(30, false),
+            imported(30, true),
+            imported(20, false),
+            imported(30, false),
+        ];
+
+        let sections = Grouping::Import.sections(&items);
+
+        let summary: Vec<_> = sections
+            .iter()
+            .map(|s| (s.key, s.first, s.len, s.videos))
+            .collect();
+        let import = |batch| SectionKey::Import(ImportBatch(batch));
+        assert_eq!(
+            summary,
+            [
+                (import(30), 0, 2, 1),
+                (import(20), 2, 1, 0),
+                (import(30), 3, 1, 0)
+            ]
+        );
+        let layout = Layout::new(
+            &sections,
+            &[1.0; 4],
+            params(412.0, 100.0, TileStyle::Square),
+        );
+        assert!(layout.year_marks(&sections).is_empty());
+    }
+
+    #[test]
     fn years_map_to_scroll_offsets_and_back() {
         let mut items = vec![item(2026, 12, 1, 1.0, false); 8];
         items.extend(vec![item(2026, 1, 1, 1.0, false); 4]);
         items.extend(vec![item(2025, 6, 1, 1.0, false); 4]);
         items.extend(vec![item(2019, 6, 1, 1.0, false); 4]);
-        let sections = group_by_month(&items);
+        let sections = Grouping::Month.sections(&items);
         let aspects = vec![1.0; items.len()];
         let layout = Layout::new(&sections, &aspects, params(412.0, 100.0, TileStyle::Square));
         let marks = layout.year_marks(&sections);
@@ -843,7 +916,10 @@ mod tests {
         // At a year's offset, the top of the content shows that year.
         for mark in &marks {
             let section = layout.section_at(mark.offset + 50.0).expect("section");
-            assert_eq!(sections[section as usize].year, mark.year);
+            assert!(matches!(
+                sections[section as usize].key,
+                SectionKey::Month { year, .. } if year == mark.year
+            ));
         }
 
         let max_offset = layout.height() - 300.0;

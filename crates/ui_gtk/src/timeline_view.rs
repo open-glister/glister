@@ -2,7 +2,8 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! The Photos timeline: every item, newest first, in month sections, as
-//! square, whole or mosaic tiles.
+//! square, whole or mosaic tiles. The views of imports use it with import
+//! sections instead.
 //!
 //! The view is virtual. It lays the whole timeline out as rows (see
 //! [`crate::layout`]), which knows the exact height of everything, and
@@ -36,8 +37,8 @@ use crate::{
     format,
     hover_card::HoverCard,
     layout::{
-        Anchor, Layout, LayoutParams, Rect, RowKind, Section, TILE_GAP, TileStyle, YearMark,
-        group_by_month,
+        Anchor, Grouping, Layout, LayoutParams, Rect, RowKind, Section, SectionKey, TILE_GAP,
+        TileStyle, YearMark,
     },
     selection::Selection,
     source::{ItemId, LibrarySource, LocalDateTime, TimelineItem},
@@ -75,7 +76,7 @@ const AUTOSCROLL_EDGE: f32 = 48.0;
 /// pixels per second; slower further in.
 const AUTOSCROLL_SPEED: f32 = 1800.0;
 
-/// A month header row's widgets.
+/// A section header row's widgets: a month's, or an import's.
 #[derive(Clone)]
 struct SectionHeader {
     row: gtk::Box,
@@ -103,8 +104,10 @@ impl SectionHeader {
     }
 
     fn bind(&self, section: &Section) {
-        self.title
-            .set_label(&format::month_title(section.year, section.month));
+        self.title.set_label(&match section.key {
+            SectionKey::Month { year, month } => format::month_title(year, month),
+            SectionKey::Import(import) => format::import_title(import),
+        });
         self.counts.set_label(&format::photo_and_video_counts(
             section.photos(),
             section.videos,
@@ -135,6 +138,7 @@ struct Band {
 struct State {
     items: Vec<TimelineItem>,
     aspects: Vec<f32>,
+    grouping: Grouping,
     sections: Vec<Section>,
     style: TileStyle,
     tile_size: f32,
@@ -598,14 +602,14 @@ impl TimelineView {
         state.release_all();
         state.current = None;
         state.aspects = items.iter().map(|item| item.aspect_ratio).collect();
-        state.sections = group_by_month(&items);
+        state.sections = state.grouping.sections(&items);
         state.pending_anchor =
             kept_place.map(|(anchor, index)| anchor.moved_to(index as u32, &state.sections));
         state.selection.retain(&items);
         state.items = items;
         state.layout = None;
         glister_profiler::profile!(
-            "timeline: {} items in {} months grouped in {:.2}ms",
+            "timeline: {} items in {} sections grouped in {:.2}ms",
             state.items.len(),
             state.sections.len(),
             started.elapsed().as_secs_f64() * 1000.0
@@ -613,6 +617,18 @@ impl TimelineView {
         drop(guard);
         self.queue_allocate();
         self.emit_by_name::<()>("selection-changed", &[]);
+    }
+
+    /// Gathers the items by month, the default, or by import.
+    pub fn set_grouping(&self, grouping: Grouping) {
+        let mut state = self.imp().state.borrow_mut();
+        if state.grouping == grouping {
+            return;
+        }
+        state.grouping = grouping;
+        let items = std::mem::take(&mut state.items);
+        drop(state);
+        self.set_items(items);
     }
 
     pub fn set_style(&self, style: TileStyle) {
@@ -649,17 +665,17 @@ impl TimelineView {
     }
 
     /// The year and month at the top of the content when scrolled to
-    /// `offset`.
+    /// `offset`, if the view is by month.
     pub fn month_at(&self, offset: f32) -> Option<(i32, u32)> {
         let state = self.imp().state.borrow();
         let section = state
             .layout
             .as_ref()?
             .section_at(offset + self.imp().top_inset.get())?;
-        state
-            .sections
-            .get(section as usize)
-            .map(|section| (section.year, section.month))
+        match state.sections.get(section as usize)?.key {
+            SectionKey::Month { year, month } => Some((year, month)),
+            SectionKey::Import(_) => None,
+        }
     }
 
     pub fn connect_layout_changed(&self, callback: impl Fn(&Self) + 'static) {

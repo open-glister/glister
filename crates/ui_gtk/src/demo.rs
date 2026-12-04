@@ -3,7 +3,7 @@
 
 //! A synthetic library for `glister --demo`: 50,000 items dated 2002 to
 //! 2026, in bursts like real outings, with varied aspect ratios and about
-//! 4 % videos. Thumbnails are painted from scratch, a gradient with the
+//! 4 % videos, plus sets of undated scans; every item has an import. Thumbnails are painted from scratch, a gradient with the
 //! item's number, so no real photo is ever involved.
 //!
 //! Everything runs off the GTK thread: one thread generates the items, a
@@ -23,9 +23,9 @@ use std::{
 use gtk::{gdk, glib, prelude::*};
 
 use crate::source::{
-    Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, DateChange, ImportReport, ImportStep,
-    ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, MediaKind,
-    ShotwellSearch, TimelineItem,
+    Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, DateChange, ImportBatch, ImportReport,
+    ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture,
+    MediaKind, ShotwellSearch, TimelineItem,
 };
 
 /// How many items the demo library holds.
@@ -92,13 +92,37 @@ fn civil(year: i32, month: u32, day: u32) -> LocalDateTime {
     })
 }
 
-/// `count` synthetic items, newest first, numbered from the oldest.
+/// One synthetic item in the making: its time on the timeline, whether it
+/// has a capture time, and its import.
+struct Shot {
+    time: i64,
+    dated: bool,
+    import: i64,
+}
+
+/// `count` synthetic items, newest first, numbered from the oldest. About
+/// 2 % are prints scanned without a date, imported in sets of 40 to 140;
+/// the others were imported in the month after they were taken.
 pub fn generate_items(count: usize, seed: u64) -> Vec<TimelineItem> {
     let mut random = Random(seed);
     let first_day = civil(2002, 1, 1).day_number();
     let last_day = civil(2026, 12, 2).day_number();
-    let mut times = Vec::with_capacity(count);
-    while times.len() < count {
+    let scans_from = civil(2012, 1, 1).day_number();
+    let mut shots = Vec::with_capacity(count);
+    while shots.len() < count / 50 {
+        // A scanned set: placed at its import time, as it has no date.
+        let day = scans_from + random.below((last_day - scans_from + 1) as u64) as i64;
+        let import = day * 86_400 + 21 * 3600;
+        let set = 40 + random.below(101) as usize;
+        for index in 0..set.min(count / 50 - shots.len()) {
+            shots.push(Shot {
+                time: import + 20 * index as i64,
+                dated: false,
+                import,
+            });
+        }
+    }
+    while shots.len() < count {
         // Outings: more of them in recent years, each a burst of shots
         // over a few hours.
         let day = loop {
@@ -110,17 +134,23 @@ pub fn generate_items(count: usize, seed: u64) -> Vec<TimelineItem> {
         };
         let burst = 1 + (-random.unit().max(1e-9).ln() * 9.0) as usize;
         let mut time = day * 86_400 + 8 * 3600 + random.below(12 * 3600) as i64;
-        for _ in 0..burst.min(count - times.len()) {
-            times.push(time);
+        // Imported at the end of its 30-day period, in the evening.
+        let import = ((day / 30 + 1) * 30).min(last_day) * 86_400 + 20 * 3600;
+        for _ in 0..burst.min(count - shots.len()) {
+            shots.push(Shot {
+                time,
+                dated: true,
+                import,
+            });
             time += 5 + random.below(1200) as i64;
         }
     }
-    times.sort_unstable_by(|a, b| b.cmp(a));
-    times
+    shots.sort_unstable_by_key(|shot| std::cmp::Reverse(shot.time));
+    shots
         .into_iter()
         .enumerate()
-        .map(|(index, time)| {
-            let video = random.below(100) < 4;
+        .map(|(index, shot)| {
+            let video = shot.dated && random.below(100) < 4;
             let aspect_ratio = if video {
                 *random.pick(&[16.0 / 9.0, 16.0 / 9.0, 9.0 / 16.0])
             } else {
@@ -128,7 +158,7 @@ pub fn generate_items(count: usize, seed: u64) -> Vec<TimelineItem> {
             };
             TimelineItem {
                 id: ItemId((count - index) as u64),
-                captured_at: LocalDateTime(time),
+                captured_at: LocalDateTime(shot.time),
                 aspect_ratio,
                 kind: if video {
                     MediaKind::Video {
@@ -138,6 +168,8 @@ pub fn generate_items(count: usize, seed: u64) -> Vec<TimelineItem> {
                     MediaKind::Photo
                 },
                 favourite: random.below(100) < 3,
+                dated: shot.dated,
+                import: ImportBatch(shot.import),
             }
         })
         .collect()
@@ -764,6 +796,13 @@ mod tests {
         let shapes: std::collections::HashSet<u32> =
             items.iter().map(|i| i.aspect_ratio.to_bits()).collect();
         assert!(shapes.len() >= 8);
+
+        // Undated scans, placed at their import; hundreds of imports.
+        let undated: Vec<_> = items.iter().filter(|i| !i.dated).collect();
+        assert_eq!(undated.len(), DEMO_ITEMS / 50);
+        assert!(undated.iter().all(|i| i.captured_at.0 >= i.import.0));
+        let imports: HashSet<ImportBatch> = items.iter().map(|i| i.import).collect();
+        assert!(imports.len() > 200, "{} imports", imports.len());
     }
 
     #[test]

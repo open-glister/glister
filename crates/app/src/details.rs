@@ -7,7 +7,8 @@
 use glister_domain::{CaptureModes, MediaItem, MediaKind};
 use glister_library_store::TimelineEntry;
 use glister_ui_gtk::source::{
-    BadgeKind, CaptureBadge, ItemDetails, ItemId, LocalDateTime, MediaKind as UiKind, TimelineItem,
+    BadgeKind, CaptureBadge, ImportBatch, ItemDetails, ItemId, LocalDateTime, MediaKind as UiKind,
+    TimelineItem,
 };
 
 pub fn timeline_item(entry: &TimelineEntry) -> TimelineItem {
@@ -22,6 +23,8 @@ pub fn timeline_item(entry: &TimelineEntry) -> TimelineItem {
             },
         },
         favourite: entry.favourite,
+        dated: entry.dated,
+        import: ImportBatch(entry.import_batch),
     }
 }
 

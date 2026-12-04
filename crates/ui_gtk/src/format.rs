@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use gtk::glib;
 
-use crate::source::CivilDateTime;
+use crate::source::{CivilDateTime, ImportBatch};
 
 /// A calendar date through GLib, for its locale-aware names.
 fn glib_date(year: i32, month: u32, day: u32) -> Option<glib::DateTime> {
@@ -45,6 +45,26 @@ pub fn short_date(date: CivilDateTime) -> String {
 /// "14:15".
 pub fn time_of_day(date: CivilDateTime) -> String {
     format!("{:02}:{:02}", date.hour, date.minute)
+}
+
+/// "Imported Saturday 28 November 2026 · 14:15": the header of the items
+/// of `import`, at its start on this computer's clock.
+pub fn import_title(import: ImportBatch) -> String {
+    match glib::DateTime::from_unix_local(import.0) {
+        Ok(start) => import_title_at(CivilDateTime {
+            year: start.year(),
+            month: start.month() as u32,
+            day: start.day_of_month() as u32,
+            hour: start.hour() as u32,
+            minute: start.minute() as u32,
+            second: start.second() as u32,
+        }),
+        Err(_) => "Imported".to_owned(),
+    }
+}
+
+fn import_title_at(start: CivilDateTime) -> String {
+    format!("Imported {} · {}", long_date(start), time_of_day(start))
 }
 
 /// How long before `today` the day `day` was, both as day numbers.
@@ -157,6 +177,22 @@ mod tests {
         for (days, text) in cases {
             assert_eq!(days_ago(1000 - days, 1000), text);
         }
+    }
+
+    #[test]
+    fn an_import_is_named_by_its_day_and_time() {
+        let start = CivilDateTime {
+            year: 2026,
+            month: 11,
+            day: 28,
+            hour: 9,
+            minute: 5,
+            second: 30,
+        };
+        assert_eq!(
+            import_title_at(start),
+            format!("Imported {} · 09:05", long_date(start))
+        );
     }
 
     #[test]
