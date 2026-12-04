@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Favourites, the Trash, or an album: some of the library's pictures in
-//! the timeline layout, newest first. One page serves them all, as the
-//! person page serves every person; while the collection is empty, it says
-//! how to fill it instead.
+//! Favourites, the Trash, an album, the pictures without a date, or every
+//! picture by import: some of the library's pictures in the timeline
+//! layout, newest first. One page serves them all, as the person page
+//! serves every person; while the collection is empty, it says how to fill
+//! it instead.
+//!
+//! "No date" and "Recently imported" gather their pictures by import,
+//! newest import first, so a scanned set is selected with a click on its
+//! header and dated in one go (Ctrl+Shift+D).
 //!
 //! An album's own actions, Rename and Delete, and the Trash's, Empty
 //! Trash, sit in the header after the selection's
@@ -16,6 +21,7 @@ use gtk::prelude::*;
 
 use crate::{
     header_actions::HeaderItem,
+    layout::Grouping,
     source::{LibrarySource, TimelineItem},
     timeline_view::TimelineView,
 };
@@ -27,6 +33,57 @@ pub enum Collection {
     /// The items deleted, until the Trash is emptied.
     Trash,
     Album(crate::source::AlbumId),
+    /// The items without a capture time, which the timeline places at
+    /// their import time.
+    NoDate,
+    /// Every item, by import.
+    RecentlyImported,
+}
+
+impl Collection {
+    /// The collection's name in the profile's landmarks.
+    pub fn name(self) -> &'static str {
+        match self {
+            Collection::Favourites => "favourites",
+            Collection::Trash => "trash",
+            Collection::Album(_) => "album",
+            Collection::NoDate => "no date",
+            Collection::RecentlyImported => "recently imported",
+        }
+    }
+
+    fn grouping(self) -> Grouping {
+        match self {
+            Collection::NoDate | Collection::RecentlyImported => Grouping::Import,
+            Collection::Favourites | Collection::Trash | Collection::Album(_) => Grouping::Month,
+        }
+    }
+
+    /// The collection's items, in its order, if it is made of the
+    /// timeline's `items`: Favourites, No date and Recently imported.
+    pub fn items_among(self, items: &[TimelineItem]) -> Option<Vec<TimelineItem>> {
+        match self {
+            Collection::Favourites => Some(
+                items
+                    .iter()
+                    .filter(|item| item.favourite)
+                    .cloned()
+                    .collect(),
+            ),
+            Collection::NoDate => Some(by_import(items.iter().filter(|item| !item.dated))),
+            Collection::RecentlyImported => Some(by_import(items.iter())),
+            Collection::Trash | Collection::Album(_) => None,
+        }
+    }
+}
+
+/// `items`, from the timeline, newest import first, and each import's in
+/// the timeline's order.
+fn by_import<'a>(items: impl Iterator<Item = &'a TimelineItem>) -> Vec<TimelineItem> {
+    let mut items: Vec<TimelineItem> = items.cloned().collect();
+    // A stable sort: it keeps the timeline's order within an import.
+    items.sort_by_key(|item| std::cmp::Reverse(item.import));
+    items
 }
 
 pub struct CollectionPage {
@@ -86,6 +143,7 @@ impl CollectionPage {
     pub fn open(&self, collection: Collection) {
         if self.shown.replace(Some(collection)) != Some(collection) {
             self.timeline.set_items(Vec::new());
+            self.timeline.set_grouping(collection.grouping());
             self.scroller.vadjustment().set_value(0.0);
             self.widget.set_visible_child_name("pictures");
         }
@@ -103,6 +161,15 @@ impl CollectionPage {
                     "The Trash is empty",
                     "Photos and videos you delete wait here for 30 days, then are deleted \
                      for good.",
+                ),
+                Some(Collection::NoDate) => (
+                    "Every photo and video has a date",
+                    "Those without a capture date wait here, by import, to be dated: \
+                     select them, then press Ctrl+Shift+D.",
+                ),
+                Some(Collection::RecentlyImported) => (
+                    "Nothing imported yet",
+                    "Photos and videos you import appear here, newest import first.",
                 ),
                 _ => (
                     "No favourites yet",

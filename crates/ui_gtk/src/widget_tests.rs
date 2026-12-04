@@ -23,8 +23,9 @@ use crate::{
         PeopleSource, Person, PersonId, ScanStatus,
     },
     source::{
-        Album, AlbumId, DateChange, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange,
-        LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch, TimelineItem,
+        Album, AlbumId, DateChange, ImportBatch, ImportReport, ImportStep, ItemDetails, ItemId,
+        LibraryChange, LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch,
+        TimelineItem,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -162,6 +163,7 @@ impl LibrarySource for SmallLibrary {
         for item in &mut items {
             if ids.contains(&item.id) {
                 item.captured_at = crate::date_dialog::moved(change, reference, item.captured_at);
+                item.dated = true;
                 changed.push((item.id, item.captured_at));
             }
         }
@@ -2839,6 +2841,153 @@ fn a_person_loses_the_photos_moved_to_the_trash() {
     run_for(Duration::from_millis(100));
 
     assert_eq!(theirs.item_count(), 1);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// Three imports a day apart, newest first.
+const IMPORTS: [ImportBatch; 3] = [
+    ImportBatch(1_700_172_800),
+    ImportBatch(1_700_086_400),
+    ImportBatch(1_700_000_000),
+];
+
+/// 30 items from the three [`IMPORTS`], interleaved on the timeline as a
+/// camera's and a phone's would be. Items 3 and 6, of the newest import,
+/// and 10 and 13, of the second, have no date.
+fn imported_items() -> Vec<TimelineItem> {
+    let mut items = items_without_favourites(30);
+    for (index, item) in items.iter_mut().enumerate() {
+        item.import = IMPORTS[index % 3];
+        item.dated = !matches!(index, 3 | 6 | 10 | 13);
+    }
+    items
+}
+
+/// The headers of `view` in view, top to bottom.
+fn section_titles(view: &TimelineView) -> Vec<String> {
+    let mut headers: Vec<(f32, String)> = descendants::<gtk::Box>(view.upcast_ref())
+        .into_iter()
+        .filter(|row| row.has_css_class("section-header") && row.is_child_visible())
+        .map(|row| {
+            let top = row.compute_bounds(view).expect("bounds").y();
+            let title = descendants::<gtk::Label>(row.upcast_ref())
+                .into_iter()
+                .find(|label| label.has_css_class("section-title"))
+                .expect("a title")
+                .label()
+                .to_string();
+            (top, title)
+        })
+        .collect();
+    headers.sort_by(|a, b| a.0.total_cmp(&b.0));
+    headers.into_iter().map(|(_, title)| title).collect()
+}
+
+#[gtk::test]
+fn recently_imported_shows_each_import_newest_first_and_a_header_selects_it() {
+    let items = imported_items();
+    let (window, root) = small_window(Rc::new(SmallLibrary::new(items.clone())));
+
+    choose_in_sidebar(&root, "Recently imported");
+
+    assert_eq!(header_title(&root), "Recently imported");
+    let view = shown_timeline(&root);
+    // Newest import first; within one, the timeline's order.
+    let expected: Vec<ItemId> = IMPORTS
+        .into_iter()
+        .flat_map(|import| {
+            items
+                .iter()
+                .filter(move |item| item.import == import)
+                .map(|item| item.id)
+        })
+        .collect();
+    assert_eq!(ids_of(&view), expected);
+    let titles = section_titles(&view);
+    let imports = IMPORTS.map(crate::format::import_title);
+    assert_eq!(titles, imports);
+    // A header selects its whole import, ready for Ctrl+Shift+D.
+    let header = descendants::<gtk::Box>(view.upcast_ref())
+        .into_iter()
+        .filter(|row| row.has_css_class("section-header") && row.is_child_visible())
+        .find(|row| {
+            descendants::<gtk::Label>(row.upcast_ref())
+                .iter()
+                .any(|label| label.label() == imports[1])
+        })
+        .expect("the second import's header");
+    let centre = header.compute_bounds(&view).expect("bounds").center();
+    view.select_at(centre.x(), centre.y(), NONE);
+    run_for(Duration::from_millis(20));
+    let second: Vec<ItemId> = view.selected_items().iter().map(|item| item.id).collect();
+    assert_eq!(second, expected[10..20]);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn no_date_lists_the_undated_by_import_until_they_are_dated() {
+    let items = imported_items();
+    let library = Rc::new(SmallLibrary::new(items.clone()));
+    let (window, root) = small_window(Rc::clone(&library));
+    assert_eq!(sidebar_count(&root, "No date"), "4");
+
+    choose_in_sidebar(&root, "No date");
+
+    assert_eq!(header_title(&root), "No date");
+    let view = shown_timeline(&root);
+    let undated = [3, 6, 10, 13].map(|index| items[index].id);
+    assert_eq!(ids_of(&view), undated);
+    assert_eq!(
+        section_titles(&view),
+        IMPORTS[..2]
+            .iter()
+            .map(|import| crate::format::import_title(*import))
+            .collect::<Vec<_>>()
+    );
+    // Select all, then set their year: they leave the view, and No date
+    // leaves the sidebar.
+    assert!(press_shortcut(&window, "<Control>a"));
+    assert!(press_shortcut(&window, "<Shift><Control>d"));
+    let dialog = date_dialog(&window)
+        .expect("the dialog")
+        .upcast::<gtk::Widget>();
+    let year = date_field(&dialog, "Year");
+    type_into(&year, "1990");
+    press_enter_in(&year);
+
+    assert_eq!(
+        *library.date_changes.borrow(),
+        [(undated.to_vec(), DateChange::Year(1990))]
+    );
+    assert!(ids_of(&view).is_empty());
+    assert!(label_shown(&root, "Every photo and video has a date"));
+    let row_shown = descendants::<gtk::ListBoxRow>(&root)
+        .into_iter()
+        .any(|row| {
+            row.is_visible()
+                && row.has_css_class("sidebar-row")
+                && descendants::<gtk::Label>(row.upcast_ref())
+                    .iter()
+                    .any(|label| label.label() == "No date")
+        });
+    assert!(!row_shown);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn no_date_leaves_out_the_trash() {
+    let items = imported_items();
+    let (window, root) = small_window(Rc::new(SmallLibrary::new(items.clone())));
+    choose_in_sidebar(&root, "No date");
+    let view = shown_timeline(&root);
+    click(&view, 0, NONE);
+
+    assert!(press_shortcut(&window, "Delete"));
+
+    assert_eq!(ids_of(&view), [6, 10, 13].map(|index| items[index].id));
     window.close();
     run_for(Duration::from_millis(50));
 }

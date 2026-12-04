@@ -3,9 +3,9 @@
 
 //! The main window: the sidebar and the page shown, with the frosted
 //! header and notes floating over their top and bottom. The pages are the
-//! timeline, Favourites, the Trash and the albums, People and its people
-//! and groups, the settings, and the Shotwell import, which an empty
-//! library opens. The viewer opens over them, from a timeline or a face.
+//! timeline, Favourites, Recently imported, No date, the Trash and the
+//! albums, People and its people and groups, the settings, and the
+//! Shotwell import, which an empty library opens. The viewer opens over them, from a timeline or a face.
 //!
 //! Going back is one path, for Esc and the back buttons alike: out of the
 //! viewer's faces mode, out of the viewer, then to the previous page. On a
@@ -76,6 +76,8 @@ const PEOPLE_READ_PAUSE: Duration = Duration::from_millis(500);
 pub enum Page {
     Photos,
     Favourites,
+    RecentlyImported,
+    NoDate,
     Trash,
     Album(AlbumId),
     People,
@@ -89,7 +91,11 @@ impl Page {
     fn name(self) -> &'static str {
         match self {
             Page::Photos => "photos",
-            Page::Favourites | Page::Trash | Page::Album(_) => "collection",
+            Page::Favourites
+            | Page::RecentlyImported
+            | Page::NoDate
+            | Page::Trash
+            | Page::Album(_) => "collection",
             Page::People => "people",
             Page::Person(_) => "person",
             Page::Group(_) => "group",
@@ -106,6 +112,8 @@ impl Page {
     fn collection(self) -> Option<Collection> {
         match self {
             Page::Favourites => Some(Collection::Favourites),
+            Page::RecentlyImported => Some(Collection::RecentlyImported),
+            Page::NoDate => Some(Collection::NoDate),
             Page::Trash => Some(Collection::Trash),
             Page::Album(album) => Some(Collection::Album(album)),
             _ => None,
@@ -117,6 +125,8 @@ impl Page {
         match self {
             Page::Photos => Some(Destination::Photos),
             Page::Favourites => Some(Destination::Favourites),
+            Page::RecentlyImported => Some(Destination::RecentlyImported),
+            Page::NoDate => Some(Destination::NoDate),
             Page::Trash => Some(Destination::Trash),
             Page::Album(album) => Some(Destination::Album(album)),
             Page::Settings | Page::Import => None,
@@ -243,7 +253,14 @@ impl Navigation {
         let mut controls: Vec<gtk::Widget> = Vec::new();
         let title = match (page, &self.people) {
             (Page::Photos, _) => "Photos".to_owned(),
-            (Page::Favourites | Page::Trash | Page::Album(_), _) => self.collection_title(page),
+            (
+                Page::Favourites
+                | Page::RecentlyImported
+                | Page::NoDate
+                | Page::Trash
+                | Page::Album(_),
+                _,
+            ) => self.collection_title(page),
             (Page::Settings, _) => "Settings".to_owned(),
             (Page::Import, _) => {
                 actions = self.import.header_items();
@@ -297,11 +314,13 @@ impl Navigation {
         self.refresh_collection();
     }
 
-    /// The title of Favourites, the Trash or an album's page.
+    /// The title of a collection's page.
     fn collection_title(&self, page: Page) -> String {
         match page {
             Page::Album(album) => self.album_name(album).unwrap_or_default(),
             Page::Trash => "Trash".to_owned(),
+            Page::RecentlyImported => "Recently imported".to_owned(),
+            Page::NoDate => "No date".to_owned(),
             _ => "Favourites".to_owned(),
         }
     }
@@ -314,9 +333,9 @@ impl Navigation {
             .map(|known| known.name.clone())
     }
 
-    /// Shows the pictures of the collection shown, if one is: the
-    /// favourites among the timeline's items, the Trash's, or the album's,
-    /// read again.
+    /// Shows the pictures of the collection shown, if one is: those taken
+    /// from the timeline's items (the favourites, the undated, every item
+    /// by import), the Trash's, or the album's, read again.
     fn refresh_collection(self: &Rc<Self>) {
         let page = self.current.get();
         let started = Instant::now();
@@ -330,18 +349,18 @@ impl Navigation {
                     started.elapsed().as_secs_f64() * 1000.0
                 );
             }
-            Page::Favourites => {
-                let favourites: Vec<TimelineItem> = self
-                    .items
-                    .borrow()
-                    .iter()
-                    .filter(|item| item.favourite)
-                    .cloned()
-                    .collect();
-                let count = favourites.len();
-                self.collection.show(favourites);
+            Page::Favourites | Page::RecentlyImported | Page::NoDate => {
+                let Some(collection) = page.collection() else {
+                    return;
+                };
+                let items = collection
+                    .items_among(&self.items.borrow())
+                    .unwrap_or_default();
+                let count = items.len();
+                self.collection.show(items);
                 glister_profiler::profile!(
-                    "favourites: {count} items shown in {:.2}ms",
+                    "{}: {count} items shown in {:.2}ms",
+                    collection.name(),
                     started.elapsed().as_secs_f64() * 1000.0
                 );
             }
@@ -605,6 +624,8 @@ impl Navigation {
             .filter(|item| matches!(item.kind, MediaKind::Video { .. }))
             .count();
         self.sidebar.set_counts(items.len() - videos, videos);
+        self.sidebar
+            .set_no_date_count(items.iter().filter(|item| !item.dated).count());
         self.photos.set_items(items);
         self.refresh_collection();
     }
@@ -1472,6 +1493,8 @@ pub fn build(
             match destination {
                 Destination::Photos => navigation.go_top(Page::Photos),
                 Destination::Favourites => navigation.go_top(Page::Favourites),
+                Destination::RecentlyImported => navigation.go_top(Page::RecentlyImported),
+                Destination::NoDate => navigation.go_top(Page::NoDate),
                 Destination::Trash => navigation.go_top(Page::Trash),
                 Destination::Album(album) => navigation.go_top(Page::Album(album)),
                 Destination::NewAlbum => navigation.new_album(),

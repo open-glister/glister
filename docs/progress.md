@@ -365,6 +365,31 @@
   the sidecar's xattrs and ACLs on replace, deleting the sidecar with its file when the Trash is
   emptied (the Trash branch left the place marked in `delete_file`).
 
+- 2026-12-04: "No date" and "Recently imported" (#19, branch `views`). Schema v11 adds
+  `media_items.import_batch`: the Unix second the import that brought the item in started.
+  A Shotwell import stores Shotwell's own `import_id`, which is that second
+  (`ImportID.generate`), so its imports, old scan sets included, stay apart; a re-import
+  refreshes it, and a row without one (0) falls back to its own `time_created`. Items from
+  before v11 get an estimate until the next Shotwell import: runs of import times less than
+  10 minutes apart. Timeline entries say whether the item is dated and its import. Recently
+  imported lists every item, newest import first, each import under a header with its local
+  date and time and counts; within an import, the timeline's order. No date lists the items
+  without a capture time the same way, and hides from the sidebar (with its count while shown)
+  once none is left, as Shotwell's "No Event"; its page then says so. A header selects its
+  import; Ctrl+A and Ctrl+Shift+D date a batch, which then leaves No date. Both take their
+  items from the timeline (trashed items excluded), as Favourites does: no query. The demo
+  library now has 1,000 undated scans in sets of 40-140 and an import per 30-day period.
+  Measured (release demo, 50,000 items, Xvfb, AC, balanced, load average 1.7-2.2, 3 sessions
+  of 6 rounds): Recently imported (315 imports) `shown` 3.0-5.0 ms, first paint medians
+  27.6-29.1 ms, max 34.3 ms; No date (1,000 items, 11 imports) `shown` 0.33-0.43 ms, first
+  paint medians 22.0-23.3 ms. The first page showing a heart takes 140-170 ms to paint, the
+  heart icon's first render: the new demo's first Photos screen has no favourite, so this now
+  lands on the first visit of No date or Favourites (same code with the old demo data: 51-58
+  ms, the parent 51-68 ms). Against the parent (33f461d, interleaved, load average 2.7-7.4):
+  Photos first paint median 21.8-22.0 ms against 22.0 ms, month grouping at startup 1.9 ms
+  against 1.5-1.9 ms. Not done: phone and folder imports set `import_batch` when they exist;
+  undo (#16).
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

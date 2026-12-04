@@ -2,9 +2,11 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! The sidebar: the library's views, devices, albums, tags, and people.
-//! Photos, Favourites, the Trash, the albums and People work; the other rows are
-//! placeholders for what the plan puts there. People shows only while it
-//! is on.
+//! Photos, Favourites, Recently imported, No date, the Trash, the albums
+//! and People work; the other rows are placeholders for what the plan puts
+//! there. People shows only while it is on, and No date only while some
+//! item has no date: it is a list of work to do, which is done when it is
+//! empty, as Shotwell's "No Event".
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -74,6 +76,8 @@ fn new_row(icon: &str, name: &str, enabled: bool) -> Row {
 pub enum Destination {
     Photos,
     Favourites,
+    RecentlyImported,
+    NoDate,
     Trash,
     Album(AlbumId),
     /// "New album": not a page, but what makes one.
@@ -88,6 +92,8 @@ pub struct Sidebar {
     photos: Row,
     videos: gtk::Label,
     favourites: Row,
+    recently_imported: Row,
+    no_date: Row,
     trash: Row,
     /// One row per album, by name, above "New album".
     albums: RefCell<Vec<(AlbumId, gtk::ListBoxRow)>>,
@@ -111,12 +117,14 @@ impl Sidebar {
         let favourites = row(&list, "glister-heart-filled-symbolic", "Favourites", true);
         let videos = row(&list, "camera-video-symbolic", "Videos", false);
         row(&list, "drive-harddisk-symbolic", "Heavy videos", false);
-        row(
+        let recently_imported = row(
             &list,
             "document-open-recent-symbolic",
             "Recently imported",
-            false,
+            true,
         );
+        let no_date = row(&list, "appointment-missed-symbolic", "No date", true);
+        no_date.row.set_visible(false);
         let trash = row(&list, "user-trash-symbolic", "Trash", true);
         heading(&list, "Devices", None);
         row(&list, "phone-symbolic", "No device connected", false);
@@ -141,6 +149,8 @@ impl Sidebar {
             photos,
             videos: videos.count,
             favourites,
+            recently_imported,
+            no_date,
             trash,
             albums: RefCell::default(),
             new_album,
@@ -193,6 +203,12 @@ impl Sidebar {
         });
     }
 
+    /// Shows how many items have no date, or hides No date if none.
+    pub fn set_no_date_count(&self, count: usize) {
+        self.no_date.row.set_visible(count > 0);
+        self.no_date.count.set_label(&thousands(count));
+    }
+
     /// Shows People, with how many people are named, or hides it.
     pub fn set_people(&self, people: Option<usize>) {
         self.people_heading.set_visible(people.is_some());
@@ -223,6 +239,10 @@ impl Sidebar {
                 Destination::Photos
             } else if *row == sidebar.favourites.row {
                 Destination::Favourites
+            } else if *row == sidebar.recently_imported.row {
+                Destination::RecentlyImported
+            } else if *row == sidebar.no_date.row {
+                Destination::NoDate
             } else if *row == sidebar.trash.row {
                 Destination::Trash
             } else if let Some(album) = album {
@@ -243,6 +263,8 @@ impl Sidebar {
         let row = match destination {
             Some(Destination::Photos) => Some(self.photos.row.clone()),
             Some(Destination::Favourites) => Some(self.favourites.row.clone()),
+            Some(Destination::RecentlyImported) => Some(self.recently_imported.row.clone()),
+            Some(Destination::NoDate) => Some(self.no_date.row.clone()),
             Some(Destination::Trash) => Some(self.trash.row.clone()),
             Some(Destination::Album(album)) => self.album_row(album),
             Some(Destination::People) => Some(self.people.row.clone()),
