@@ -9,8 +9,9 @@
 //! I/O priority, feeds it the photos the active embedder has not scanned,
 //! newest first, then the faces the user vouched for that it has not
 //! embedded (boxes the user drew, faces a new model missed), and stores
-//! the results in batches: each batch is one transaction that also
-//! recomputes assignments and clusters ([`LibraryStore::record_face_scans`],
+//! the results in batches: each batch is one transaction, followed by a
+//! recompute of assignments and clusters that holds the write lock only to
+//! write its result ([`LibraryStore::record_face_scans`],
 //! [`LibraryStore::record_face_embeddings`]), on the scanner's own thread
 //! and its own database connection, never the window's.
 //!

@@ -8,13 +8,16 @@
 //! - **Reads** run on the library thread ([`Library`]), whose connection
 //!   reads a snapshot and never waits for a writer.
 //! - **Changes** run in order on a thread of their own, with a connection
-//!   that waits as long as it takes for the write lock: a face scanner batch
-//!   holds it for its recompute (issue #56). The window stays usable, and
-//!   the change lands once the lock is free. Each change is a user fact,
-//!   which no later scan undoes. A run of changes is followed by one
-//!   recompute of the automatic assignments and groups. The application
-//!   keeps running until the changes made are stored, even once its last
-//!   window is closed.
+//!   that waits as long as it takes for the write lock, which a face
+//!   scanner batch holds while it stores what it found. The window stays
+//!   usable, and the change lands once the lock is free. Each change is a
+//!   user fact, which no later scan undoes. The application keeps running
+//!   until the changes made are stored, even once its last window is
+//!   closed.
+//! - **The recompute** of the automatic assignments and groups after
+//!   changes runs on another thread, one at a time, without the write lock
+//!   (issue #56): it takes seconds in a large library, and never holds up
+//!   the next change.
 //! - **The scanner** runs in the background while the window is open and
 //!   scans again when People is turned on, a face is drawn, or a Shotwell
 //!   import adds items.
@@ -463,20 +466,20 @@ fn stopped() -> String {
     "The library stopped before the change was stored.".to_owned()
 }
 
-/// The change thread: its own connection, changes in order, then one
-/// recompute after each run of them.
+/// The change thread: its own connection, changes in order, each stored
+/// as it comes; the recompute they call for runs on a thread of its own
+/// ([`spawn_recompute`]), so it never holds up the next change.
 fn spawn_writer(
     database: PathBuf,
     crops: CropEraser,
     notify: async_channel::Sender<()>,
 ) -> mpsc::Sender<WriteJob> {
+    let recompute = spawn_recompute(database.clone(), notify.clone());
     let (jobs, queue) = mpsc::channel::<WriteJob>();
     std::thread::Builder::new()
         .name("glister-people-changes".to_owned())
         .spawn(move || {
-            let mut store = match LibraryStore::open(&database)
-                .and_then(|store| store.set_busy_timeout(CHANGE_BUSY_TIMEOUT).map(|()| store))
-            {
+            let mut store = match open_for_changes(&database) {
                 Ok(store) => store,
                 Err(error) => {
                     let message = format!("Cannot open the library for changes: {error}");
@@ -486,37 +489,71 @@ fn spawn_writer(
                     return;
                 }
             };
-            while let Ok(job) = queue.recv() {
-                let mut recompute = false;
-                let mut next = Some(job);
-                while let Some(job) = next {
-                    let started = std::time::Instant::now();
-                    let result = in_original_frame(job.write, job.edited.as_ref())
-                        .and_then(|write| apply(&mut store, &crops, write));
-                    glister_profiler::profile!(
-                        "people: change stored in {:.1}ms",
-                        started.elapsed().as_secs_f64() * 1000.0
-                    );
-                    let result = result.map(|changed| recompute |= changed);
-                    let _ = job.reply.send_blocking(result);
-                    let _ = notify.try_send(());
-                    next = queue.try_recv().ok();
+            for job in queue {
+                let started = std::time::Instant::now();
+                let result = in_original_frame(job.write, job.edited.as_ref())
+                    .and_then(|write| apply(&mut store, &crops, write));
+                glister_profiler::profile!(
+                    "people: change stored in {:.1}ms",
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+                if result == Ok(true) {
+                    let _ = recompute.send(());
                 }
-                if recompute {
-                    let started = std::time::Instant::now();
-                    match store.recompute_faces(Models::EMBEDDER_ID, &Thresholds::SFACE) {
-                        Ok(()) => glister_profiler::profile!(
-                            "people: recomputed after changes in {:.1}ms",
-                            started.elapsed().as_secs_f64() * 1000.0
-                        ),
-                        Err(error) => eprintln!("glister: cannot recompute People: {error}"),
-                    }
-                    let _ = notify.try_send(());
-                }
+                let _ = job.reply.send_blocking(result.map(|_| ()));
+                let _ = notify.try_send(());
             }
         })
         .expect("spawn the People change thread");
     jobs
+}
+
+/// The recompute thread: its own connection, one recompute of the
+/// automatic assignments and groups at a time. The requests made during
+/// one make a single next one. A recompute that a change overtook writes
+/// nothing ([`LibraryStore::recompute_faces`]); that change's own request
+/// runs it again.
+fn spawn_recompute(database: PathBuf, notify: async_channel::Sender<()>) -> mpsc::Sender<()> {
+    let (requests, queue) = mpsc::channel::<()>();
+    std::thread::Builder::new()
+        .name("glister-people-recompute".to_owned())
+        .spawn(move || {
+            let mut store = match open_for_changes(&database) {
+                Ok(store) => store,
+                Err(error) => {
+                    eprintln!("glister: cannot open the library to recompute People: {error}");
+                    return;
+                }
+            };
+            while queue.recv().is_ok() {
+                while queue.try_recv().is_ok() {}
+                let started = std::time::Instant::now();
+                let result = store.recompute_faces(Models::EMBEDDER_ID, &Thresholds::SFACE);
+                let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                match result {
+                    Ok(true) => {
+                        glister_profiler::profile!(
+                            "people: recomputed after changes in {elapsed:.1}ms"
+                        );
+                        let _ = notify.try_send(());
+                    }
+                    Ok(false) => glister_profiler::profile!(
+                        "people: recompute of {elapsed:.1}ms dropped, the faces changed meanwhile"
+                    ),
+                    Err(error) => eprintln!("glister: cannot recompute People: {error}"),
+                }
+            }
+        })
+        .expect("spawn the People recompute thread");
+    requests
+}
+
+/// A connection that waits as long as it takes for the face scanner's
+/// write lock.
+fn open_for_changes(database: &Path) -> Result<LibraryStore, StoreError> {
+    let store = LibraryStore::open(database)?;
+    store.set_busy_timeout(CHANGE_BUSY_TIMEOUT)?;
+    Ok(store)
 }
 
 /// `write`, a face drawn on the photo `edited` shows edited moved into the
@@ -712,5 +749,296 @@ mod tests {
             apply(&mut store, &eraser, Write::Change(drawn)),
             Err("People is off; nothing was changed.".to_owned())
         );
+    }
+
+    /// A library at `database` of `count` photos, with People on.
+    fn photo_library(database: &Path, count: u64) -> (LibraryStore, Vec<MediaItemId>) {
+        use glister_domain::{CaptureFacts, MediaItem, MediaKind, Orientation, PixelSize};
+
+        let mut store = LibraryStore::open(database).expect("store");
+        let items: Vec<MediaItem> = (0..count)
+            .map(|index| MediaItem {
+                kind: MediaKind::Photo,
+                path: glister_domain::RelativePath::new(format!("{index}.jpg")).expect("path"),
+                file_size: 1,
+                mime_type: "image/jpeg".to_owned(),
+                captured: None,
+                imported_at_unix: index as i64,
+                import_batch: 0,
+                pixel_size: PixelSize::new(4000, 3000),
+                orientation: Orientation::Normal,
+                video_duration: None,
+                favourite: false,
+                trashed_at_unix: None,
+                title: None,
+                comment: None,
+                event: None,
+                facts: CaptureFacts::default(),
+            })
+            .collect();
+        let ids = store.insert_items(&items).expect("items");
+        store.set_people_enabled(true).expect("on");
+        (store, ids)
+    }
+
+    /// Sends `write` to the change thread `writes`; its answer comes on
+    /// the receiver.
+    fn send(
+        writes: &mpsc::Sender<WriteJob>,
+        write: Write,
+    ) -> async_channel::Receiver<Result<(), String>> {
+        let (reply, stored) = async_channel::bounded(1);
+        writes
+            .send(WriteJob {
+                write,
+                edited: None,
+                reply,
+            })
+            .expect("the change thread");
+        stored
+    }
+
+    /// Changes sent in a quick row, each while the recompute the previous
+    /// one called for may be running: every one is stored, in order, and
+    /// they stand once the recompute has run.
+    #[test]
+    fn quick_corrections_in_a_row_are_all_kept_in_order() {
+        use glister_faces::synthetic::{detection, rect};
+        use glister_faces::{Embedding, Models};
+
+        let folder = tempfile::tempdir().expect("folder");
+        let database = folder.path().join("library.db");
+        let (mut store, photos) = photo_library(&database, 5);
+        // The same face on each photo.
+        let face = || {
+            let vector = (0..128).map(|i| (i as f32 * 0.37).sin()).collect();
+            detection(rect(0), Embedding::normalized(vector).expect("non-zero"))
+        };
+        let scans: Vec<_> = photos.iter().map(|&photo| (photo, vec![face()])).collect();
+        store
+            .record_face_scans(Models::EMBEDDER_ID, &Thresholds::SFACE, &scans)
+            .expect("scans");
+        let on = |store: &LibraryStore, photo: usize| -> FaceDetails {
+            store.item_faces(photos[photo]).expect("faces")[0].clone()
+        };
+        let ids: Vec<u64> = (0..5).map(|photo| on(&store, photo).face.face).collect();
+        let ada = store.name_faces("Ada", &ids[..2]).expect("Ada");
+        let bob = store.create_person("Bob").expect("Bob");
+        store
+            .recompute_faces(Models::EMBEDDER_ID, &Thresholds::SFACE)
+            .expect("recompute");
+        assert_eq!(
+            on(&store, 4).person,
+            Some((ada, false)),
+            "the machine's guess"
+        );
+
+        let crops = FaceCrops::new(ThumbnailCache::new(folder.path().join("crops")));
+        let (notify, _events) = async_channel::bounded(1);
+        let writes = spawn_writer(database.clone(), crops.eraser(), notify);
+        let [third, fourth] = [FaceId(ids[2]), FaceId(ids[3])];
+        let changes = [
+            PeopleChange::Assign {
+                faces: vec![third],
+                person: PersonId(ada),
+            },
+            PeopleChange::Assign {
+                faces: vec![third],
+                person: PersonId(bob),
+            },
+            PeopleChange::Ignore(vec![fourth]),
+            PeopleChange::Restore(vec![fourth]),
+            PeopleChange::NotAFace(vec![fourth]),
+        ];
+        let replies: Vec<_> = changes
+            .into_iter()
+            .map(|change| send(&writes, Write::Change(change)))
+            .collect();
+        for reply in replies {
+            assert_eq!(reply.recv_blocking(), Ok(Ok(())));
+        }
+
+        // The third face is Bob's, and not Ada's: the second change came
+        // last. The fourth is not a face: the last of its three changes.
+        let stored = |store: &LibraryStore| {
+            let set = store.face_set().expect("faces");
+            let third = set.face(ids[2]).expect("third").clone();
+            let fourth = set.face(ids[3]).expect("fourth").status;
+            (
+                third.person(),
+                third.assignment.map(|a| a.by),
+                fourth,
+                set.rejections().clone(),
+            )
+        };
+        let expected = (
+            Some(bob),
+            Some(glister_faces::people::AssignedBy::User),
+            Status::NotAFace,
+            std::collections::BTreeSet::from([(ids[2], ada)]),
+        );
+        assert_eq!(stored(&store), expected);
+        // The recompute after them: the last face now looks as much like
+        // Bob as like Ada, so the machine no longer guesses.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while on(&store, 4).person.is_some() {
+            assert!(std::time::Instant::now() < deadline, "recomputed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(stored(&store), expected, "the recompute kept them");
+    }
+
+    /// A library at `database` of `photos` synthetic photos showing 1 to 4
+    /// of `identities` people each, 128-float embeddings, scanned in one
+    /// machine pass; then the first `named` of them, on a third of the
+    /// faces, named from 10 faces each, and a recompute. Returns the named
+    /// people.
+    fn synthetic_people(
+        database: &Path,
+        photos: u64,
+        identities: usize,
+        named: usize,
+    ) -> Vec<glister_faces::people::PersonId> {
+        use glister_faces::synthetic::{Random, detection, rect};
+        use glister_faces::{Embedding, Models};
+
+        let mut random = Random(56);
+        let centres: Vec<Vec<f32>> = (0..identities)
+            .map(|_| {
+                let centre = (0..128).map(|_| random.signed()).collect();
+                Embedding::normalized(centre)
+                    .expect("non-zero")
+                    .as_slice()
+                    .to_vec()
+            })
+            .collect();
+        let (mut store, ids) = photo_library(database, photos);
+        // Who is on each photo, to name people from their faces after.
+        let mut seen: Vec<Vec<(MediaItemId, usize)>> = vec![Vec::new(); identities];
+        let scans: Vec<(MediaItemId, Vec<glister_faces::Face>)> = ids
+            .iter()
+            .map(|&item| {
+                let mut on_photo: Vec<usize> = Vec::new();
+                while on_photo.len() < 1 + random.below(4) as usize {
+                    // The people named are on a third of the faces.
+                    let identity = if random.below(3) == 0 {
+                        random.below(named as u64)
+                    } else {
+                        random.below(identities as u64)
+                    } as usize;
+                    if !on_photo.contains(&identity) {
+                        on_photo.push(identity);
+                    }
+                }
+                let faces = on_photo
+                    .iter()
+                    .enumerate()
+                    .map(|(slot, &identity)| {
+                        seen[identity].push((item, slot));
+                        // About 0.87 similar to another sample of the same
+                        // person: above the link threshold, mostly.
+                        let noisy = centres[identity]
+                            .iter()
+                            .map(|value| value + 0.06 * random.signed())
+                            .collect();
+                        detection(
+                            rect(slot as u64),
+                            Embedding::normalized(noisy).expect("non-zero"),
+                        )
+                    })
+                    .collect();
+                (item, faces)
+            })
+            .collect();
+        store
+            .record_face_scans(Models::EMBEDDER_ID, &Thresholds::SFACE, &scans)
+            .expect("scans");
+        // Face ids by (photo, left edge): the slots are left to right.
+        let mut faces_at = HashMap::new();
+        for &item in &ids {
+            for (slot, face) in store.item_faces(item).expect("faces").iter().enumerate() {
+                faces_at.insert((item, slot), face.face.face);
+            }
+        }
+        let people = (0..named)
+            .map(|identity| {
+                let faces: Vec<u64> = seen[identity]
+                    .iter()
+                    .take(10)
+                    .map(|place| faces_at[place])
+                    .collect();
+                store
+                    .name_faces(&format!("Person {identity}"), &faces)
+                    .expect("named")
+            })
+            .collect();
+        store
+            .recompute_faces(Models::EMBEDDER_ID, &Thresholds::SFACE)
+            .expect("recompute");
+        people
+    }
+
+    /// Correction latency on a large synthetic library: each round confirms
+    /// ten of a person's automatic faces through the change thread, as the
+    /// person page's Confirm does, one second after the previous one was
+    /// stored. Run with:
+    ///
+    /// ```sh
+    /// tools/isolated cargo test --release -p glister-app -- --ignored --nocapture \
+    ///     correction_latency
+    /// ```
+    #[test]
+    #[ignore = "a measurement, minutes long"]
+    fn correction_latency_at_scale() {
+        glister_profiler::enable();
+        let folder = tempfile::tempdir().expect("folder");
+        let database = folder.path().join("library.db");
+        let started = std::time::Instant::now();
+        let people = synthetic_people(&database, 12_000, 3_000, 40);
+        let store = LibraryStore::open(&database).expect("store");
+        let stats = store.face_stats(Models::EMBEDDER_ID).expect("stats");
+        println!(
+            "library: {} faces, {} people, {} groups, built in {:.1} s",
+            stats.faces,
+            stats.people,
+            stats.unnamed_clusters,
+            started.elapsed().as_secs_f64()
+        );
+        // The named person with the most automatic faces.
+        let (person, mut automatic) = people
+            .iter()
+            .map(|&person| {
+                let automatic: Vec<FaceId> = store
+                    .person_faces(person)
+                    .expect("faces")
+                    .iter()
+                    .filter(|face| face.person == Some((person, false)))
+                    .map(|face| FaceId(face.face.face))
+                    .collect();
+                (person, automatic)
+            })
+            .max_by_key(|(_, automatic)| automatic.len())
+            .expect("a person");
+        println!("person {person}: {} automatic faces", automatic.len());
+
+        let crops = FaceCrops::new(ThumbnailCache::new(folder.path().join("crops")));
+        let (notify, _events) = async_channel::bounded(1);
+        let writes = spawn_writer(database.clone(), crops.eraser(), notify);
+        let mut latencies = Vec::new();
+        for _ in 0..6 {
+            let faces: Vec<FaceId> = automatic.drain(..10.min(automatic.len())).collect();
+            let person = PersonId(person);
+            let asked = std::time::Instant::now();
+            let stored = send(
+                &writes,
+                Write::Change(PeopleChange::Assign { faces, person }),
+            );
+            stored.recv_blocking().expect("a reply").expect("stored");
+            latencies.push(asked.elapsed().as_secs_f64() * 1000.0);
+            // The user selects the next faces.
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        let shown: Vec<String> = latencies.iter().map(|ms| format!("{ms:.0}")).collect();
+        println!("confirm stored after (ms): {}", shown.join(", "));
     }
 }

@@ -10,8 +10,9 @@
 //!
 //! Changes go through [`PeopleSource::change`] and land as the user's own
 //! facts: a running scan never undoes them. The future completes once the
-//! change is stored, which may take a while when the scanner holds the
-//! database; the interface stays usable meanwhile.
+//! change is stored, before the machine has recomputed its guesses, which
+//! may take seconds; the interface stays usable meanwhile, and the
+//! recompute shows through [`PeopleSource::changed`].
 
 use gtk::gdk;
 

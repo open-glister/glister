@@ -9,12 +9,19 @@
 //! [`glister_faces::people`]:
 //!
 //! - **Machine passes** ([`LibraryStore::record_face_scans`],
+//!   [`LibraryStore::record_face_embeddings`],
 //!   [`LibraryStore::recompute_faces`]) rescan photos and recompute
 //!   assignments and clusters. They are refused, and nothing is written,
 //!   if they changed any user fact ([`FaceSet::user_facts`]).
 //! - **User passes** ([`LibraryStore::apply_face_corrections`],
 //!   [`LibraryStore::draw_face`], [`LibraryStore::set_main_face`]) write
 //!   what the user said.
+//!
+//! The recompute grows as n² (0.7 s at 10,000 faces), so it never holds the
+//! write lock (issue #56): it computes from a snapshot, then writes only if
+//! the faces are still as it read them. Otherwise it writes nothing, and
+//! the change that came in between is followed by a recompute of its own.
+//! A correction waits at most for another pass's short write.
 //!
 //! Loading reads the faces once per pass, never once per photo; a rescan
 //! then touches only its photo's faces.
@@ -111,11 +118,11 @@ impl LibraryStore {
         Ok(photos)
     }
 
-    /// Stores what `embedder` found in each photo, marks the photos
-    /// scanned, then recomputes assignments, clusters and suggestions with
-    /// `thresholds`: one machine pass, in one transaction. Photos deleted
-    /// since they were listed are skipped. Returns `false`, storing
-    /// nothing, when People is off: it was turned off, and its data
+    /// Stores what `embedder` found in each photo and marks the photos
+    /// scanned, in one transaction, then recomputes assignments, clusters
+    /// and suggestions with `thresholds` ([`LibraryStore::recompute_faces`]).
+    /// Photos deleted since they were listed are skipped. Returns `false`,
+    /// storing nothing, when People is off: it was turned off, and its data
     /// deleted, while the photos were being analysed.
     pub fn record_face_scans(
         &mut self,
@@ -144,9 +151,9 @@ impl LibraryStore {
                 scanned.execute(params![item.get(), embedder])?;
             }
         }
-        let suggestions = after.recompute(embedder, thresholds);
-        write_machine_pass(&transaction, &before, &after, &suggestions)?;
+        write_machine_faces(&transaction, &before, &after)?;
         transaction.commit()?;
+        self.recompute_faces(embedder, thresholds)?;
         Ok(true)
     }
 
@@ -203,9 +210,9 @@ impl LibraryStore {
     }
 
     /// Stores what `embedder` saw inside each face's own box, then
-    /// recomputes as [`LibraryStore::record_face_scans`] does: one machine
-    /// pass. Faces deleted since they were listed are skipped. Returns
-    /// `false`, storing nothing, when People is off.
+    /// recomputes as [`LibraryStore::record_face_scans`] does. Faces
+    /// deleted since they were listed are skipped. Returns `false`, storing
+    /// nothing, when People is off.
     pub fn record_face_embeddings(
         &mut self,
         embedder: &str,
@@ -226,23 +233,46 @@ impl LibraryStore {
             // A rescan may have deleted the face meanwhile.
             let _ = after.embed(*face, analysis);
         }
-        let suggestions = after.recompute(embedder, thresholds);
-        write_machine_pass(&transaction, &before, &after, &suggestions)?;
+        write_machine_faces(&transaction, &before, &after)?;
         transaction.commit()?;
+        self.recompute_faces(embedder, thresholds)?;
         Ok(true)
     }
 
     /// Recomputes assignments, clusters and suggestions from the user facts
-    /// and the analyses by `embedder`: a machine pass, run after
-    /// corrections.
-    pub fn recompute_faces(&mut self, embedder: &str, thresholds: &Thresholds) -> StoreResult<()> {
-        let transaction = self.connection.transaction()?;
-        let before = load(&transaction)?;
+    /// and the analyses by `embedder`: a machine pass, run after every
+    /// change of the faces. It computes from a snapshot, without the write
+    /// lock, which it takes only to write the result (issue #56).
+    ///
+    /// Returns `false`, writing nothing, when the faces changed meanwhile:
+    /// the result is stale, and the change that came in between, a
+    /// correction or a scan, is followed by a recompute of its own.
+    pub fn recompute_faces(
+        &mut self,
+        embedder: &str,
+        thresholds: &Thresholds,
+    ) -> StoreResult<bool> {
+        let before = self.face_set()?;
         let mut after = before.clone();
         let suggestions = after.recompute(embedder, thresholds);
-        write_machine_pass(&transaction, &before, &after, &suggestions)?;
+        self.write_recompute(&before, &after, &suggestions)
+    }
+
+    /// Writes `after`, recomputed from `before`, unless the faces are no
+    /// longer `before`.
+    fn write_recompute(
+        &mut self,
+        before: &FaceSet,
+        after: &FaceSet,
+        suggestions: &[Suggestion],
+    ) -> StoreResult<bool> {
+        let transaction = self.connection.transaction()?;
+        if load(&transaction)? != *before {
+            return Ok(false);
+        }
+        write_machine_pass(&transaction, before, after, suggestions)?;
         transaction.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// Every face, rejection and the face id high-water mark.
@@ -613,17 +643,27 @@ fn floats_from_db(row: &Row<'_>, index: usize) -> rusqlite::Result<Vec<f32>> {
         .collect())
 }
 
-/// Writes a machine pass: refused if it changed a user fact.
+/// Writes the faces of a machine pass: refused if it changed a user fact.
+fn write_machine_faces(
+    transaction: &Transaction<'_>,
+    before: &FaceSet,
+    after: &FaceSet,
+) -> StoreResult<()> {
+    if after.user_facts() != before.user_facts() {
+        return Err(StoreError::MachinePassChangedUserFacts);
+    }
+    write_faces(transaction, before, after)
+}
+
+/// Writes a recompute: its faces, as [`write_machine_faces`], and its
+/// suggestions.
 fn write_machine_pass(
     transaction: &Transaction<'_>,
     before: &FaceSet,
     after: &FaceSet,
     suggestions: &[Suggestion],
 ) -> StoreResult<()> {
-    if after.user_facts() != before.user_facts() {
-        return Err(StoreError::MachinePassChangedUserFacts);
-    }
-    write_faces(transaction, before, after)?;
+    write_machine_faces(transaction, before, after)?;
     transaction.execute("DELETE FROM face_suggestions", [])?;
     let mut insert = transaction.prepare_cached(
         "INSERT INTO face_suggestions (cluster_id, person_id, similarity) VALUES (?1, ?2, ?3)",

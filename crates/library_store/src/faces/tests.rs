@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
+use std::collections::BTreeSet;
+use std::time::Duration;
+
 use glister_domain::{CaptureFacts, MediaItem, MediaKind, Orientation, PixelSize};
 use glister_faces::people::{MATCH_IOU, UserFacts};
 use glister_faces::synthetic::{
@@ -196,6 +199,93 @@ fn a_machine_pass_never_writes_a_user_fact() {
     })
     .expect("machine state only");
     assert_eq!(store.face_set().map(|set| set.faces().count()), Ok(1));
+}
+
+/// Issue #56: the recompute computes without the write lock, so a
+/// correction made meanwhile is stored at once; the recompute, now stale,
+/// writes nothing over it, and the next one starts from it.
+#[test]
+fn a_correction_made_during_a_recompute_is_stored_at_once_and_survives_it() {
+    let folder = tempfile::tempdir().expect("folder");
+    let path = folder.path().join("library.db");
+    let mut store = LibraryStore::open(&path).expect("store");
+    let items: Vec<MediaItem> = (1..=3).map(|i| item(i, MediaKind::Photo)).collect();
+    store.insert_items(&items).expect("insert");
+    store.set_people_enabled(true).expect("enable");
+    // The same face on three photos; the first two are Ada.
+    let scans: Vec<_> = (1..=3)
+        .map(|photo| (id(photo), vec![odd_face(0)]))
+        .collect();
+    store
+        .record_face_scans(MODEL, &SFACE, &scans)
+        .expect("record");
+    let face_on = |store: &LibraryStore, photo: u64| -> StoredFace {
+        let set = store.face_set().expect("load");
+        let face = set
+            .faces()
+            .find(|face| face.photo == photo)
+            .expect("a face");
+        face.clone()
+    };
+    let (first, second, third) = (
+        face_on(&store, 1).id,
+        face_on(&store, 2).id,
+        face_on(&store, 3).id,
+    );
+    let ada = store.create_person("Ada").expect("person");
+    let bob = store.create_person("Bob").expect("person");
+    store
+        .apply_face_corrections(&[
+            Correction::Assign {
+                face: first,
+                person: ada,
+            },
+            Correction::Assign {
+                face: second,
+                person: ada,
+            },
+        ])
+        .expect("named");
+
+    // A recompute reads the faces and works out that the third is Ada...
+    let before = store.face_set().expect("snapshot");
+    let mut after = before.clone();
+    let suggestions = after.recompute(MODEL, &SFACE);
+    let machine = Some(Assignment {
+        person: ada,
+        by: AssignedBy::Machine,
+    });
+    assert_eq!(after.face(third).expect("face").assignment, machine);
+    // ...while the user says it is Bob, from another connection that would
+    // fail at once if the recompute held the write lock.
+    let mut window = LibraryStore::open(&path).expect("window");
+    window.set_busy_timeout(Duration::ZERO).expect("timeout");
+    window
+        .apply_face_corrections(&[Correction::Assign {
+            face: third,
+            person: bob,
+        }])
+        .expect("stored at once");
+    let bobs = Some(Assignment {
+        person: bob,
+        by: AssignedBy::User,
+    });
+    assert_eq!(face_on(&store, 3).assignment, bobs, "visible at once");
+
+    // The stale result is not written over the correction.
+    assert_eq!(
+        store.write_recompute(&before, &after, &suggestions),
+        Ok(false)
+    );
+    assert_eq!(face_on(&store, 3).assignment, bobs);
+    // The next recompute starts from it.
+    assert_eq!(store.recompute_faces(MODEL, &SFACE), Ok(true));
+    assert_eq!(face_on(&store, 3).assignment, bobs);
+    assert_eq!(
+        store.face_set().map(|set| set.rejections().clone()),
+        Ok(BTreeSet::new()),
+        "the third face was never Ada's to the user"
+    );
 }
 
 #[test]

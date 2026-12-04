@@ -43,6 +43,7 @@ sha2 = "0.11"
 tempfile = "3.27"
 
 [dev-dependencies]
+glister-faces = { path = "../faces", features = ["synthetic"] }
 glister-media = { path = "../media", features = ["synthetic"] }
 glister-shotwell-import = { path = "../shotwell_import", features = ["synthetic"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
