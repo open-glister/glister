@@ -9,7 +9,7 @@
 //!
 //! "Remove location" is on each time the dialog opens; "Remove all
 //! metadata" includes it. The size, the quality and the folder stay as
-//! last used in the session; the folder starts as Pictures. Videos are
+//! last used in the session; the folder starts as Downloads. Videos are
 //! left out. Closing the dialog while it exports stops the export after
 //! the current photo, as Cancel does.
 
@@ -58,7 +58,7 @@ pub struct Choices {
     /// The custom long edge, in pixels.
     pub custom_edge: u32,
     pub quality: u8,
-    /// The folder last chosen; Pictures until then.
+    /// The folder last chosen; Downloads until then.
     pub folder: Option<PathBuf>,
 }
 
@@ -81,11 +81,11 @@ impl Choices {
             .map_or(Some(self.custom_edge), |(_, edge)| *edge)
     }
 
-    /// The folder the copies go to: the one last chosen, else Pictures,
+    /// The folder the copies go to: the one last chosen, else Downloads,
     /// else the home folder.
     pub fn folder(&self) -> PathBuf {
         self.folder.clone().unwrap_or_else(|| {
-            glib::user_special_dir(glib::UserDirectory::Pictures).unwrap_or_else(glib::home_dir)
+            glib::user_special_dir(glib::UserDirectory::Downloads).unwrap_or_else(glib::home_dir)
         })
     }
 }
