@@ -677,13 +677,14 @@
 - 2026-12-04: missing originals (#25, branch `missing`), no migration. A Shotwell import keeps
   every item whose file is not on disk, with all its metadata (nothing skipped them: the import
   reads only Shotwell's database), and its report counts them on a line of its own ("N of M
-  originals not found — see Missing files"), one stat per item in the import pass. The thumbnail pool's failed stat
-  is the detection (no extra stat on the UI thread): a tile then shows a centred symbolic icon
-  and the tooltip "Original file not found"; the viewer shows that message with the file name
-  and its folder (selectable, not focusable, so the arrows keep navigating); a slideshow skips
-  missing items. Tiles without a thumbnail are asked again when the timeline changes and when
-  the window comes back to the front, so a file put back shows without a restart. Export
-  already reported a missing original as not exported ("could not be read").
+  originals not found — see Missing files"), one stat per item in the import pass. The
+  thumbnail pool's failed stat is the detection (no extra stat on the UI thread): a tile then
+  shows a centred symbolic icon and the tooltip "Original file not found"; the viewer shows
+  that message with the file name and its folder (selectable, not focusable, so the arrows
+  keep navigating); a slideshow skips missing items. Tiles without a thumbnail are asked again
+  when the timeline changes and when the window comes back to the front, so a file put back
+  shows without a restart. Export already reported a missing original as not exported
+  ("could not be read").
   Activating a missing item (double click, Enter) offers "Locate Missing Photo/Video", as
   Sustain does: the file chosen must be inside the library folder and not held by another
   item. The paths' common tail (`2019/05/a.jpg` found as `Old/2019/05/a.jpg`) gives the folder
@@ -701,8 +702,9 @@
   with the count, then deletes only rows (faces, album and tag memberships cascade, as for the
   Trash) and cached thumbnails, in chunks of 256, each file looked for again in its chunk's
   transaction: one found on disk stays, and the note says so. No file is touched, and it cannot
-  be undone (the history forgets those items). Not done: a "Locate…" button in the viewer's
-  message, a video's "▶ Video" pill over that message.
+  be undone (the history forgets those items). A missing video does not try to play: its
+  controls would lie over the message. Not done: a "Locate…" button in the viewer's message.
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

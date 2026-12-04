@@ -167,6 +167,42 @@ fn the_viewer_says_where_the_original_was_and_a_slideshow_skips_it() {
 }
 
 #[gtk::test]
+fn a_missing_video_shows_the_message_without_its_controls() {
+    let library = Rc::new(SmallLibrary::new(generate_items(40, 7)));
+    let (window, root) = small_window(Rc::clone(&library));
+    let items = shown_timeline(&root).items();
+    let index = items
+        .iter()
+        .position(|item| matches!(item.kind, MediaKind::Video { .. }))
+        .expect("a video");
+    let gone = items[index].id;
+    library
+        .missing
+        .borrow_mut()
+        .insert(gone, expected_path(gone.0));
+    library
+        .video_files
+        .borrow_mut()
+        .insert(gone, expected_path(gone.0));
+
+    shown_timeline(&root).emit_by_name::<()>("item-activated", &[&(index as u32)]);
+    run_for(Duration::from_millis(200));
+    assert!(viewer_shown(&root));
+    assert!(message_shown(&root).is_some());
+    let controls_shown = descendants::<gtk::Box>(&viewer_widget(&root))
+        .into_iter()
+        .any(|widget| widget.has_css_class("video-controls") && widget.is_drawable());
+    assert!(!controls_shown);
+    let failure_shown = descendants::<gtk::Label>(&root)
+        .into_iter()
+        .any(|label| label.label().starts_with("Cannot play this video") && label.is_drawable());
+    assert!(!failure_shown);
+    press_escape(&window);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
 fn a_slideshow_opened_on_a_missing_original_moves_on_at_once() {
     let library = Rc::new(SmallLibrary::new(generate_items(40, 7)));
     let (window, root) = small_window(Rc::clone(&library));

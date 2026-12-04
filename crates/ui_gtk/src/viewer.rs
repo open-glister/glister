@@ -1092,10 +1092,15 @@ impl Viewer {
     }
 
     /// Plays `item` if it is a video, outside a slideshow, which shows
-    /// its poster frame as a picture; else stops the video playing.
+    /// its poster frame as a picture, and whose original is not missing;
+    /// else stops the video playing.
     fn show_kind(&self, item: &TimelineItem) {
+        let playable = {
+            let state = self.state.borrow();
+            state.slideshow.is_none() && !state.missing.contains_key(&item.id)
+        };
         match item.kind {
-            MediaKind::Video { duration } if self.state.borrow().slideshow.is_none() => {
+            MediaKind::Video { duration } if playable => {
                 self.video
                     .open(item.id, self.source.video(item.id), duration);
             }
@@ -1253,6 +1258,8 @@ impl Viewer {
             )
         };
         if current {
+            // Its controls would lie over the message, and fail.
+            self.video.stop();
             self.show_missing(id);
         }
         if !playing {
