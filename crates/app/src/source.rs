@@ -15,7 +15,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use glister_domain::{CaptureTime, MediaItemId, MediaKind, UtcOffset};
@@ -39,6 +39,7 @@ use crate::{
     details::{item_details, timeline_item},
     import,
     library::{Indexer, Library, Opened},
+    now_unix,
     people_source::StorePeople,
     pictures::Pictures,
     sidecars::SidecarWriter,
@@ -168,13 +169,6 @@ impl Drop for Pending {
     fn drop(&mut self) {
         self.waiting.borrow_mut().remove(&self.ticket.id());
     }
-}
-
-/// The current time, in Unix seconds.
-fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() as i64)
 }
 
 /// Deletes for good the items trashed 30 days ago or more, and logs it.

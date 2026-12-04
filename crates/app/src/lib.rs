@@ -9,6 +9,7 @@
 mod details;
 mod face_crops;
 pub mod facts;
+pub mod folder_import;
 pub mod import;
 pub mod library;
 pub mod people;
@@ -18,7 +19,7 @@ pub mod sidecars;
 pub mod source;
 pub mod trash;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::SystemTime};
 
 use gtk::glib;
 
@@ -30,4 +31,11 @@ pub fn data_dir() -> PathBuf {
 /// The library database in `data_dir`.
 pub fn database_path(data_dir: &std::path::Path) -> PathBuf {
     data_dir.join("library.db")
+}
+
+/// The current time, in Unix seconds.
+pub(crate) fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as i64)
 }

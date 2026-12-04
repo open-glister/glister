@@ -32,13 +32,19 @@ glister-shotwell-import = { path = "../shotwell_import" }
 glister-ui-gtk = { path = "../ui_gtk" }
 gtk.workspace = true
 jiff = "1.1.0"
-# The checksum that shows the Shotwell database untouched by an import.
+# Free space (`statvfs`) and dropping a copy's pages from the cache
+# (`fadvise`) before it is read back (`folder_import`). tempfile uses it
+# already.
+rustix = { version = "1.1", features = ["fs"] }
+# The checksum that shows the Shotwell database untouched by an import, and
+# the content hash of each item (`folder_import`).
 sha2 = "0.11"
+# The copies a folder import makes, renamed without replacing a file.
+tempfile = "3.27"
 
 [dev-dependencies]
 glister-media = { path = "../media", features = ["synthetic"] }
 glister-shotwell-import = { path = "../shotwell_import", features = ["synthetic"] }
-tempfile = "3.27"
 
 [lints]
 workspace = true
