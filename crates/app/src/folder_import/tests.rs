@@ -185,6 +185,11 @@ impl Fixture {
         .expect("import")
     }
 
+    /// The library's database file.
+    fn database(&self) -> PathBuf {
+        self._dir.path().join("library.db")
+    }
+
     /// Stores `items` as the library's.
     fn insert(&self, items: Vec<MediaItem>) -> Vec<MediaItemId> {
         on_library(&self.library, move |opened| {
@@ -1067,4 +1072,65 @@ fn a_file_read_once_is_not_read_again_while_unchanged() {
         fs::set_permissions(folder.join(name), fs::Permissions::from_mode(0o644))
             .expect("readable");
     }
+}
+
+#[test]
+fn nothing_is_deleted_from_the_device_until_its_items_are_on_disk() {
+    let fixture = Fixture::new();
+    write(&fixture.card.join("DCIM/IMG_1.jpg"), &photo(SUMMER, 10));
+    on_library(&fixture.library, |opened| {
+        opened.store.set_busy_timeout(Duration::from_millis(20))
+    })
+    .expect("timeout");
+    // A reader of the library as it was keeps the import's items in the
+    // log, out of the database file.
+    let reader = rusqlite::Connection::open(fixture.database()).expect("reader");
+    reader.execute_batch("BEGIN").expect("begin");
+    let _: i64 = reader
+        .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))
+        .expect("read");
+
+    let report = fixture.import_deleting(&Disk);
+
+    drop(reader);
+    assert_eq!((report.imported, report.deleted), (1, 0));
+    assert_eq!(report.not_deleted.len(), 1);
+    assert_eq!(relative_files(&fixture.card), ["DCIM/IMG_1.jpg"]);
+    assert_eq!(fixture.paths(), ["2024/07/14/IMG_1.jpg"]);
+}
+
+#[test]
+fn a_file_changed_on_the_device_after_its_copy_is_kept() {
+    let fixture = Fixture::new();
+    for (name, shade) in [("IMG_1.jpg", 10), ("IMG_2.jpg", 60)] {
+        write(&fixture.card.join("DCIM").join(name), &photo(SUMMER, shade));
+    }
+    let scan = fixture.scan_device().expect("scan");
+    let changed = fixture.card.join("DCIM/IMG_1.jpg");
+
+    let report = import(
+        &fixture.library,
+        &scan,
+        1_000,
+        &Disk,
+        true,
+        &AtomicBool::new(false),
+        &|progress| {
+            // Once IMG_1 is copied, the phone rewrites it, at its size.
+            if progress.files_done == 1 {
+                File::options()
+                    .write(true)
+                    .open(&changed)
+                    .and_then(|file| {
+                        file.set_modified(UNIX_EPOCH + Duration::from_secs(1_900_000_000))
+                    })
+                    .expect("rewrite");
+            }
+        },
+    )
+    .expect("import");
+
+    assert_eq!((report.imported, report.deleted), (2, 1));
+    assert_eq!(report.not_deleted.len(), 1);
+    assert_eq!(relative_files(&fixture.card), ["DCIM/IMG_1.jpg"]);
 }

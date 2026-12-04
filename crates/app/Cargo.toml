@@ -45,6 +45,7 @@ tempfile = "3.27"
 [dev-dependencies]
 glister-media = { path = "../media", features = ["synthetic"] }
 glister-shotwell-import = { path = "../shotwell_import", features = ["synthetic"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 
 [lints]
 workspace = true

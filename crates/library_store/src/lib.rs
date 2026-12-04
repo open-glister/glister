@@ -189,6 +189,27 @@ impl LibraryStore {
         Ok(())
     }
 
+    /// Copies every change committed so far into the database file and
+    /// syncs it, so that a power cut cannot take it back: with WAL and
+    /// `synchronous = NORMAL`, the last commits are otherwise only in the
+    /// log, not yet synced. Fails when a reader of an older state, or a
+    /// writer, kept part of the log from being copied within the busy
+    /// timeout.
+    pub fn make_durable(&self) -> StoreResult<()> {
+        let (busy, log, copied): (i64, i64, i64) =
+            self.connection
+                .query_row("PRAGMA wal_checkpoint(FULL)", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?;
+        if busy != 0 || log != copied {
+            return Err(StoreError::Database(
+                "another connection kept the changes from being written to the database file"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     /// The schema version of the open database.
     pub fn schema_version(&self) -> StoreResult<u32> {
         migrations::user_version(&self.connection)

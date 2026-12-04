@@ -38,12 +38,14 @@
 //!    item.
 //! 4. Only then is its item stored, with its hash. If that fails, the
 //!    files it placed are deleted and the import stops.
-//! 5. If the user asked for it, and only then, the file is deleted from
-//!    the device it was imported from: never its sidecar, a folder, or a
-//!    file whose copy failed or that the library held already.
+//! 5. If the user asked for it, and only then, once every file is done,
+//!    the items are written to the database file and each file stored is
+//!    deleted from the device, if it is still the file read: never its
+//!    sidecar, a folder, or a file whose copy failed or that the library
+//!    held already.
 //!
 //! So an item never lacks its verified file, and a file is deleted only
-//! once its item has one. A crash leaves at most a temporary file, deleted
+//! once its item has one that a power cut cannot take back. A crash leaves at most a temporary file, deleted
 //! by the next import, or one copy renamed whose item was not stored yet,
 //! which importing the same folder again takes as its item, or a sidecar
 //! renamed before its picture, which that import places the picture next
@@ -645,8 +647,8 @@ fn remember(library: &Library, files: Vec<SourceFileHash>) {
 
 /// Copies the new files `scan` found into the library folder, as items of
 /// the import named `batch` (the Unix second it started), writing through
-/// `storage`. With `delete_imported`, each file imported is then deleted
-/// from where it was read: never anything else. `progress` is told how
+/// `storage`. With `delete_imported`, the files imported, even before a
+/// cancel, are then deleted from where they were read: nothing else. `progress` is told how
 /// far it is; once `cancel` is set, it stops after the current file.
 pub fn import(
     library: &Library,
@@ -684,6 +686,7 @@ pub fn import(
         ..Progress::default()
     };
     progress(done);
+    let mut imported = Vec::new();
     for file in &scan.new {
         if cancel.load(Ordering::Relaxed) {
             report.cancelled = true;
@@ -697,13 +700,8 @@ pub fn import(
         match outcome {
             Ok(Outcome::Imported) => {
                 report.imported += 1;
-                // The only deletion: of a file whose copy was read back
-                // and matched, then stored as an item.
                 if delete_imported {
-                    match file.file.delete(gio::Cancellable::NONE) {
-                        Ok(()) => report.deleted += 1,
-                        Err(error) => report.not_deleted.push(error.to_string()),
-                    }
+                    imported.push(file);
                 }
             }
             Ok(Outcome::Duplicate) => report.duplicates += 1,
@@ -718,8 +716,49 @@ pub fn import(
         progress(done);
     }
     remember(library, run.learnt);
+    delete_from_device(library, &imported, &mut report);
     log(&report);
     Ok(report)
+}
+
+/// The only deletion: of `files`, each copied, read back matching and
+/// stored as an item by this run. Their items are first written to the
+/// database file, which a power cut cannot take back, and each file is
+/// deleted only if it is still the one read: a phone may have rewritten
+/// it since. Each one kept is reported.
+fn delete_from_device(library: &Library, files: &[&SourceFile], report: &mut Report) {
+    if files.is_empty() {
+        return;
+    }
+    if let Err(error) = on_library(library, |opened| opened.store.make_durable()) {
+        let error = error.to_string();
+        report
+            .not_deleted
+            .extend(files.iter().map(|_| error.clone()));
+        return;
+    }
+    for file in files {
+        let deleted = match file.file.query_info(
+            ATTRIBUTES,
+            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+            gio::Cancellable::NONE,
+        ) {
+            Ok(info)
+                if u64::try_from(info.size()) == Ok(file.size)
+                    && modified(&info) == file.modified =>
+            {
+                file.file
+                    .delete(gio::Cancellable::NONE)
+                    .map_err(|error| error.to_string())
+            }
+            Ok(_) => Err("it changed on the device after it was copied".to_owned()),
+            Err(error) => Err(error.to_string()),
+        };
+        match deleted {
+            Ok(()) => report.deleted += 1,
+            Err(error) => report.not_deleted.push(error),
+        }
+    }
 }
 
 /// Deletes the copies a crash left half made in `folder`, saying how many.

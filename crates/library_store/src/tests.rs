@@ -113,6 +113,34 @@ fn a_library_file_uses_wal_and_reopens() {
 }
 
 #[test]
+fn changes_made_durable_are_in_the_database_file_unless_an_older_reader_holds_them() {
+    let folder = tempfile::tempdir().expect("folder");
+    let path = folder.path().join("library.sqlite");
+    let mut store = LibraryStore::open(&path).expect("create");
+    store
+        .set_busy_timeout(Duration::from_millis(20))
+        .expect("timeout");
+    // The database file alone, without its log, opened as a library.
+    let file_alone = || {
+        let copy = folder.path().join("copy.sqlite");
+        std::fs::copy(&path, &copy).expect("copy");
+        LibraryStore::open(&copy).expect("open the copy")
+    };
+    let reader = rusqlite::Connection::open(&path).expect("reader");
+    reader.execute_batch("BEGIN").expect("begin");
+    let _: i64 = reader
+        .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))
+        .expect("read");
+    let id = store.insert_items(&[photo("a.jpg", None)]).expect("insert")[0];
+
+    assert!(store.make_durable().is_err());
+
+    reader.execute_batch("COMMIT").expect("commit");
+    store.make_durable().expect("durable");
+    assert!(file_alone().item(id).expect("read").is_some());
+}
+
+#[test]
 fn an_item_round_trips_every_field() {
     let item = MediaItem {
         captured: Some(CaptureTime {

@@ -535,6 +535,8 @@
   unchanged phone is not read twice. Deleting from the device is opt-in, off by default, confirmed
   with the exact count, and only for files whose copy matched and was stored in this run; never a
   folder, a sidecar, a failed file or one the library already held; each failure is reported.
+  It runs once the files are done, after a full WAL checkpoint has written their items to the
+  database file, and keeps a file whose size or time changed since it was read.
   Measured on 300 photos and 12 videos (84.5 MB, release, on AC, load 9–10): import 239–256
   files/s (205–259 before), scan 1.4–3.3 ms (about 2 before). Not done: the plan's thumbnail
   browser and per-row "N new" counts. Untested on real hardware: any MTP or PTP device, the
