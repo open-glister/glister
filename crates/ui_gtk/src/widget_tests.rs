@@ -1522,17 +1522,6 @@ fn actions_sit_in_the_header_as_tall_as_the_toggle_groups() {
         "{buttons:?} {group}"
     );
 
-    // "Select one face first", from the header too.
-    let grid = descendants::<gtk::GridView>(&root)
-        .into_iter()
-        .find(|grid| grid.is_drawable() && grid.has_css_class("face-grid"))
-        .expect("Ada's faces");
-    grid.model().expect("a selection").select_all();
-    header_button(&root, "Use as main face")
-        .expect("the action")
-        .emit_clicked();
-    run_for(Duration::from_millis(50));
-    assert!(label_shown(&root, "Select one face first."));
     assert!(people.changes.borrow().is_empty());
     window.close();
     run_for(Duration::from_millis(50));

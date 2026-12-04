@@ -22,6 +22,7 @@ use crate::{
     face_avatar::FaceAvatar,
     header_actions::{HeaderActions, HeaderItem, linked},
     people_pages::grid_face,
+    people_source::{PeopleChange, PersonId},
 };
 
 /// The visible popover's anchor: what it points at.
@@ -199,6 +200,13 @@ fn face_actions_take_the_accent_and_the_negative_and_person_ones_link() {
         .expect("Grace?")
         .emit_clicked();
     run_for(Duration::from_millis(150));
+    descendants::<gtk::GridView>(&root)
+        .into_iter()
+        .find(|grid| grid.is_drawable() && grid.has_css_class("face-grid"))
+        .and_then(|grid| grid.model())
+        .expect("the group's faces")
+        .select_item(0, true);
+    run_for(Duration::from_millis(50));
     assert_eq!(linked_group(&root, "Ignore"), ["Not a face", "Ignore"]);
     window.close();
     run_for(Duration::from_millis(50));
@@ -401,6 +409,76 @@ fn a_persons_page_opens_on_the_view_last_chosen() {
     let (window, root) = people_window_with(Rc::new(FakePeople::new(&items)), library, None);
     open_person(&root, "Ada");
     assert_eq!(switch_state(&root), (false, true));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn face_actions_follow_the_selection_and_the_automatic_main_face_stays_in_the_menu() {
+    let items = generate_items(20, 7);
+    let people = Rc::new(FakePeople::new(&items));
+    // Wide enough for every action in the row.
+    let (window, root) = people_window_of(Rc::clone(&people), Some(1900));
+    open_people(&root);
+    button_labelled(&root, "Ada").expect("Ada").emit_clicked();
+    run_for(Duration::from_millis(150));
+    toggle_labelled(&root, "Faces").set_active(true);
+    run_for(Duration::from_millis(100));
+    let faces = ["Confirm", "Not them", "Not a face", "Ignore", "Move to…"];
+
+    // Nothing selected: no action on faces.
+    for text in faces.iter().chain(&["Use as main face"]) {
+        assert!(header_button(&root, text).is_none(), "{text} hidden");
+    }
+    assert!(header_button(&root, "Rename…").is_some_and(|button| button.is_drawable()));
+
+    // One face: every action, "Use as main face" included.
+    let selection = descendants::<gtk::GridView>(&root)
+        .into_iter()
+        .find(|grid| grid.is_drawable() && grid.has_css_class("face-grid"))
+        .and_then(|grid| grid.model())
+        .expect("Ada's faces");
+    selection.select_item(1, true);
+    run_for(Duration::from_millis(100));
+    for text in faces.iter().chain(&["Use as main face"]) {
+        assert!(
+            header_button(&root, text).is_some_and(|button| button.is_drawable()),
+            "{text} shown"
+        );
+    }
+
+    // Two faces: one cannot stand for the person.
+    selection.select_item(0, false);
+    run_for(Duration::from_millis(100));
+    for text in faces {
+        assert!(header_button(&root, text).is_some(), "{text} shown");
+    }
+    assert!(header_button(&root, "Use as main face").is_none());
+
+    // The way back to the automatic choice, once a face is chosen, is in
+    // "More actions" only, even with room in the row.
+    selection.select_item(1, true);
+    run_for(Duration::from_millis(100));
+    header_button(&root, "Use as main face")
+        .expect("Use as main face")
+        .emit_clicked();
+    run_for(Duration::from_millis(150));
+    let automatic = header_button(&root, "Use automatic main face").expect("automatic");
+    assert!(!automatic.is_drawable());
+    assert!(header_actions(&root).more().is_drawable());
+    more_entries(&root)
+        .into_iter()
+        .find(|entry| entry.label().as_deref() == Some("Use automatic main face"))
+        .expect("in the menu")
+        .emit_clicked();
+    run_for(Duration::from_millis(150));
+    assert_eq!(
+        people.changes.borrow().last(),
+        Some(&PeopleChange::MainFace {
+            person: PersonId(1),
+            face: None,
+        })
+    );
     window.close();
     run_for(Duration::from_millis(50));
 }

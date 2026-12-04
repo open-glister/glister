@@ -488,8 +488,8 @@ pub struct FaceGrid {
     face_size: Rc<Cell<i32>>,
     /// "3 selected", while faces are.
     selected: gtk::Label,
-    /// The actions on the selection.
-    actions: RefCell<Vec<HeaderItem>>,
+    /// The actions on the selection, shown while faces are.
+    actions: Rc<RefCell<Vec<FaceAction>>>,
     /// Whether the grid is shown, and with it its count and actions.
     active: Rc<Cell<bool>>,
     store: gio::ListStore,
@@ -591,39 +591,76 @@ impl FaceGrid {
             view,
             face_size,
             selected,
-            actions: RefCell::default(),
+            actions: Rc::default(),
             active: Rc::default(),
             store,
             selection,
         };
-        let (selected, active) = (grid.selected.clone(), Rc::clone(&grid.active));
+        // Faces selected or gone, as after a correction, change what
+        // applies.
+        let (selected, actions, active) = (
+            grid.selected.clone(),
+            Rc::clone(&grid.actions),
+            Rc::clone(&grid.active),
+        );
+        let update = move |selection: &gtk::MultiSelection| {
+            show_selection(
+                &selected,
+                &actions.borrow(),
+                active.get(),
+                selection.selection().size(),
+            );
+        };
+        let on_items = update.clone();
         grid.selection
-            .connect_selection_changed(move |selection, _, _| {
-                show_count(&selected, active.get(), selection.selection().size());
-            });
+            .connect_selection_changed(move |selection, _, _| update(selection));
+        grid.selection
+            .connect_items_changed(move |selection, _, _, _| on_items(selection));
         grid
     }
 
-    /// Adds an action on the selection: a button or a linked group.
+    /// Adds an action on the selected faces: a button or a linked group.
     fn action(&self, item: HeaderItem) {
-        item.widget().set_visible(self.active.get());
-        self.actions.borrow_mut().push(item);
+        self.add_action(FaceAction {
+            item,
+            one_face: false,
+        });
+    }
+
+    /// Adds an action on exactly one selected face.
+    fn one_face_action(&self, item: HeaderItem) {
+        self.add_action(FaceAction {
+            item,
+            one_face: true,
+        });
+    }
+
+    fn add_action(&self, action: FaceAction) {
+        self.actions.borrow_mut().push(action);
+        self.set_active(self.active.get());
     }
 
     /// The count and the actions, for the header.
     fn header_items(&self) -> Vec<HeaderItem> {
         std::iter::once(HeaderItem::Pinned(self.selected.clone().upcast()))
-            .chain(self.actions.borrow().iter().cloned())
+            .chain(
+                self.actions
+                    .borrow()
+                    .iter()
+                    .map(|action| action.item.clone()),
+            )
             .collect()
     }
 
     /// Shows or hides the count and the actions with the grid.
     fn set_active(&self, active: bool) {
         self.active.set(active);
-        for item in self.actions.borrow().iter() {
-            item.widget().set_visible(active);
-        }
-        show_count(&self.selected, active, self.selection.selection().size());
+        show_selection(
+            &self.selected,
+            &self.actions.borrow(),
+            active,
+            self.selection.selection().size(),
+        );
     }
 
     /// Shows `faces`, keeping those selected that still are there. When
@@ -732,6 +769,26 @@ impl FaceGrid {
 fn show_count(label: &gtk::Label, active: bool, count: u64) {
     label.set_label(&format!("{count} selected"));
     label.set_visible(active && count > 0);
+}
+
+/// An action on the selected faces, and whether it takes exactly one.
+struct FaceAction {
+    item: HeaderItem,
+    one_face: bool,
+}
+
+/// The count and the actions that apply to `count` selected faces, while
+/// the grid is shown.
+fn show_selection(label: &gtk::Label, actions: &[FaceAction], active: bool, count: u64) {
+    show_count(label, active, count);
+    for action in actions {
+        let applies = if action.one_face {
+            count == 1
+        } else {
+            count > 0
+        };
+        action.item.widget().set_visible(active && applies);
+    }
 }
 
 /// Runs `act` on the grid's selection, or tells the user to select.
@@ -1034,7 +1091,7 @@ impl PersonPage {
                 context.change(change, done, |_| {});
             }
         });
-        self.grid.action(HeaderItem::Button(choose));
+        self.grid.one_face_action(HeaderItem::Button(choose));
     }
 
     /// The page's actions, for the header: those on the selected photos or
@@ -1046,7 +1103,7 @@ impl PersonPage {
         items.extend(self.grid.header_items());
         items.extend([
             HeaderItem::separator(),
-            HeaderItem::Button(self.automatic.clone()),
+            HeaderItem::Menu(self.automatic.clone()),
             HeaderItem::Group(self.person_actions.clone()),
         ]);
         items

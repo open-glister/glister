@@ -13,6 +13,7 @@
 //! clipped: the minimum width holds the pinned items, the separators and
 //! the menu; only then does the title shorten. Hidden items take no part,
 //! and a separator shows only between two items shown, before the menu.
+//! A rarely used button can live in the menu only, whatever the width.
 //!
 //! Every button here is as tall as the toggle groups: the stylesheet sizes
 //! `.header-actions` and the view's controls once for all of them.
@@ -36,16 +37,23 @@ pub enum HeaderItem {
     Group(gtk::Box),
     /// Sets apart the items that act on different things.
     Separator(gtk::Separator),
+    /// Always in the "More actions" menu, never in the row.
+    Menu(gtk::Button),
 }
 
 impl HeaderItem {
     pub fn widget(&self) -> &gtk::Widget {
         match self {
             HeaderItem::Pinned(widget) => widget,
-            HeaderItem::Button(button) => button.upcast_ref(),
+            HeaderItem::Button(button) | HeaderItem::Menu(button) => button.upcast_ref(),
             HeaderItem::Group(group) => group.upcast_ref(),
             HeaderItem::Separator(separator) => separator.upcast_ref(),
         }
+    }
+
+    /// Whether it is a menu-only item that shows.
+    fn in_menu_only(&self) -> bool {
+        matches!(self, HeaderItem::Menu(_)) && self.widget().is_visible()
     }
 
     /// Whether it may move to the "More actions" menu.
@@ -95,11 +103,14 @@ fn text(button: &gtk::Button) -> glib::GString {
         .unwrap_or_default()
 }
 
-/// The items to lay out: those shown, each separator only between two
-/// others.
+/// The items to lay out in the row: those shown, each separator only
+/// between two others.
 fn shown(items: &[HeaderItem]) -> Vec<&HeaderItem> {
     let mut shown: Vec<&HeaderItem> = Vec::new();
-    for item in items.iter().filter(|item| item.widget().is_visible()) {
+    for item in items
+        .iter()
+        .filter(|item| item.widget().is_visible() && !matches!(item, HeaderItem::Menu(_)))
+    {
         if matches!(item, HeaderItem::Separator(_))
             && shown
                 .last()
@@ -187,14 +198,21 @@ mod imp {
                     .fold((0, 0), |(a, b), (c, d)| (a.max(c), b.max(d)));
                 return (minimum, natural, -1, -1);
             }
-            let natural = row_width(shown.iter().map(|item| natural_width(item.widget())));
+            let menu_only = items.iter().any(HeaderItem::in_menu_only);
+            let more = natural_width(self.more.upcast_ref());
+            let natural = row_width(
+                shown
+                    .iter()
+                    .map(|item| natural_width(item.widget()))
+                    .chain(menu_only.then_some(more)),
+            );
             let mut pinned: Vec<i32> = shown
                 .iter()
                 .filter(|item| !item.folds())
                 .map(|item| natural_width(item.widget()))
                 .collect();
-            if shown.iter().any(|item| item.folds()) {
-                pinned.push(natural_width(self.more.upcast_ref()));
+            if menu_only || shown.iter().any(|item| item.folds()) {
+                pinned.push(more);
             }
             let minimum = row_width(pinned.into_iter()).min(natural);
             (minimum, natural, -1, -1)
@@ -202,14 +220,20 @@ mod imp {
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
             let items = self.items.borrow();
-            // Separators left out stay out of sight.
+            // Separators left out, and menu-only items, stay out of sight.
             for item in items.iter() {
-                if let HeaderItem::Separator(separator) = item {
-                    separator.set_child_visible(false);
+                if matches!(item, HeaderItem::Separator(_) | HeaderItem::Menu(_)) {
+                    item.widget().set_child_visible(false);
                 }
             }
+            let menu_only = items.iter().any(HeaderItem::in_menu_only);
             let shown = shown(&items);
-            let all = row_width(shown.iter().map(|item| natural_width(item.widget())));
+            let all = row_width(
+                shown
+                    .iter()
+                    .map(|item| natural_width(item.widget()))
+                    .chain(menu_only.then(|| natural_width(self.more.upcast_ref()))),
+            );
             let mut fits = vec![true; shown.len()];
             if all > width {
                 // What is left for the buttons once the pinned items, the
@@ -245,6 +269,11 @@ mod imp {
                     collapsed = true;
                     row.push(self.more.upcast_ref());
                 }
+            }
+            // Everything fits but a menu-only item: the menu ends the row.
+            if menu_only && !collapsed {
+                collapsed = true;
+                row.push(self.more.upcast_ref());
             }
             self.more.set_child_visible(collapsed);
             let used = row_width(row.iter().map(|widget| natural_width(widget)));
@@ -288,7 +317,8 @@ impl HeaderActions {
         self.queue_resize();
     }
 
-    /// Lists the buttons that do not fit, each doing what it does.
+    /// Lists the buttons that do not fit, and the menu-only ones, each
+    /// doing what it does.
     fn fill_menu(&self) {
         let imp = self.imp();
         while let Some(child) = imp.menu.first_child() {
@@ -296,11 +326,14 @@ impl HeaderActions {
         }
         let mut folded: Vec<gtk::Button> = Vec::new();
         for item in imp.items.borrow().iter() {
-            if !item.folds() || !item.widget().is_visible() || item.widget().is_child_visible() {
+            let folded_away = item.folds() && !item.widget().is_child_visible();
+            if !item.widget().is_visible() || !(folded_away || item.in_menu_only()) {
                 continue;
             }
             match item {
-                HeaderItem::Button(button) => folded.push(button.clone()),
+                HeaderItem::Button(button) | HeaderItem::Menu(button) => {
+                    folded.push(button.clone())
+                }
                 HeaderItem::Group(group) => {
                     let mut child = group.first_child();
                     while let Some(current) = child {
