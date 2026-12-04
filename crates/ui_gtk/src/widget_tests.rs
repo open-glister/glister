@@ -86,6 +86,9 @@ struct SmallLibrary {
     /// An export makes half its copies, then waits for a message here,
     /// when set; cancelled meanwhile, it stops there.
     export_gate: Option<async_channel::Receiver<()>>,
+    /// When set, the pictures of these items decode (to nothing) only
+    /// once the channel closes.
+    picture_gate: RefCell<Option<(Vec<ItemId>, async_channel::Receiver<()>)>>,
 }
 
 impl SmallLibrary {
@@ -114,6 +117,7 @@ impl SmallLibrary {
             folder_gate: None,
             exports: RefCell::default(),
             export_gate: None,
+            picture_gate: RefCell::default(),
         }
     }
 }
@@ -161,8 +165,19 @@ impl LibrarySource for SmallLibrary {
         Box::pin(std::future::ready(None))
     }
 
-    fn picture(&self, _id: ItemId) -> LocalFuture<Option<gdk::Texture>> {
-        Box::pin(std::future::ready(None))
+    fn picture(&self, id: ItemId) -> LocalFuture<Option<gdk::Texture>> {
+        let gate = self
+            .picture_gate
+            .borrow()
+            .as_ref()
+            .filter(|(slow, _)| slow.contains(&id))
+            .map(|(_, gate)| gate.clone());
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.recv().await;
+            }
+            None
+        })
     }
 
     fn is_empty(&self) -> LocalFuture<Result<bool, String>> {
@@ -4532,6 +4547,76 @@ fn an_albums_slideshow_plays_in_its_order_and_the_trash_never_plays() {
     assert!(header_button(&root, "Slideshow").is_none());
     assert!(!press_shortcut(&window, "F5"));
     assert_eq!(crate::slideshow::keeping_awake(), 0);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_slideshow_waiting_for_a_picture_that_leaves_waits_for_the_next_one() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let chosen = &photos(&view)[..4];
+    let items = view.items();
+    let titles: Vec<String> = chosen
+        .iter()
+        .map(|&index| title_of(&items[index as usize]))
+        .collect();
+    let second = items[chosen[1] as usize].id;
+    let third = items[chosen[2] as usize].id;
+
+    // The second goes to the Trash and comes back: redo takes it again.
+    click(&view, chosen[1] as usize, NONE);
+    assert!(press_shortcut(&window, "Delete"));
+    assert!(press_shortcut(&window, "<Control>z"));
+    let view = shown_timeline(&root);
+    let at = |id: ItemId| ids_of(&view).iter().position(|known| *known == id);
+    for (position, &index) in chosen.iter().enumerate() {
+        let index = at(items[index as usize].id).expect("in the timeline");
+        click(&view, index, if position == 0 { NONE } else { CTRL });
+    }
+
+    // The second's and third's pictures take their time: after the
+    // interval, the slideshow waits for the second's.
+    let (release, gate) = async_channel::unbounded::<()>();
+    library
+        .picture_gate
+        .replace(Some((vec![second, third], gate)));
+    assert!(press_shortcut(&window, "F5"));
+    run_for(PAST_INTERVAL);
+    assert_eq!(viewer_title(&root), titles[0]);
+
+    // It leaves: the slideshow waits for the third's, then shows it.
+    assert!(press_shortcut(&window, "<Shift><Control>z"));
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::MoveToTrash(vec![second]))
+    );
+    drop(release);
+    run_for(Duration::from_millis(200));
+    assert_eq!(viewer_title(&root), titles[2]);
+    press_escape(&window);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn the_viewers_slideshow_button_gives_the_picture_the_keys() {
+    let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(20, 7))));
+    let view = shown_timeline(&root);
+    view.emit_by_name::<()>("item-activated", &[&photos(&view)[0]]);
+    run_for(Duration::from_millis(100));
+    let button = header_button(&root, "Slideshow").expect("the viewer's Slideshow");
+    assert!(button.grab_focus(), "as Tab reaches it");
+    button.emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert!(
+        GtkWindowExt::focus(&window)
+            .is_some_and(|focus| focus.is::<crate::picture_view::PictureView>())
+    );
+    assert!(press_in_viewer(&root, "space"), "Space pauses");
+    press_escape(&window);
+    press_escape(&window);
     window.close();
     run_for(Duration::from_millis(50));
 }

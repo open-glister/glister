@@ -414,9 +414,11 @@ impl Viewer {
 
     /// The items `ids` left the view the viewer shows (moved to the Trash,
     /// or out of it): in place of the item shown, it shows the next one,
-    /// or the previous at the end, and it closes once none is left.
+    /// or the previous at the end, and it closes once none is left. A
+    /// slideshow waiting for the next item's picture waits for the new
+    /// next one's instead.
     pub fn remove(self: &Rc<Self>, ids: &HashSet<ItemId>) {
-        let (shown_left, none_left) = {
+        let (shown_left, none_left, due) = {
             let mut state = self.state.borrow_mut();
             if !state.open {
                 return;
@@ -432,7 +434,11 @@ impl Viewer {
                 .is_some_and(|item| ids.contains(&item.id));
             state.items.retain(|item| !ids.contains(&item.id));
             state.index = (index - before).min(state.items.len().saturating_sub(1));
-            (shown_left, state.items.is_empty())
+            let due = state
+                .slideshow
+                .as_ref()
+                .is_some_and(|slideshow| slideshow.due);
+            (shown_left, state.items.is_empty(), due)
         };
         if none_left {
             self.close();
@@ -440,6 +446,10 @@ impl Viewer {
             self.show_current(Instant::now(), "viewer: moved, full resolution", false);
         } else {
             self.bind_filmstrip();
+            if due {
+                // The interval is over already.
+                self.advance();
+            }
         }
     }
 
@@ -676,6 +686,9 @@ impl Viewer {
         self.set_filmstrip(false);
         self.video.set_visible(false);
         self.controls.set_paused(false);
+        // Space and the arrows go to the picture, even when the header's
+        // button, now hidden, had the focus.
+        self.picture.grab_focus();
         glister_profiler::profile!("slideshow: started on {count} items");
     }
 
