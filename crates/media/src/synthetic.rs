@@ -16,8 +16,9 @@ use std::io::{Cursor, Write};
 use exif::{Context, Field, In, Rational, Tag, Value};
 use jpeg_encoder::{ColorType, Encoder};
 
+use crate::export::{exif_date_time, gps_fields, hundredths, offset_text, user_comment, xml_text};
+use crate::metadata::PhotoMetadata;
 use crate::metadata::xmp::{NS_CONTAINER, NS_DC, NS_GCAMERA, NS_GPANO, NS_HDRGM, NS_ITEM};
-use crate::metadata::{CaptureTime, PhotoMetadata};
 
 /// Quality of synthetic originals: high, with 4:2:0 chroma as phones write.
 const ORIGINAL_QUALITY: u8 = 88;
@@ -171,12 +172,7 @@ fn exif_tiff(
         value,
     };
     let ascii = |text: &str| Value::Ascii(vec![text.as_bytes().to_vec()]);
-    let rational = |number: f64| {
-        Value::Rational(vec![Rational {
-            num: (number * 100.0).round() as u32,
-            denom: 100,
-        }])
-    };
+    let rational = hundredths;
 
     let mut fields = vec![
         field(
@@ -232,28 +228,11 @@ fn exif_tiff(
         fields.push(field(Tag::FocalLengthIn35mmFilm, Value::Short(vec![focal])));
     }
     if let Some(gps) = metadata.gps {
-        let reference =
-            |positive: bool, yes: &str, no: &str| ascii(if positive { yes } else { no });
-        fields.extend([
-            field(Tag::GPSVersionID, Value::Byte(vec![2, 3, 0, 0])),
-            field(
-                Tag::GPSLatitudeRef,
-                reference(gps.latitude >= 0.0, "N", "S"),
-            ),
-            field(Tag::GPSLatitude, dms(gps.latitude.abs())),
-            field(
-                Tag::GPSLongitudeRef,
-                reference(gps.longitude >= 0.0, "E", "W"),
-            ),
-            field(Tag::GPSLongitude, dms(gps.longitude.abs())),
-        ]);
-        if let Some(altitude) = gps.altitude_m {
-            fields.push(field(
-                Tag::GPSAltitudeRef,
-                Value::Byte(vec![u8::from(altitude < 0.0)]),
-            ));
-            fields.push(field(Tag::GPSAltitude, rational(altitude.abs())));
-        }
+        fields.extend(
+            gps_fields(gps)
+                .into_iter()
+                .map(|(tag, value)| field(tag, value)),
+        );
     }
 
     let mut writer = exif::experimental::Writer::new();
@@ -286,52 +265,6 @@ fn exif_tiff(
     let mut out = Cursor::new(Vec::new());
     writer.write(&mut out, false).map_err(encode_error)?;
     Ok(out.into_inner())
-}
-
-/// EXIF `UserComment`: ASCII when it can be, else UCS-2, big-endian as
-/// the TIFF structures written here are.
-fn user_comment(text: &str) -> Value {
-    let bytes = if text.is_ascii() {
-        [b"ASCII\0\0\0".as_slice(), text.as_bytes()].concat()
-    } else {
-        let units = text.encode_utf16().flat_map(u16::to_be_bytes);
-        b"UNICODE\0".iter().copied().chain(units).collect()
-    };
-    Value::Undefined(bytes, 0)
-}
-
-fn exif_date_time(time: CaptureTime) -> String {
-    format!(
-        "{:04}:{:02}:{:02} {:02}:{:02}:{:02}",
-        time.year, time.month, time.day, time.hour, time.minute, time.second
-    )
-}
-
-fn offset_text(minutes: i16) -> String {
-    let sign = if minutes < 0 { '-' } else { '+' };
-    let minutes = minutes.unsigned_abs();
-    format!("{sign}{:02}:{:02}", minutes / 60, minutes % 60)
-}
-
-/// Degrees, minutes and seconds (to 1/10,000 s), as cameras write them.
-fn dms(degrees: f64) -> Value {
-    let whole = degrees.trunc();
-    let minutes = ((degrees - whole) * 60.0).trunc();
-    let seconds = ((degrees - whole) * 60.0 - minutes) * 60.0;
-    Value::Rational(vec![
-        Rational {
-            num: whole as u32,
-            denom: 1,
-        },
-        Rational {
-            num: minutes as u32,
-            denom: 1,
-        },
-        Rational {
-            num: (seconds * 10_000.0).round() as u32,
-            denom: 10_000,
-        },
-    ])
 }
 
 /// The primary image's XMP: the title and capture-mode declarations,
@@ -410,13 +343,6 @@ fn xmp_packet(
          {attributes}>{directory}</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n\
          <?xpacket end=\"w\"?>"
     ))
-}
-
-/// `text` as XML character data.
-fn xml_text(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 /// Seconds from 1904-01-01, the MP4 epoch, to 1970-01-01.
@@ -550,4 +476,56 @@ fn patch_mpf(primary: &mut [u8], gain_map_length: usize) -> Result<(), Synthetic
     primary[entries + 20..entries + 24].copy_from_slice(&(gain_map_length as u32).to_be_bytes());
     primary[entries + 24..entries + 28].copy_from_slice(&gain_map_offset.to_be_bytes());
     Ok(())
+}
+
+/// The segments of a JPEG before its first scan, for tests that check what
+/// a file carries: each marker (the byte after `0xFF`) with its payload.
+/// Stops at the first scan, or at a malformed segment.
+pub fn jpeg_segments(jpeg: &[u8]) -> Vec<(u8, Vec<u8>)> {
+    let mut segments = Vec::new();
+    let mut at = 2;
+    while let Some(&[0xFF, marker, high, low]) = jpeg.get(at..at + 4) {
+        let length = usize::from(u16::from_be_bytes([high, low]));
+        let Some(payload) = jpeg.get(at + 4..at + 2 + length) else {
+            break;
+        };
+        segments.push((marker, payload.to_vec()));
+        // Start of scan: entropy-coded data follows.
+        if marker == 0xDA {
+            break;
+        }
+        at += 2 + length;
+    }
+    segments
+}
+
+/// The tags of the first directory (IFD0) of a TIFF structure, such as an
+/// EXIF block, read from its bytes alone.
+pub fn ifd0_tags(tiff: &[u8]) -> Vec<u16> {
+    let little_endian = tiff.starts_with(b"II");
+    let u16_at = |at: usize| {
+        tiff.get(at..at + 2).map(|bytes| {
+            let bytes = [bytes[0], bytes[1]];
+            if little_endian {
+                u16::from_le_bytes(bytes)
+            } else {
+                u16::from_be_bytes(bytes)
+            }
+        })
+    };
+    let Some(offset) = tiff.get(4..8).map(|bytes| {
+        let bytes = [bytes[0], bytes[1], bytes[2], bytes[3]];
+        if little_endian {
+            u32::from_le_bytes(bytes)
+        } else {
+            u32::from_be_bytes(bytes)
+        }
+    }) else {
+        return Vec::new();
+    };
+    let offset = offset as usize;
+    let count = u16_at(offset).unwrap_or(0);
+    (0..usize::from(count))
+        .filter_map(|entry| u16_at(offset + 2 + entry * 12))
+        .collect()
 }

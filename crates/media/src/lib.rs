@@ -9,11 +9,14 @@
 //! - [`ThumbnailPool`]: bounded, cancellable background thumbnailing of
 //!   photos (JPEG in process, the rest in glycin's sandbox) and video
 //!   poster frames (GStreamer), backed by the on-disk [`ThumbnailCache`].
+//! - [`export`]: exported copies, decoded as thumbnails are and encoded as
+//!   JPEG with only the metadata given.
 //!
 //! Nothing here touches GTK: thumbnails are RGB8 buffers, handed out padded
 //! to RGBX8 for the UI to turn into textures.
 
 mod cache;
+pub mod export;
 mod jpeg;
 pub mod metadata;
 mod pool;
@@ -27,6 +30,6 @@ pub use cache::{SourceFingerprint, ThumbnailCache};
 pub use pool::{MediaKind, PoolConfig, ThumbnailPool, ThumbnailResult, ThumbnailTicket};
 pub use thumbnail::{
     PaddedThumbnail, Picture, PictureFormat, THUMBNAIL_SHORT_EDGE, Thumbnail, ThumbnailError,
-    decode_photo, decode_picture, fit,
+    decode_photo, decode_picture, fit, fit_long_edge,
 };
 pub use video::{VideoMetadata, read_video_metadata};

@@ -45,7 +45,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use jpeg_decoder::{CodingProcess, Decoder, PixelFormat};
 
 use crate::metadata::{self, Orientation};
-use crate::thumbnail::{Thumbnail, fit, resample};
+use crate::thumbnail::{Fit, Thumbnail, resample};
 
 /// Larger frames go to glycin. 2^27 pixels (134 MP) is beyond any camera
 /// and keeps one decode here under 1 GB: a progressive JPEG holds all its
@@ -61,21 +61,21 @@ pub(crate) fn is_jpeg(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xFF, 0xD8, 0xFF])
 }
 
-/// Decodes a JPEG, converted to sRGB, oriented for display and resampled to
-/// [`fit`] `short_edge`: the size is computed from the original's, as for a
-/// glycin frame. Decodes at the smallest DCT scale (1/4, 1/2 or full) that
-/// covers it. `None` when this path declines the file.
-pub(crate) fn decode(bytes: &[u8], short_edge: u32) -> Option<Thumbnail> {
+/// Decodes a JPEG, converted to sRGB, oriented for display and resampled as
+/// `fit` says: the size is computed from the original's, as for a glycin
+/// frame. Decodes at the smallest DCT scale (1/4, 1/2 or full) that covers
+/// it. `None` when this path declines the file.
+pub(crate) fn decode(bytes: &[u8], fit: Fit) -> Option<Thumbnail> {
     if !is_jpeg(bytes) {
         return None;
     }
     // A panic only unwinds out of the decoder's own state, dropped here.
-    catch_unwind(AssertUnwindSafe(|| decode_unchecked(bytes, short_edge)))
+    catch_unwind(AssertUnwindSafe(|| decode_unchecked(bytes, fit)))
         .ok()
         .flatten()
 }
 
-fn decode_unchecked(bytes: &[u8], short_edge: u32) -> Option<Thumbnail> {
+fn decode_unchecked(bytes: &[u8], fit: Fit) -> Option<Thumbnail> {
     let mut decoder = Decoder::new(Cursor::new(bytes));
     decoder.read_info().ok()?;
     let info = decoder.info()?;
@@ -88,7 +88,7 @@ fn decode_unchecked(bytes: &[u8], short_edge: u32) -> Option<Thumbnail> {
     {
         return None;
     }
-    let (target_width, target_height) = fit(width, height, short_edge);
+    let (target_width, target_height) = fit.size(width, height);
     // The decoder picks the smallest scale reaching the target on either
     // side; both sides share the original's aspect ratio. It never picks
     // 1/8: jpeg-decoder 0.3.2 truncates the DC term there instead of

@@ -10,7 +10,10 @@ use jpeg_encoder::{ColorType, Encoder};
 use super::*;
 use crate::metadata::{CaptureModes, ImageFormat, PhotoMetadata};
 use crate::synthetic;
-use crate::thumbnail::{THUMBNAIL_SHORT_EDGE, decode_in_sandbox};
+use crate::thumbnail::{Fit, THUMBNAIL_SHORT_EDGE, decode_in_sandbox};
+
+/// The size of a cached thumbnail.
+const THUMBNAIL: Fit = Fit::ShortEdge(THUMBNAIL_SHORT_EDGE);
 
 /// Smooth, asymmetric content: waves of different periods along x and y
 /// and a diagonal ramp, so any wrong orientation shows.
@@ -86,8 +89,7 @@ fn difference(fast: &Thumbnail, reference: &Thumbnail) -> (f64, f64) {
 
 /// Glycin's thumbnail-sized decode, the reference.
 fn glycin(path: &Path) -> Thumbnail {
-    decode_in_sandbox(path, &gio::Cancellable::new(), Some(THUMBNAIL_SHORT_EDGE))
-        .expect("glycin decodes")
+    decode_in_sandbox(path, &gio::Cancellable::new(), Some(THUMBNAIL)).expect("glycin decodes")
 }
 
 /// Smaller than a thumbnail: decoded at full size, no resampling.
@@ -99,7 +101,7 @@ fn small_photo_matches_glycin_in_every_orientation() {
         let orientation = Orientation::from_exif(value).expect("valid");
         let bytes = synthetic::jpeg(&rgb, 320, 240, &metadata(orientation), None).expect("encode");
         let path = write(dir.path(), &format!("{value}.jpg"), &bytes);
-        let fast = decode(&bytes, THUMBNAIL_SHORT_EDGE).expect("fast path accepts it");
+        let fast = decode(&bytes, THUMBNAIL).expect("fast path accepts it");
         let (shift, psnr) = difference(&fast, &glycin(&path));
         assert!(
             shift <= 0.5 && psnr >= 40.0,
@@ -121,7 +123,7 @@ fn scaled_thumbnail_matches_glycin() {
     )
     .expect("encode");
     let path = write(dir.path(), "large.jpg", &bytes);
-    let fast = decode(&bytes, THUMBNAIL_SHORT_EDGE).expect("fast path accepts it");
+    let fast = decode(&bytes, THUMBNAIL).expect("fast path accepts it");
     assert_eq!((fast.width, fast.height), (448, 672));
     let (shift, psnr) = difference(&fast, &glycin(&path));
     assert!(
@@ -144,7 +146,7 @@ fn icc_profile_is_converted_to_srgb_like_glycin() {
         .encode(&rgb, 320, 240, ColorType::Rgb)
         .expect("encode");
     let path = write(dir.path(), "p3.jpg", &bytes);
-    let fast = decode(&bytes, THUMBNAIL_SHORT_EDGE).expect("fast path accepts it");
+    let fast = decode(&bytes, THUMBNAIL).expect("fast path accepts it");
     let (shift, psnr) = difference(&fast, &glycin(&path));
     assert!(
         shift <= 0.5 && psnr >= 40.0,
@@ -169,7 +171,7 @@ fn declines_what_glycin_handles_instead() {
         .encode(&grey, 64, 48, ColorType::Luma)
         .expect("encode");
     assert!(
-        decode(&bytes, THUMBNAIL_SHORT_EDGE).is_none(),
+        decode(&bytes, THUMBNAIL).is_none(),
         "greyscale goes to glycin"
     );
     // Still decoded, by glycin.
@@ -182,19 +184,16 @@ fn declines_what_glycin_handles_instead() {
     Encoder::new(&mut bytes, 90)
         .encode(&cmyk, 64, 48, ColorType::Cmyk)
         .expect("encode");
-    assert!(
-        decode(&bytes, THUMBNAIL_SHORT_EDGE).is_none(),
-        "CMYK goes to glycin"
-    );
+    assert!(decode(&bytes, THUMBNAIL).is_none(), "CMYK goes to glycin");
 
     let mut broken = vec![0xFF, 0xD8, 0xFF, 0xE0];
     broken.extend((0..4096_u32).map(|index| (index * 7919 % 251) as u8));
     assert!(
-        decode(&broken, THUMBNAIL_SHORT_EDGE).is_none(),
+        decode(&broken, THUMBNAIL).is_none(),
         "broken JPEG goes to glycin"
     );
     assert!(
-        decode(b"\x89PNG\r\n\x1a\n", THUMBNAIL_SHORT_EDGE).is_none(),
+        decode(b"\x89PNG\r\n\x1a\n", THUMBNAIL).is_none(),
         "not a JPEG"
     );
 }
@@ -221,7 +220,7 @@ fn thumbnails_match_glycin_on_the_test_photos() {
     let (mut worst_shift, mut worst_psnr, mut declined) = (0.0, f64::INFINITY, 0);
     for path in &files {
         let bytes = std::fs::read(path).expect("read photo");
-        let Some(fast) = decode(&bytes, THUMBNAIL_SHORT_EDGE) else {
+        let Some(fast) = decode(&bytes, THUMBNAIL) else {
             declined += 1;
             continue;
         };

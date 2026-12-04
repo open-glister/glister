@@ -132,8 +132,38 @@ pub fn fit(width: u32, height: u32, short_edge: u32) -> (u32, u32) {
     let scale = (f64::from(short_edge) / f64::from(short))
         .min(f64::from(short_edge * MAX_ASPECT) / f64::from(long))
         .min(1.0);
-    let scaled = |side: u32| ((f64::from(side) * scale).round() as u32).max(1);
-    (scaled(width), scaled(height))
+    scaled(width, height, scale)
+}
+
+/// Scales `(width, height)` so the long edge is at most `long_edge`.
+/// Never upscales.
+pub fn fit_long_edge(width: u32, height: u32, long_edge: u32) -> (u32, u32) {
+    let long = width.max(height).max(1);
+    let scale = (f64::from(long_edge) / f64::from(long)).min(1.0);
+    scaled(width, height, scale)
+}
+
+fn scaled(width: u32, height: u32, scale: f64) -> (u32, u32) {
+    let side = |side: u32| ((f64::from(side) * scale).round() as u32).max(1);
+    (side(width), side(height))
+}
+
+/// The size a decode is resampled to, from the original's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fit {
+    /// A cached thumbnail: [`fit`] to this short edge.
+    ShortEdge(u32),
+    /// An exported copy: [`fit_long_edge`] to this long edge.
+    LongEdge(u32),
+}
+
+impl Fit {
+    pub(crate) fn size(self, width: u32, height: u32) -> (u32, u32) {
+        match self {
+            Fit::ShortEdge(edge) => fit(width, height, edge),
+            Fit::LongEdge(edge) => fit_long_edge(width, height, edge),
+        }
+    }
 }
 
 /// Decodes an original, oriented and in sRGB, at the cached thumbnail size.
@@ -141,7 +171,11 @@ pub(crate) fn render_photo(
     path: &Path,
     cancellable: &gio::Cancellable,
 ) -> Result<Thumbnail, ThumbnailError> {
-    decode_original(path, cancellable, Some(THUMBNAIL_SHORT_EDGE))
+    decode_original(
+        path,
+        cancellable,
+        Some(Fit::ShortEdge(THUMBNAIL_SHORT_EDGE)),
+    )
 }
 
 /// Decodes an untrusted original at full size, applies its orientation and
@@ -154,38 +188,38 @@ pub fn decode_photo(
     decode_original(path, cancellable, None)
 }
 
-/// An original's displayed pixels, resampled to [`fit`] `short_edge` when
-/// given, else at full size. Resampled JPEGs decode in process when the
-/// [`jpeg`] fast path accepts them; everything else in a glycin sandbox.
-fn decode_original(
+/// An original's displayed pixels, resampled as `fit` says when given,
+/// else at full size. Resampled JPEGs decode in process when the [`jpeg`]
+/// fast path accepts them; everything else in a glycin sandbox.
+pub(crate) fn decode_original(
     path: &Path,
     cancellable: &gio::Cancellable,
-    short_edge: Option<u32>,
+    fit: Option<Fit>,
 ) -> Result<Thumbnail, ThumbnailError> {
     if cancellable.is_cancelled() {
         return Err(ThumbnailError::Cancelled);
     }
-    if let Some(short_edge) = short_edge
+    if let Some(fit) = fit
         && let Some(bytes) = read_if_jpeg(path)?
-        && let Some(image) = jpeg::decode(&bytes, short_edge)
+        && let Some(image) = jpeg::decode(&bytes, fit)
     {
         return Ok(image);
     }
-    decode_in_sandbox(path, cancellable, short_edge)
+    decode_in_sandbox(path, cancellable, fit)
 }
 
 /// [`decode_original`] through glycin only: the reference for the fast path.
 pub(crate) fn decode_in_sandbox(
     path: &Path,
     cancellable: &gio::Cancellable,
-    short_edge: Option<u32>,
+    fit: Option<Fit>,
 ) -> Result<Thumbnail, ThumbnailError> {
-    let frame = decode_frame(path, cancellable, short_edge, PACKED_FORMATS)?;
+    let frame = decode_frame(path, cancellable, fit, PACKED_FORMATS)?;
     let (width, height) = (frame.width(), frame.height());
     let rgb = packed_rgb(&frame)?;
-    Ok(match short_edge {
-        Some(short_edge) => {
-            let (target_width, target_height) = fit(width, height, short_edge);
+    Ok(match fit {
+        Some(fit) => {
+            let (target_width, target_height) = fit.size(width, height);
             resample(&rgb, width, height, target_width, target_height)
         }
         None => Thumbnail {
@@ -270,12 +304,12 @@ pub fn decode_picture(
 }
 
 /// Oriented sRGB frame of an untrusted original, decoded in a glycin
-/// sandbox, in one of `formats`. `short_edge` is a size hint some loaders
-/// honour (SVG, some HEIF); most decode full size anyway.
+/// sandbox, in one of `formats`. `fit` is a size hint some loaders honour
+/// (SVG, some HEIF); most decode full size anyway.
 fn decode_frame(
     path: &Path,
     cancellable: &gio::Cancellable,
-    short_edge: Option<u32>,
+    fit: Option<Fit>,
     formats: MemoryFormatSelection,
 ) -> Result<glycin::Frame, ThumbnailError> {
     let mut loader = Loader::new(gio::File::for_path(path));
@@ -288,9 +322,9 @@ fn decode_frame(
     let decode = async {
         let mut image = loader.load().await?;
         let mut request = glycin::FrameRequest::new();
-        if let Some(short_edge) = short_edge {
+        if let Some(fit) = fit {
             let details = image.details();
-            let (width, height) = fit(details.width(), details.height(), short_edge);
+            let (width, height) = fit.size(details.width(), details.height());
             request = request.scale(width, height);
         }
         image.specific_frame(request).await
