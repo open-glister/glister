@@ -46,6 +46,7 @@ mod share;
 mod shortcuts;
 mod sidebar;
 mod slideshow;
+mod small_dialog;
 pub mod source;
 mod style;
 pub mod thumbnails;

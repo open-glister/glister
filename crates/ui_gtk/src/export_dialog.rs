@@ -29,6 +29,7 @@ use crate::{
     import_page::counted,
     notifications::Notifications,
     sidebar::thousands,
+    small_dialog,
     source::{
         ExportMetadata, ExportProgress, ExportReport, ExportSettings, ItemId, LibrarySource,
         MediaKind, TimelineItem,
@@ -344,12 +345,6 @@ impl Dialog {
         let close = gtk::Button::with_label("Close");
         close.add_css_class("suggested-action");
         close.set_visible(false);
-        let header = gtk::HeaderBar::new();
-        header.set_show_title_buttons(false);
-        header.pack_start(&cancel);
-        header.pack_end(&export);
-        header.pack_end(&close);
-        window.set_titlebar(Some(&header));
         window.set_default_widget(Some(&export));
 
         let mut names: Vec<&str> = SIZES.iter().map(|(name, _)| *name).collect();
@@ -437,13 +432,13 @@ impl Dialog {
         running.append(&details);
 
         let pages = gtk::Stack::new();
+        // Only as large as the page shown, so that the window shrinks to
+        // the report once the export is done; `start` keeps its width.
+        pages.set_vhomogeneous(false);
+        pages.set_hhomogeneous(false);
         pages.add_named(&settings, Some("settings"));
         pages.add_named(&running, Some("progress"));
-        pages.set_margin_top(18);
-        pages.set_margin_bottom(18);
-        pages.set_margin_start(18);
-        pages.set_margin_end(18);
-        window.set_child(Some(&pages));
+        small_dialog::frame(window, &pages, &[&cancel, &export, &close]);
 
         let escape = gtk::ShortcutController::new();
         escape.add_shortcut(gtk::Shortcut::new(
@@ -548,6 +543,8 @@ impl Dialog {
         self.headline.set_label("Exporting…");
         self.progress.set_fraction(0.0);
         self.progress.set_text(Some(""));
+        // As wide as the settings were: only the height follows the page.
+        self.pages.set_size_request(self.pages.width(), -1);
         self.pages.set_visible_child_name("progress");
         let progress = self.progress.clone();
         let export = source.export(

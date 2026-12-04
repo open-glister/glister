@@ -24,7 +24,7 @@ use std::{cell::Cell, rc::Rc};
 use gtk::{glib, prelude::*};
 
 use crate::{
-    format,
+    format, small_dialog,
     source::{CivilDateTime, DateChange, ItemId, LocalDateTime, MediaKind, TimelineItem},
 };
 
@@ -320,11 +320,6 @@ pub fn open(
     let cancel = gtk::Button::with_label("Cancel");
     let confirm = gtk::Button::with_label("Change");
     confirm.add_css_class("suggested-action");
-    let header = gtk::HeaderBar::new();
-    header.set_show_title_buttons(false);
-    header.pack_start(&cancel);
-    header.pack_end(&confirm);
-    dialog.set_titlebar(Some(&header));
     dialog.set_default_widget(Some(&confirm));
 
     let modes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -357,16 +352,12 @@ pub fn open(
     note.set_justify(gtk::Justification::Center);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    content.set_margin_top(18);
-    content.set_margin_bottom(18);
-    content.set_margin_start(18);
-    content.set_margin_end(18);
     content.append(&modes);
     content.append(&explanation);
     content.append(&fields.widget());
     content.append(&preview_line);
     content.append(&note);
-    dialog.set_child(Some(&content));
+    small_dialog::frame(&dialog, &content, &[&cancel, &confirm]);
 
     // The Change button's handler owns the fields. The handlers on the
     // fields hold them, and the button, weakly: a strong reference there

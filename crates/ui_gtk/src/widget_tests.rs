@@ -4360,6 +4360,7 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
     assert!(form.custom_edge.is_visible());
     form.custom_edge.set_value(1000.0);
     form.quality.set_value(80.0);
+    let (settings_width, settings_height) = (dialog.width(), dialog.height());
     click_button(dialog.upcast_ref(), "Export");
     assert_eq!(
         *library.exports.borrow(),
@@ -4405,6 +4406,15 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
     ));
     assert!(label_shown(&root, &headline), "the notification");
     assert!(!progress.is_drawable());
+    // The window fits the report: as wide as the settings, shorter.
+    run_for(Duration::from_millis(100));
+    assert_eq!(dialog.width(), settings_width);
+    assert!(
+        dialog.height() < settings_height,
+        "{} then {}",
+        settings_height,
+        dialog.height()
+    );
     click_button(dialog.upcast_ref(), "Close");
     assert!(export_dialog(&window).is_none());
 
