@@ -36,7 +36,9 @@
 //!
 //! Events ([`crate::events_page`]) lists every event; a card opens its
 //! photos, whose page renames the event ("Rename…") and whose pictures'
-//! menu makes one of them its cover ("Set as event cover"). The events are
+//! menu makes one of them its cover ("Set as event cover") or moves them
+//! to a new event ("Move to new event"), the rest staying. Cards selected
+//! with Ctrl or Shift are merged by the header's "Merge". The events are
 //! read again whenever the timeline changes: hiding, trashing or dating
 //! items changes their counts and covers.
 //!
@@ -401,7 +403,10 @@ impl Navigation {
         let mut controls: Vec<gtk::Widget> = Vec::new();
         let title = match (page, &self.people) {
             (Page::Photos, _) => "Photos".to_owned(),
-            (Page::Events, _) => "Events".to_owned(),
+            (Page::Events, _) => {
+                actions = self.events_page.header_items();
+                "Events".to_owned()
+            }
             (
                 Page::Event(_)
                 | Page::Favourites
@@ -1831,6 +1836,79 @@ impl Navigation {
         });
     }
 
+    /// Merges the events whose cards are selected, from the Events page's
+    /// Merge button.
+    fn merge_events(self: &Rc<Self>) {
+        let events = self.events_page.selected();
+        if events.len() < 2 {
+            return;
+        }
+        let (source, navigation) = (self.source.clone(), Rc::downgrade(self));
+        self.write(async move {
+            let count = events.len();
+            let merged = source.merge_events(events).await;
+            let Some(navigation) = navigation.upgrade() else {
+                return;
+            };
+            match merged {
+                Ok(merged) => {
+                    navigation.events_page.clear_selection();
+                    navigation.record(
+                        Entry {
+                            what: format!("merged {count} events"),
+                            items: merged.after.items.iter().map(|(item, _)| *item).collect(),
+                            undo: Step::Change(LibraryChange::PlaceInEvents(merged.before)),
+                            redo: Step::Change(LibraryChange::PlaceInEvents(merged.after)),
+                        },
+                        true,
+                    );
+                    navigation.read_events().await;
+                }
+                Err(error) => navigation.notifications.show(&error),
+            }
+        });
+    }
+
+    /// Moves `ids`, some of the event shown's pictures, to a new event:
+    /// the rest stays.
+    fn move_to_new_event(self: &Rc<Self>, ids: Vec<ItemId>) {
+        if ids.is_empty() {
+            return;
+        }
+        let what = format!("moved {} to a new event", self.items_text(&ids));
+        let (source, navigation) = (self.source.clone(), Rc::downgrade(self));
+        self.write(async move {
+            let moved = source.move_to_new_event(ids).await;
+            let Some(navigation) = navigation.upgrade() else {
+                return;
+            };
+            match moved {
+                Ok(moved) => {
+                    navigation.record(
+                        Entry {
+                            what,
+                            items: moved.after.items.iter().map(|(item, _)| *item).collect(),
+                            undo: Step::Change(LibraryChange::PlaceInEvents(moved.before)),
+                            redo: Step::Change(LibraryChange::PlaceInEvents(moved.after)),
+                        },
+                        true,
+                    );
+                    navigation.events_changed();
+                }
+                Err(error) => navigation.notifications.show(&error),
+            }
+        });
+    }
+
+    /// Items moved between events: the events are read again, and the
+    /// event shown shows what it holds now.
+    fn events_changed(self: &Rc<Self>) {
+        glib::spawn_future_local(self.read_events());
+        if let Page::Event(_) = self.current.get() {
+            self.refresh_collection();
+        }
+    }
+
     /// Asks for the album shown's new name, from its Rename button.
     fn rename_album(self: &Rc<Self>) {
         let Page::Album(album) = self.current.get() else {
@@ -1986,9 +2064,12 @@ impl Navigation {
         self.people.as_ref()?.shown_grid()
     }
 
-    /// Clears the selection of the timeline or the grid of faces shown.
-    /// Whether it had one.
+    /// Clears the selection of the timeline, the grid of faces or the
+    /// event cards shown. Whether it had one.
     fn clear_selection(&self) -> bool {
+        if self.current.get() == Page::Events && !self.viewer.is_open() {
+            return self.events_page.clear_selection();
+        }
         match self.shown_face_grid() {
             Some(grid) => grid.clear_selection(),
             None => self
@@ -2162,6 +2243,10 @@ impl Navigation {
                 if let Some((_, item)) = view.single_selected() {
                     self.set_event_cover(item.id);
                 }
+            }
+            Action::MoveToNewEvent => {
+                let ids: Vec<ItemId> = view.selected_items().iter().map(|item| item.id).collect();
+                self.move_to_new_event(ids);
             }
             Action::AddToAlbum => self.choose_album(view.selected_items()),
             Action::RemoveFromAlbum => {
@@ -2363,6 +2448,7 @@ impl Navigation {
             LibraryChange::RenameEvent { .. } | LibraryChange::SetEventKey { .. } => {
                 glib::spawn_future_local(self.read_events());
             }
+            LibraryChange::PlaceInEvents(_) => self.events_changed(),
             LibraryChange::AddToAlbum { .. } | LibraryChange::RemoveFromAlbum { .. } => {
                 self.refresh_collection();
             }
@@ -2836,6 +2922,12 @@ pub fn build_with(
     events_page.connect_open(move |event| {
         if let Some(navigation) = weak.upgrade() {
             navigation.go(Page::Event(event));
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
+    events_page.merge.connect_clicked(move |_| {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.merge_events();
         }
     });
     let weak = Rc::downgrade(&navigation);

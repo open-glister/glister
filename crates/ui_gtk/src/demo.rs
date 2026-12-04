@@ -25,11 +25,11 @@ use gtk::{gdk, glib, prelude::*};
 
 use crate::source::{
     Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, DateChange, DatesChanged, DeletedTag,
-    DuplicateGroup, DuplicateRemoval, EmbeddedVideo, Event, EventId, ExportProgress, ExportReport,
-    ExportSettings, FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles,
-    ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange,
-    LibrarySource, LocalDateTime, LocalFuture, MediaKind, OrganiseProgress, OrganiseReport,
-    RemovedDuplicates, ShotwellSearch, StoredDate, Tag, TagId, TimelineItem,
+    DuplicateGroup, DuplicateRemoval, EmbeddedVideo, Event, EventId, EventsChanged, ExportProgress,
+    ExportReport, ExportSettings, FolderProgress, FolderReport, FolderScan, FolderScanStep,
+    FoundFiles, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId,
+    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, MediaKind, OrganiseProgress,
+    OrganiseReport, RemovedDuplicates, ShotwellSearch, StoredDate, Tag, TagId, TimelineItem,
 };
 
 mod memory_events;
@@ -554,6 +554,7 @@ impl MemoryAlbums {
             | LibraryChange::PutBack(_)
             | LibraryChange::RenameEvent { .. }
             | LibraryChange::SetEventKey { .. }
+            | LibraryChange::PlaceInEvents(_)
             | LibraryChange::AddTag { .. }
             | LibraryChange::RemoveTag { .. }
             | LibraryChange::RenameTag { .. }
@@ -604,6 +605,7 @@ impl MemoryAlbums {
             | LibraryChange::PutBack(_)
             | LibraryChange::RenameEvent { .. }
             | LibraryChange::SetEventKey { .. }
+            | LibraryChange::PlaceInEvents(_)
             | LibraryChange::RestoreAlbum { .. }
             | LibraryChange::AddTag { .. }
             | LibraryChange::RemoveTag { .. }
@@ -1009,6 +1011,23 @@ impl LibrarySource for DemoSource {
         Box::pin(std::future::ready(Ok(items)))
     }
 
+    fn merge_events(&self, events: Vec<EventId>) -> LocalFuture<Result<EventsChanged, String>> {
+        let (library, known) = self.library();
+        let merged = match known {
+            Some(known) => known.merge(&events, library, &self.trash),
+            None => Err("The event no longer exists.".to_owned()),
+        };
+        Box::pin(std::future::ready(merged))
+    }
+
+    fn move_to_new_event(&self, items: Vec<ItemId>) -> LocalFuture<Result<EventsChanged, String>> {
+        let moved = match self.library().1 {
+            Some(events) => events.move_to_new(&items),
+            None => Err("The demo library has no events.".to_owned()),
+        };
+        Box::pin(std::future::ready(moved))
+    }
+
     fn albums(&self) -> LocalFuture<Result<Vec<Album>, String>> {
         Box::pin(std::future::ready(Ok(self.albums.albums())))
     }
@@ -1068,12 +1087,12 @@ impl LibrarySource for DemoSource {
             | LibraryChange::RenameTag { .. }
             | LibraryChange::DeleteTag(_)
             | LibraryChange::RestoreTags(_) => self.tags.change(change),
-            LibraryChange::RenameEvent { .. } | LibraryChange::SetEventKey { .. } => {
-                match self.library().1 {
-                    Some(events) => events.change(change),
-                    None => Err("The event no longer exists.".to_owned()),
-                }
-            }
+            LibraryChange::RenameEvent { .. }
+            | LibraryChange::SetEventKey { .. }
+            | LibraryChange::PlaceInEvents(_) => match self.library().1 {
+                Some(events) => events.change(change),
+                None => Err("The event no longer exists.".to_owned()),
+            },
             _ => self.albums.change(change),
         };
         Box::pin(std::future::ready(changed))

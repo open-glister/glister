@@ -51,7 +51,7 @@ pub use file_facts::{FileFacts, UnreadFile};
 pub use items::{MonthCount, TimelineEntry};
 pub use missing::StoredFile;
 pub use moves::{FileIdentity, FileMove, PlacedItem};
-pub use organisation::EventSummary;
+pub use organisation::{EVENT_GAP_SECONDS, EventPlacement, EventSummary, EventsChanged};
 pub use people::{FaceDetails, FaceInPhoto, GroupSummary, PersonSummary};
 pub use replace::{NewFile, PlacedFile, ReplacedFile, Replacement};
 pub use search::fold;

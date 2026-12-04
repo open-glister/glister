@@ -1135,3 +1135,74 @@ fn a_file_changed_on_the_device_after_its_copy_is_kept() {
     assert_eq!(report.not_deleted.len(), 1);
     assert_eq!(relative_files(&fixture.card), ["DCIM/IMG_1.jpg"]);
 }
+
+#[test]
+fn an_import_groups_its_dated_items_into_new_events_by_gaps_in_time() {
+    let fixture = Fixture::new();
+    // In the library already, on the same day, in an event of its own.
+    let noon = Offset::UTC
+        .to_timestamp(jiff::civil::date(2024, 7, 14).at(12, 0, 0, 0))
+        .expect("a time")
+        .as_second();
+    let old = fixture.insert(vec![MediaItem {
+        captured: Some(glister_domain::CaptureTime {
+            local: LocalDateTime::from_seconds(noon),
+            utc_offset: None,
+        }),
+        ..library_item("2024/07/14/old.jpg", 10)
+    }]);
+    let event = on_library(&fixture.library, move |opened| {
+        let event = opened.store.insert_event(&glister_domain::Event {
+            name: Some("Old".to_owned()),
+            key_item: None,
+        })?;
+        opened.store.set_items_event(Some(event), &old)?;
+        Ok(event)
+    })
+    .expect("event");
+    let card = &fixture.card;
+    // Two at the same time, then one six days later, then one undated.
+    write(&card.join("DCIM/IMG_1.JPG"), &photo(SUMMER, 10));
+    write(&card.join("DCIM/IMG_2.JPG"), &photo(SUMMER, 200));
+    write(&card.join("DCIM/IMG_3.JPG"), &photo((2024, 7, 20), 30));
+    write(&card.join("DCIM/clip.mp4"), b"not much of a video");
+
+    let scan = fixture.scan().expect("scan");
+    assert_eq!(import_all(&fixture, &scan).imported, 4);
+
+    let (events, of_paths) = on_library(&fixture.library, |opened| {
+        let events: Vec<(Option<String>, u32)> = opened
+            .store
+            .events()?
+            .into_iter()
+            .map(|summary| (summary.name, summary.item_count))
+            .collect();
+        let mut of_paths = Vec::new();
+        for entry in opened.store.timeline()? {
+            let item = opened.store.item(entry.id)?.expect("an item");
+            of_paths.push((
+                entry.path.as_path().to_string_lossy().into_owned(),
+                item.event,
+            ));
+        }
+        of_paths.sort();
+        Ok((events, of_paths))
+    })
+    .expect("events");
+    // The newest first: the later photo alone, the two together, and the
+    // old event as it was.
+    assert_eq!(events, [(None, 1), (None, 2), (Some("Old".to_owned()), 1)]);
+    let event_of = |path: &str| {
+        of_paths
+            .iter()
+            .find(|(known, _)| known.ends_with(path))
+            .expect("the item")
+            .1
+    };
+    assert_eq!(event_of("old.jpg"), Some(event));
+    assert_eq!(event_of("IMG_1.JPG"), event_of("IMG_2.JPG"));
+    assert_ne!(event_of("IMG_1.JPG"), event_of("IMG_3.JPG"));
+    assert!(event_of("IMG_1.JPG").is_some() && event_of("IMG_3.JPG").is_some());
+    // Without a capture time, the clip joins no event.
+    assert_eq!(event_of("clip.mp4"), None);
+}

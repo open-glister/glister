@@ -4,21 +4,23 @@
 //! Events: their page lists a card per event, the newest first; a card
 //! opens the event's photos, whose page renames it and whose pictures'
 //! menu makes one of them its cover. Search finds an event by its name.
-//! The pointer across a card's cover skims the event's pictures.
+//! The pointer across a card's cover skims the event's pictures. Cards
+//! selected with Ctrl and Shift merge; pictures selected in an event move
+//! to a new one. Both are undone.
 
 use std::{rc::Rc, time::Duration};
 
 use gtk::{gdk, glib, prelude::*};
 
 use super::{
-    NONE, SmallLibrary, choose_in_sidebar, click, controller, descendants, header_button,
-    header_title, ids_of, items_without_favourites, label_shown, menu_entries, press_shortcut,
-    run_for, search_for, shown_timeline, sidebar_count, small_window, tile_centre,
+    CTRL, NONE, SHIFT, SmallLibrary, choose_in_sidebar, click, controller, descendants,
+    header_button, header_title, ids_of, items_without_favourites, label_shown, menu_entries,
+    press_shortcut, run_for, search_for, shown_timeline, sidebar_count, small_window, tile_centre,
 };
 use crate::{
     events_page::EventCover,
     format,
-    source::{ItemId, LibraryChange, TimelineItem},
+    source::{CivilDateTime, EventId, ItemId, LibraryChange, LocalDateTime, TimelineItem},
     timeline_view::TimelineView,
 };
 
@@ -44,6 +46,28 @@ fn cards(root: &gtk::Widget) -> Vec<(gtk::Button, String)> {
 
 fn titles(root: &gtk::Widget) -> Vec<String> {
     cards(root).into_iter().map(|(_, title)| title).collect()
+}
+
+/// The titles of the cards shown selected.
+fn selected_titles(root: &gtk::Widget) -> Vec<String> {
+    cards(root)
+        .into_iter()
+        .filter(|(button, _)| button.has_css_class("selected"))
+        .map(|(_, title)| title)
+        .collect()
+}
+
+/// Clicks the card of `event` with `modifiers`, as its press does with
+/// Ctrl or Shift held.
+fn click_card(root: &gtk::Widget, event: EventId, modifiers: gdk::ModifierType) {
+    let (button, _) = cards(root).into_iter().next().expect("a card");
+    button
+        .activate_action(
+            "events.select",
+            Some(&(event.0, modifiers.bits()).to_variant()),
+        )
+        .expect("the page's action");
+    run_for(Duration::from_millis(20));
 }
 
 /// Opens the card titled `title`.
@@ -267,6 +291,156 @@ fn the_pointer_across_a_cover_skims_the_events_pictures() {
     motion.emit_by_name::<()>("leave", &[]);
     run_for(Duration::from_millis(20));
     assert_eq!(showing(), Some(event_cover));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn cards_selected_with_ctrl_and_shift_merge_into_the_earliest_and_come_back_undone() {
+    // Six pictures a day apart, newest first, in one year: the three
+    // events' cards share a row.
+    let mut items = items_without_favourites(6);
+    for (index, item) in items.iter_mut().enumerate() {
+        item.captured_at = LocalDateTime::from_civil(CivilDateTime {
+            year: 2025,
+            month: 6,
+            day: 20 - index as u32,
+            hour: 12,
+            minute: 0,
+            second: 0,
+        });
+    }
+    let ids = |range: std::ops::Range<usize>| -> Vec<ItemId> {
+        items[range].iter().map(|item| item.id).collect()
+    };
+    let library = Rc::new(SmallLibrary::new(items.clone()));
+    let beach = library.events.create(Some("Beach"), ids(0..2));
+    let picnic = library.events.create(Some("Picnic"), ids(2..4));
+    let early = library.events.create(None, ids(4..6));
+    let early_title = format::short_date(items[5].captured_at.civil());
+    let (window, root) = small_window(Rc::clone(&library));
+    choose_in_sidebar(&root, "Events");
+    let listed = vec!["Beach".to_owned(), "Picnic".to_owned(), early_title.clone()];
+    assert_eq!(titles(&root), listed);
+    assert!(header_button(&root, "Merge").is_none());
+
+    // A plain press on a card leaves it to open the event.
+    let (button, _) = cards(&root).into_iter().next().expect("a card");
+    let press = button
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .filter_map(|controller| controller.downcast::<gtk::GestureClick>().ok())
+        .find(|press| press.propagation_phase() == gtk::PropagationPhase::Capture)
+        .expect("the card's press");
+    press.emit_by_name::<()>("pressed", &[&1i32, &1.0f64, &1.0f64]);
+    run_for(Duration::from_millis(20));
+    assert!(selected_titles(&root).is_empty());
+
+    // Ctrl selects one; one alone cannot merge.
+    click_card(&root, beach, CTRL);
+    assert_eq!(selected_titles(&root), ["Beach"]);
+    assert!(label_shown(&root, "1 selected"));
+    assert!(header_button(&root, "Merge").is_none());
+    // Shift selects the range from it; Ctrl takes one back out.
+    click_card(&root, early, SHIFT);
+    assert_eq!(selected_titles(&root), listed);
+    assert!(label_shown(&root, "3 selected"));
+    click_card(&root, picnic, CTRL);
+    assert_eq!(
+        selected_titles(&root),
+        ["Beach".to_owned(), early_title.clone()]
+    );
+
+    // Merged into the earliest, which takes the earliest name.
+    header_button(&root, "Merge").expect("Merge").emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert_eq!(titles(&root), ["Picnic", "Beach"]);
+    assert!(selected_titles(&root).is_empty());
+    assert!(label_shown(&root, "Merged 2 events."));
+    let merged = library
+        .events
+        .items(early, &library.current.borrow(), &library.trash);
+    assert_eq!(merged.len(), 4);
+    assert_eq!(sidebar_count(&root, "Events"), "2");
+
+    // Undone, each event is as it was.
+    assert!(press_shortcut(&window, "<Control>z"));
+    run_for(Duration::from_millis(100));
+    assert_eq!(titles(&root), listed);
+    let beach_items = library
+        .events
+        .items(beach, &library.current.borrow(), &library.trash);
+    assert_eq!(beach_items, ids(0..2));
+
+    // Esc clears a selection.
+    click_card(&root, picnic, CTRL);
+    assert_eq!(selected_titles(&root), ["Picnic"]);
+    assert!(press_shortcut(&window, "Escape"));
+    run_for(Duration::from_millis(20));
+    assert!(selected_titles(&root).is_empty());
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn selected_pictures_move_to_a_new_event_and_back_undone() {
+    let items = items_without_favourites(20);
+    let members: Vec<ItemId> = items[..6].iter().map(|item| item.id).collect();
+    let library = Rc::new(SmallLibrary::new(items.clone()));
+    let trip = library.events.create(Some("Trip"), members.clone());
+    let (window, root) = small_window(Rc::clone(&library));
+    choose_in_sidebar(&root, "Events");
+    open_card(&root, "Trip");
+    let view = shown_timeline(&root);
+    assert_eq!(ids_of(&view).len(), 6);
+
+    // Every picture selected: nothing would stay, so it is not offered.
+    click(&view, 0, NONE);
+    click(&view, 5, SHIFT);
+    assert!(!menu_on(&root, &view, 0).contains(&"Move to new event".to_owned()));
+    click(&view, 1, NONE);
+    click(&view, 2, CTRL);
+    let moving: Vec<ItemId> = ids_of(&view)[1..3].to_vec();
+    assert!(menu_on(&root, &view, 1).contains(&"Move to new event".to_owned()));
+    // The menu offers it, not the header.
+    assert!(header_button(&root, "Move to new event").is_none());
+    WidgetExt::activate_action(&window, "selection.move-to-new-event", None).expect("move");
+    run_for(Duration::from_millis(100));
+
+    // The rest stays on the page; the moved ones are an event of their own.
+    let shown = ids_of(&shown_timeline(&root));
+    assert_eq!(shown.len(), 4);
+    assert!(moving.iter().all(|id| !shown.contains(id)));
+    let events = library
+        .events
+        .events(&library.current.borrow(), &library.trash);
+    assert_eq!(events.len(), 2);
+    let new = events
+        .iter()
+        .find(|event| event.id != trip)
+        .expect("the new event");
+    assert_eq!(new.name, None);
+    let mut moved = library
+        .events
+        .items(new.id, &library.current.borrow(), &library.trash);
+    moved.sort();
+    let mut expected = moving.clone();
+    expected.sort();
+    assert_eq!(moved, expected);
+    assert_eq!(sidebar_count(&root, "Events"), "2");
+
+    // Undone, they come back.
+    assert!(press_shortcut(&window, "<Control>z"));
+    run_for(Duration::from_millis(100));
+    assert_eq!(ids_of(&shown_timeline(&root)).len(), 6);
+    assert_eq!(
+        library
+            .events
+            .events(&library.current.borrow(), &library.trash)
+            .len(),
+        1
+    );
     window.close();
     run_for(Duration::from_millis(50));
 }

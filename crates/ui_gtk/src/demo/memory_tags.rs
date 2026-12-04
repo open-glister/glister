@@ -210,7 +210,8 @@ impl MemoryTags {
             | LibraryChange::Relink(_)
             | LibraryChange::PutBack(_)
             | LibraryChange::RenameEvent { .. }
-            | LibraryChange::SetEventKey { .. } => Ok(Vec::new()),
+            | LibraryChange::SetEventKey { .. }
+            | LibraryChange::PlaceInEvents(_) => Ok(Vec::new()),
         }
     }
 

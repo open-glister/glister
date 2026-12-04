@@ -521,6 +521,13 @@ faceavatar {
     border-radius: 12px;
 }
 
+/* A selected card, as a selected tile: an accent outline and tint. */
+.event-card.selected {
+    background-color: alpha(@glister_accent_bg_color, 0.18);
+    outline: 3px solid @glister_accent_bg_color;
+    outline-offset: -3px;
+}
+
 /* The cover is cropped to its corners; its background shows while it
    loads, or when no thumbnail comes. */
 eventcover {

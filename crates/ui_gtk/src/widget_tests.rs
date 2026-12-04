@@ -30,12 +30,12 @@ use crate::{
     shortcuts::{self, Scope},
     source::{
         Album, AlbumId, DateChange, DatesChanged, DeletedTag, DuplicateGroup, DuplicateRemoval,
-        EmbeddedVideo, Event, EventId, ExportFailure, ExportMetadata, ExportProgress, ExportReport,
-        ExportSettings, FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep,
-        FoundFiles, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId,
-        LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail, OrganiseProgress,
-        OrganiseReport, RemovedDuplicates, ShotwellLibrary, ShotwellSearch, StoredDate, Tag, TagId,
-        TimelineItem,
+        EmbeddedVideo, Event, EventId, EventsChanged, ExportFailure, ExportMetadata,
+        ExportProgress, ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport,
+        FolderScan, FolderScanStep, FoundFiles, ImportBatch, ImportFrom, ImportReport, ImportStep,
+        ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
+        OrganiseProgress, OrganiseReport, RemovedDuplicates, ShotwellLibrary, ShotwellSearch,
+        StoredDate, Tag, TagId, TimelineItem,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -610,6 +610,17 @@ impl LibrarySource for SmallLibrary {
         )))
     }
 
+    fn merge_events(&self, events: Vec<EventId>) -> LocalFuture<Result<EventsChanged, String>> {
+        ready(
+            self.events
+                .merge(&events, &self.current.borrow(), &self.trash),
+        )
+    }
+
+    fn move_to_new_event(&self, items: Vec<ItemId>) -> LocalFuture<Result<EventsChanged, String>> {
+        ready(self.events.move_to_new(&items))
+    }
+
     fn albums(&self) -> LocalFuture<Result<Vec<Album>, String>> {
         Box::pin(std::future::ready(Ok(self.albums.albums())))
     }
@@ -674,9 +685,9 @@ impl LibrarySource for SmallLibrary {
             | LibraryChange::RenameTag { .. }
             | LibraryChange::DeleteTag(_)
             | LibraryChange::RestoreTags(_) => self.tags.change(change),
-            LibraryChange::RenameEvent { .. } | LibraryChange::SetEventKey { .. } => {
-                self.events.change(change)
-            }
+            LibraryChange::RenameEvent { .. }
+            | LibraryChange::SetEventKey { .. }
+            | LibraryChange::PlaceInEvents(_) => self.events.change(change),
             _ => self.albums.change(change),
         };
         let gate = self.change_gate.borrow().clone();

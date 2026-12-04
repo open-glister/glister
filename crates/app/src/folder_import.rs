@@ -38,7 +38,11 @@
 //!    item.
 //! 4. Only then is its item stored, with its hash. If that fails, the
 //!    files it placed are deleted and the import stops.
-//! 5. If the user asked for it, and only then, once every file is done,
+//! 5. Once every file is done, the items stored go into new events by
+//!    capture time: a gap of more than 4 hours starts another
+//!    (`LibraryStore::group_into_events`). Items without a capture time
+//!    join none; events already in the library are never touched.
+//! 6. If the user asked for it, and only then, once every file is done,
 //!    the items are written to the database file and each file stored is
 //!    deleted from the device, if it is still the file read: never its
 //!    sidecar, a folder, or a file whose copy failed or that the library
@@ -67,8 +71,8 @@ use std::{
 };
 
 use glister_domain::{
-    CaptureFacts, ContentHash, LocalDateTime, MediaItem, MediaKind, Orientation, RelativePath,
-    media_format,
+    CaptureFacts, ContentHash, LocalDateTime, MediaItem, MediaItemId, MediaKind, Orientation,
+    RelativePath, media_format,
 };
 use glister_library_store::{FileFacts, SourceFileHash, StoreResult};
 use glister_metadata_writer::sidecar_path;
@@ -655,6 +659,20 @@ fn remember(library: &Library, files: Vec<SourceFileHash>) {
     }
 }
 
+/// Puts `items`, just imported, into new events by capture time
+/// (`LibraryStore::group_into_events`). The import stands without them:
+/// a failure is only logged.
+fn group_into_events(library: &Library, items: Vec<MediaItemId>) {
+    if items.is_empty() {
+        return;
+    }
+    if let Err(error) = on_library(library, move |opened| {
+        opened.store.group_into_events(&items)
+    }) {
+        eprintln!("glister: folder import: cannot group the items into events: {error}");
+    }
+}
+
 /// Copies the new files `scan` found into the library folder, as items of
 /// the import named `batch` (the Unix second it started), writing through
 /// `storage`. With `delete_imported`, the files imported, even before a
@@ -688,6 +706,7 @@ pub fn import(
         batch,
         folders: HashMap::new(),
         learnt: Vec::new(),
+        added: Vec::new(),
     };
     let mut report = Report::default();
     let mut done = Progress {
@@ -726,6 +745,7 @@ pub fn import(
         progress(done);
     }
     remember(library, run.learnt);
+    group_into_events(library, run.added);
     delete_from_device(library, &imported, &mut report);
     log(&report);
     Ok(report)
@@ -861,6 +881,8 @@ struct Run<'a> {
     folders: HashMap<RelativePath, HashSet<RelativePath>>,
     /// The hash of each file read, to remember.
     learnt: Vec<SourceFileHash>,
+    /// The items stored, to group into events.
+    added: Vec<MediaItemId>,
 }
 
 impl Run<'_> {
@@ -937,7 +959,10 @@ impl Run<'_> {
         };
         let item = |relative| new_item(file, &facts, relative, length, self.batch);
         let relative = match self.store(&folder, &day, &path, item, hash) {
-            Ok(relative) => relative,
+            Ok((relative, id)) => {
+                self.added.extend(id);
+                relative
+            }
             Err(stop) => {
                 // The item is not stored: nothing this import placed may
                 // stay. A file it found there stays, as it was.
@@ -958,6 +983,7 @@ impl Run<'_> {
 
     /// Syncs `folder`, where the copy now lies at `path`, then stores its
     /// item, made by `item` from its path under the library folder.
+    /// Returns that path and the item's id, which the library gives.
     fn store(
         &self,
         folder: &Path,
@@ -965,18 +991,18 @@ impl Run<'_> {
         path: &Path,
         item: impl FnOnce(RelativePath) -> MediaItem,
         hash: ContentHash,
-    ) -> Result<RelativePath, Stop> {
+    ) -> Result<(RelativePath, Option<MediaItemId>), Stop> {
         self.storage.sync_folder(folder).map_err(write_failed)?;
         let relative = path
             .file_name()
             .and_then(|name| RelativePath::new(day.as_path().join(name)))
             .ok_or_else(|| Stop::Failed(Failure::Write, "no name for the copy".to_owned()))?;
         let item = item(relative.clone());
-        on_library(self.library, move |opened| {
+        let ids = on_library(self.library, move |opened| {
             opened.store.insert_imported(&[(item, hash)])
         })
         .map_err(|error| Stop::Library(error.to_string()))?;
-        Ok(relative)
+        Ok((relative, ids.first().copied()))
     }
 
     /// The day folder of `file`, made if missing, with the copies a crash

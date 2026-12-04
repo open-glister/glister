@@ -951,7 +951,7 @@
   matched event names in the store; the demo's and the tests' search now do too, and the demo
   groups its items into events at gaps over 4 hours. Measured (release, `examples/search_timing`,
   about 50,000 synthetic items in about 5,000 events, load average 7–10 from other builds): 10.5 ms median
-  (10.3–11.5). Not done: merging, splitting, events made at import (#14's next parts).
+  (10.3–11.5). Merging, splitting and events made at import came next (below).
 
 - 2026-12-04: skimming an event's cover (#14, branch `skim`), no migration. Moving the pointer
   across a card's cover shows the event's items as the event's page orders them (hidden and
@@ -979,6 +979,24 @@
   Not measured (one copy and one transaction per user action). Limits: a replaced item is not
   synced by Shotwell re-imports while replaced; an open viewer may show the old picture until
   it moves; the copy runs under the files lock (long for #31's videos).
+
+- 2026-12-04: events, second part (#14, branch `events2`), no migration. Merge: on the Events
+  page, Ctrl+click and Shift+click select cards (a plain click still opens), and the header shows
+  the count, a clear button (as Esc) and "Merge" from two cards. The earliest event (by its
+  earliest item shown, the page's date) takes every item of the others, hidden and trashed
+  included, keeps its key photo, and takes the earliest name if it has none. Split: "Move to new
+  event", in the menu of an event's pictures only (not the header), when some but not all are
+  selected: they form a new unnamed event, the rest stays. Both are undone and redone as one
+  `PlaceInEvents` change (each item back to its exact event, names as they were); events are
+  never deleted, so a merged-away event stays empty and unlisted, and a key item that left
+  stays recorded but stops being the cover until it returns. Import: once a folder or device
+  import finishes, its new items with a capture time go into new events, a new one wherever more
+  than 4 hours pass between consecutive items (`EVENT_GAP_SECONDS`, the demo's gap); undated
+  items join none, and no existing event (Shotwell's included) is touched. Each is set-based:
+  a merge is four statements at most, a move two, a grouping one plus two per event made.
+  Not measured (one transaction per user action or import). Limits: an import's items next to an
+  existing event form their own event (merge them by hand); grouping uses the file's own capture
+  time, read at import, not a sidecar's applied later by the indexer.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

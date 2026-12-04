@@ -18,18 +18,26 @@
 //! comes through the same thumbnails as the covers; the one shown stays
 //! until the next arrives, and the cover comes back when the pointer
 //! leaves.
+//!
+//! Cards are selected as pictures are in a timeline: Ctrl+click selects
+//! or deselects one, Shift+click the cards from the last one clicked so
+//! (with Ctrl, adding them), while a plain click opens the event. With
+//! cards selected, the header shows their count, a button that clears
+//! the selection, as Esc does, and "Merge" for two or more
+//! ([`EventsPage::header_items`]); the main window merges them.
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::{Rc, Weak},
     time::Instant,
 };
 
-use gtk::{gio, glib, prelude::*, subclass::prelude::*};
+use gtk::{gdk, gio, glib, prelude::*, subclass::prelude::*};
 
 use crate::{
     format,
+    header_actions::HeaderItem,
     source::{Event, EventId, ItemId, LibrarySource},
     thumbnails::{self, ThumbnailCache},
 };
@@ -41,6 +49,9 @@ const CARD_MIN_WIDTH: i32 = 190;
 const CARD_GAP: i32 = 14;
 /// Space at either side of the rows: the CSS's `.events-list` padding.
 const SIDE_PADDING: i32 = 24;
+/// The page's action group: `events.select` selects a card, with the
+/// modifiers of its click.
+const ACTIONS: &str = "events";
 /// A cover's width over its height.
 const COVER_RATIO: f32 = 4.0 / 3.0;
 /// How much decoded cover memory the page keeps, so that scrolling back
@@ -198,6 +209,10 @@ struct Shared {
     /// The widgets of each row made, by its outer widget.
     rows: RefCell<HashMap<gtk::Widget, Rc<RowWidgets>>>,
     open: RefCell<Option<OpenEvent>>,
+    /// The events selected, and the last one Ctrl+clicked or clicked
+    /// alone, where Shift+click ranges start.
+    selected: RefCell<HashSet<EventId>>,
+    anchor: Cell<Option<EventId>>,
 }
 
 /// What a card's click calls.
@@ -288,7 +303,46 @@ impl Card {
             }
         });
         card.connect_skimming(shared);
+        card.connect_selecting();
         card
+    }
+
+    /// Ctrl+click and Shift+click select, through the page's
+    /// `events.select`, instead of opening the event.
+    fn connect_selecting(self: &Rc<Self>) {
+        let press = gtk::GestureClick::new();
+        press.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let card = Rc::downgrade(self);
+        press.connect_pressed(move |gesture, _, _, _| {
+            let modifiers = gesture.current_event_state()
+                & (gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK);
+            let Some(card) = card.upgrade().filter(|_| !modifiers.is_empty()) else {
+                return;
+            };
+            let Some((event, _)) = card.event.get() else {
+                return;
+            };
+            // Claimed, the press never reaches the button: no click opens.
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            let _ = card.button.activate_action(
+                &format!("{ACTIONS}.select"),
+                Some(&(event.0, modifiers.bits()).to_variant()),
+            );
+        });
+        self.button.add_controller(press);
+    }
+
+    /// Shows whether its event is selected.
+    fn show_selected(&self, shared: &Shared) {
+        let selected = self
+            .event
+            .get()
+            .is_some_and(|(event, _)| shared.selected.borrow().contains(&event));
+        if selected {
+            self.button.add_css_class("selected");
+        } else {
+            self.button.remove_css_class("selected");
+        }
     }
 
     /// Skims the event while the pointer is over the cover.
@@ -398,6 +452,7 @@ impl Card {
         self.button.set_visible(event.is_some());
         let shown = event.map(|event| (event.id, event.cover));
         let previous = self.event.replace(shown);
+        self.show_selected(shared);
         if previous.map(|(id, _)| id) != shown.map(|(id, _)| id) {
             // Another event's picture never stands for this one.
             self.shown.set(None);
@@ -547,6 +602,11 @@ impl RowWidgets {
 pub struct EventsPage {
     /// The cards, or what the page is for while there are none.
     pub widget: gtk::Stack,
+    /// The header's: how many cards are selected, what clears them, and
+    /// what merges them, which the main window does.
+    count: gtk::Label,
+    clear: gtk::Button,
+    pub merge: gtk::Button,
     list: gtk::ListView,
     store: gio::ListStore,
     shared: Rc<Shared>,
@@ -570,6 +630,8 @@ impl EventsPage {
             cache: RefCell::new(ThumbnailCache::with_budget(CACHE_BYTES)),
             rows: RefCell::default(),
             open: RefCell::default(),
+            selected: RefCell::default(),
+            anchor: Cell::default(),
         });
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let factory = gtk::SignalListItemFactory::new();
@@ -629,8 +691,9 @@ impl EventsPage {
         let empty_title = gtk::Label::new(Some("No events yet"));
         empty_title.add_css_class("empty-title");
         let empty_hint = gtk::Label::new(Some(
-            "Events gather photos and videos taken together. Those imported from \
-             Shotwell show here, newest first.",
+            "Events gather photos and videos taken together: those imported from \
+             Shotwell, and those made from the gaps in time of each folder or device \
+             imported. They show here, newest first.",
         ));
         empty_hint.add_css_class("empty-hint");
         empty_hint.set_wrap(true);
@@ -648,8 +711,20 @@ impl EventsPage {
         widget.add_named(&scroller, Some("events"));
         widget.add_named(&empty, Some("empty"));
         widget.set_visible_child_name("empty");
+
+        let count = gtk::Label::new(None);
+        count.add_css_class("selection-count");
+        let clear = gtk::Button::from_icon_name("window-close-symbolic");
+        clear.set_tooltip_text(Some("Select none"));
+        clear.update_property(&[gtk::accessible::Property::Label("Select none")]);
+        clear.add_css_class("flat");
+        let merge = gtk::Button::with_label("Merge");
+        merge.set_tooltip_text(Some("Merge the selected events into the earliest"));
         let page = Rc::new(Self {
             widget,
+            count,
+            clear,
+            merge,
             list,
             store,
             shared,
@@ -657,6 +732,30 @@ impl EventsPage {
             width: Cell::new(0),
             relayout: Cell::new(false),
         });
+        page.selection_changed();
+        let weak = Rc::downgrade(&page);
+        page.clear.connect_clicked(move |_| {
+            if let Some(page) = weak.upgrade() {
+                page.clear_selection();
+            }
+        });
+        let actions = gio::SimpleActionGroup::new();
+        let select = gio::SimpleAction::new("select", Some(&<(u64, u32)>::static_variant_type()));
+        let weak = Rc::downgrade(&page);
+        select.connect_activate(move |_, parameter| {
+            let (Some(page), Some((event, modifiers))) = (
+                weak.upgrade(),
+                parameter.and_then(|parameter| parameter.get::<(u64, u32)>()),
+            ) else {
+                return;
+            };
+            page.select(
+                EventId(event),
+                gdk::ModifierType::from_bits_truncate(modifiers),
+            );
+        });
+        actions.add_action(&select);
+        page.widget.insert_action_group(ACTIONS, Some(&actions));
         // The list sets the across adjustment to its width as it lays out.
         // The rows are made again after, not during, that layout.
         let weak = Rc::downgrade(&page);
@@ -685,13 +784,103 @@ impl EventsPage {
         self.shared.open.replace(Some(Rc::new(open)));
     }
 
+    /// The header's items: the count, what clears the selection, and
+    /// Merge; each shows only while it applies.
+    pub fn header_items(&self) -> Vec<HeaderItem> {
+        vec![
+            HeaderItem::Pinned(self.count.clone().upcast()),
+            HeaderItem::Pinned(self.clear.clone().upcast()),
+            HeaderItem::Button(self.merge.clone()),
+        ]
+    }
+
+    /// The events selected, newest first.
+    pub fn selected(&self) -> Vec<EventId> {
+        let selected = self.shared.selected.borrow();
+        self.shared
+            .events
+            .borrow()
+            .iter()
+            .map(|event| event.id)
+            .filter(|event| selected.contains(event))
+            .collect()
+    }
+
+    /// Clears the selection: whether there was one.
+    pub fn clear_selection(&self) -> bool {
+        if self.shared.selected.borrow().is_empty() {
+            return false;
+        }
+        self.shared.selected.borrow_mut().clear();
+        self.selection_changed();
+        true
+    }
+
+    /// A click on the card of `event` with `modifiers`: Ctrl selects or
+    /// deselects it, Shift selects the cards from the anchor to it,
+    /// adding them with Ctrl, as a timeline does.
+    fn select(&self, event: EventId, modifiers: gdk::ModifierType) {
+        {
+            let events = self.shared.events.borrow();
+            let Some(index) = events.iter().position(|known| known.id == event) else {
+                return;
+            };
+            let mut selected = self.shared.selected.borrow_mut();
+            if modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
+                let anchor = self
+                    .shared
+                    .anchor
+                    .get()
+                    .and_then(|anchor| events.iter().position(|known| known.id == anchor))
+                    .unwrap_or(index);
+                self.shared.anchor.set(Some(events[anchor].id));
+                if !modifiers.contains(gdk::ModifierType::CONTROL_MASK) {
+                    selected.clear();
+                }
+                selected.extend(
+                    events[anchor.min(index)..=anchor.max(index)]
+                        .iter()
+                        .map(|known| known.id),
+                );
+            } else {
+                if !selected.remove(&event) {
+                    selected.insert(event);
+                }
+                self.shared.anchor.set(Some(event));
+            }
+        }
+        self.selection_changed();
+    }
+
+    /// The cards and the header show the selection.
+    fn selection_changed(&self) {
+        let count = self.shared.selected.borrow().len();
+        self.count.set_label(&format!("{count} selected"));
+        self.count.set_visible(count > 0);
+        self.clear.set_visible(count > 0);
+        self.merge.set_visible(count >= 2);
+        let bound: Vec<_> = self.shared.rows.borrow().values().cloned().collect();
+        for widgets in bound {
+            for card in widgets.slots.borrow().iter() {
+                card.show_selected(&self.shared);
+            }
+        }
+    }
+
     /// Shows `events`, newest first, keeping in view the event at the top.
+    /// Those selected that are gone leave the selection.
     pub fn show(&self, events: Vec<Event>) {
         if *self.shared.events.borrow() == events {
             return;
         }
         let started = Instant::now();
         let count = events.len();
+        let known: HashSet<EventId> = events.iter().map(|event| event.id).collect();
+        self.shared
+            .selected
+            .borrow_mut()
+            .retain(|event| known.contains(event));
+        self.selection_changed();
         self.widget
             .set_visible_child_name(if events.is_empty() { "empty" } else { "events" });
         self.shared.events.replace(events);

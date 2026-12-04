@@ -89,6 +89,28 @@ pub struct Event {
     pub start: LocalDateTime,
 }
 
+/// Which event items are in, and how events are named: what merging
+/// events or moving items to a new one changes, and so what undoes and
+/// redoes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EventPlacement {
+    /// Each item with its event; `None` for no event.
+    pub items: Vec<(ItemId, Option<EventId>)>,
+    /// Each event renamed with its name; `None` for unnamed.
+    pub names: Vec<(EventId, Option<String>)>,
+}
+
+/// Events merged, or items moved to a new event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventsChanged {
+    /// The event the items are in now: the merged one, or the new one.
+    pub event: EventId,
+    /// What undoes it.
+    pub before: EventPlacement,
+    /// What redoes it.
+    pub after: EventPlacement,
+}
+
 /// A deleted tag, with what brings it back as it was: its id, its place,
 /// its items, and the Shotwell names that led to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,6 +165,10 @@ pub enum LibraryChange {
         event: EventId,
         item: Option<ItemId>,
     },
+    /// Each item goes into its event, and each event takes its name: what
+    /// undoes or redoes a merge or a move to a new event. Events are never
+    /// deleted, so each is there to take its items back.
+    PlaceInEvents(EventPlacement),
     /// The deleted album comes back with its id, name and query, holding
     /// those of `items` still in the library: what undoes its deletion.
     RestoreAlbum {
@@ -884,6 +910,15 @@ pub trait LibrarySource {
     /// The items of `event` the timeline shows (out of the Trash, not
     /// hidden); none for an event that is gone.
     fn event_items(&self, event: EventId) -> LocalFuture<Result<Vec<ItemId>, String>>;
+
+    /// Merges `events`, two or more, into the earliest of them: it takes
+    /// every item of the others, keeps its cover, and takes the name of
+    /// the earliest event named if it has none.
+    fn merge_events(&self, events: Vec<EventId>) -> LocalFuture<Result<EventsChanged, String>>;
+
+    /// Moves `items` into a new event, unnamed; the rest of their events
+    /// stays.
+    fn move_to_new_event(&self, items: Vec<ItemId>) -> LocalFuture<Result<EventsChanged, String>>;
 
     /// Every album, by name.
     fn albums(&self) -> LocalFuture<Result<Vec<Album>, String>>;

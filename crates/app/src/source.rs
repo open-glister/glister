@@ -34,12 +34,12 @@ use glister_media::{
 use glister_shotwell_import::{ImportOptions, import_shotwell, survey_shotwell};
 use glister_ui_gtk::source::{
     Album, AlbumId, DateChange, DatesChanged, DeletedTag, DuplicateGroup, DuplicateRemoval,
-    EmbeddedVideo, Event, EventId, ExportFailure, ExportMetadata, ExportProgress, ExportReport,
-    ExportSettings, FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep,
-    FoundFiles, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange,
-    LibrarySource, LocalDateTime, LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport,
-    Relinked, RemovedDuplicates, ShotwellLibrary, ShotwellSearch, StoredDate, Tag, TagId,
-    TimelineItem,
+    EmbeddedVideo, Event, EventId, EventPlacement, EventsChanged, ExportFailure, ExportMetadata,
+    ExportProgress, ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport,
+    FolderScan, FolderScanStep, FoundFiles, ImportFrom, ImportReport, ImportStep, ItemDetails,
+    ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
+    OrganiseProgress, OrganiseReport, Relinked, RemovedDuplicates, ShotwellLibrary, ShotwellSearch,
+    StoredDate, Tag, TagId, TimelineItem,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -775,6 +775,50 @@ fn capture_time_state(date: StoredDate) -> Option<CaptureTimeState> {
 /// The store's id of `event`; `None` for one it never gave.
 fn store_event(event: EventId) -> Option<glister_domain::EventId> {
     glister_domain::EventId::new(i64::try_from(event.0).ok()?)
+}
+
+/// `placement` as the store holds it; `None` if it names an event the
+/// store never gave. Items it never gave are left out.
+fn store_placement(placement: EventPlacement) -> Option<glister_library_store::EventPlacement> {
+    let mut items = Vec::with_capacity(placement.items.len());
+    for (item, event) in placement.items {
+        let event = match event {
+            Some(event) => Some(store_event(event)?),
+            None => None,
+        };
+        items.extend(media_items(&[item]).first().map(|item| (*item, event)));
+    }
+    let names = placement
+        .names
+        .into_iter()
+        .map(|(event, name)| Some((store_event(event)?, name)))
+        .collect::<Option<_>>()?;
+    Some(glister_library_store::EventPlacement { items, names })
+}
+
+/// `changed` as the interface holds it.
+fn events_changed(changed: glister_library_store::EventsChanged) -> EventsChanged {
+    let placement = |placement: glister_library_store::EventPlacement| EventPlacement {
+        items: placement
+            .items
+            .into_iter()
+            .map(|(item, event)| (item_id(item), event.map(event_id)))
+            .collect(),
+        names: placement
+            .names
+            .into_iter()
+            .map(|(event, name)| (event_id(event), name))
+            .collect(),
+    };
+    EventsChanged {
+        event: event_id(changed.event),
+        before: placement(changed.before),
+        after: placement(changed.after),
+    }
+}
+
+fn event_id(event: glister_domain::EventId) -> EventId {
+    EventId(event.get() as u64)
 }
 
 fn event_gone<T: 'static>() -> LocalFuture<Result<T, String>> {
@@ -1644,7 +1688,7 @@ impl LibrarySource for StoreSource {
                 .events()?
                 .into_iter()
                 .map(|event| Event {
-                    id: EventId(event.id.get() as u64),
+                    id: event_id(event.id),
                     name: event.name,
                     key: event.key_item.map(item_id),
                     cover: item_id(event.cover),
@@ -1668,6 +1712,41 @@ impl LibrarySource for StoreSource {
         };
         self.with_store("read the event", move |store| {
             Ok(store.event_items(event)?.into_iter().map(item_id).collect())
+        })
+    }
+
+    fn merge_events(&self, events: Vec<EventId>) -> LocalFuture<Result<EventsChanged, String>> {
+        let Some(events) = events
+            .into_iter()
+            .map(store_event)
+            .collect::<Option<Vec<_>>>()
+        else {
+            return event_gone();
+        };
+        let started = Instant::now();
+        let merged = self.with_store("merge the events", move |store| {
+            let merged = store.merge_events(&events)?;
+            glister_profiler::profile!(
+                "events: {} merged in {:.2}ms",
+                events.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            Ok(merged.map(events_changed))
+        });
+        Box::pin(async move { merged.await?.ok_or_else(|| "No event to merge.".to_owned()) })
+    }
+
+    fn move_to_new_event(&self, items: Vec<ItemId>) -> LocalFuture<Result<EventsChanged, String>> {
+        let items = media_items(&items);
+        let started = Instant::now();
+        self.with_store("move to a new event", move |store| {
+            let moved = store.move_to_new_event(&items)?;
+            glister_profiler::profile!(
+                "events: {} items moved to a new event in {:.2}ms",
+                items.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            Ok(events_changed(moved))
         })
     }
 
@@ -1822,6 +1901,19 @@ impl LibrarySource for StoreSource {
                 let item = item.and_then(|item| media_items(&[item]).first().copied());
                 self.with_store("change the event's cover", move |store| {
                     store.set_event_key(event, item).map(|()| Vec::new())
+                })
+            }
+            LibraryChange::PlaceInEvents(placement) => {
+                let Some(placement) = store_placement(placement) else {
+                    return event_gone();
+                };
+                self.with_store("change the events", move |store| {
+                    store.place_in_events(&placement)?;
+                    Ok(placement
+                        .items
+                        .iter()
+                        .map(|(item, _)| item_id(*item))
+                        .collect())
                 })
             }
             LibraryChange::RenameAlbum { album, name } => {

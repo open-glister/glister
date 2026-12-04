@@ -12,7 +12,9 @@ use std::{
 };
 
 use super::MemoryTrash;
-use crate::source::{Event, EventId, ItemId, LibraryChange, MediaKind, TimelineItem};
+use crate::source::{
+    Event, EventId, EventPlacement, EventsChanged, ItemId, LibraryChange, MediaKind, TimelineItem,
+};
 
 /// A gap longer than this between two dated items starts another event.
 const EVENT_GAP_SECONDS: i64 = 4 * 3600;
@@ -156,12 +158,131 @@ impl MemoryEvents {
             .collect()
     }
 
-    /// Applies `change`, a rename or a new key; changes no item.
+    /// Merges `events` into the earliest of them, by its earliest item
+    /// of `library` shown, as the library does: it takes the others' items
+    /// and, unnamed, the earliest name.
+    pub fn merge(
+        &self,
+        events: &[EventId],
+        library: &[TimelineItem],
+        trash: &MemoryTrash,
+    ) -> Result<EventsChanged, String> {
+        let shown = shown(library, trash);
+        // Each event asked, the earliest first, with its name and items.
+        let mut ordered = Vec::with_capacity(events.len());
+        for id in events {
+            let known = self.events.borrow();
+            let event = known
+                .iter()
+                .find(|event| event.id == *id)
+                .ok_or_else(|| "The event no longer exists.".to_owned())?;
+            let first = event
+                .items
+                .iter()
+                .filter_map(|item| shown.get(item))
+                .map(|item| item.captured_at)
+                .min();
+            ordered.push((
+                (first.is_none(), first, event.id),
+                event.name.clone(),
+                event.items.clone(),
+            ));
+        }
+        ordered.sort_by_key(|(order, _, _)| *order);
+        let Some((((_, _, into), name, _), others)) = ordered.split_first() else {
+            return Err("No event to merge.".to_owned());
+        };
+        let named = ordered.iter().find_map(|(_, name, _)| name.clone());
+        let mut before = EventPlacement::default();
+        let mut after = EventPlacement::default();
+        if *name != named {
+            before.names.push((*into, name.clone()));
+            after.names.push((*into, named));
+        }
+        for ((_, _, other), _, items) in others {
+            before
+                .items
+                .extend(items.iter().map(|item| (*item, Some(*other))));
+            after
+                .items
+                .extend(items.iter().map(|item| (*item, Some(*into))));
+        }
+        self.place(&after)?;
+        Ok(EventsChanged {
+            event: *into,
+            before,
+            after,
+        })
+    }
+
+    /// Moves `items` into a new event, unnamed.
+    pub fn move_to_new(&self, items: &[ItemId]) -> Result<EventsChanged, String> {
+        let before = EventPlacement {
+            items: items
+                .iter()
+                .map(|item| {
+                    let event = self
+                        .events
+                        .borrow()
+                        .iter()
+                        .find(|event| event.items.contains(item))
+                        .map(|event| event.id);
+                    (*item, event)
+                })
+                .collect(),
+            names: Vec::new(),
+        };
+        let event = self.create(None, Vec::new());
+        let after = EventPlacement {
+            items: items.iter().map(|item| (*item, Some(event))).collect(),
+            names: Vec::new(),
+        };
+        self.place(&after)?;
+        Ok(EventsChanged {
+            event,
+            before,
+            after,
+        })
+    }
+
+    /// Puts each item of `placement` into its event, out of any other,
+    /// and gives each event its name. Returns the items placed.
+    fn place(&self, placement: &EventPlacement) -> Result<Vec<ItemId>, String> {
+        let mut events = self.events.borrow_mut();
+        let wanted = placement
+            .items
+            .iter()
+            .filter_map(|(_, event)| *event)
+            .chain(placement.names.iter().map(|(event, _)| *event));
+        for id in wanted {
+            if !events.iter().any(|event| event.id == id) {
+                return Err("The event no longer exists.".to_owned());
+            }
+        }
+        for (item, into) in &placement.items {
+            for event in events.iter_mut() {
+                event.items.retain(|known| known != item);
+                if Some(event.id) == *into {
+                    event.items.push(*item);
+                }
+            }
+        }
+        for (id, name) in &placement.names {
+            if let Some(event) = events.iter_mut().find(|event| event.id == *id) {
+                event.name = name.clone();
+            }
+        }
+        Ok(placement.items.iter().map(|(item, _)| *item).collect())
+    }
+
+    /// Applies `change`: a rename or a new key, which changes no item, or
+    /// items placed into events.
     pub fn change(&self, change: LibraryChange) -> Result<Vec<ItemId>, String> {
         let id = match &change {
             LibraryChange::RenameEvent { event, .. } | LibraryChange::SetEventKey { event, .. } => {
                 *event
             }
+            LibraryChange::PlaceInEvents(placement) => return self.place(placement),
             _ => return Ok(Vec::new()),
         };
         let mut events = self.events.borrow_mut();

@@ -6,7 +6,8 @@
 //! selected) and the pictures' context menu: open, play a slideshow,
 //! change the date, replace a photo's file (the menu only), export copies, share (send by email, open with, copy
 //! the originals, set as wallpaper: [`crate::share`]), mark as favourites,
-//! hide or show again, make the cover of the event shown, add to an album
+//! hide or show again, make the cover of the event shown or move to a new
+//! event (the menu only), add to an album
 //! or take out of the album shown, tag or take the tag shown off, move to
 //! the Trash (or, in the Trash, restore or delete for good), remove from
 //! the library those whose original is missing, select.
@@ -47,6 +48,7 @@ pub enum Action {
     Hide,
     Unhide,
     SetEventCover,
+    MoveToNewEvent,
     AddToAlbum,
     RemoveFromAlbum,
     AddTag,
@@ -110,7 +112,7 @@ pub struct Selected {
 
 impl Action {
     /// Every action, in the menu's order; the header keeps it.
-    pub const ALL: [Action; 25] = [
+    pub const ALL: [Action; 26] = [
         Action::Open,
         Action::Faces,
         Action::Slideshow,
@@ -126,6 +128,7 @@ impl Action {
         Action::Hide,
         Action::Unhide,
         Action::SetEventCover,
+        Action::MoveToNewEvent,
         Action::AddToAlbum,
         Action::RemoveFromAlbum,
         Action::AddTag,
@@ -152,6 +155,7 @@ impl Action {
             Action::Hide => "hide",
             Action::Unhide => "unhide",
             Action::SetEventCover => "set-event-cover",
+            Action::MoveToNewEvent => "move-to-new-event",
             Action::AddToAlbum => "add-to-album",
             Action::RemoveFromAlbum => "remove-from-album",
             Action::AddTag => "add-tag",
@@ -179,6 +183,7 @@ impl Action {
             Action::Hide => "Hide",
             Action::Unhide => "Unhide",
             Action::SetEventCover => "Set as event cover",
+            Action::MoveToNewEvent => "Move to new event",
             Action::AddToAlbum => "Add to album…",
             Action::RemoveFromAlbum => "Remove from album",
             Action::AddTag => "Add tag…",
@@ -220,6 +225,7 @@ impl Action {
             | Action::Hide
             | Action::Unhide
             | Action::SetEventCover
+            | Action::MoveToNewEvent
             | Action::AddToAlbum
             | Action::RemoveFromAlbum
             | Action::AddTag
@@ -255,9 +261,11 @@ impl Action {
             // header offer it.
             Action::Slideshow | Action::SelectAll => InHeader::No,
             // The header stays uncrowded: the menu offers them.
-            Action::Hide | Action::Unhide | Action::SetEventCover | Action::ReplaceWith => {
-                InHeader::No
-            }
+            Action::Hide
+            | Action::Unhide
+            | Action::SetEventCover
+            | Action::MoveToNewEvent
+            | Action::ReplaceWith => InHeader::No,
             Action::SelectNone => InHeader::Icon("window-close-symbolic"),
             Action::Share(_) => InHeader::Share,
         }
@@ -321,6 +329,10 @@ impl Action {
             Action::Unhide => organised && selected.hidden > 0,
             Action::AddToAlbum | Action::AddTag | Action::MoveToTrash => organised,
             Action::SetEventCover => selected.event && !selected.trash && selected.single.is_some(),
+            // Some of the event's pictures: the rest stays.
+            Action::MoveToNewEvent => {
+                organised && selected.event && selected.count < selected.total
+            }
             Action::RemoveFromAlbum => organised && selected.album,
             Action::RemoveTag => organised && selected.tag,
             Action::Restore | Action::DeleteForGood => trashed,
@@ -749,6 +761,27 @@ mod tests {
         assert!(!offered(2, None, true, false));
         assert!(!offered(1, photo, true, true));
         assert!(matches!(Action::SetEventCover.in_header(), InHeader::No));
+    }
+
+    #[test]
+    fn some_of_the_events_pictures_move_to_a_new_event_from_the_menu() {
+        let offered = |count: usize, event: bool, trash: bool| {
+            applying(&Selected {
+                total: 5,
+                event,
+                trash,
+                ..selected(count, None, false)
+            })
+            .contains(&Action::MoveToNewEvent)
+        };
+        assert!(offered(1, true, false));
+        assert!(offered(4, true, false));
+        // All of them: nothing would stay.
+        assert!(!offered(5, true, false));
+        assert!(!offered(0, true, false));
+        assert!(!offered(2, false, false));
+        assert!(!offered(2, true, true));
+        assert!(matches!(Action::MoveToNewEvent.in_header(), InHeader::No));
     }
 
     #[test]

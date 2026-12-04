@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! The session's undo history: favourites, albums, tags, the Trash,
-//! dates, originals found elsewhere and replaced files.
+//! The session's undo history: favourites, events, albums, tags, the
+//! Trash, dates, originals found elsewhere and replaced files.
 //! Ctrl+Z undoes the last action, Ctrl+Shift+Z redoes the last one undone,
 //! and the note after an action offers to undo it (`main_window`).
 //!
@@ -57,6 +57,9 @@ impl Step {
                 | LibraryChange::PutBack(items),
             ) => items.retain(kept),
             Step::Change(LibraryChange::Relink(moves)) => moves.retain(|(item, _)| kept(item)),
+            Step::Change(LibraryChange::PlaceInEvents(placement)) => {
+                placement.items.retain(|(item, _)| kept(item));
+            }
             Step::Change(LibraryChange::RestoreTags(tags)) => {
                 for tag in tags {
                     tag.items.retain(kept);
