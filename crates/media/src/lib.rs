@@ -4,7 +4,9 @@
 //! Decoding, metadata reading, thumbnails.
 //!
 //! - [`metadata::read_photo_metadata`]: EXIF/XMP facts and provable capture
-//!   modes of one photo, without decoding pixels.
+//!   modes of one photo, without decoding pixels;
+//!   [`metadata::read_motion_video`]: where a Motion Photo's video lies in
+//!   its file.
 //! - [`read_video_metadata`]: a video's duration, size and rotation.
 //! - [`ThumbnailPool`]: bounded, cancellable background thumbnailing of
 //!   photos (JPEG in process, the rest in glycin's sandbox) and video

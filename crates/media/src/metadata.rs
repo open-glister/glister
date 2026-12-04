@@ -53,6 +53,7 @@ use std::path::Path;
 
 use exif::{Exif, In, Tag, Value};
 
+pub use container::FileRange;
 use container::JpegFacts;
 use xmp::Xmp;
 
@@ -662,28 +663,59 @@ fn capture_modes(
         }
     }
 
-    let Some(xmp) = xmp else {
-        return Ok(modes);
+    if let Some(xmp) = xmp {
+        modes.motion_photo = motion_video(xmp, reader, file_len)?.is_some();
+    }
+    Ok(modes)
+}
+
+/// Where the video of the Motion Photo at `path` lies in it: where its
+/// XMP puts it, if an MP4 starts there (see [`CaptureModes::motion_photo`]);
+/// `None` for any other file. The file is only read: playing the video
+/// reads these bytes in place, never a copy.
+pub fn read_motion_video(path: &Path) -> Result<Option<FileRange>, MetadataError> {
+    let file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    let mut reader = BufReader::new(file);
+    // Not a JPEG: no segments, so no XMP.
+    let jpeg = container::scan_jpeg(&mut reader)?;
+    let Some(xmp) = jpeg.xmp.as_deref().and_then(Xmp::parse) else {
+        return Ok(None);
     };
+    motion_video(&xmp, &mut reader, file_len).map_err(MetadataError::Io)
+}
+
+/// The MP4 appended to a JPEG whose XMP is `xmp`: the GContainer
+/// directory's `MotionPhoto` item (Motion Photo v1), else the last
+/// `MicroVideoOffset` bytes (legacy `MicroVideo`), if an MP4 starts there.
+fn motion_video<R: Read + Seek>(
+    xmp: &Xmp,
+    reader: &mut R,
+    file_len: u64,
+) -> io::Result<Option<FileRange>> {
     if xmp.declares_motion_photo() {
-        for item in items
+        for item in container::locate_items(xmp.container_items(), file_len)
             .iter()
             .filter(|item| item.semantic == SEMANTIC_MOTION_PHOTO)
         {
             if container::is_mp4_at(reader, item.offset, item.length)? {
-                modes.motion_photo = true;
-                break;
+                return Ok(Some(FileRange {
+                    offset: item.offset,
+                    length: item.length,
+                }));
             }
         }
     }
-    // Legacy Motion Photo (v0): the MP4 is the last `MicroVideoOffset` bytes.
-    if !modes.motion_photo
-        && let Some(length) = xmp.micro_video_offset()
+    if let Some(length) = xmp.micro_video_offset()
         && length <= file_len
+        && container::is_mp4_at(reader, file_len - length, length)?
     {
-        modes.motion_photo = container::is_mp4_at(reader, file_len - length, length)?;
+        return Ok(Some(FileRange {
+            offset: file_len - length,
+            length,
+        }));
     }
-    Ok(modes)
+    Ok(None)
 }
 
 #[cfg(test)]

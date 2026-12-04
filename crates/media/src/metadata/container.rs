@@ -48,10 +48,11 @@ pub(super) struct PngFacts {
     pub(super) xmp: Option<Vec<u8>>,
 }
 
+/// `length` bytes of a file, from `offset`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct FileRange {
-    pub(super) offset: u64,
-    pub(super) length: u64,
+pub struct FileRange {
+    pub offset: u64,
+    pub length: u64,
 }
 
 /// A GContainer directory item placed at its physical location.

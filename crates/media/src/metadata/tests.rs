@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use super::*;
 use crate::synthetic;
 
+mod motion;
+
 /// Stands in for an MP4: detection only checks the `ftyp` box.
 const FAKE_MP4: &[u8] = b"\0\0\0\x18ftypmp42\0\0\0\0isommp42 rest of the video";
 
