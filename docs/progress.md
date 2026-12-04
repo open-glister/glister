@@ -441,8 +441,7 @@
   undone edit leaves the sidecar as it was. Shotwell-only tags are never written. Not done:
   creating a tag under another in the UI, reading sidecar keywords back into tags, search (#12),
   tag colours, drag and drop. A re-import brings a tag deleted in Glister back, with all its
-  Shotwell links, as before this branch: whether a deletion should stick across re-imports is
-  an open question for the maintainer.
+  Shotwell links, as before this branch: a known limitation (see Known limits).
 
 - 2026-12-04: folder import (#6, #7, branch `folder-import`). Main menu "Import from Folder…"
   (GTK folder chooser; `win.import-from` takes a path for tests and future device rows). A library
@@ -644,6 +643,8 @@
    screen: #2.
 
 ## Known limits (declined at review, M0 scope)
+- A Shotwell re-import brings back a tag deleted in Glister, with all its Shotwell links: no
+  deletion marker is kept. Accepted by the maintainer for his test phase (2026-12-04).
 - A thumbnail that failed once (file missing, drive unmounted) stays blank until restart.
 - A running window does not see a Shotwell import made by another `glister` process.
 - Importing a database onto itself (`--import-shotwell` pointing at Glister's own database).
