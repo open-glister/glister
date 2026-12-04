@@ -25,10 +25,10 @@ use gtk::{gdk, glib, prelude::*};
 
 use crate::source::{
     Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, DateChange, DatesChanged, DeletedTag,
-    ExportProgress, ExportReport, ExportSettings, FolderProgress, FolderReport, FolderScan,
-    FolderScanStep, FoundFiles, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails,
-    ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, MediaKind, OrganiseProgress,
-    OrganiseReport, ShotwellSearch, StoredDate, Tag, TagId, TimelineItem,
+    EmbeddedVideo, ExportProgress, ExportReport, ExportSettings, FolderProgress, FolderReport,
+    FolderScan, FolderScanStep, FoundFiles, ImportBatch, ImportFrom, ImportReport, ImportStep,
+    ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, MediaKind,
+    OrganiseProgress, OrganiseReport, ShotwellSearch, StoredDate, Tag, TagId, TimelineItem,
 };
 
 mod memory_search;
@@ -768,6 +768,11 @@ impl LibrarySource for DemoSource {
 
     /// The demo's videos have no file: they show their poster.
     fn video(&self, _id: ItemId) -> LocalFuture<Option<PathBuf>> {
+        Box::pin(std::future::ready(None))
+    }
+
+    /// The demo's photos have no file, so no Motion Photo clip.
+    fn motion_video(&self, _id: ItemId) -> LocalFuture<Option<EmbeddedVideo>> {
         Box::pin(std::future::ready(None))
     }
 

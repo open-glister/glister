@@ -26,26 +26,42 @@
 //! ([`preview`]): looping from the start, and without sound, as the
 //! pipeline has no audio sink (`playbin` still decodes the audio stream
 //! it finds, then drops it).
+//!
+//! A Motion Photo's clip plays through it too ([`clip`]), once, with its
+//! sound, from its bytes inside the photo: `playbin` reads them from an
+//! `appsrc` that reads that range of the file, on GStreamer's streaming
+//! thread, in place. Nothing is copied or extracted, and the photo is
+//! only read.
 
 use std::{
     cell::{Cell, RefCell},
+    fs::File,
+    os::unix::fs::FileExt,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{OnceLock, mpsc},
+    sync::{Arc, Mutex, OnceLock, PoisonError, mpsc},
     time::{Duration, Instant},
 };
 
 use gstreamer as gst;
 use gstreamer::prelude::*;
+use gstreamer_app as gst_app;
 use gtk::{gdk, glib, prelude::*};
 
 use crate::{
-    format, frame_profile, hover_preview::Playing, notifications::Notifications,
-    picture_view::PictureView, source::LocalFuture,
+    format, frame_profile,
+    hover_preview::Playing,
+    notifications::Notifications,
+    picture_view::PictureView,
+    source::{EmbeddedVideo, LocalFuture},
 };
 
 /// How often the elapsed time and the seek bar follow the video.
 const TICK: Duration = Duration::from_millis(200);
+
+/// How much of an embedded video is read at once when `playbin` pushes
+/// it rather than pulls it, which says how much it wants.
+const CHUNK: u32 = 256 * 1024;
 
 /// The seek bar's width.
 const SEEK_WIDTH: i32 = 360;
@@ -98,6 +114,15 @@ pub fn pipelines() -> Vec<glib::WeakRef<gst::Element>> {
     PIPELINES.with(|pipelines| pipelines.borrow().clone())
 }
 
+/// What a player plays.
+#[derive(Clone, Copy)]
+enum Media<'a> {
+    /// A video file.
+    File(&'a Path),
+    /// A video inside another file.
+    Embedded(&'a EmbeddedVideo),
+}
+
 /// What a player does with a video's sound.
 #[derive(Clone, Copy)]
 enum Sound {
@@ -138,21 +163,26 @@ struct Player {
 }
 
 impl Player {
-    /// A pipeline for `path`, its frames in its paintable, `playing` or
+    /// A pipeline for `media`, its frames in its paintable, `playing` or
     /// paused on its first frame, with its `sound`; `looping`, it starts
     /// over at its end instead of ending. `event` gets what its bus says
     /// and `progress` what its thread reports, on the GTK thread.
     /// GStreamer must be loaded ([`gstreamer`]).
     fn start(
-        path: &Path,
+        media: Media<'_>,
         playing: bool,
         sound: Sound,
         looping: bool,
         event: impl Fn(Event) + 'static,
         progress: impl Fn(Progress) + 'static,
     ) -> Result<Self, String> {
-        let path = std::path::absolute(path).map_err(|error| error.to_string())?;
-        let uri = glib::filename_to_uri(path, None).map_err(|error| error.to_string())?;
+        let uri = match media {
+            Media::File(path) => {
+                let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+                glib::filename_to_uri(path, None).map_err(|error| error.to_string())?
+            }
+            Media::Embedded(_) => "appsrc://".into(),
+        };
         let sink = gst::ElementFactory::make("gtk4paintablesink")
             .build()
             .map_err(|error| error.to_string())?;
@@ -163,6 +193,21 @@ impl Player {
             .property("video-sink", &sink)
             .build()
             .map_err(|error| error.to_string())?;
+        if let Media::Embedded(video) = media {
+            let video = video.clone();
+            // Emitted as `playbin` makes its source, on the player's
+            // thread.
+            playbin.connect("source-setup", false, move |values| {
+                if let Some(source) = values
+                    .get(1)
+                    .and_then(|value| value.get::<gst::Element>().ok())
+                    .and_then(|source| source.downcast::<gst_app::AppSrc>().ok())
+                {
+                    feed(&source, &video);
+                }
+                None
+            });
+        }
         match sound {
             Sound::Played { muted } => playbin.set_property("mute", muted),
             Sound::Skipped => without_sound(&playbin)?,
@@ -217,6 +262,104 @@ impl Player {
     }
 }
 
+/// Has `source` give `video`'s bytes, as `playbin` asks for them, in
+/// order or not: they are read from the file on the thread that asks, and
+/// an error reading them stops the pipeline.
+fn feed(source: &gst_app::AppSrc, video: &EmbeddedVideo) {
+    source.set_stream_type(gst_app::AppStreamType::RandomAccess);
+    source.set_size(i64::try_from(video.length).unwrap_or(i64::MAX));
+    let range = Arc::new(Mutex::new(Range {
+        video: video.clone(),
+        file: None,
+        position: 0,
+    }));
+    let seek = Arc::clone(&range);
+    source.set_callbacks(
+        gst_app::AppSrcCallbacks::builder()
+            .need_data(move |source, wanted| {
+                // `u32::MAX`: as much as there is.
+                let wanted = if wanted == u32::MAX { CHUNK } else { wanted };
+                // A range is whole between reads: one that panicked
+                // left it as it was.
+                let read = range
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .read(wanted);
+                match read {
+                    Ok(Some(bytes)) => {
+                        let _ = source.push_buffer(gst::Buffer::from_mut_slice(bytes));
+                    }
+                    Ok(None) => {
+                        let _ = source.end_of_stream();
+                    }
+                    Err(error) => {
+                        gst::element_error!(
+                            source,
+                            gst::ResourceError::Read,
+                            ("Cannot read the video: {error}")
+                        );
+                    }
+                }
+            })
+            .seek_data(move |_, offset| {
+                seek.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .seek(offset)
+            })
+            .build(),
+    );
+}
+
+/// Where an embedded video's bytes are read.
+struct Range {
+    video: EmbeddedVideo,
+    /// Opened at the first read, on the streaming thread.
+    file: Option<File>,
+    /// From the video's start.
+    position: u64,
+}
+
+impl Range {
+    /// The next `wanted` bytes, fewer at the video's end or where the file
+    /// ends first, or `None` past them.
+    fn read(&mut self, wanted: u32) -> std::io::Result<Option<Vec<u8>>> {
+        let left = self.video.length.saturating_sub(self.position);
+        let wanted = u64::from(wanted).min(left);
+        if wanted == 0 {
+            return Ok(None);
+        }
+        let file = match &mut self.file {
+            Some(file) => file,
+            empty => empty.insert(File::open(&self.video.file)?),
+        };
+        let mut bytes = vec![0; wanted as usize];
+        let mut filled = 0;
+        while filled < bytes.len() {
+            let at = self.video.offset + self.position + filled as u64;
+            match file.read_at(&mut bytes[filled..], at)? {
+                // The file ends before the video does: it was cut.
+                0 => break,
+                read => filled += read,
+            }
+        }
+        if filled == 0 {
+            return Ok(None);
+        }
+        bytes.truncate(filled);
+        self.position += filled as u64;
+        Ok(Some(bytes))
+    }
+
+    /// Reads on from `position`, if it is in the video.
+    fn seek(&mut self, position: u64) -> bool {
+        let inside = position <= self.video.length;
+        if inside {
+            self.position = position;
+        }
+        inside
+    }
+}
+
 /// Takes the audio and subtitle streams out of what `playbin` plays: it
 /// then makes no audio sink.
 fn without_sound(playbin: &gst::Element) -> Result<(), String> {
@@ -261,7 +404,43 @@ pub fn on_first_frame(paintable: &gdk::Paintable, then: impl FnOnce() + 'static)
 pub fn preview(file: PathBuf) -> LocalFuture<Result<Playing, String>> {
     Box::pin(async move {
         gstreamer().await?;
-        let player = Player::start(&file, true, Sound::Skipped, true, |_| {}, |_| {})?;
+        let player = Player::start(
+            Media::File(&file),
+            true,
+            Sound::Skipped,
+            true,
+            |_| {},
+            |_| {},
+        )?;
+        Ok(Playing {
+            paintable: player.paintable.clone(),
+            pipeline: Box::new(player),
+        })
+    })
+}
+
+/// Plays `video`, a Motion Photo's clip, once, with its sound, its frames
+/// in the paintable of what it returns, from the first one on; dropping
+/// that stops and lets go of its pipeline. `ended` gets `None` once it
+/// played to its end, or why it stopped, on the GTK thread. Loads
+/// GStreamer first if need be, off the GTK thread.
+pub fn clip(
+    video: EmbeddedVideo,
+    ended: impl Fn(Option<String>) + 'static,
+) -> LocalFuture<Result<Playing, String>> {
+    Box::pin(async move {
+        gstreamer().await?;
+        let player = Player::start(
+            Media::Embedded(&video),
+            true,
+            Sound::Played { muted: false },
+            false,
+            move |event| match event {
+                Event::Ended => ended(None),
+                Event::Failed(error) => ended(Some(error)),
+            },
+            |_| {},
+        )?;
         Ok(Playing {
             paintable: player.paintable.clone(),
             pipeline: Box::new(player),
@@ -530,7 +709,7 @@ impl VideoPlayback {
         let started = loaded.and_then(|()| {
             let (weak, also) = (Rc::downgrade(self), Rc::downgrade(self));
             Player::start(
-                &file,
+                Media::File(&file),
                 playing,
                 Sound::Played {
                     muted: self.mute.is_active(),

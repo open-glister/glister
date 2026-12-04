@@ -17,6 +17,8 @@ glister-profiler = { path = "../profiler" }
 # Video playback in the viewer: playbin into gtk4paintablesink
 # (gstreamer1.0-gtk4), found at run time.
 gstreamer = "0.25"
+# Feeds a Motion Photo's video to playbin from its bytes inside the photo.
+gstreamer-app = "0.25"
 gtk.workspace = true
 hashlink = "0.12.0"
 

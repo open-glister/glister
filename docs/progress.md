@@ -781,6 +781,28 @@
   the pointer moves; an original found missing during the dwell, and a decode error after
   the first frame, leave a failed pipeline, with nothing shown, until the pointer leaves.
 
+- 2026-12-04: Motion Photo playback (#34, branch `motion`). The viewer asks the library where
+  the clip of each photo it shows lies (`glister_media::metadata::read_motion_video`, the same
+  rule as the "Motion" badge: the GContainer `MotionPhoto` item, else the legacy
+  `MicroVideoOffset`, and only if an `ftyp` box starts there), on a thread of its own. A photo
+  with a clip gets a "Motion" badge where a video's controls sit, coming and going with the
+  header. The badge or Space plays the clip once, or stops it; pressing and holding the photo
+  plays it until released (not in the faces mode). The clip is drawn over the photo, fitted
+  inside its rectangle (`PictureView::set_clip`): nothing moves, and `gtk4paintablesink` turns
+  the frames upright from the MP4's rotation. At its end or once stopped, the photo shows
+  again. It plays through the viewer's player with its sound: `playbin` reads `appsrc://`, an
+  `appsrc` in random-access mode that reads the clip's byte range from the photo on the
+  streaming thread, so nothing is extracted, copied or written. A clip that fails says
+  "Cannot play this Motion Photo: …" in a note and the photo stays; a cut file ends early. No
+  badge in a slideshow, for a missing original, or for a photo edited in Shotwell (its clip
+  would not match the crop or turn). `--profile` landmark: "viewer: Motion Photo clip, first
+  frame". Tests: locating the clip in synthetic JPEGs with a real appended video (attribute
+  and element forms, other prefixes, padding, gain map before it, legacy `MicroVideo`, ten
+  malformed or truncated cases, non-JPEGs); widget tests play a synthetic Motion Photo (a
+  `jpegenc` still and an H.264 clip with sound, turned a quarter) through GStreamer, and a
+  broken and a cut clip. Not measured: the cost added to each step of the viewer (one
+  thread reading a photo's header segments), nor time to the first frame on the real desktop.
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

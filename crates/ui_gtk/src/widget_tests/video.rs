@@ -24,6 +24,8 @@ use crate::{
     video_player,
 };
 
+mod motion;
+
 /// What playing the clips takes, beyond GStreamer's core.
 const PLAYING: &[&str] = &["playbin", "gtk4paintablesink"];
 

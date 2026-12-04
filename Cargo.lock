@@ -1053,6 +1053,7 @@ dependencies = [
  "glib-build-tools",
  "glister-profiler",
  "gstreamer",
+ "gstreamer-app",
  "gtk4",
  "hashlink",
  "tempfile",

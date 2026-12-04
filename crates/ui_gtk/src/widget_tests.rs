@@ -29,12 +29,12 @@ use crate::{
     },
     shortcuts::{self, Scope},
     source::{
-        Album, AlbumId, DateChange, DatesChanged, DeletedTag, ExportFailure, ExportMetadata,
-        ExportProgress, ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport,
-        FolderScan, FolderScanStep, FoundFiles, ImportBatch, ImportFrom, ImportReport, ImportStep,
-        ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
-        OrganiseProgress, OrganiseReport, ShotwellLibrary, ShotwellSearch, StoredDate, Tag, TagId,
-        TimelineItem,
+        Album, AlbumId, DateChange, DatesChanged, DeletedTag, EmbeddedVideo, ExportFailure,
+        ExportMetadata, ExportProgress, ExportReport, ExportSettings, FolderFailure,
+        FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, ImportBatch,
+        ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource,
+        LocalDateTime, LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport, ShotwellLibrary,
+        ShotwellSearch, StoredDate, Tag, TagId, TimelineItem,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -114,6 +114,8 @@ struct SmallLibrary {
     picture_gate: RefCell<Option<(Vec<ItemId>, async_channel::Receiver<()>)>>,
     /// The files of the videos that have one.
     video_files: RefCell<std::collections::HashMap<ItemId, PathBuf>>,
+    /// Where the clips of the Motion Photos are.
+    motion_videos: RefCell<std::collections::HashMap<ItemId, EmbeddedVideo>>,
     /// How many full-size pictures were asked for.
     picture_requests: Cell<usize>,
 }
@@ -156,6 +158,7 @@ impl SmallLibrary {
             export_gate: None,
             picture_gate: RefCell::default(),
             video_files: RefCell::default(),
+            motion_videos: RefCell::default(),
             picture_requests: Cell::default(),
         }
     }
@@ -229,6 +232,10 @@ impl LibrarySource for SmallLibrary {
 
     fn video(&self, id: ItemId) -> LocalFuture<Option<PathBuf>> {
         ready(self.video_files.borrow().get(&id).cloned())
+    }
+
+    fn motion_video(&self, id: ItemId) -> LocalFuture<Option<EmbeddedVideo>> {
+        ready(self.motion_videos.borrow().get(&id).cloned())
     }
 
     fn is_empty(&self) -> LocalFuture<Result<bool, String>> {

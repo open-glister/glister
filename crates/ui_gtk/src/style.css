@@ -554,6 +554,20 @@ faceavatar {
     border: 1px solid alpha(@theme_fg_color, 0.10);
 }
 
+/* A Motion Photo's badge (motion_photo.rs): a pill as round as its
+   pane's BADGE_RADIUS. */
+button.motion-badge {
+    min-height: 0;
+    padding: 6px 14px;
+    border-radius: 18px;
+    background-color: alpha(@theme_bg_color, 0.62);
+    border: 1px solid alpha(@theme_fg_color, 0.10);
+}
+
+button.motion-badge:hover {
+    background-color: alpha(@theme_bg_color, 0.78);
+}
+
 /* A face's box over its photo: black and white, which read on any
    picture. */
 button.face-box {

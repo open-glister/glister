@@ -23,7 +23,9 @@
 //! viewer then shows the next one.
 //!
 //! A video plays as it is shown, under its controls, which come and go
-//! with the header ([`crate::video_player`]); leaving it stops it.
+//! with the header ([`crate::video_player`]); leaving it stops it. A
+//! Motion Photo plays its clip over the photo from its badge, Space, or
+//! while the photo is pressed and held ([`crate::motion_photo`]).
 //!
 //! An item whose original is missing shows where it was expected instead
 //! of a picture ([`MissingOriginal`]); a slideshow skips it.
@@ -55,6 +57,7 @@ use crate::{
     item_facts::ItemFacts,
     layout::TileStyle,
     missing_original::MissingOriginal,
+    motion_photo::{self, MotionPhoto},
     notifications::Notifications,
     people_pages::PeopleContext,
     picture_view::PictureView,
@@ -194,6 +197,8 @@ pub struct Viewer {
     facts: ItemFacts,
     hint: gtk::Label,
     video: Rc<VideoPlayback>,
+    /// A Motion Photo's badge and clip.
+    motion: Rc<MotionPhoto>,
     /// Starts a slideshow from the item shown.
     slideshow_button: gtk::Button,
     controls: Controls,
@@ -311,6 +316,9 @@ impl Viewer {
 
         let video = VideoPlayback::new(&picture, notifications);
         video.widget.set_margin_bottom(VIDEO_CONTROLS_MARGIN);
+        // Where a video's controls would be: a photo has none.
+        let motion = MotionPhoto::new(Rc::clone(&source), &picture, notifications);
+        motion.widget.set_margin_bottom(VIDEO_CONTROLS_MARGIN);
 
         let controls = Controls::default();
 
@@ -330,6 +338,7 @@ impl Viewer {
             (inspector.upcast_ref(), INSPECTOR_RADIUS),
             (hint.upcast_ref(), PILL_RADIUS),
             (video.widget.upcast_ref(), slideshow::CONTROLS_RADIUS),
+            (motion.widget.upcast_ref(), motion_photo::BADGE_RADIUS),
             (controls.widget.upcast_ref(), slideshow::CONTROLS_RADIUS),
         ] {
             widget.add_pane(
@@ -360,6 +369,7 @@ impl Viewer {
             facts,
             hint,
             video,
+            motion,
             slideshow_button,
             controls,
             missing,
@@ -627,7 +637,7 @@ impl Viewer {
                 Command::PlayPause => {
                     if viewer.state.borrow().slideshow.is_some() {
                         viewer.toggle_pause();
-                    } else if !viewer.video.toggle() {
+                    } else if !viewer.video.toggle() && !viewer.motion.toggle() {
                         return false;
                     }
                 }
@@ -637,6 +647,25 @@ impl Viewer {
             true
         });
         self.widget.add_controller(keys);
+
+        // Pressing and holding a Motion Photo plays its clip until
+        // released; not while drawing a face's box.
+        let hold = gtk::GestureLongPress::new();
+        let weak = Rc::downgrade(self);
+        hold.connect_pressed(move |_, _, _| {
+            if let Some(viewer) = weak.upgrade()
+                && !viewer.faces_button.is_active()
+            {
+                viewer.motion.hold();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        hold.connect_end(move |_, _| {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.motion.release();
+            }
+        });
+        self.picture.add_controller(hold);
 
         let motion = gtk::EventControllerMotion::new();
         let weak = Rc::downgrade(self);
@@ -750,6 +779,7 @@ impl Viewer {
         self.info_button.set_active(false);
         self.set_filmstrip(false);
         self.video.stop();
+        self.motion.hide();
         self.controls.set_paused(false);
         // Space and the arrows go to the picture, even when the header's
         // button, now hidden, had the focus.
@@ -884,6 +914,7 @@ impl Viewer {
         self.set_filmstrip(false);
         self.info_button.set_active(false);
         self.video.stop();
+        self.motion.hide();
         self.widget.set_cursor(None);
         // Events go to the window's content again at once.
         self.widget.set_can_target(false);
@@ -1091,9 +1122,10 @@ impl Viewer {
         self.schedule_advance();
     }
 
-    /// Plays `item` if it is a video, outside a slideshow, which shows
-    /// its poster frame as a picture, and whose original is not missing;
-    /// else stops the video playing.
+    /// Plays `item` if it is a video, or offers its clip if it is a
+    /// Motion Photo, outside a slideshow, which shows its poster frame as
+    /// a picture, and if its original is not missing; else stops the
+    /// video or the clip playing.
     fn show_kind(&self, item: &TimelineItem) {
         let playable = {
             let state = self.state.borrow();
@@ -1101,10 +1133,18 @@ impl Viewer {
         };
         match item.kind {
             MediaKind::Video { duration } if playable => {
+                self.motion.hide();
                 self.video
                     .open(item.id, self.source.video(item.id), duration);
             }
-            _ => self.video.stop(),
+            MediaKind::Photo if playable => {
+                self.video.stop();
+                self.motion.show(item.id);
+            }
+            _ => {
+                self.video.stop();
+                self.motion.hide();
+            }
         }
     }
 
@@ -1260,6 +1300,7 @@ impl Viewer {
         if current {
             // Its controls would lie over the message, and fail.
             self.video.stop();
+            self.motion.hide();
             self.show_missing(id);
         }
         if !playing {
@@ -1407,6 +1448,7 @@ impl Viewer {
         let playing = self.state.borrow().slideshow.is_some();
         self.header.set_visible(!playing);
         self.video.reveal(!playing);
+        self.motion.reveal(!playing);
         self.controls.widget.set_visible(playing);
         self.widget.set_cursor(None);
         self.end_hide_timer();
@@ -1433,6 +1475,7 @@ impl Viewer {
             } else {
                 pointer.is_some_and(|(_, y)| y < f64::from(HEADER_HEIGHT))
                     || over(viewer.video.widget.upcast_ref())
+                    || over(viewer.motion.widget.upcast_ref())
             };
             if resting {
                 viewer.show_header();
@@ -1440,6 +1483,7 @@ impl Viewer {
             }
             viewer.header.set_visible(false);
             viewer.video.reveal(false);
+            viewer.motion.reveal(false);
             viewer.controls.widget.set_visible(false);
             viewer.widget.set_cursor_from_name(Some("none"));
         });

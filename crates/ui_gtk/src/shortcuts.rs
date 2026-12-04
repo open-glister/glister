@@ -172,7 +172,7 @@ pub const SECTIONS: &[Section] = &[
             row(Command::Last, "Last picture", &["End"]),
             row(
                 Command::PlayPause,
-                "Play or pause the video or the slideshow",
+                "Play or pause the video or the slideshow, or play a Motion Photo",
                 &["space"],
             ),
         ],

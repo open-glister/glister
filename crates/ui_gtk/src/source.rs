@@ -145,6 +145,15 @@ pub struct Relinked {
     pub after: Vec<(ItemId, PathBuf)>,
 }
 
+/// A video inside another file, such as the clip of a Motion Photo:
+/// `length` bytes of `file`, from `offset`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmbeddedVideo {
+    pub file: PathBuf,
+    pub offset: u64,
+    pub length: u64,
+}
+
 /// Whether an item is a photo or a video.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MediaKind {
@@ -609,6 +618,11 @@ pub trait LibrarySource {
     /// The file of the video `id`, for the viewer to play; `None` for a
     /// photo or an item that is gone.
     fn video(&self, id: ItemId) -> LocalFuture<Option<PathBuf>>;
+
+    /// Where the clip of the Motion Photo `id` lies in its file, for the
+    /// viewer to play in place; `None` for another item, or one whose file
+    /// is missing or whose clip is not where its metadata says.
+    fn motion_video(&self, id: ItemId) -> LocalFuture<Option<EmbeddedVideo>>;
 
     /// Whether the library holds no item, not even in the Trash: a new
     /// one, which opens on the Shotwell import.

@@ -33,10 +33,10 @@ use glister_media::{
 };
 use glister_shotwell_import::{ImportOptions, import_shotwell, survey_shotwell};
 use glister_ui_gtk::source::{
-    Album, AlbumId, DateChange, DatesChanged, DeletedTag, ExportFailure, ExportMetadata,
-    ExportProgress, ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport,
-    FolderScan, FolderScanStep, FoundFiles, ImportFrom, ImportReport, ImportStep, ItemDetails,
-    ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
+    Album, AlbumId, DateChange, DatesChanged, DeletedTag, EmbeddedVideo, ExportFailure,
+    ExportMetadata, ExportProgress, ExportReport, ExportSettings, FolderFailure, FolderProgress,
+    FolderReport, FolderScan, FolderScanStep, FoundFiles, ImportFrom, ImportReport, ImportStep,
+    ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
     OrganiseProgress, OrganiseReport, Relinked, ShotwellLibrary, ShotwellSearch, StoredDate, Tag,
     TagId, TimelineItem,
 };
@@ -887,6 +887,32 @@ impl LibrarySource for StoreSource {
             .filter(|file| file.kind == glister_media::MediaKind::Video)
             .map(|file| file.path.clone());
         Box::pin(std::future::ready(path))
+    }
+
+    /// A photo edited in Shotwell (cropped, turned) has none to offer:
+    /// its clip would not match it.
+    fn motion_video(&self, id: ItemId) -> LocalFuture<Option<EmbeddedVideo>> {
+        let file = self
+            .files
+            .borrow()
+            .get(&id)
+            .filter(|file| file.kind == glister_media::MediaKind::Photo && file.edited.is_none())
+            .map(|file| file.path.clone());
+        let Some(file) = file else {
+            return Box::pin(std::future::ready(None));
+        };
+        // A few header segments of the photo, read off the main loop.
+        let found = on_thread("glister-motion-photo", move || {
+            let range = glister_media::metadata::read_motion_video(&file)
+                .ok()
+                .flatten()?;
+            Some(EmbeddedVideo {
+                file,
+                offset: range.offset,
+                length: range.length,
+            })
+        });
+        Box::pin(async move { found.recv().await.ok().flatten() })
     }
 
     fn viewer_blurred_fill(&self) -> LocalFuture<Result<bool, String>> {

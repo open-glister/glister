@@ -22,6 +22,8 @@
 //!   ([`PictureView::cross_fade_to`]).
 //! - A video playing is drawn in place of its poster, from the frames of
 //!   its paintable ([`PictureView::set_video`]), until the next item.
+//!   A Motion Photo's clip is drawn over the photo, within its place,
+//!   which keeps its shape ([`PictureView::set_clip`]).
 //!
 //! The texture is drawn by the GPU, with mipmaps when it is shown smaller
 //! than it is, so a full-resolution picture stays smooth when fitted.
@@ -280,6 +282,8 @@ mod imp {
         /// The video playing, drawn in place of the texture, and its
         /// handlers.
         pub(super) video: RefCell<Option<(gdk::Paintable, [glib::SignalHandlerId; 2])>>,
+        /// Whether the video is a photo's clip, drawn over the texture.
+        pub(super) clip: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -374,17 +378,33 @@ mod imp {
             }
             let video = self.video.borrow();
             let video = video.as_ref().map(|(paintable, _)| paintable);
+            let clip = self.clip.get();
             view.snapshot_picture(
                 snapshot,
                 self.fill.borrow().as_ref(),
                 backdrop * self.fill_opacity.get(),
-                self.texture.borrow().as_ref().filter(|_| video.is_none()),
+                self.texture
+                    .borrow()
+                    .as_ref()
+                    .filter(|_| video.is_none() || clip),
                 &rect,
             );
             if let Some(video) = video {
+                // A clip of another shape than its photo fits inside it.
+                let aspect = video.intrinsic_aspect_ratio() as f32;
+                let frame = if clip && aspect > 0.0 {
+                    let inner = fitted(rect.width(), rect.height(), aspect);
+                    inner.offset_r(rect.x(), rect.y())
+                } else {
+                    rect
+                };
                 snapshot.save();
-                snapshot.translate(&graphene::Point::new(rect.x(), rect.y()));
-                video.snapshot(snapshot, f64::from(rect.width()), f64::from(rect.height()));
+                snapshot.translate(&graphene::Point::new(frame.x(), frame.y()));
+                video.snapshot(
+                    snapshot,
+                    f64::from(frame.width()),
+                    f64::from(frame.height()),
+                );
                 snapshot.restore();
             }
             if outgoing.is_some() {
@@ -603,13 +623,26 @@ impl PictureView {
     /// shape, until another item is shown; `None` goes back to the
     /// texture.
     pub fn set_video(&self, video: Option<&gdk::Paintable>) {
+        self.draw_frames(video, false);
+    }
+
+    /// Draws `clip`'s frames over the photo shown, in its place, which
+    /// keeps its shape, until another item is shown; `None` goes back to
+    /// the photo.
+    pub fn set_clip(&self, clip: Option<&gdk::Paintable>) {
+        self.draw_frames(clip, true);
+    }
+
+    /// Draws `frames` as a video or, `clip`, as a photo's clip.
+    fn draw_frames(&self, frames: Option<&gdk::Paintable>, clip: bool) {
         let imp = self.imp();
         if let Some((old, handlers)) = imp.video.take() {
             for handler in handlers {
                 old.disconnect(handler);
             }
         }
-        if let Some(video) = video {
+        imp.clip.set(clip);
+        if let Some(video) = frames {
             let view = self.downgrade();
             let contents = video.connect_invalidate_contents(move |_| {
                 if let Some(view) = view.upgrade() {
@@ -628,16 +661,19 @@ impl PictureView {
         self.queue_draw();
     }
 
-    /// Whether a video's frames are drawn.
+    /// Whether a video's or a clip's frames are drawn.
     pub fn has_video(&self) -> bool {
         self.imp().video.borrow().is_some()
     }
 
-    /// Fits the picture to `video`'s shape, once it knows it.
+    /// Fits the picture to `video`'s shape, once it knows it, unless it
+    /// is a clip, which takes the photo's.
     fn video_shaped(&self, video: &gdk::Paintable) {
         let aspect = video.intrinsic_aspect_ratio() as f32;
         let imp = self.imp();
-        if aspect > 0.0 && (aspect - imp.aspect.get()).abs() > 0.01 * imp.aspect.get() {
+        if imp.clip.get() {
+            self.queue_draw();
+        } else if aspect > 0.0 && (aspect - imp.aspect.get()).abs() > 0.01 * imp.aspect.get() {
             imp.aspect.set(aspect);
             imp.zoomed.set(None);
             self.queue_allocate();

@@ -30,6 +30,7 @@ pub mod layout;
 mod library_settings;
 mod main_window;
 mod missing_original;
+mod motion_photo;
 mod name_chooser;
 mod notifications;
 mod people_pages;
