@@ -443,6 +443,23 @@ fn a_name_taken_gives_the_next_free_one_and_the_same_bytes_are_taken_as_they_are
 }
 
 #[test]
+fn a_sidecar_a_crash_left_without_its_picture_is_taken_as_the_copys() {
+    let fixture = Fixture::new();
+    let summer = fixture.root.join("2024/07/14");
+    let sidecar = b"<x:xmpmeta/>";
+    // The sidecar was renamed, then the crash came before the picture.
+    write(&summer.join("IMG_1.jpg.xmp"), sidecar);
+    write(&fixture.card.join("IMG_1.jpg"), &photo(SUMMER, 10));
+    write(&fixture.card.join("IMG_1.jpg.xmp"), sidecar);
+
+    let report = fixture.import_with(&Disk).expect("import");
+
+    assert_eq!(report.imported, 1);
+    assert_eq!(names(&summer), ["IMG_1.jpg", "IMG_1.jpg.xmp"]);
+    assert_eq!(fixture.paths(), ["2024/07/14/IMG_1.jpg"]);
+}
+
+#[test]
 fn a_name_held_by_an_item_whose_file_is_gone_is_not_reused() {
     let fixture = Fixture::new();
     fixture.insert(vec![library_item("2024/07/14/IMG_1.jpg", 1)]);

@@ -22,7 +22,8 @@
 //!    back from the disk: the copy must hash as what was read from the
 //!    source (`copy::copy_to_temporary`). So is its sidecar, if any.
 //! 3. The copy takes the first free name, `IMG_1.jpg`, `IMG_1-1.jpg`…:
-//!    free on the disk, with no sidecar, and no item's. It is renamed
+//!    free on the disk, with no sidecar (but one holding exactly its own
+//!    sidecar's bytes, which a crash left), and no item's. It is renamed
 //!    there without replacing anything, its sidecar first, and the folder
 //!    synced. A file at the name holding the same bytes, with no item, is
 //!    a copy an earlier import left there: it becomes the item.
@@ -32,8 +33,10 @@
 //! So an item never lacks its verified file. A crash leaves at most a
 //! temporary file, deleted by the next import into its folder, or one
 //! copy renamed whose item was not stored yet, which importing the same
-//! folder again takes as its item. Cancelling stops after the current
-//! file. The source is never written, moved or deleted.
+//! folder again takes as its item, or a sidecar renamed before its
+//! picture, which that import places the picture next to. Cancelling
+//! stops after the current file. The source is never written, moved or
+//! deleted.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -726,6 +729,9 @@ impl Run<'_> {
         let taken = &self.folders[day];
         let (hash, length) = (copied.hash, copied.length);
         let mut temporary = Some(copied.temporary);
+        let sidecar_bytes = sidecar
+            .as_ref()
+            .map(|sidecar| (sidecar.hash, sidecar.length));
         let mut sidecar = sidecar.map(|sidecar| sidecar.temporary);
         for number in 0..MAX_NAMES {
             let candidate = copy::candidate_name(name, number);
@@ -748,12 +754,23 @@ impl Run<'_> {
                 AtName::Nothing if is_item => continue,
                 AtName::Nothing => {}
             }
-            // A sidecar left there would date the new item.
             let sidecar_at = sidecar_path(&path);
-            if copy::occupied(&sidecar_at).map_err(write_failed)? {
+            // A crash between the two renames leaves the sidecar without
+            // its picture: holding exactly this sidecar's bytes, it is this
+            // copy's, kept as it is. Any other would date the new item.
+            let ours = match sidecar_bytes {
+                Some((hash, length)) => {
+                    copy::at_name(&sidecar_at, hash, length).map_err(write_failed)?
+                        == AtName::SameFile
+                }
+                None => false,
+            };
+            if !ours && copy::occupied(&sidecar_at).map_err(write_failed)? {
                 continue;
             }
-            let placed_sidecar = match sidecar.take() {
+            // Ours, this sidecar's copy stays a temporary file until the
+            // picture has its name: another name may yet need it.
+            let placed_sidecar = match sidecar.take_if(|_| !ours) {
                 Some(file) => match file.persist_noclobber(&sidecar_at) {
                     Ok(()) => true,
                     Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
