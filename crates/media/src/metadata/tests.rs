@@ -319,6 +319,57 @@ fn xmp_dates_without_time_or_with_junk_are_rejected() {
     );
 }
 
+/// The JPEG XL sample stores its `Exif` box Brotli-compressed, as `cjxl`
+/// does; a box stored as it is reads too, and the codestream's orientation
+/// wins over the EXIF one.
+#[test]
+fn a_jpeg_xl_exif_box_reads_stored_as_well_as_compressed() {
+    let sample = synthetic::format_samples()
+        .expect("samples")
+        .into_iter()
+        .find(|sample| sample.format == ImageFormat::Jxl)
+        .expect("JPEG XL sample");
+    let jpeg = synthetic::jpeg(&pixels(), 64, 48, &full_metadata(), None).expect("encode");
+    let exif = synthetic::jpeg_segments(&jpeg)
+        .into_iter()
+        .find_map(|(marker, payload)| {
+            let exif = payload.strip_prefix(b"Exif\0\0")?;
+            (marker == 0xE1).then(|| exif.to_vec())
+        })
+        .expect("EXIF segment");
+    // The same boxes, with a stored `Exif` box (its TIFF header at offset
+    // 0) for the compressed one.
+    let mut jxl = sample.bytes[..12].to_vec();
+    let mut at = 12;
+    while let Some(header) = sample.bytes.get(at..at + 8) {
+        let size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+        if &header[4..] == b"brob" {
+            jxl.extend_from_slice(&(12 + exif.len() as u32).to_be_bytes());
+            jxl.extend_from_slice(b"Exif\0\0\0\0");
+            jxl.extend_from_slice(&exif);
+        } else {
+            jxl.extend_from_slice(&sample.bytes[at..at + size]);
+        }
+        at += size;
+    }
+    assert!(jxl.len() > sample.bytes.len(), "the box was replaced");
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let read = read_photo_metadata(&write_fixture(&dir, "a.jxl", &jxl)).expect("read");
+    assert_round_trip(
+        read,
+        PhotoMetadata {
+            format: ImageFormat::Jxl,
+            width: 64,
+            height: 128,
+            orientation: Orientation::Normal,
+            // XMP is not read from JPEG XL.
+            title: None,
+            ..full_metadata()
+        },
+    );
+}
+
 #[test]
 fn non_images_are_rejected() {
     let dir = tempfile::tempdir().expect("temp dir");

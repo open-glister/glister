@@ -17,8 +17,8 @@ use exif::{Context, Field, In, Rational, Tag, Value};
 use jpeg_encoder::{ColorType, Encoder};
 
 use crate::export::{exif_date_time, gps_fields, hundredths, offset_text, user_comment, xml_text};
-use crate::metadata::PhotoMetadata;
 use crate::metadata::xmp::{NS_CONTAINER, NS_DC, NS_GCAMERA, NS_GPANO, NS_HDRGM, NS_ITEM};
+use crate::metadata::{CaptureModes, CaptureTime, ImageFormat, Orientation, PhotoMetadata};
 
 /// Quality of synthetic originals: high, with 4:2:0 chroma as phones write.
 const ORIGINAL_QUALITY: u8 = 88;
@@ -152,6 +152,173 @@ pub fn tiff(
             xmp: xmp_packet(metadata, width, height, None, None),
         }),
     )
+}
+
+/// When every [`format_samples`] photo that carries EXIF was taken.
+pub const SAMPLE_CAPTURED: CaptureTime = CaptureTime {
+    year: 2024,
+    month: 7,
+    day: 14,
+    hour: 18,
+    minute: 30,
+    second: 5,
+    nanosecond: 0,
+    utc_offset_minutes: Some(120),
+};
+
+/// One photo in a format Glister imports (see [`format_samples`]).
+#[derive(Clone, Debug)]
+pub struct FormatSample {
+    /// The file name's extension.
+    pub extension: &'static str,
+    pub format: ImageFormat,
+    /// Its displayed size: 64 × 128 when it states the quarter turn,
+    /// else 128 × 64.
+    pub displayed: (u32, u32),
+    /// Whether it states [`SAMPLE_CAPTURED`] and the quarter turn: it
+    /// carries EXIF.
+    pub exif: bool,
+    pub bytes: Vec<u8>,
+}
+
+/// One small photo in each format Glister imports: 128 × 64 pixels, the
+/// left half red and the right half blue, taken at [`SAMPLE_CAPTURED`] and
+/// displayed a quarter turn clockwise (red on top) when the format carries
+/// EXIF; BMP and GIF carry none.
+///
+/// JPEG, PNG, TIFF and BMP are written here. The others were made once from
+/// the JPEG with ImageMagick 7.1 (libwebp, libheif with x265 and aom) and
+/// ffmpeg 8 (libjxl), which turn the EXIF orientation into the HEIF `irot`
+/// and the JPEG XL codestream's orientation:
+///
+/// ```sh
+/// magick photo.jpg photo.webp; magick photo.jpg photo.heic
+/// magick photo.jpg photo.avif
+/// magick photo.jpg \( photo.jpg -negate \) -set delay 50 -loop 0 photo.gif
+/// ffmpeg -noautorotate -i photo.jpg -c:v libjxl -distance 1 photo.jxl
+/// ```
+///
+/// The GIF's second frame is the first one's negative, so a decoder that
+/// shows it is caught. ffmpeg writes the EXIF directory
+/// pointers with the TIFF `IFD` type, which EXIF readers reject, so the
+/// JPEG XL's `brob` box was then replaced by one holding the JPEG's own
+/// EXIF block, Brotli-compressed as `cjxl` stores it.
+pub fn format_samples() -> Result<Vec<FormatSample>, SyntheticError> {
+    let (width, height) = (128, 64);
+    let rgb: Vec<u8> = (0..width * height)
+        .flat_map(|index| {
+            if index % width < width / 2 {
+                [220, 30, 30]
+            } else {
+                [30, 30, 220]
+            }
+        })
+        .collect();
+    let metadata = PhotoMetadata {
+        format: ImageFormat::Jpeg,
+        width,
+        height,
+        orientation: Orientation::Rotate90,
+        captured: Some(SAMPLE_CAPTURED),
+        camera_make: None,
+        camera_model: None,
+        lens: None,
+        f_number: None,
+        exposure_time: None,
+        iso: None,
+        focal_length_mm: None,
+        focal_length_35mm: None,
+        gps: None,
+        title: None,
+        comment: None,
+        capture_modes: CaptureModes::default(),
+    };
+    let sample = |extension, format, exif, bytes| FormatSample {
+        extension,
+        format,
+        displayed: if exif {
+            (height, width)
+        } else {
+            (width, height)
+        },
+        exif,
+        bytes,
+    };
+    Ok(vec![
+        sample(
+            "jpg",
+            ImageFormat::Jpeg,
+            true,
+            jpeg(&rgb, width as u16, height as u16, &metadata, None)?,
+        ),
+        sample(
+            "png",
+            ImageFormat::Png,
+            true,
+            png(&rgb, width, height, &metadata)?,
+        ),
+        sample(
+            "tif",
+            ImageFormat::Tiff,
+            true,
+            tiff(&rgb, width, height, &metadata)?,
+        ),
+        sample("bmp", ImageFormat::Bmp, false, bmp(&rgb, width, height)),
+        sample(
+            "webp",
+            ImageFormat::Webp,
+            true,
+            include_bytes!("synthetic/photo.webp").to_vec(),
+        ),
+        sample(
+            "heic",
+            ImageFormat::Heif,
+            true,
+            include_bytes!("synthetic/photo.heic").to_vec(),
+        ),
+        sample(
+            "avif",
+            ImageFormat::Avif,
+            true,
+            include_bytes!("synthetic/photo.avif").to_vec(),
+        ),
+        sample(
+            "jxl",
+            ImageFormat::Jxl,
+            true,
+            include_bytes!("synthetic/photo.jxl").to_vec(),
+        ),
+        sample(
+            "gif",
+            ImageFormat::Gif,
+            false,
+            include_bytes!("synthetic/photo.gif").to_vec(),
+        ),
+    ])
+}
+
+/// An uncompressed 24-bit BMP (`BITMAPINFOHEADER`) from RGB8 pixels.
+fn bmp(rgb: &[u8], width: u32, height: u32) -> Vec<u8> {
+    const HEADERS: u32 = 14 + 40;
+    // Rows are stored bottom-up, in BGR order, padded to 4 bytes.
+    let row = (width * 3).next_multiple_of(4);
+    let file_size = HEADERS + row * height;
+    let mut out = Vec::with_capacity(file_size as usize);
+    out.extend_from_slice(b"BM");
+    for value in [file_size, 0, HEADERS, 40, width, height] {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    // One plane, 24 bits a pixel, then no compression and default fields.
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    out.extend_from_slice(&[0; 24]);
+    for line in rgb.chunks_exact(width as usize * 3).rev() {
+        for pixel in line.chunks_exact(3) {
+            out.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+        }
+        out.resize(out.len() + (row - width * 3) as usize, 0);
+    }
+    out
 }
 
 struct TiffImage<'a> {

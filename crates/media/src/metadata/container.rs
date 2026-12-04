@@ -2,7 +2,8 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! Container walking: finds the EXIF and XMP blocks of JPEG and PNG files,
-//! the MPF image index, and checks that appended payloads really exist.
+//! the EXIF box of JPEG XL files, the MPF image index, and checks that
+//! appended payloads really exist.
 //!
 //! Only metadata segments are read into memory, each bounded by its format
 //! (JPEG segments are at most 64 KiB); image data is skipped with seeks.
@@ -23,6 +24,11 @@ const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const PNG_XMP_KEYWORD: &[u8] = b"XML:com.adobe.xmp";
 /// PNG metadata chunks larger than this are skipped, not read.
 const PNG_MAX_METADATA_CHUNK: u32 = 4 * 1024 * 1024;
+
+/// The JPEG XL container's signature box (ISO/IEC 18181-2, 9.1).
+const JXL_CONTAINER_SIGNATURE: &[u8] = b"\0\0\0\x0cJXL \r\n\x87\n";
+/// JPEG XL metadata boxes larger than this, compressed or not, are skipped.
+const JXL_MAX_METADATA_BOX: u64 = 4 * 1024 * 1024;
 
 /// What the segments of a JPEG primary image say before its scan data.
 #[derive(Debug, Default)]
@@ -236,6 +242,84 @@ fn png_xmp(data: &[u8]) -> Option<Vec<u8>> {
     let rest = &rest[language_end + 1..];
     let translated_end = rest.iter().position(|&byte| byte == 0)?;
     Some(rest[translated_end + 1..].to_vec())
+}
+
+/// Walks the boxes of a JPEG XL container for its `Exif` box, stored as it
+/// is or Brotli-compressed in a `brob` box, and returns its TIFF structure.
+/// A bare codestream has no boxes, so no EXIF. A truncated file keeps what
+/// was found before the end.
+pub(super) fn scan_jxl<R: Read + Seek>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
+    let mut exif = None;
+    tolerate_truncation(walk_jxl(reader, &mut exif))?;
+    Ok(exif)
+}
+
+fn walk_jxl<R: Read + Seek>(reader: &mut R, exif: &mut Option<Vec<u8>>) -> io::Result<()> {
+    let mut signature = [0; 12];
+    reader.read_exact(&mut signature)?;
+    if signature != JXL_CONTAINER_SIGNATURE {
+        return Ok(());
+    }
+    loop {
+        let mut header = [0; 8];
+        reader.read_exact(&mut header)?;
+        let kind = [header[4], header[5], header[6], header[7]];
+        // ISO/IEC 14496-12 box sizes: 1 means a 64-bit size follows, 0 a box
+        // up to the end of the file (the codestream, never metadata).
+        let size = match u32::from_be_bytes([header[0], header[1], header[2], header[3]]) {
+            0 => return Ok(()),
+            1 => {
+                let mut large = [0; 8];
+                reader.read_exact(&mut large)?;
+                u64::from_be_bytes(large).checked_sub(16)
+            }
+            size => u64::from(size).checked_sub(8),
+        };
+        let start = reader.stream_position()?;
+        let Some((length, end)) = size.and_then(|size| Some((size, start.checked_add(size)?)))
+        else {
+            // A box smaller than its header, or past any file: corrupt.
+            return Ok(());
+        };
+        let compressed = match &kind {
+            b"Exif" => Some(false),
+            b"brob" if length >= 4 => {
+                let mut inner = [0; 4];
+                reader.read_exact(&mut inner)?;
+                (inner == *b"Exif").then_some(true)
+            }
+            _ => None,
+        };
+        match compressed {
+            Some(compressed) if length <= JXL_MAX_METADATA_BOX => {
+                let mut data = vec![0; (end - reader.stream_position()?) as usize];
+                reader.read_exact(&mut data)?;
+                *exif = jxl_exif(data, compressed);
+                return Ok(());
+            }
+            _ => {
+                reader.seek(SeekFrom::Start(end))?;
+            }
+        }
+    }
+}
+
+/// The TIFF structure in an `Exif` box's content: the offset of the TIFF
+/// header (usually 0), then the EXIF block.
+fn jxl_exif(mut data: Vec<u8>, compressed: bool) -> Option<Vec<u8>> {
+    if compressed {
+        let mut plain = Vec::new();
+        brotli_decompressor::Decompressor::new(data.as_slice(), 4096)
+            .take(JXL_MAX_METADATA_BOX + 1)
+            .read_to_end(&mut plain)
+            .ok()?;
+        if plain.len() as u64 > JXL_MAX_METADATA_BOX {
+            return None;
+        }
+        data = plain;
+    }
+    let offset = u32::from_be_bytes(data.get(..4)?.try_into().ok()?) as usize;
+    Some(data.get(offset.checked_add(4)?..)?.to_vec())
 }
 
 /// Places GContainer directory items: everything after the primary item is

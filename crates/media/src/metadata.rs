@@ -9,7 +9,9 @@
 //! - EXIF: `kamadak-exif`, the mature pure-Rust reader. It reads JPEG, PNG
 //!   (`eXIf`), TIFF, HEIF/AVIF and WebP. `gufo` (glycin's own metadata crate)
 //!   needs the whole file in memory and has no HEIF support; `nom-exif` adds
-//!   video containers we do not need here.
+//!   video containers we do not need here. JPEG XL's `Exif` box, usually
+//!   Brotli-compressed (`brob`), is found by the `container` module.
+//!   BMP and GIF carry no EXIF.
 //! - XMP: no pure-Rust crate reads XMP from all these containers, so
 //!   the `container` module locates the packet (JPEG `APP1`, PNG `iTXt`, TIFF tag 700)
 //!   and `roxmltree` parses it namespace-aware: prefixes vary between writers,
@@ -31,8 +33,12 @@
 //!
 //! # Known gaps
 //!
-//! - XMP is not read from HEIF/AVIF/WebP (their EXIF is), so HEIF capture
-//!   modes are not detected. The reference library has no HEIF file.
+//! - XMP is not read from HEIF/AVIF/WebP/JPEG XL (their EXIF is), so HEIF
+//!   capture modes are not detected. The reference library has no HEIF file.
+//! - A HEIF image whose coded size is cropped by a `clap` box (an encoder's
+//!   padding to whole coding blocks, as libheif adds to sizes that are not
+//!   multiples of them) reads at its coded size, a few pixels larger.
+//!   Phones' tiled HEIC (a `grid` item) read right.
 //! - Extended XMP (JPEG `APP1` continuation packets) is ignored; Ultra HDR and
 //!   Motion Photo declarations live in the main packet.
 //! - Compressed PNG `iTXt` XMP is ignored (rare; writers store it plain).
@@ -192,8 +198,9 @@ pub struct CaptureModes {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PhotoMetadata {
     pub format: ImageFormat,
-    /// Stored pixel dimensions, before orientation. For HEIF/AVIF these are
-    /// already the displayed dimensions (the container's `irot` applies).
+    /// Stored pixel dimensions, before orientation. For HEIF/AVIF and JPEG
+    /// XL these are already the displayed dimensions (the container's
+    /// `irot`, the codestream's orientation apply).
     pub width: u32,
     pub height: u32,
     pub orientation: Orientation,
@@ -282,7 +289,8 @@ pub fn read_photo_metadata(path: &Path) -> Result<PhotoMetadata, MetadataError> 
     let image_type =
         imagesize::reader_type(&mut reader).map_err(|_| MetadataError::UnsupportedFormat)?;
     let format = image_format(image_type).ok_or(MetadataError::UnsupportedFormat)?;
-    reader.seek(SeekFrom::Start(0))?;
+    // From where `reader_type` left the reader, as `imagesize::reader_size`
+    // does: the WebP reader reads its chunk tag from there.
     let size = image_type
         .reader_size(&mut reader)
         .map_err(|_| MetadataError::UnsupportedFormat)?;
@@ -317,7 +325,8 @@ pub fn read_photo_metadata(path: &Path) -> Result<PhotoMetadata, MetadataError> 
                 .ok(),
             None,
         ),
-        ImageFormat::Bmp | ImageFormat::Gif | ImageFormat::Jxl => (None, None),
+        ImageFormat::Jxl => (container::scan_jxl(&mut reader)?.and_then(parse_exif), None),
+        ImageFormat::Bmp | ImageFormat::Gif => (None, None),
     };
     let xmp = xmp_packet.as_deref().and_then(Xmp::parse);
 
@@ -343,9 +352,13 @@ pub fn read_photo_metadata(path: &Path) -> Result<PhotoMetadata, MetadataError> 
     if let Some(exif) = &exif {
         apply_exif(&mut metadata, exif);
     }
-    // HEIF/AVIF orientation is the container's `irot`/`imir`, already folded
-    // into the dimensions; the EXIF copy is informative only (ISO 23008-12).
-    if matches!(format, ImageFormat::Heif | ImageFormat::Avif) {
+    // HEIF/AVIF orientation is the container's `irot`/`imir`, JPEG XL's the
+    // codestream's, already folded into the dimensions; the EXIF copy is
+    // informative only (ISO 23008-12, ISO/IEC 18181-2).
+    if matches!(
+        format,
+        ImageFormat::Heif | ImageFormat::Avif | ImageFormat::Jxl
+    ) {
         metadata.orientation = Orientation::Normal;
     }
     if metadata.captured.is_none() {

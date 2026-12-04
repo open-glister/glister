@@ -25,6 +25,13 @@ Status: early development. The timeline, the viewer, People (face recognition, o
 your machine only) and the Shotwell import work; editing, albums and phone import
 do not yet. The screenshots show an early build. See [the plan](docs/plan.html).
 
+## Formats
+
+Photos: JPEG, PNG, TIFF, BMP, WebP, HEIC, AVIF, JPEG XL and GIF (its first
+frame), as far as your system's glycin loaders decode them (Debian's do).
+Videos: whatever your GStreamer plugins play. Camera raw files are not
+supported yet.
+
 ## Stack
 
 * Language: Rust

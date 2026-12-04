@@ -469,6 +469,39 @@
   ISO_Enter no longer opens a picture (no common layout sends it; Return and the keypad's Enter
   do).
 
+- 2026-12-04: photo formats (#20, branch `formats`), no migration. Measured first on this
+  machine (Debian sid, glycin-loaders 2.2.3: image-rs, heif with libheif 1.23 and its libde265,
+  x265, dav1d and aom plugins, jxl with libjxl 0.11/0.13) with synthetic photos made by
+  ImageMagick 7.1 and ffmpeg 8, then fixed what failed. Matrix (decode is glycin's, as the
+  thumbnail, viewer and export all decode through it; JPEG thumbnails and resized exports also
+  take the in-process fast path):
+
+  | Format | Thumbnail, viewer, export | Size and orientation | EXIF capture time |
+  |---|---|---|---|
+  | JPEG, PNG (8 and 16-bit, alpha), TIFF (Deflate, LZW, JPEG, 16-bit) | yes | yes | yes |
+  | WebP (lossy, lossless) | yes | was unread, fixed | was unread, fixed |
+  | HEIC (`heic`, `heix`, `mif1`, `msf1` brands), AVIF (8 and 10-bit) | yes | yes (`irot`) | yes |
+  | JPEG XL | yes | yes (codestream) | was unread, fixed |
+  | BMP | yes | yes | none in the format |
+  | GIF | first frame only | yes | none in the format |
+
+  WebP facts were never read: `imagesize`'s WebP reader reads its chunk tag from where
+  `reader_type` leaves the reader, and the metadata reader rewound it first; every WebP lost its
+  date, size and orientation. JPEG XL now reads its `Exif` box, stored or Brotli-compressed
+  (`brob`, as `cjxl` writes it; `brotli-decompressor`, pure Rust, no unsafe code, output capped
+  at 4 MiB); the codestream's orientation wins over the EXIF one, as for HEIF. Folder import,
+  the Shotwell import (it maps Shotwell's own format codes, no filter), the indexer, thumbnails,
+  the viewer and export needed no other change. `synthetic::format_samples` gives one 128 x 64
+  photo per format (JPEG, PNG, TIFF and BMP written in Rust; WebP, HEIC, AVIF, JPEG XL and GIF
+  committed, 284-651 bytes each, made once as its documentation says); tests read their facts,
+  decode them upright for thumbnails, the viewer and export, and import a card holding all of
+  them. Decoding is skipped, with the reason printed, for a format no glycin loader on the system
+  is configured for. Known gaps: a HEIF whose coded size a `clap` box crops (libheif's padding
+  of sizes that are not whole coding blocks; phones' tiled HEIC are fine) reads a few pixels too
+  large; XMP is not read from WebP, HEIF/AVIF or JPEG XL; ffmpeg's JPEG XL EXIF uses the TIFF
+  `IFD` type for directory pointers, which `kamadak-exif` rejects, so ffmpeg-made JPEG XL files
+  lose their date. Camera raw: #42.
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

@@ -703,3 +703,73 @@ fn names_count_up_before_the_extension() {
     );
     assert_eq!(copy::candidate_name(OsStr::new("README"), 1), "README-1");
 }
+
+/// Every photo format Glister imports is found, copied and filed by the
+/// capture time its EXIF states, or by its modification time for BMP and
+/// GIF, which carry none; its type is the one its content shows.
+#[test]
+fn every_photo_format_is_imported_by_its_date() {
+    let fixture = Fixture::new();
+    let samples = synthetic::format_samples().expect("samples");
+    // 2021-06-05 12:00:30 UTC.
+    let noon = UNIX_EPOCH + Duration::from_secs(1_622_894_430);
+    let name =
+        |sample: &synthetic::FormatSample| format!("IMG.{}", sample.extension.to_uppercase());
+    for sample in &samples {
+        let path = fixture.card.join("DCIM").join(name(sample));
+        write(&path, &sample.bytes);
+        File::options()
+            .write(true)
+            .open(&path)
+            .expect("sample")
+            .set_modified(noon)
+            .expect("modification time");
+    }
+
+    let scan = fixture.scan().expect("scan");
+    assert_eq!(scan.new.len(), samples.len());
+    assert!(scan.new.iter().all(|file| file.kind == MediaKind::Photo));
+    assert_eq!(
+        import_all(&fixture, &scan),
+        Report {
+            imported: samples.len(),
+            ..Report::default()
+        }
+    );
+
+    let mut expected: Vec<(String, String)> = samples
+        .iter()
+        .map(|sample| {
+            let day = if sample.exif {
+                "2024/07/14"
+            } else {
+                "2021/06/05"
+            };
+            let mime_type = media_format(sample.extension).expect("imported").1;
+            (format!("{day}/{}", name(sample)), mime_type.to_owned())
+        })
+        .collect();
+    expected.sort();
+    let sizes: Vec<u64> = (0..1 << 16).collect();
+    let mut imported = on_library(&fixture.library, move |opened| {
+        opened
+            .store
+            .items_of_sizes(&sizes)?
+            .into_iter()
+            .map(|item| {
+                let mime_type = opened
+                    .store
+                    .item(item.id)?
+                    .map(|found| found.mime_type)
+                    .unwrap_or_default();
+                Ok((
+                    item.path.as_path().to_string_lossy().into_owned(),
+                    mime_type,
+                ))
+            })
+            .collect::<StoreResult<Vec<_>>>()
+    })
+    .expect("items");
+    imported.sort();
+    assert_eq!(imported, expected);
+}

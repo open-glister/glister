@@ -14,6 +14,9 @@ path = "src/lib.rs"
 [dependencies]
 # Bounded result channel the GTK main loop can await.
 async-channel = "2"
+# JPEG XL's Brotli-compressed `Exif` boxes (`brob`); pure Rust, no unsafe
+# code in its default build.
+brotli-decompressor = "6.4"
 # Resampling of decoded originals and of cached thumbnails (SIMD, pure Rust).
 fast_image_resize = "6.2"
 # Blocks a worker thread on glycin's async API; glycin already depends on it.

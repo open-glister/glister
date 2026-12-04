@@ -25,6 +25,8 @@ mod video;
 
 #[cfg(any(test, feature = "synthetic"))]
 pub mod synthetic;
+#[cfg(test)]
+mod tests;
 
 pub use cache::{SourceFingerprint, ThumbnailCache};
 pub use pool::{MediaKind, PoolConfig, ThumbnailPool, ThumbnailResult, ThumbnailTicket};
