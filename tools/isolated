@@ -26,6 +26,11 @@ chmod 700 "$XDG_RUNTIME_DIR"
 unset DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY DISPLAY GNOME_KEYRING_CONTROL SSH_AUTH_SOCK \
     GPG_AGENT_INFO SESSION_MANAGER XDG_SESSION_ID
 export GDK_BACKEND=x11 GSETTINGS_BACKEND=memory
+# A Rust process starts in the "C" locale; the first `#[gtk::test]` runs
+# `gtk_init` on its own thread, which switches the whole process to the
+# environment's locale while other tests format sizes and dates (#70). Pin a
+# locale that formats like "C" so that switch changes nothing.
+export LC_ALL=C.UTF-8
 half=$(( $(nproc) / 2 )); [ "$half" -ge 1 ] || half=1
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-$half} RUST_TEST_THREADS=${RUST_TEST_THREADS:-$half}
 
