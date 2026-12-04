@@ -613,20 +613,49 @@ impl FaceGrid {
         show_count(&self.selected, active, self.selection.selection().size());
     }
 
-    /// Shows `faces`, keeping those selected that still are there.
+    /// Shows `faces`, keeping those selected that still are there. When
+    /// the same faces come back in the same order, as after a correction,
+    /// only those that changed are replaced: the rest of the grid, its
+    /// widgets and the selection stay as they are while the user goes on.
     fn set_faces(&self, faces: Vec<FaceInfo>) {
-        let selected: HashSet<_> = self.selected().iter().map(|face| face.face.id).collect();
-        let objects: Vec<glib::BoxedAnyObject> = faces
-            .iter()
-            .copied()
-            .map(glib::BoxedAnyObject::new)
-            .collect();
-        self.store.splice(0, self.store.n_items(), &objects);
-        for (index, face) in faces.iter().enumerate() {
-            if selected.contains(&face.face.id) {
-                self.selection.select_item(index as u32, false);
+        let started = Instant::now();
+        let shown = self.all();
+        let same_faces = shown.len() == faces.len()
+            && shown
+                .iter()
+                .zip(&faces)
+                .all(|(old, new)| old.face.id == new.face.id);
+        if same_faces {
+            for (index, (old, new)) in shown.iter().zip(&faces).enumerate() {
+                if old != new {
+                    let position = index as u32;
+                    let selected = self.selection.is_selected(position);
+                    self.store
+                        .splice(position, 1, &[glib::BoxedAnyObject::new(*new)]);
+                    if selected {
+                        self.selection.select_item(position, false);
+                    }
+                }
+            }
+        } else {
+            let selected: HashSet<_> = self.selected().iter().map(|face| face.face.id).collect();
+            let objects: Vec<glib::BoxedAnyObject> = faces
+                .iter()
+                .copied()
+                .map(glib::BoxedAnyObject::new)
+                .collect();
+            self.store.splice(0, self.store.n_items(), &objects);
+            for (index, face) in faces.iter().enumerate() {
+                if selected.contains(&face.face.id) {
+                    self.selection.select_item(index as u32, false);
+                }
             }
         }
+        glister_profiler::profile!(
+            "people: {} faces shown in {:.1}ms",
+            faces.len(),
+            started.elapsed().as_secs_f64() * 1000.0
+        );
     }
 
     fn faces(&self, only_selected: bool) -> Vec<FaceInfo> {
@@ -1272,8 +1301,12 @@ impl PeoplePages {
                 .filter(|person| !person.hidden)
                 .count();
             pages.sidebar.set_people(Some(shown));
-            let status = source.scan_status();
-            pages.overview.show(&pages.context, &overview, &status);
+            // Rebuilt only when shown: it costs the main loop about 0.1 s
+            // per 2,000 groups, after every correction made elsewhere.
+            if page == Page::People {
+                let status = source.scan_status();
+                pages.overview.show(&pages.context, &overview, &status);
+            }
             pages.context.overview.replace(overview);
             match page {
                 Page::Person(person) => {

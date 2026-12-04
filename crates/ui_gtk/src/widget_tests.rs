@@ -43,6 +43,7 @@ use crate::{
 mod hover_preview;
 mod missing;
 mod on_this_day;
+mod people_changes;
 mod share;
 
 /// A library whose timeline arrives at once, and changes only with a

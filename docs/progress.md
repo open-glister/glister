@@ -880,6 +880,23 @@
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
 2. Face scan decode (#50): detect on a fast 1/2 or 1/4 scaled decode (YuNet needs 1,024 px), and
    decode full size through glycin only for photos with faces, to align from.
+- 2026-12-04: People corrections in a row (#56, branch `people-confirm`), no migration. After a
+  correction, the change thread ran the recompute itself, under the write lock: the next Confirm
+  waited for it (n², 5-6 s at 26,642 synthetic faces, more under load), and each read of People
+  rebuilt the hidden overview (2,000 group cards) and re-spliced the whole face grid on the main
+  loop. Now `recompute_faces` computes from a snapshot and takes the write lock only to write,
+  if the faces are unchanged; otherwise it writes nothing, and the change that came in between
+  is followed by a recompute of its own. The app runs it on its own thread, requests coalesced;
+  scanner batches store their scans, then recompute the same way. The overview is rebuilt only
+  when shown, and a face grid replaces only the faces that changed. Measured (release, on AC,
+  power-saver, load average 5.6-9.8): Confirm stored after 113-126 ms each, one second apart,
+  instead of 134 ms then 4.8-4.9 s each (`correction_latency_at_scale`); longest main-loop stall
+  after each Confirm at 3,000 faces and 2,000 groups 6-7 ms instead of 247-262 ms, and 65 ms
+  instead of 368 ms once the recomputes land (`main_loop_while_confirming_at_scale`, Xvfb).
+  Open: a correction still loads the whole face set (about 0.1 s at 27k faces); while the user
+  keeps correcting faster than a recompute, recomputes are dropped and the machine's guesses
+  update only once they pause.
+
 - 2026-12-03 (branch scroll-perf): scrolling re-measured on AC (balanced, idle, load average
   1.3–2.1 before each run, same harness, 2 runs each), median fps: default window 96–99 in every
   style; maximised Mosaic 92–95, Square 80–83, Whole 91–93; scale 2 (120 Hz) Mosaic 105–108,
