@@ -300,3 +300,42 @@ fn a_missing_original_offers_no_clip() {
     window.close();
     run_for(Duration::from_millis(50));
 }
+
+#[gtk::test]
+fn drawing_faces_turns_the_clip_off() {
+    // Face boxes belong to the photo, not to a frame of its clip.
+    let video = EmbeddedVideo {
+        file: PathBuf::from("/nonexistent/PXL_motion.jpg"),
+        offset: 0,
+        length: 1,
+    };
+    let (library, id) = library_with(video);
+    let people = Rc::new(crate::widget_tests::FakePeople::new(&library.items));
+    crate::style::install();
+    let app = crate::widget_tests::test_application();
+    let window = crate::main_window::build(&app, library, Some(people), None, None);
+    window.present();
+    run_for(Duration::from_millis(200));
+    let root = window.clone().upcast::<gtk::Widget>();
+
+    open(&root, id);
+    let badge = badge(&root);
+    wake(&root, 100.0);
+    wait_until("the badge", Duration::from_secs(5), || badge.is_visible());
+    let faces = descendants::<gtk::ToggleButton>(&root)
+        .into_iter()
+        .find(|button| button.tooltip_text().as_deref() == Some("Faces in this photo"))
+        .expect("the faces toggle");
+
+    faces.set_active(true);
+    wake(&root, 110.0);
+    assert!(!badge.is_visible());
+    assert!(!press_in_viewer(&root, "space"), "no clip while drawing");
+    assert!(!any_viewer_picture(&root).has_video());
+
+    faces.set_active(false);
+    wake(&root, 120.0);
+    assert!(badge.is_visible());
+    window.close();
+    run_for(Duration::from_millis(50));
+}

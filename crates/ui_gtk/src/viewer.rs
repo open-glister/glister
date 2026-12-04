@@ -1361,6 +1361,7 @@ impl Viewer {
 
     /// Turns the faces mode on or off.
     fn set_faces(self: &Rc<Self>, on: bool) {
+        self.motion.set_enabled(!on);
         let Some(faces) = &self.faces else {
             return;
         };

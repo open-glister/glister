@@ -74,6 +74,9 @@ pub struct MotionPhoto {
     /// Whether the badge is shown while the photo has a clip: it comes
     /// and goes with the viewer's header.
     revealed: Cell<bool>,
+    /// Off while the viewer draws face boxes, which belong to the photo,
+    /// not to a frame of its clip.
+    enabled: Cell<bool>,
 }
 
 impl MotionPhoto {
@@ -106,6 +109,7 @@ impl MotionPhoto {
             notifications: notifications.clone(),
             shown: RefCell::default(),
             revealed: Cell::new(false),
+            enabled: Cell::new(true),
         });
         motion.show_state();
         let weak = Rc::downgrade(&motion);
@@ -158,7 +162,8 @@ impl MotionPhoto {
             shown.finding = None;
             shown.video = video;
         }
-        self.widget.set_visible(has_clip && self.revealed.get());
+        self.widget
+            .set_visible(has_clip && self.revealed.get() && self.enabled.get());
     }
 
     /// The viewer shows something else: the clip playing stops, and the
@@ -180,12 +185,27 @@ impl MotionPhoto {
             .borrow()
             .as_ref()
             .is_some_and(|shown| shown.video.is_some());
-        self.widget.set_visible(revealed && has_clip);
+        self.widget
+            .set_visible(revealed && has_clip && self.enabled.get());
+    }
+
+    /// Turns the clip off while the viewer draws face boxes, stopping one
+    /// playing and hiding the badge, or back on.
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled.set(enabled);
+        if !enabled {
+            self.stop();
+        }
+        let revealed = self.revealed.get();
+        self.reveal(revealed);
     }
 
     /// Plays the clip once, or stops it: the badge and Space. Whether the
     /// photo shown has one.
     pub fn toggle(self: &Rc<Self>) -> bool {
+        if !self.enabled.get() {
+            return false;
+        }
         let playing = match self.shown.borrow().as_ref() {
             Some(shown) if shown.video.is_some() => shown.clip.is_some(),
             _ => return false,
@@ -201,6 +221,9 @@ impl MotionPhoto {
     /// The photo is pressed and held: plays the clip until released.
     /// Whether the photo shown has one.
     pub fn hold(self: &Rc<Self>) -> bool {
+        if !self.enabled.get() {
+            return false;
+        }
         {
             let mut shown = self.shown.borrow_mut();
             let Some(shown) = shown.as_mut().filter(|shown| shown.video.is_some()) else {
