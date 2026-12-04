@@ -18,17 +18,20 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use glister_domain::{MediaItemId, MediaKind};
+use glister_domain::{CaptureTime, MediaItemId, MediaKind, UtcOffset};
 use glister_face_scanner::Scanner;
-use glister_library_store::{CaptureTimeChange, LibraryStore, StoreResult, TimelineEntry};
+use glister_library_store::{
+    CaptureTimeChange, CaptureTimeState, EditedFacts, LibraryStore, StoreResult, TimelineEntry,
+};
 use glister_media::{
     PaddedThumbnail, PoolConfig, Thumbnail, ThumbnailCache, ThumbnailError, ThumbnailPool,
     ThumbnailTicket,
 };
 use glister_shotwell_import::{ImportOptions, import_shotwell, survey_shotwell};
 use glister_ui_gtk::source::{
-    Album, AlbumId, DateChange, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange,
-    LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch, TimelineItem,
+    Album, AlbumId, DateChange, DatesChanged, ImportReport, ImportStep, ItemDetails, ItemId,
+    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch,
+    StoredDate, TimelineItem,
 };
 use gtk::{gdk, glib, prelude::*};
 
@@ -403,6 +406,39 @@ pub(crate) fn thumbnail_key(item: ItemId) -> String {
     item.0.to_string()
 }
 
+/// `state` as the interface holds it.
+fn stored_date(state: CaptureTimeState) -> StoredDate {
+    StoredDate {
+        id: item_id(state.id),
+        captured: state.captured.map(|captured| {
+            (
+                LocalDateTime(captured.local.seconds()),
+                captured.utc_offset.map(UtcOffset::seconds),
+            )
+        }),
+        marks: state.edited.bits(),
+    }
+}
+
+/// `date` as the store holds it; `None` for an item it never gave.
+fn capture_time_state(date: StoredDate) -> Option<CaptureTimeState> {
+    let captured = match date.captured {
+        Some((local, offset)) => Some(CaptureTime {
+            local: glister_domain::LocalDateTime::from_seconds(local.0),
+            utc_offset: match offset {
+                Some(seconds) => Some(UtcOffset::from_seconds(seconds)?),
+                None => None,
+            },
+        }),
+        None => None,
+    };
+    Some(CaptureTimeState {
+        id: MediaItemId::new(i64::try_from(date.id.0).ok()?)?,
+        captured,
+        edited: EditedFacts::from_bits(date.marks),
+    })
+}
+
 /// The store's id of `album`; `None` for one it never gave.
 fn store_album(album: AlbumId) -> Option<glister_domain::AlbumId> {
     glister_domain::AlbumId::new(i64::try_from(album.0).ok()?)
@@ -555,7 +591,7 @@ impl LibrarySource for StoreSource {
         &self,
         ids: Vec<ItemId>,
         change: DateChange,
-    ) -> LocalFuture<Result<Vec<(ItemId, LocalDateTime)>, String>> {
+    ) -> LocalFuture<Result<DatesChanged, String>> {
         let media_id = |id: ItemId| MediaItemId::new(i64::try_from(id.0).ok()?);
         let change = match change {
             DateChange::Set(time) => {
@@ -598,14 +634,60 @@ impl LibrarySource for StoreSource {
             let _ = changed.try_send(Reload::Now);
             // Committed: the sidecars follow, on their own thread.
             sidecars.request(&library);
-            Ok(changes
+            Ok(DatesChanged {
+                times: changes
+                    .iter()
+                    .map(|change| {
+                        (
+                            item_id(change.id),
+                            LocalDateTime(change.captured.local.seconds()),
+                        )
+                    })
+                    .collect(),
+                before: changes
+                    .iter()
+                    .map(|change| stored_date(change.before()))
+                    .collect(),
+                after: changes
+                    .iter()
+                    .map(|change| stored_date(change.after()))
+                    .collect(),
+            })
+        })
+    }
+
+    fn restore_dates(
+        &self,
+        dates: Vec<StoredDate>,
+    ) -> LocalFuture<Result<Vec<(ItemId, LocalDateTime)>, String>> {
+        let states: Vec<CaptureTimeState> =
+            dates.into_iter().filter_map(capture_time_state).collect();
+        let started = Instant::now();
+        let write = self
+            .library
+            .run(move |opened| opened.store.restore_capture_times(&states));
+        let (library, changed, sidecars) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.sidecars.clone(),
+        );
+        Box::pin(async move {
+            let restored = write
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot put the dates back: {error}"))?;
+            glister_profiler::profile!(
+                "dates: {} items put back in {:.1}ms",
+                restored.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            let _ = changed.try_send(Reload::Now);
+            // Committed: the sidecars follow, written again or emptied.
+            sidecars.request(&library);
+            Ok(restored
                 .into_iter()
-                .map(|change| {
-                    (
-                        ItemId(change.id.get() as u64),
-                        LocalDateTime(change.captured.local.seconds()),
-                    )
-                })
+                .map(|(id, time)| (item_id(id), LocalDateTime(time.seconds())))
                 .collect())
         })
     }
@@ -722,6 +804,16 @@ impl LibrarySource for StoreSource {
                 };
                 self.with_store("delete the album", move |store| {
                     store.delete_album(album).map(ids)
+                })
+            }
+            LibraryChange::RestoreAlbum { album, name, items } => {
+                let (Some(album), items) = (store_album(album), media_items(&items)) else {
+                    return album_gone();
+                };
+                self.with_store("restore the album", move |store| {
+                    store
+                        .restore_album(album, &glister_domain::Album { name }, &items)
+                        .map(ids)
                 })
             }
             LibraryChange::MoveToTrash(items) => {
@@ -883,7 +975,7 @@ mod tests {
 
                 assert!(started.elapsed() < RELOAD_DELAY, "{:?}", started.elapsed());
                 // 1990-03-12 at noon, now the oldest.
-                assert_eq!(changed, [(newest, LocalDateTime(637_243_200))]);
+                assert_eq!(changed.times, [(newest, LocalDateTime(637_243_200))]);
                 assert_eq!(reloaded[1].id, newest);
                 assert_eq!(reloaded[1].captured_at, LocalDateTime(637_243_200));
 
@@ -898,6 +990,20 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 assert!(written());
+
+                // Undone, the item is back where it was, and the sidecar
+                // Glister made for it is gone.
+                let restored = context
+                    .block_on(source.restore_dates(changed.before))
+                    .expect("restored");
+                let reloaded = context.block_on(source.timeline()).expect("timeline");
+                assert_eq!(restored, [(newest, LocalDateTime(1_331_553_600))]);
+                assert_eq!(reloaded[0].id, newest);
+                let waiting = Instant::now();
+                while sidecar.exists() && waiting.elapsed() < Duration::from_secs(10) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(!sidecar.exists());
                 for picture in &pictures {
                     assert_eq!(std::fs::read(picture).expect("picture"), b"picture");
                 }

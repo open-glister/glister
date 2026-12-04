@@ -23,9 +23,9 @@ use crate::{
         PeopleSource, Person, PersonId, ScanStatus,
     },
     source::{
-        Album, AlbumId, DateChange, ImportBatch, ImportReport, ImportStep, ItemDetails, ItemId,
-        LibraryChange, LibrarySource, LocalDateTime, LocalFuture, ShotwellLibrary, ShotwellSearch,
-        TimelineItem,
+        Album, AlbumId, DateChange, DatesChanged, ImportBatch, ImportReport, ImportStep,
+        ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture,
+        ShotwellLibrary, ShotwellSearch, StoredDate, TimelineItem,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -39,6 +39,8 @@ struct SmallLibrary {
     /// The timeline as last changed.
     current: RefCell<Vec<TimelineItem>>,
     date_changes: RefCell<Vec<(Vec<ItemId>, DateChange)>>,
+    /// Every set of dates put back, in order.
+    restored_dates: RefCell<Vec<Vec<StoredDate>>>,
     delivered: Cell<bool>,
     details_delay: Cell<Option<async_channel::Receiver<()>>>,
     blurred_fill: Cell<bool>,
@@ -66,6 +68,7 @@ impl SmallLibrary {
         Self {
             current: RefCell::new(items.clone()),
             date_changes: RefCell::default(),
+            restored_dates: RefCell::default(),
             items,
             delivered: Cell::new(false),
             details_delay: Cell::new(None),
@@ -80,6 +83,15 @@ impl SmallLibrary {
             deletions: RefCell::default(),
             undeletable: RefCell::default(),
         }
+    }
+}
+
+impl SmallLibrary {
+    /// The timeline is now `items`, in its order.
+    fn reload(&self, mut items: Vec<TimelineItem>) {
+        items.sort_by_key(|item| std::cmp::Reverse((item.captured_at, item.id)));
+        self.current.replace(items.clone());
+        let _ = self.reloads.0.try_send(items);
     }
 }
 
@@ -149,7 +161,7 @@ impl LibrarySource for SmallLibrary {
         &self,
         ids: Vec<ItemId>,
         change: DateChange,
-    ) -> LocalFuture<Result<Vec<(ItemId, LocalDateTime)>, String>> {
+    ) -> LocalFuture<Result<DatesChanged, String>> {
         self.date_changes.borrow_mut().push((ids.clone(), change));
         let mut items = self.current.borrow().clone();
         let reference = match change {
@@ -159,18 +171,58 @@ impl LibrarySource for SmallLibrary {
                 .map_or(LocalDateTime(0), |item| item.captured_at),
             _ => LocalDateTime(0),
         };
-        let mut changed = Vec::new();
+        // Marks 0 before, 1 after: a time set by hand.
+        let stored = |item: &TimelineItem, marks| StoredDate {
+            id: item.id,
+            captured: item.dated.then_some((item.captured_at, None)),
+            marks,
+        };
+        let (mut times, mut before, mut after) = (Vec::new(), Vec::new(), Vec::new());
         for item in &mut items {
             if ids.contains(&item.id) {
+                before.push(stored(item, 0));
                 item.captured_at = crate::date_dialog::moved(change, reference, item.captured_at);
                 item.dated = true;
-                changed.push((item.id, item.captured_at));
+                times.push((item.id, item.captured_at));
+                after.push(stored(item, 1));
             }
         }
-        items.sort_by_key(|item| std::cmp::Reverse((item.captured_at, item.id)));
-        self.current.replace(items.clone());
-        let _ = self.reloads.0.try_send(items);
-        ready(Ok(changed))
+        self.reload(items);
+        ready(Ok(DatesChanged {
+            times,
+            before,
+            after,
+        }))
+    }
+
+    fn restore_dates(
+        &self,
+        dates: Vec<StoredDate>,
+    ) -> LocalFuture<Result<Vec<(ItemId, LocalDateTime)>, String>> {
+        self.restored_dates.borrow_mut().push(dates.clone());
+        let mut items = self.current.borrow().clone();
+        let mut restored = Vec::new();
+        for date in dates {
+            let Some(item) = items.iter_mut().find(|item| item.id == date.id) else {
+                continue;
+            };
+            match date.captured {
+                Some((time, _)) => {
+                    item.captured_at = time;
+                    item.dated = true;
+                }
+                // No date: shown at its import time, as first given.
+                None => {
+                    item.dated = false;
+                    if let Some(first) = self.items.iter().find(|first| first.id == date.id) {
+                        item.captured_at = first.captured_at;
+                    }
+                }
+            }
+            restored.push((item.id, item.captured_at));
+        }
+        self.reload(items);
+        ready(Ok(restored))
     }
 
     fn import_shotwell(
@@ -2074,7 +2126,7 @@ fn ctrl_shift_d_sets_the_year_of_a_selection_which_moves_and_stays_selected() {
     }
     assert_eq!(view.selection_count(), 3);
     assert!(view.vadjustment().expect("scrolls").value() < 1.0);
-    assert!(label_shown(&root, "Changed the date of 3 photos"));
+    assert!(label_shown(&root, "Changed the date of 3 photos."));
     window.close();
     run_for(Duration::from_millis(50));
 }
@@ -2270,7 +2322,7 @@ fn the_viewer_sets_the_date_and_time_of_its_picture() {
         .expect("the viewer's title")
         .label();
     assert!(title.contains("1990"), "{title}");
-    assert!(label_shown(&root, "Changed the date of 1 photo"));
+    assert!(label_shown(&root, "Changed the date of 1 photo."));
 
     // The dialog opens again as last used, in Set.
     assert!(press_shortcut(&window, "<Shift><Control>d"));
@@ -2988,6 +3040,267 @@ fn no_date_leaves_out_the_trash() {
     assert!(press_shortcut(&window, "Delete"));
 
     assert_eq!(ids_of(&view), [6, 10, 13].map(|index| items[index].id));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// The note's Undo button, if it shows one.
+fn undo_button(root: &gtk::Widget) -> Option<gtk::Button> {
+    descendants::<gtk::Box>(root)
+        .into_iter()
+        .find(|widget| widget.has_css_class("notification"))
+        .and_then(|note| button_labelled(note.upcast_ref(), "Undo"))
+}
+
+#[gtk::test]
+fn ctrl_z_undoes_a_move_to_the_trash_and_ctrl_shift_z_redoes_it() {
+    let items = items_without_favourites(20);
+    let library = Rc::new(SmallLibrary::new(items));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    // Nothing done yet: nothing to undo.
+    assert!(press_shortcut(&window, "<Control>z"));
+    assert!(library.changes.borrow().is_empty());
+    let photos = photos(&view);
+    let ids = [
+        view.items()[photos[0] as usize].id,
+        view.items()[photos[1] as usize].id,
+    ];
+    click(&view, photos[0] as usize, NONE);
+    click(&view, photos[1] as usize, CTRL);
+    assert!(press_shortcut(&window, "Delete"));
+    assert!(label_shown(&root, "Moved 2 photos to the Trash."));
+    assert!(undo_button(&root).is_some());
+
+    assert!(press_shortcut(&window, "<Control>z"));
+
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::Restore(ids.to_vec()))
+    );
+    assert!(label_shown(&root, "Undid: moved 2 photos to the Trash."));
+    assert!(undo_button(&root).is_none());
+    assert_eq!(view.item_count(), 20);
+    assert_eq!(view.items()[photos[0] as usize].id, ids[0]);
+    assert_eq!(sidebar_count(&root, "Trash"), "");
+    // Undone already: nothing more to undo.
+    let stored = library.changes.borrow().len();
+    assert!(press_shortcut(&window, "<Control>z"));
+    assert_eq!(library.changes.borrow().len(), stored);
+
+    assert!(press_shortcut(&window, "<Shift><Control>z"));
+
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::MoveToTrash(ids.to_vec()))
+    );
+    assert!(label_shown(&root, "Redid: moved 2 photos to the Trash."));
+    assert_eq!(view.item_count(), 18);
+    assert_eq!(sidebar_count(&root, "Trash"), "2");
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn the_notes_undo_button_undoes_what_it_reports() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
+    let trip = library.albums.create("Trip".to_owned(), Vec::new());
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let pictures = photos(&view);
+    let ids = [
+        view.items()[pictures[0] as usize].id,
+        view.items()[pictures[1] as usize].id,
+    ];
+    click(&view, pictures[0] as usize, NONE);
+    click(&view, pictures[1] as usize, CTRL);
+    header_button(&root, "Add to album…")
+        .expect("Add to album")
+        .emit_clicked();
+    run_for(Duration::from_millis(50));
+    answer_popover(&root, "Trip");
+    assert!(label_shown(&root, "Added 2 photos to “Trip”."));
+    assert_eq!(library.albums.items(trip), ids);
+
+    undo_button(&root).expect("Undo").emit_clicked();
+    run_for(Duration::from_millis(100));
+
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::RemoveFromAlbum {
+            album: trip,
+            items: ids.to_vec()
+        })
+    );
+    assert!(library.albums.items(trip).is_empty());
+    assert!(label_shown(&root, "Undid: added 2 photos to “Trip”."));
+
+    // A favourite, which no note reports, takes the Undo button away:
+    // Ctrl+Z now undoes it.
+    click(&view, pictures[0] as usize, NONE);
+    assert!(press_shortcut(&window, "Delete"));
+    assert!(undo_button(&root).is_some());
+    // The pictures moved up by one: look the photo up again.
+    let photo = photos(&view)[1] as usize;
+    let favourite = view.items()[photo].id;
+    click(&view, photo, NONE);
+    assert!(press_shortcut(&window, "<Control>d"));
+    assert!(undo_button(&root).is_none());
+    assert!(press_shortcut(&window, "<Control>z"));
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::Favourite {
+            items: vec![favourite],
+            favourite: false
+        })
+    );
+    assert!(hearts_shown(&view).is_empty());
+    assert!(label_shown(
+        &root,
+        "Undid: added 1 photo to the favourites."
+    ));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_deleted_album_comes_back_with_its_pictures() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
+    let held = vec![ItemId(3), ItemId(5)];
+    let trip = library.albums.create("Trip".to_owned(), held.clone());
+    let (window, root) = small_window(Rc::clone(&library));
+    choose_in_sidebar(&root, "Trip");
+    header_button(&root, "Delete album…")
+        .expect("Delete album")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    dialog_button("Delete the album “Trip”?", "Delete")
+        .1
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert!(sidebar_albums(&root).is_empty());
+    assert!(label_shown(&root, "Deleted the album “Trip”."));
+
+    assert!(press_shortcut(&window, "<Control>z"));
+
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::RestoreAlbum {
+            album: trip,
+            name: "Trip".to_owned(),
+            items: held.clone(),
+        })
+    );
+    assert_eq!(sidebar_albums(&root), ["Trip"]);
+    assert_eq!(library.albums.items(trip), held);
+    assert!(label_shown(&root, "Undid: deleted the album “Trip”."));
+    // Redone, it goes again.
+    assert!(press_shortcut(&window, "<Shift><Control>z"));
+    assert!(sidebar_albums(&root).is_empty());
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_date_change_is_undone_exactly_and_redone() {
+    let items = generate_items(60, 7);
+    let library = Rc::new(SmallLibrary::new(items.clone()));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    click(&view, 0, NONE);
+    click(&view, 2, SHIFT);
+    assert!(press_shortcut(&window, "<Shift><Control>d"));
+    let dialog = date_dialog(&window)
+        .expect("the dialog")
+        .upcast::<gtk::Widget>();
+    let year = date_field(&dialog, "Year");
+    type_into(&year, "1990");
+    press_enter_in(&year);
+    assert!(label_shown(&root, "Changed the date of 3 photos."));
+    let moved = |view: &TimelineView| {
+        view.items()
+            .iter()
+            .filter(|item| item.captured_at.civil().year == 1990)
+            .count()
+    };
+    assert_eq!(moved(&view), 3);
+
+    undo_button(&root).expect("Undo").emit_clicked();
+    run_for(Duration::from_millis(100));
+
+    // The dates as they were, from what the change reported.
+    let before: Vec<_> = items[..3]
+        .iter()
+        .map(|item| (item.id, Some((item.captured_at, None))))
+        .collect();
+    let restored: Vec<_> = library
+        .restored_dates
+        .borrow()
+        .last()
+        .expect("put back")
+        .iter()
+        .map(|date| (date.id, date.captured))
+        .collect();
+    assert_eq!(restored, before);
+    assert_eq!(moved(&view), 0);
+    assert_eq!(
+        ids_of(&view)[..3],
+        before.iter().map(|(id, _)| *id).collect::<Vec<_>>()
+    );
+    assert!(label_shown(&root, "Undid: changed the date of 3 photos."));
+
+    assert!(press_shortcut(&window, "<Shift><Control>z"));
+    assert_eq!(moved(&view), 3);
+    assert_eq!(library.restored_dates.borrow().len(), 2);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn undoing_after_a_deletion_for_good_says_the_items_are_gone() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let photos = photos(&view);
+    let (first, second) = (
+        view.items()[photos[0] as usize].id,
+        view.items()[photos[1] as usize].id,
+    );
+    // A favourite first, then a move to the Trash.
+    click(&view, photos[1] as usize, NONE);
+    assert!(press_shortcut(&window, "<Control>d"));
+    click(&view, photos[0] as usize, NONE);
+    assert!(press_shortcut(&window, "Delete"));
+    choose_in_sidebar(&root, "Trash");
+    let trash = shown_timeline(&root);
+    click(&trash, 0, NONE);
+    assert!(press_shortcut(&window, "Delete"));
+    run_for(Duration::from_millis(100));
+    dialog_button("Permanently delete 1 photo?", "Delete")
+        .1
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert_eq!(*library.deletions.borrow(), [vec![first]]);
+    let stored = library.changes.borrow().len();
+    let photos_count = sidebar_count(&root, "Photos");
+
+    assert!(press_shortcut(&window, "<Control>z"));
+
+    // Nothing is asked of the library, and nothing comes back.
+    assert!(label_shown(&root, "Can’t undo: the items were deleted."));
+    assert_eq!(library.changes.borrow().len(), stored);
+    assert_eq!(trash.item_count(), 0);
+    assert_eq!(sidebar_count(&root, "Photos"), photos_count);
+    // The deletion is not undone either; the next Ctrl+Z goes on to the
+    // favourite.
+    assert!(press_shortcut(&window, "<Control>z"));
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::Favourite {
+            items: vec![second],
+            favourite: false
+        })
+    );
     window.close();
     run_for(Duration::from_millis(50));
 }

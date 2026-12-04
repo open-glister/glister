@@ -23,6 +23,10 @@
 //! the timeline again. Delete moves the selection, or the picture viewed,
 //! to the Trash at once; in the Trash, it deletes for good, once
 //! confirmed, as GNOME Files does.
+//!
+//! Ctrl+Z undoes the last change to favourites, albums, the Trash or
+//! dates, and Ctrl+Shift+Z redoes it ([`crate::undo`]); the note after
+//! such a change offers to undo it.
 
 use std::{
     cell::{Cell, RefCell},
@@ -55,6 +59,7 @@ use crate::{
     },
     timeline_view::TimelineView,
     trash,
+    undo::{Direction, Entry, History, Step},
     viewer::Viewer,
 };
 
@@ -174,6 +179,8 @@ struct Navigation {
     notifications: Notifications,
     /// How "Change date and time…" opens: as last used.
     date_mode: Rc<Cell<date_dialog::Mode>>,
+    /// The changes Ctrl+Z undoes and Ctrl+Shift+Z redoes.
+    undo_history: RefCell<History>,
 }
 
 impl Navigation {
@@ -472,9 +479,33 @@ impl Navigation {
             favourite,
         };
         // All of them show the change, even those that already had it.
-        self.store(change, move |navigation, _| {
+        self.store(change, move |navigation, changed| {
             let count = ids.len();
             navigation.favourites_changed(&ids.into_iter().collect(), favourite);
+            if !changed.is_empty() {
+                let what = navigation.items_text(&changed);
+                let what = if favourite {
+                    format!("added {what} to the favourites")
+                } else {
+                    format!("removed {what} from the favourites")
+                };
+                // The heart shows it: no note.
+                navigation.record(
+                    Entry {
+                        what,
+                        undo: Step::Change(LibraryChange::Favourite {
+                            items: changed.clone(),
+                            favourite: !favourite,
+                        }),
+                        redo: Step::Change(LibraryChange::Favourite {
+                            items: changed.clone(),
+                            favourite,
+                        }),
+                        items: changed,
+                    },
+                    false,
+                );
+            }
             glister_profiler::profile!(
                 "favourites: {count} items {} in {:.2}ms",
                 if favourite { "added" } else { "removed" },
@@ -542,13 +573,29 @@ impl Navigation {
             Choice::Existing(album) => {
                 let name = self.album_name(album).unwrap_or_default();
                 let change = LibraryChange::AddToAlbum { album, items: ids };
-                let items = items.to_vec();
                 self.store(change, move |navigation, added| {
-                    let note = match changed_text(&items, &added) {
-                        Some(what) => format!("Added {what} to “{name}”."),
-                        None => format!("Already in “{name}”."),
-                    };
-                    navigation.notifications.show(&note);
+                    if added.is_empty() {
+                        navigation
+                            .notifications
+                            .show(&format!("Already in “{name}”."));
+                        return;
+                    }
+                    let what = format!("added {} to “{name}”", navigation.items_text(&added));
+                    navigation.record(
+                        Entry {
+                            what,
+                            undo: Step::Change(LibraryChange::RemoveFromAlbum {
+                                album,
+                                items: added.clone(),
+                            }),
+                            redo: Step::Change(LibraryChange::AddToAlbum {
+                                album,
+                                items: added.clone(),
+                            }),
+                            items: added,
+                        },
+                        true,
+                    );
                 });
             }
             Choice::New(name) => {
@@ -556,16 +603,26 @@ impl Navigation {
                 let source = self.source.clone();
                 let navigation = Rc::downgrade(self);
                 glib::spawn_future_local(async move {
-                    let result = source.create_album(name.clone(), ids).await;
+                    let result = source.create_album(name.clone(), ids.clone()).await;
                     let Some(navigation) = navigation.upgrade() else {
                         return;
                     };
                     match result {
                         // A new album holds all of them.
-                        Ok(_) => {
-                            navigation
-                                .notifications
-                                .show(&format!("Added {what} to the new album “{name}”."));
+                        Ok(album) => {
+                            navigation.record(
+                                Entry {
+                                    what: format!("added {what} to the new album “{name}”"),
+                                    undo: Step::Change(LibraryChange::DeleteAlbum(album)),
+                                    redo: Step::Change(LibraryChange::RestoreAlbum {
+                                        album,
+                                        name,
+                                        items: ids,
+                                    }),
+                                    items: Vec::new(),
+                                },
+                                true,
+                            );
                             navigation.read_albums().await;
                         }
                         Err(error) => navigation.notifications.show(&error),
@@ -579,14 +636,30 @@ impl Navigation {
         let ids: Vec<ItemId> = items.iter().map(|item| item.id).collect();
         let name = self.album_name(album).unwrap_or_default();
         let change = LibraryChange::RemoveFromAlbum { album, items: ids };
-        let items = items.to_vec();
         self.store(change, move |navigation, removed| {
-            let note = match changed_text(&items, &removed) {
-                Some(what) => format!("Removed {what} from “{name}”."),
-                None => format!("Already out of “{name}”."),
-            };
-            navigation.notifications.show(&note);
             navigation.refresh_collection();
+            if removed.is_empty() {
+                navigation
+                    .notifications
+                    .show(&format!("Already out of “{name}”."));
+                return;
+            }
+            let what = format!("removed {} from “{name}”", navigation.items_text(&removed));
+            navigation.record(
+                Entry {
+                    what,
+                    undo: Step::Change(LibraryChange::AddToAlbum {
+                        album,
+                        items: removed.clone(),
+                    }),
+                    redo: Step::Change(LibraryChange::RemoveFromAlbum {
+                        album,
+                        items: removed.clone(),
+                    }),
+                    items: removed,
+                },
+                true,
+            );
         });
     }
 
@@ -640,49 +713,62 @@ impl Navigation {
         let ids = items.iter().map(|item| item.id).collect();
         self.store(LibraryChange::MoveToTrash(ids), move |navigation, moved| {
             // Those already in the Trash, or gone, are not moved.
-            let gone: HashSet<ItemId> = moved.into_iter().collect();
-            let items: Vec<TimelineItem> = items
-                .into_iter()
-                .filter(|item| gone.contains(&item.id))
-                .collect();
+            let items = navigation.trashed(&moved.iter().copied().collect());
             if items.is_empty() {
                 return;
             }
-            navigation
-                .items
-                .borrow_mut()
-                .retain(|item| !gone.contains(&item.id));
-            let mut trash = navigation.trash.take();
-            merge(&mut trash, &items);
-            navigation.set_trash(trash);
-            navigation.timeline_changed();
-            // A person's photos are read again with People; until then,
-            // these leave them too.
-            if let Some(people) = &navigation.people {
-                let person = &people.person.timeline;
-                let theirs = person.items();
-                if theirs.iter().any(|item| gone.contains(&item.id)) {
-                    person.set_items(
-                        theirs
-                            .into_iter()
-                            .filter(|item| !gone.contains(&item.id))
-                            .collect(),
-                    );
-                }
-            }
-            navigation.viewer.remove(&gone);
-            navigation.refresh();
-            navigation.update_selection();
-            navigation.notifications.show(&format!(
-                "Moved {} to the Trash.",
-                albums::items_text(&items)
-            ));
+            navigation.record(
+                Entry {
+                    what: format!("moved {} to the Trash", albums::items_text(&items)),
+                    undo: Step::Change(LibraryChange::Restore(moved.clone())),
+                    redo: Step::Change(LibraryChange::MoveToTrash(moved.clone())),
+                    items: moved,
+                },
+                true,
+            );
             glister_profiler::profile!(
                 "trash: {} items moved in {:.2}ms",
                 items.len(),
                 started.elapsed().as_secs_f64() * 1000.0
             );
         });
+    }
+
+    /// `gone` went to the Trash: out of the timeline and every view, the
+    /// viewer's included, and into the Trash's. Returns those of them the
+    /// timeline held.
+    fn trashed(self: &Rc<Self>, gone: &HashSet<ItemId>) -> Vec<TimelineItem> {
+        let (items, kept): (Vec<TimelineItem>, Vec<TimelineItem>) = self
+            .items
+            .take()
+            .into_iter()
+            .partition(|item| gone.contains(&item.id));
+        self.items.replace(kept);
+        if items.is_empty() {
+            return items;
+        }
+        let mut trash = self.trash.take();
+        merge(&mut trash, &items);
+        self.set_trash(trash);
+        self.timeline_changed();
+        // A person's photos are read again with People; until then,
+        // these leave them too.
+        if let Some(people) = &self.people {
+            let person = &people.person.timeline;
+            let theirs = person.items();
+            if theirs.iter().any(|item| gone.contains(&item.id)) {
+                person.set_items(
+                    theirs
+                        .into_iter()
+                        .filter(|item| !gone.contains(&item.id))
+                        .collect(),
+                );
+            }
+        }
+        self.viewer.remove(gone);
+        self.refresh();
+        self.update_selection();
+        items
     }
 
     /// Takes `items` out of the Trash, back into the timeline and the
@@ -694,30 +780,44 @@ impl Navigation {
         let started = Instant::now();
         let ids = items.iter().map(|item| item.id).collect();
         self.store(LibraryChange::Restore(ids), move |navigation, restored| {
-            let back: HashSet<ItemId> = restored.into_iter().collect();
-            let items: Vec<TimelineItem> = items
-                .into_iter()
-                .filter(|item| back.contains(&item.id))
-                .collect();
+            let items = navigation.restored(&restored.iter().copied().collect());
             if items.is_empty() {
                 return;
             }
-            merge(&mut navigation.items.borrow_mut(), &items);
-            let mut trash = navigation.trash.take();
-            trash.retain(|item| !back.contains(&item.id));
-            navigation.set_trash(trash);
-            navigation.timeline_changed();
-            navigation.refresh();
-            navigation.update_selection();
-            navigation
-                .notifications
-                .show(&format!("Restored {}.", albums::items_text(&items)));
+            navigation.record(
+                Entry {
+                    what: format!("restored {}", albums::items_text(&items)),
+                    undo: Step::Change(LibraryChange::MoveToTrash(restored.clone())),
+                    redo: Step::Change(LibraryChange::Restore(restored.clone())),
+                    items: restored,
+                },
+                true,
+            );
             glister_profiler::profile!(
                 "trash: {} items restored in {:.2}ms",
                 items.len(),
                 started.elapsed().as_secs_f64() * 1000.0
             );
         });
+    }
+
+    /// `back` left the Trash: back into the timeline and the pages that
+    /// show it. Returns those of them the Trash held.
+    fn restored(self: &Rc<Self>, back: &HashSet<ItemId>) -> Vec<TimelineItem> {
+        let (items, kept): (Vec<TimelineItem>, Vec<TimelineItem>) = self
+            .trash
+            .take()
+            .into_iter()
+            .partition(|item| back.contains(&item.id));
+        self.set_trash(kept);
+        if items.is_empty() {
+            return items;
+        }
+        merge(&mut self.items.borrow_mut(), &items);
+        self.timeline_changed();
+        self.refresh();
+        self.update_selection();
+        items
     }
 
     /// Deletes `items`, which are in the Trash, for good once confirmed;
@@ -748,6 +848,11 @@ impl Navigation {
                     return;
                 }
             };
+            // Undo can no longer bring them back.
+            navigation
+                .undo_history
+                .borrow_mut()
+                .deleted(deleted.iter().copied());
             let (gone, kept): (Vec<TimelineItem>, Vec<TimelineItem>) = items
                 .into_iter()
                 .partition(|item| deleted.contains(&item.id));
@@ -797,12 +902,26 @@ impl Navigation {
             let source = navigation.source.clone();
             let navigation = Rc::downgrade(&navigation);
             glib::spawn_future_local(async move {
-                let result = source.create_album(name, Vec::new()).await;
+                let result = source.create_album(name.clone(), Vec::new()).await;
                 let Some(navigation) = navigation.upgrade() else {
                     return;
                 };
                 match result {
                     Ok(album) => {
+                        // Its page shows it: no note.
+                        navigation.record(
+                            Entry {
+                                what: format!("created the album “{name}”"),
+                                undo: Step::Change(LibraryChange::DeleteAlbum(album)),
+                                redo: Step::Change(LibraryChange::RestoreAlbum {
+                                    album,
+                                    name,
+                                    items: Vec::new(),
+                                }),
+                                items: Vec::new(),
+                            },
+                            false,
+                        );
                         navigation.read_albums().await;
                         navigation.go_top(Page::Album(album));
                     }
@@ -817,19 +936,34 @@ impl Navigation {
         let Page::Album(album) = self.current.get() else {
             return;
         };
-        let name = self.album_name(album).unwrap_or_default();
+        let old = self.album_name(album).unwrap_or_default();
         let navigation = Rc::downgrade(self);
         albums::ask_name(
             &header_actions::anchor(&self.collection.rename),
-            &name,
+            &old.clone(),
             "Rename",
             move |name| {
-                if let Some(navigation) = navigation.upgrade() {
-                    let change = LibraryChange::RenameAlbum { album, name };
-                    navigation.store(change, |navigation, _| {
-                        glib::spawn_future_local(navigation.read_albums());
-                    });
-                }
+                let Some(navigation) = navigation.upgrade().filter(|_| name != old) else {
+                    return;
+                };
+                let change = LibraryChange::RenameAlbum {
+                    album,
+                    name: name.clone(),
+                };
+                let old = old.clone();
+                navigation.store(change, move |navigation, _| {
+                    // The sidebar and the title show it: no note.
+                    navigation.record(
+                        Entry {
+                            what: format!("renamed the album “{old}” to “{name}”"),
+                            undo: Step::Change(LibraryChange::RenameAlbum { album, name: old }),
+                            redo: Step::Change(LibraryChange::RenameAlbum { album, name }),
+                            items: Vec::new(),
+                        },
+                        false,
+                    );
+                    glib::spawn_future_local(navigation.read_albums());
+                });
             },
         );
     }
@@ -847,13 +981,26 @@ impl Navigation {
                 return;
             }
             if let Some(navigation) = navigation.upgrade() {
-                navigation.store(LibraryChange::DeleteAlbum(album), move |navigation, _| {
-                    navigation
-                        .notifications
-                        .show(&format!("Deleted the album “{name}”."));
-                    // Leaves its page.
-                    glib::spawn_future_local(navigation.read_albums());
-                });
+                navigation.store(
+                    LibraryChange::DeleteAlbum(album),
+                    move |navigation, held| {
+                        navigation.record(
+                            Entry {
+                                what: format!("deleted the album “{name}”"),
+                                undo: Step::Change(LibraryChange::RestoreAlbum {
+                                    album,
+                                    name: name.clone(),
+                                    items: held,
+                                }),
+                                redo: Step::Change(LibraryChange::DeleteAlbum(album)),
+                                items: Vec::new(),
+                            },
+                            true,
+                        );
+                        // Leaves its page.
+                        glib::spawn_future_local(navigation.read_albums());
+                    },
+                );
             }
         });
     }
@@ -986,20 +1133,164 @@ impl Navigation {
                 };
                 match changed {
                     Ok(changed) => {
-                        navigation.viewer.dates_changed(&changed);
-                        let ids: HashSet<ItemId> = changed.iter().map(|(id, _)| *id).collect();
+                        navigation.viewer.dates_changed(&changed.times);
+                        let ids: Vec<ItemId> = changed.times.iter().map(|(id, _)| *id).collect();
+                        let known: HashSet<ItemId> = ids.iter().copied().collect();
                         let items: Vec<TimelineItem> = items
                             .into_iter()
-                            .filter(|item| ids.contains(&item.id))
+                            .filter(|item| known.contains(&item.id))
                             .collect();
-                        navigation
-                            .notifications
-                            .show(&date_dialog::changed_note(&items));
+                        if ids.is_empty() {
+                            return;
+                        }
+                        navigation.record(
+                            Entry {
+                                what: date_dialog::changed_what(&items),
+                                undo: Step::Dates(changed.before),
+                                redo: Step::Dates(changed.after),
+                                items: ids,
+                            },
+                            true,
+                        );
                     }
                     Err(error) => navigation.notifications.show(&error),
                 }
             });
         });
+    }
+
+    /// Records `entry`, an action just done, as the next to undo. `noted`:
+    /// a note says what it did, with an Undo button. Otherwise any Undo
+    /// button shown goes, as it would now undo this action instead.
+    fn record(self: &Rc<Self>, entry: Entry, noted: bool) {
+        if noted {
+            let navigation = Rc::downgrade(self);
+            self.notifications
+                .show_undoable(&sentence(&entry.what), move || {
+                    if let Some(navigation) = navigation.upgrade() {
+                        navigation.undo_or_redo(Direction::Undo);
+                    }
+                });
+        } else {
+            self.notifications.withdraw_undo();
+        }
+        self.undo_history.borrow_mut().record(entry);
+    }
+
+    /// Undoes the last action done, or redoes the last one undone, then
+    /// says so. One whose items were all deleted for good since says it
+    /// cannot, and leaves the history.
+    fn undo_or_redo(self: &Rc<Self>, direction: Direction) {
+        let started = Instant::now();
+        let mut history = self.undo_history.borrow_mut();
+        let Some(entry) = history.take(direction) else {
+            return;
+        };
+        if history.all_deleted(&entry) {
+            // It leaves the history: it would fail again.
+            self.notifications.show(match direction {
+                Direction::Undo => "Can’t undo: the items were deleted.",
+                Direction::Redo => "Can’t redo: the items were deleted.",
+            });
+            return;
+        }
+        drop(history);
+        let step = entry.step(direction).clone();
+        self.apply(step, move |navigation, result| {
+            let mut history = navigation.undo_history.borrow_mut();
+            match result {
+                Ok(()) => {
+                    let done = match direction {
+                        Direction::Undo => "Undid",
+                        Direction::Redo => "Redid",
+                    };
+                    navigation
+                        .notifications
+                        .show(&format!("{done}: {}.", entry.what));
+                    glister_profiler::profile!(
+                        "undo: {done} {} items in {:.2}ms",
+                        entry.items.len(),
+                        started.elapsed().as_secs_f64() * 1000.0
+                    );
+                    history.finished(entry, direction);
+                }
+                Err(error) => {
+                    navigation.notifications.show(&error);
+                    history.failed(entry, direction);
+                }
+            }
+        });
+    }
+
+    /// Stores `step` and shows it everywhere, then calls `done` with
+    /// whether it was stored, or the error.
+    fn apply(
+        self: &Rc<Self>,
+        step: Step,
+        done: impl FnOnce(&Rc<Self>, Result<(), String>) + 'static,
+    ) {
+        let source = self.source.clone();
+        let navigation = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            match step {
+                Step::Change(change) => {
+                    let result = source.change(change.clone()).await;
+                    let Some(navigation) = navigation.upgrade() else {
+                        return;
+                    };
+                    let result = result.map(|changed| navigation.show_change(&change, changed));
+                    done(&navigation, result);
+                }
+                Step::Dates(dates) => {
+                    let result = source.restore_dates(dates).await;
+                    let Some(navigation) = navigation.upgrade() else {
+                        return;
+                    };
+                    // The timeline is read again, with the dates put back.
+                    let result = result.map(|times| navigation.viewer.dates_changed(&times));
+                    done(&navigation, result);
+                }
+            }
+        });
+    }
+
+    /// `change`, stored, changed `changed`: every view shows it.
+    fn show_change(self: &Rc<Self>, change: &LibraryChange, changed: Vec<ItemId>) {
+        let changed: HashSet<ItemId> = changed.into_iter().collect();
+        match change {
+            LibraryChange::Favourite { favourite, .. } => {
+                self.favourites_changed(&changed, *favourite);
+            }
+            LibraryChange::AddToAlbum { .. } | LibraryChange::RemoveFromAlbum { .. } => {
+                self.refresh_collection();
+            }
+            LibraryChange::RenameAlbum { .. }
+            | LibraryChange::DeleteAlbum(_)
+            | LibraryChange::RestoreAlbum { .. } => {
+                glib::spawn_future_local(self.read_albums());
+            }
+            LibraryChange::MoveToTrash(_) => {
+                self.trashed(&changed);
+            }
+            LibraryChange::Restore(_) => {
+                self.restored(&changed);
+            }
+        }
+    }
+
+    /// What `ids` are, in a sentence, from the timeline's and the Trash's
+    /// items: "2 photos and 1 video".
+    fn items_text(&self, ids: &[ItemId]) -> String {
+        let ids: HashSet<ItemId> = ids.iter().copied().collect();
+        let items: Vec<TimelineItem> = self
+            .items
+            .borrow()
+            .iter()
+            .chain(self.trash.borrow().iter())
+            .filter(|item| ids.contains(&item.id))
+            .cloned()
+            .collect();
+        albums::items_text(&items)
     }
 
     /// People was turned on or off, or deleted.
@@ -1027,16 +1318,14 @@ impl Navigation {
     }
 }
 
-/// What the `changed` ones among `items` are, in a sentence; `None` if
-/// none changed.
-fn changed_text(items: &[TimelineItem], changed: &[ItemId]) -> Option<String> {
-    let changed: HashSet<ItemId> = changed.iter().copied().collect();
-    let items: Vec<TimelineItem> = items
-        .iter()
-        .filter(|item| changed.contains(&item.id))
-        .cloned()
-        .collect();
-    (!items.is_empty()).then(|| albums::items_text(&items))
+/// `what` as a sentence: "moved 2 photos to the Trash" becomes "Moved 2
+/// photos to the Trash."
+fn sentence(what: &str) -> String {
+    let mut characters = what.chars();
+    let first = characters
+        .next()
+        .map(|first| first.to_uppercase().to_string());
+    format!("{}{}.", first.unwrap_or_default(), characters.as_str())
 }
 
 /// Adds `added` to `items`, in place of any with the same id, keeping the
@@ -1227,6 +1516,7 @@ pub fn build(
         source: source.clone(),
         notifications: notifications.clone(),
         date_mode: Rc::default(),
+        undo_history: RefCell::default(),
     });
     window.insert_action_group(selection_actions::GROUP, Some(&navigation.selection.group));
     navigation
@@ -1487,6 +1777,29 @@ pub fn build(
         })),
     ));
     window.add_controller(delete);
+    // Ctrl+Z undoes the last change, and Ctrl+Shift+Z redoes the last one
+    // undone, except in a text field, which undoes its own typing.
+    let history_keys = gtk::ShortcutController::new();
+    history_keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    for (trigger, direction) in [
+        ("<Control>z", Direction::Undo),
+        ("<Control><Shift>z", Direction::Redo),
+    ] {
+        let weak = Rc::downgrade(&navigation);
+        history_keys.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string(trigger),
+            Some(gtk::CallbackAction::new(move |window, _| {
+                match weak.upgrade().filter(|_| !typing(window)) {
+                    Some(navigation) => {
+                        navigation.undo_or_redo(direction);
+                        glib::Propagation::Stop
+                    }
+                    None => glib::Propagation::Proceed,
+                }
+            })),
+        ));
+    }
+    window.add_controller(history_keys);
     let weak = Rc::downgrade(&navigation);
     sidebar.connect_activated(move |destination| {
         if let Some(navigation) = weak.upgrade() {

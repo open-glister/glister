@@ -23,9 +23,9 @@ use std::{
 use gtk::{gdk, glib, prelude::*};
 
 use crate::source::{
-    Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, DateChange, ImportBatch, ImportReport,
-    ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture,
-    MediaKind, ShotwellSearch, TimelineItem,
+    Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, DateChange, DatesChanged, ImportBatch,
+    ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime,
+    LocalFuture, MediaKind, ShotwellSearch, StoredDate, TimelineItem,
 };
 
 /// How many items the demo library holds.
@@ -503,6 +503,18 @@ impl MemoryAlbums {
         let id = match &change {
             LibraryChange::Favourite { items, .. } => return Ok(items.clone()),
             LibraryChange::MoveToTrash(_) | LibraryChange::Restore(_) => return Ok(Vec::new()),
+            LibraryChange::RestoreAlbum { album, name, items } => {
+                let mut albums = self.albums.borrow_mut();
+                if albums.iter().any(|(known, _)| known.id == *album) {
+                    return Err("The album exists already.".to_owned());
+                }
+                let restored = Album {
+                    id: *album,
+                    name: name.clone(),
+                };
+                albums.push((restored, items.clone()));
+                return Ok(items.clone());
+            }
             LibraryChange::AddToAlbum { album, .. }
             | LibraryChange::RemoveFromAlbum { album, .. }
             | LibraryChange::RenameAlbum { album, .. }
@@ -518,7 +530,8 @@ impl MemoryAlbums {
         match change {
             LibraryChange::Favourite { .. }
             | LibraryChange::MoveToTrash(_)
-            | LibraryChange::Restore(_) => {}
+            | LibraryChange::Restore(_)
+            | LibraryChange::RestoreAlbum { .. } => {}
             LibraryChange::AddToAlbum { items, .. } => {
                 for item in items {
                     if !held.contains(&item) {
@@ -536,7 +549,7 @@ impl MemoryAlbums {
             }
             LibraryChange::RenameAlbum { name, .. } => album.name = name,
             LibraryChange::DeleteAlbum(_) => {
-                albums.remove(index);
+                changed = albums.remove(index).1;
             }
         }
         Ok(changed)
@@ -716,6 +729,15 @@ impl LibrarySource for DemoSource {
         &self,
         _ids: Vec<ItemId>,
         _change: DateChange,
+    ) -> LocalFuture<Result<DatesChanged, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library's dates cannot change.".to_owned(),
+        )))
+    }
+
+    fn restore_dates(
+        &self,
+        _dates: Vec<StoredDate>,
     ) -> LocalFuture<Result<Vec<(ItemId, LocalDateTime)>, String>> {
         Box::pin(std::future::ready(Err(
             "The demo library's dates cannot change.".to_owned(),

@@ -164,9 +164,9 @@ pub fn leap_day_note(items: &[TimelineItem], change: DateChange) -> Option<Strin
         .then(|| format!("{year} is not a leap year: 29 February becomes 28 February."))
 }
 
-/// The note once the dates of `items` changed.
-pub fn changed_note(items: &[TimelineItem]) -> String {
-    format!("Changed the date of {}", counted(items))
+/// What changing the dates of `items` did, as the undo history says it.
+pub fn changed_what(items: &[TimelineItem]) -> String {
+    format!("changed the date of {}", counted(items))
 }
 
 /// The date and time fields.
@@ -612,9 +612,9 @@ mod tests {
             item(3, at(2012, 3, 12, 14, 15), true),
         ];
         assert_eq!(
-            changed_note(&items),
-            "Changed the date of 2 photos and 1 video"
+            changed_what(&items),
+            "changed the date of 2 photos and 1 video"
         );
-        assert_eq!(changed_note(&items[..1]), "Changed the date of 1 photo");
+        assert_eq!(changed_what(&items[..1]), "changed the date of 1 photo");
     }
 }

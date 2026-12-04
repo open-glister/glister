@@ -61,6 +61,13 @@ pub enum LibraryChange {
     },
     /// The album goes; its items stay in the library.
     DeleteAlbum(AlbumId),
+    /// The deleted album comes back with its id and name, holding those
+    /// of `items` still in the library: what undoes its deletion.
+    RestoreAlbum {
+        album: AlbumId,
+        name: String,
+        items: Vec<ItemId>,
+    },
     /// These items go to the Trash: out of every view but the Trash's,
     /// their files untouched.
     MoveToTrash(Vec<ItemId>),
@@ -183,6 +190,30 @@ pub enum DateChange {
 /// items imported together share it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ImportBatch(pub i64);
+
+/// An item's capture time exactly as the library stores it: what undoing
+/// or redoing a change of dates puts back. The interface reads only `id`;
+/// it hands the rest back to the library untouched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoredDate {
+    pub id: ItemId,
+    /// The wall-clock time with its UTC offset in seconds, when known;
+    /// `None`: the item has no capture time, and shows its import time.
+    pub captured: Option<(LocalDateTime, Option<i32>)>,
+    /// The library's record of who set it.
+    pub marks: u32,
+}
+
+/// What a change of dates did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DatesChanged {
+    /// Each changed item with its new time.
+    pub times: Vec<(ItemId, LocalDateTime)>,
+    /// The changed items as they were: what undoes the change.
+    pub before: Vec<StoredDate>,
+    /// The changed items as the change left them: what redoes it.
+    pub after: Vec<StoredDate>,
+}
 
 /// One photo or video on the timeline.
 #[derive(Clone, Debug, PartialEq)]
@@ -330,12 +361,20 @@ pub trait LibrarySource {
     fn shotwell(&self) -> LocalFuture<Result<ShotwellSearch, String>>;
 
     /// Changes the capture date and time of `ids` as `change` says.
-    /// Completes with each changed item's new time; the timeline changes
-    /// at once.
+    /// Completes with what changed; the timeline changes at once.
     fn change_dates(
         &self,
         ids: Vec<ItemId>,
         change: DateChange,
+    ) -> LocalFuture<Result<DatesChanged, String>>;
+
+    /// Puts back `dates` exactly, as [`LibrarySource::change_dates`]
+    /// reported them, for the items that still exist: what undoes or
+    /// redoes a change of dates. Completes with each item put back and
+    /// its time on the timeline, which changes at once.
+    fn restore_dates(
+        &self,
+        dates: Vec<StoredDate>,
     ) -> LocalFuture<Result<Vec<(ItemId, LocalDateTime)>, String>>;
 
     /// Imports the Shotwell library [`LibrarySource::shotwell`] found,
@@ -361,8 +400,8 @@ pub trait LibrarySource {
     ) -> LocalFuture<Result<AlbumId, String>>;
 
     /// Stores `change`. Completes once stored with the items it changed
-    /// (none for a rename; for an album's deletion, the items it held), or
-    /// with an error to show. The
+    /// (none for a rename; for an album's deletion, the items it held; for
+    /// its restoration, those it holds again), or with an error to show. The
     /// timeline is not read again for it: the interface shows the change
     /// itself.
     fn change(&self, change: LibraryChange) -> LocalFuture<Result<Vec<ItemId>, String>>;

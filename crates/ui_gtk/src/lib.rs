@@ -40,6 +40,7 @@ mod thumbnails;
 mod tile;
 mod timeline_view;
 mod trash;
+mod undo;
 mod viewer;
 #[cfg(test)]
 mod widget_tests;
