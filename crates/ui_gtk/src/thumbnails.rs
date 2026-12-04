@@ -4,6 +4,12 @@
 //! The thumbnails the timeline showed recently, so that scrolling back
 //! shows them at once. Sizes come in a few steps, so a tile reuses a
 //! thumbnail across small changes of its size.
+//!
+//! [`forget_all`] empties every cache at once (the timelines' and the
+//! viewer's), for when what thumbnails are made from changed under the
+//! same items, as when a Shotwell import changes their edits.
+
+use std::cell::Cell;
 
 use gtk::{gdk, prelude::*};
 use hashlink::LruCache;
@@ -27,6 +33,19 @@ pub fn edge_for(pixels: f32) -> u32 {
         .unwrap_or(EDGES[EDGES.len() - 1])
 }
 
+thread_local! {
+    /// Bumped by [`forget_all`]; each cache empties itself once it sees a
+    /// new value. Caches live on the GTK thread only.
+    static GENERATION: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Empties every thumbnail cache: the next tiles shown ask the source for
+/// their thumbnails again. Call it on the GTK thread before the timeline
+/// that shows the changed pictures is set.
+pub fn forget_all() {
+    GENERATION.with(|generation| generation.set(generation.get() + 1));
+}
+
 fn texture_bytes(texture: &gdk::Texture) -> usize {
     texture.width() as usize * texture.height() as usize * 4
 }
@@ -36,6 +55,8 @@ pub struct ThumbnailCache {
     entries: LruCache<(ItemId, u32), gdk::Texture>,
     bytes: usize,
     budget: usize,
+    /// The [`GENERATION`] the entries were made in.
+    generation: u64,
 }
 
 impl Default for ThumbnailCache {
@@ -50,23 +71,40 @@ impl ThumbnailCache {
             entries: LruCache::new_unbounded(),
             bytes: 0,
             budget,
+            generation: GENERATION.with(Cell::get),
+        }
+    }
+
+    /// Whether the entries were made before [`forget_all`] was last called.
+    fn is_stale(&self) -> bool {
+        self.generation != GENERATION.with(Cell::get)
+    }
+
+    /// Drops the entries if [`forget_all`] was called since they were made.
+    fn refresh(&mut self) {
+        if self.is_stale() {
+            self.entries.clear();
+            self.bytes = 0;
+            self.generation = GENERATION.with(Cell::get);
         }
     }
 
     /// The thumbnail of `id` at `edge`, marked as just used.
     pub fn get(&mut self, id: ItemId, edge: u32) -> Option<gdk::Texture> {
+        self.refresh();
         self.entries.get(&(id, edge)).cloned()
     }
 
     /// Whether the thumbnail of `id` at `edge` is kept, without marking it
     /// as used.
     pub fn contains(&self, id: ItemId, edge: u32) -> bool {
-        self.entries.contains_key(&(id, edge))
+        !self.is_stale() && self.entries.contains_key(&(id, edge))
     }
 
     /// Keep `texture`, dropping the least recently used thumbnails beyond
     /// the budget.
     pub fn insert(&mut self, id: ItemId, edge: u32, texture: gdk::Texture) {
+        self.refresh();
         self.bytes += texture_bytes(&texture);
         if let Some(replaced) = self.entries.insert((id, edge), texture) {
             self.bytes -= texture_bytes(&replaced);
@@ -104,6 +142,21 @@ mod tests {
         assert_eq!(edge_for(128.0), 128);
         assert_eq!(edge_for(129.0), 256);
         assert_eq!(edge_for(2000.0), 512);
+    }
+
+    #[test]
+    fn forgetting_empties_every_cache() {
+        let (mut timeline, mut viewer) = (ThumbnailCache::default(), ThumbnailCache::default());
+        timeline.insert(ItemId(1), 128, texture(16));
+        viewer.insert(ItemId(1), 512, texture(16));
+        forget_all();
+        assert!(!timeline.contains(ItemId(1), 128));
+        assert!(timeline.get(ItemId(1), 128).is_none());
+        assert!(viewer.get(ItemId(1), 512).is_none());
+        // Filled again, it keeps what it gets from then on.
+        timeline.insert(ItemId(1), 128, texture(16));
+        assert!(timeline.get(ItemId(1), 128).is_some());
+        assert_eq!(timeline.bytes, 16 * 16 * 4);
     }
 
     #[test]

@@ -271,6 +271,29 @@ fn with_files(
     (items, files)
 }
 
+/// Puts `read` among the files the interface's thumbnails are made from.
+/// When an item's Shotwell edits changed (a re-import), the thumbnails the
+/// interface keeps are forgotten, to be made again with the new edits.
+fn install(files: &RefCell<HashMap<ItemId, ThumbnailFile>>, read: HashMap<ItemId, ThumbnailFile>) {
+    let mut files = files.borrow_mut();
+    let changed = |edited: &HashMap<ItemId, ThumbnailFile>,
+                   other: &HashMap<ItemId, ThumbnailFile>| {
+        edited
+            .iter()
+            .filter(|(_, file)| file.edited.is_some())
+            .any(|(id, file)| {
+                other
+                    .get(id)
+                    .is_some_and(|known| known.edited != file.edited)
+            })
+    };
+    let edits_changed = changed(&read, &files) || changed(&files, &read);
+    files.extend(read);
+    if edits_changed {
+        glister_ui_gtk::thumbnails::forget_all();
+    }
+}
+
 /// The first of `candidates` that is a file.
 fn find_shotwell(candidates: &[PathBuf]) -> Option<&Path> {
     candidates
@@ -625,7 +648,7 @@ impl LibrarySource for StoreSource {
             })??;
             // Added to: the Trash's items stay, as an item read before
             // does unless deleted for good.
-            files.borrow_mut().extend(thumbnail_files);
+            install(&files, thumbnail_files);
             // Files are read once the timeline is up, not before.
             if let Some(changed) = changed {
                 indexer.request(&library, &changed);
@@ -1210,7 +1233,7 @@ impl LibrarySource for StoreSource {
                 .recv()
                 .await
                 .map_err(|_| "The library is not open.".to_owned())??;
-            files.borrow_mut().extend(thumbnail_files);
+            install(&files, thumbnail_files);
             Ok(items)
         })
     }

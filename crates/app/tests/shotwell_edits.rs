@@ -111,6 +111,7 @@ fn shotwell_edits_show_in_the_timeline_thumbnail_and_viewer() {
     // then cropped to 300 × 200 inside the red half, turned a quarter
     // clockwise in Shotwell, and made grey.
     let mut edited = SyntheticPhoto::new(1, photo.to_string_lossy().into_owned());
+    let edited_in_shotwell = edited.clone();
     edited.width = 600;
     edited.height = 400;
     edited.orientation = 6;
@@ -128,6 +129,7 @@ fn shotwell_edits_show_in_the_timeline_thumbnail_and_viewer() {
     unreadable.transformations = Some("crop left=1".to_owned());
     let shotwell = dir.path().join("shotwell/photo.db");
     std::fs::create_dir_all(shotwell.parent().expect("parent")).expect("Shotwell folder");
+    let unreadable_in_shotwell = unreadable.clone();
     write_synthetic_shotwell_db(
         &shotwell,
         &SyntheticShotwellLibrary {
@@ -164,7 +166,7 @@ fn shotwell_edits_show_in_the_timeline_thumbnail_and_viewer() {
     let source = StoreSource::open(
         database,
         ThumbnailCache::new(dir.path().join("cache")),
-        Vec::new(),
+        vec![shotwell.clone()],
     );
     let timeline = wait(source.timeline()).expect("the timeline");
     assert_eq!(timeline.len(), 2);
@@ -251,6 +253,38 @@ fn shotwell_edits_show_in_the_timeline_thumbnail_and_viewer() {
         "stored in the original's frame"
     );
     people.stop_scanner();
+
+    // Cropped again in Shotwell and imported again: the thumbnails the
+    // window keeps are forgotten once the timeline has the new edits, and
+    // made again from them.
+    let mut kept = glister_ui_gtk::thumbnails::ThumbnailCache::default();
+    kept.insert(edited.id, 512, thumbnail.clone());
+    let mut recropped = edited_in_shotwell;
+    recropped.transformations = Some("[crop]\nleft=0\ntop=0\nright=99\nbottom=99\n".to_owned());
+    std::fs::remove_file(&shotwell).expect("replace Shotwell's database");
+    write_synthetic_shotwell_db(
+        &shotwell,
+        &SyntheticShotwellLibrary {
+            photos: vec![recropped, unreadable_in_shotwell],
+            ..SyntheticShotwellLibrary::default()
+        },
+    )
+    .expect("Shotwell db");
+    let report = wait(source.import_shotwell(Box::new(|_| {}))).expect("import again");
+    assert_eq!(report.updated, 2);
+    assert!(
+        kept.get(edited.id, 512).is_some(),
+        "kept until the timeline changes"
+    );
+    let timeline = wait(source.timeline()).expect("the new timeline");
+    let square = timeline
+        .iter()
+        .find(|item| item.id == edited.id)
+        .expect("the edited photo");
+    assert_eq!(square.aspect_ratio, 1.0);
+    assert!(kept.get(edited.id, 512).is_none(), "forgotten");
+    let thumbnail = wait(source.thumbnail(edited.id, 1000)).expect("thumbnail");
+    assert_eq!((thumbnail.width(), thumbnail.height()), (100, 100));
 
     assert_eq!(
         fingerprint(&photo).expect("the original's state"),

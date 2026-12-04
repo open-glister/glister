@@ -43,8 +43,17 @@ impl CropBox {
         Self {
             left,
             top,
-            right: if right <= left { left + 1 } else { right },
-            bottom: if bottom <= top { top + 1 } else { bottom },
+            // Saturating: Shotwell's `int` would wrap on a hostile value.
+            right: if right <= left {
+                left.saturating_add(1)
+            } else {
+                right
+            },
+            bottom: if bottom <= top {
+                top.saturating_add(1)
+            } else {
+                bottom
+            },
         }
     }
 

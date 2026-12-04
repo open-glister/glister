@@ -45,6 +45,19 @@ fn box_is_made_as_shotwell_makes_it() {
 }
 
 #[test]
+fn hostile_boxes_do_not_overflow() {
+    let largest = CropBox::new(i32::MAX, i32::MAX, 0, 0);
+    assert_eq!((largest.right, largest.bottom), (i32::MAX, i32::MAX));
+    assert_eq!(largest.region(100, 50), Some((98, 48, 2, 2)));
+    let (edits, problems) = crate::Edits::from_shotwell(&format!(
+        "[crop]\nleft={max}\ntop={max}\nright={max}\nbottom={max}\n",
+        max = i32::MAX
+    ));
+    assert!(problems.is_empty());
+    assert_eq!(edits.geometry_size(100, 50), (2, 2));
+}
+
+#[test]
 fn crop_region_is_inclusive_and_kept_inside() {
     // Inclusive bounds: 10..=19 is 10 pixels wide.
     assert_eq!(

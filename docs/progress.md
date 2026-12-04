@@ -568,8 +568,10 @@
   On a 52,000-item store with 5,200 edited photos, the edits query takes 3 ms and reading
   them 22 ms (about 4 µs each), on the library thread, per timeline read. Not done: rotations
   made in Shotwell without other edits (the file's orientation still shows), copies an
-  external editor wrote, a running window seeing edits changed by a re-import before the
-  next timeline read.
+  external editor wrote. Review fixes: a re-import that changes an item's edits empties the
+  window's in-memory thumbnail caches (timelines' and viewer's) when the timeline takes the
+  new edits, so no stale or distorted texture is served; a hostile crop box no longer
+  overflows.
 - 2026-12-04: faces mode on photos edited in Shotwell (#29 follow-up). Faces stay found and
   stored in the photo as its file shows it (the scanner and the face crops decode the
   original, upright by its own orientation); faces mode moves each box into the edited

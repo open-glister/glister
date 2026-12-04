@@ -41,7 +41,7 @@ mod sidebar;
 mod slideshow;
 pub mod source;
 mod style;
-mod thumbnails;
+pub mod thumbnails;
 mod tile;
 mod timeline_view;
 mod trash;
