@@ -1141,6 +1141,8 @@ impl Navigation {
                             .filter(|item| known.contains(&item.id))
                             .collect();
                         if ids.is_empty() {
+                            // Nothing to undo either: the history stays.
+                            navigation.notifications.show("Already at that date.");
                             return;
                         }
                         navigation.record(

@@ -621,11 +621,14 @@ impl LibrarySource for StoreSource {
             self.sidecars.clone(),
         );
         Box::pin(async move {
-            let changes = write
+            let mut changes = write
                 .recv()
                 .await
                 .map_err(|_| "The library is not open.".to_owned())?
                 .map_err(|error| format!("Cannot change the dates: {error}"))?;
+            // An item already at that date, edited, did not change: there
+            // is nothing to show or undo for it.
+            changes.retain(|change| change.before() != change.after());
             glister_profiler::profile!(
                 "dates: {} items changed in {:.1}ms",
                 changes.len(),
@@ -978,6 +981,12 @@ mod tests {
                 assert_eq!(changed.times, [(newest, LocalDateTime(637_243_200))]);
                 assert_eq!(reloaded[1].id, newest);
                 assert_eq!(reloaded[1].captured_at, LocalDateTime(637_243_200));
+                // The same year again changes nothing: nothing to undo.
+                let again = context
+                    .block_on(source.change_dates(vec![newest], DateChange::Year(1990)))
+                    .expect("changed");
+                assert!(again.times.is_empty(), "{:?}", again.times);
+                assert!(again.before.is_empty() && again.after.is_empty());
 
                 // The sidecar follows, written on its own thread.
                 let sidecar = dir.path().join("a.jpg.xmp");

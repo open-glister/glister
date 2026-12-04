@@ -179,9 +179,11 @@ impl LibrarySource for SmallLibrary {
         };
         let (mut times, mut before, mut after) = (Vec::new(), Vec::new(), Vec::new());
         for item in &mut items {
-            if ids.contains(&item.id) {
+            let moved = crate::date_dialog::moved(change, reference, item.captured_at);
+            // Like the library, those already at that date did not change.
+            if ids.contains(&item.id) && !(item.dated && moved == item.captured_at) {
                 before.push(stored(item, 0));
-                item.captured_at = crate::date_dialog::moved(change, reference, item.captured_at);
+                item.captured_at = moved;
                 item.dated = true;
                 times.push((item.id, item.captured_at));
                 after.push(stored(item, 1));
@@ -3252,6 +3254,47 @@ fn a_date_change_is_undone_exactly_and_redone() {
     assert!(press_shortcut(&window, "<Shift><Control>z"));
     assert_eq!(moved(&view), 3);
     assert_eq!(library.restored_dates.borrow().len(), 2);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_date_already_set_records_nothing_and_keeps_redo() {
+    let items = generate_items(60, 7);
+    let library = Rc::new(SmallLibrary::new(items.clone()));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let set_year = |year: &str| {
+        assert!(press_shortcut(&window, "<Shift><Control>d"));
+        let dialog = date_dialog(&window)
+            .expect("the dialog")
+            .upcast::<gtk::Widget>();
+        let field = date_field(&dialog, "Year");
+        type_into(&field, year);
+        press_enter_in(&field);
+    };
+    let moved = |view: &TimelineView| {
+        view.items()
+            .iter()
+            .filter(|item| item.captured_at.civil().year == 1990)
+            .count()
+    };
+    click(&view, 0, NONE);
+    set_year("1990");
+    assert_eq!(moved(&view), 1);
+    assert!(press_shortcut(&window, "<Control>z"));
+    assert_eq!(moved(&view), 0);
+
+    // The newest picture's own year: nothing changes.
+    click(&view, 0, NONE);
+    let year = view.items()[0].captured_at.civil().year;
+    set_year(&year.to_string());
+
+    assert!(label_shown(&root, "Already at that date."));
+    // What was undone can still be redone.
+    assert!(press_shortcut(&window, "<Shift><Control>z"));
+    assert_eq!(moved(&view), 1);
+    assert!(label_shown(&root, "Redid: changed the date of 1 photo."));
     window.close();
     run_for(Duration::from_millis(50));
 }
