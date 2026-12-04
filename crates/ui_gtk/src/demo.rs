@@ -776,6 +776,11 @@ impl LibrarySource for DemoSource {
         Box::pin(std::future::ready(None))
     }
 
+    /// The demo's items have no file: there is nothing to share.
+    fn originals(&self, _ids: &[ItemId]) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
     fn is_empty(&self) -> LocalFuture<Result<bool, String>> {
         Box::pin(std::future::ready(Ok(false)))
     }

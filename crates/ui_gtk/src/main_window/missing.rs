@@ -141,6 +141,8 @@ impl Navigation {
     /// The items missing changed: Missing files and its count follow.
     fn missing_changed(self: &Rc<Self>) {
         self.sidebar.set_missing_count(self.missing_items().len());
+        // Sharing waits for every original.
+        self.update_selection();
         if self.current.get() == Page::Missing {
             self.refresh_collection();
         }

@@ -41,6 +41,7 @@ mod search_field;
 mod selection;
 mod selection_actions;
 mod settings_page;
+mod share;
 mod shortcuts;
 mod sidebar;
 mod slideshow;

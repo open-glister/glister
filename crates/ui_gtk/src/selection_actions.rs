@@ -4,14 +4,16 @@
 //! What can be done with the selection of the timeline shown: one list,
 //! [`Action::ALL`], which feeds both the header (while something is
 //! selected) and the pictures' context menu: open, play a slideshow,
-//! change the date, export copies, mark as favourites, add to an album or
+//! change the date, export copies, share (copy, send by email, open with,
+//! set as wallpaper: [`crate::share`]), mark as favourites, add to an album or
 //! take out of the album shown, tag or take the tag shown off, move to
 //! the Trash (or, in the Trash, restore or delete for good), remove from
 //! the library those whose original is missing, select.
 //!
 //! Each action is a window action, `selection.<name>`, enabled while it
 //! applies to the selection: the menu hides the others, and so does the
-//! header. To add an action: a variant here, with its name, label, place
+//! header; the ways to share sit together under the header's Share menu.
+//! To add an action: a variant here, with its name, label, place
 //! in the header and when it applies, then what it does in the main
 //! window (`Navigation::act`).
 
@@ -19,6 +21,7 @@ use gtk::{gio, glib, prelude::*};
 
 use crate::{
     header_actions::HeaderItem,
+    share::Share,
     shortcuts::{self, Command},
     source::{MediaKind, TimelineItem},
 };
@@ -33,6 +36,7 @@ pub enum Action {
     Slideshow,
     ChangeDate,
     Export,
+    Share(Share),
     AddFavourite,
     RemoveFavourite,
     AddToAlbum,
@@ -55,11 +59,14 @@ enum InHeader {
     Label,
     /// An icon with the label as tooltip, always shown.
     Icon(&'static str),
+    /// In the Share menu, whose button, among those with a label, shows
+    /// while one of them applies: while copying does.
+    Share,
 }
 
 /// The menu's section of the actions on the selection itself: their icons
 /// come first in the header, next to the count.
-const SELECTION_SECTION: u8 = 3;
+const SELECTION_SECTION: u8 = 4;
 
 /// The selection an action may apply to.
 pub struct Selected {
@@ -79,18 +86,24 @@ pub struct Selected {
     pub trash: bool,
     /// Whether the timeline shown is Missing files.
     pub missing: bool,
+    /// How many of the selected items' originals are missing.
+    pub originals_missing: usize,
     /// Whether People is on.
     pub people: bool,
 }
 
 impl Action {
     /// Every action, in the menu's order; the header keeps it.
-    pub const ALL: [Action; 17] = [
+    pub const ALL: [Action; 21] = [
         Action::Open,
         Action::Faces,
         Action::Slideshow,
         Action::ChangeDate,
         Action::Export,
+        Action::Share(Share::Copy),
+        Action::Share(Share::Email),
+        Action::Share(Share::OpenWith),
+        Action::Share(Share::Wallpaper),
         Action::AddFavourite,
         Action::RemoveFavourite,
         Action::AddToAlbum,
@@ -112,6 +125,7 @@ impl Action {
             Action::Slideshow => "slideshow",
             Action::ChangeDate => "change-date",
             Action::Export => "export",
+            Action::Share(share) => share.name(),
             Action::AddFavourite => "add-favourite",
             Action::RemoveFavourite => "remove-favourite",
             Action::AddToAlbum => "add-to-album",
@@ -134,6 +148,7 @@ impl Action {
             Action::Slideshow => "Slideshow",
             Action::ChangeDate => "Change date and time…",
             Action::Export => "Export…",
+            Action::Share(share) => share.label(),
             Action::AddFavourite => "Add to favourites",
             Action::RemoveFavourite => "Remove from favourites",
             Action::AddToAlbum => "Add to album…",
@@ -149,8 +164,8 @@ impl Action {
         }
     }
 
-    /// The menu's section: opening the pictures, organising them, the
-    /// Trash, then the selection itself.
+    /// The menu's section: opening the pictures, sharing them, organising
+    /// them, the Trash, then the selection itself.
     fn section(self) -> u8 {
         match self {
             Action::Open
@@ -158,16 +173,17 @@ impl Action {
             | Action::Slideshow
             | Action::ChangeDate
             | Action::Export => 0,
+            Action::Share(_) => 1,
             Action::AddFavourite
             | Action::RemoveFavourite
             | Action::AddToAlbum
             | Action::RemoveFromAlbum
             | Action::AddTag
-            | Action::RemoveTag => 1,
+            | Action::RemoveTag => 2,
             Action::MoveToTrash
             | Action::Restore
             | Action::DeleteForGood
-            | Action::RemoveFromLibrary => 2,
+            | Action::RemoveFromLibrary => 3,
             Action::SelectAll | Action::SelectNone => SELECTION_SECTION,
         }
     }
@@ -194,6 +210,7 @@ impl Action {
             // header offer it.
             Action::Slideshow | Action::SelectAll => InHeader::No,
             Action::SelectNone => InHeader::Icon("window-close-symbolic"),
+            Action::Share(_) => InHeader::Share,
         }
     }
 
@@ -203,6 +220,7 @@ impl Action {
             Action::Slideshow => Command::Slideshow,
             Action::ChangeDate => Command::ChangeDate,
             Action::Export => Command::Export,
+            Action::Share(Share::Copy) => Command::Copy,
             Action::AddFavourite | Action::RemoveFavourite => Command::Favourite,
             Action::AddTag => Command::AddTag,
             Action::MoveToTrash | Action::DeleteForGood => Command::Delete,
@@ -216,7 +234,8 @@ impl Action {
     /// Whether the action applies to `selected`. In the Trash, a picture
     /// can only be opened, restored or deleted for good. A slideshow plays
     /// the selection, or the whole view when one item at most is selected,
-    /// so it applies without a selection.
+    /// so it applies without a selection. Sharing needs every selected
+    /// item's original.
     pub fn applies(self, selected: &Selected) -> bool {
         let organised = selected.count > 0 && !selected.trash;
         let trashed = selected.count > 0 && selected.trash;
@@ -232,6 +251,11 @@ impl Action {
             }
             Action::Slideshow => selected.total > 0 && !selected.trash,
             Action::ChangeDate | Action::Export => organised,
+            Action::Share(share) => {
+                organised
+                    && selected.originals_missing == 0
+                    && share.applies(selected.count, selected.single.as_ref())
+            }
             Action::AddFavourite => organised && selected.favourites < selected.count,
             Action::RemoveFavourite => organised && selected.favourites == selected.count,
             Action::AddToAlbum | Action::AddTag | Action::MoveToTrash => organised,
@@ -253,7 +277,7 @@ pub struct SelectionActions {
     actions: Vec<(Action, gio::SimpleAction)>,
     /// "3 selected".
     count: gtk::Label,
-    /// The header's buttons, by action.
+    /// The header's buttons, by action; the Share menu's is copying's.
     buttons: Vec<(Action, gtk::Button)>,
 }
 
@@ -266,6 +290,7 @@ impl SelectionActions {
         let mut section = gio::Menu::new();
         let mut actions = Vec::new();
         let mut buttons = Vec::new();
+        let share_menu = gio::Menu::new();
         for (position, action) in Action::ALL.into_iter().enumerate() {
             let simple = gio::SimpleAction::new(action.name(), None);
             simple.set_enabled(false);
@@ -288,6 +313,20 @@ impl SelectionActions {
 
             let button = match action.in_header() {
                 InHeader::No => continue,
+                InHeader::Share => {
+                    share_menu.append_item(&item);
+                    if action != Action::Share(Share::Copy) {
+                        continue;
+                    }
+                    let button = gtk::Button::with_label(crate::share::SHARE_LABEL);
+                    let menu = share_menu.clone();
+                    button.connect_clicked(move |button| {
+                        crate::share::popup_menu(menu.upcast_ref(), button);
+                    });
+                    button.set_visible(false);
+                    buttons.push((action, button));
+                    continue;
+                }
                 InHeader::Label => gtk::Button::with_label(action.label()),
                 InHeader::Icon(icon) => {
                     let button = gtk::Button::from_icon_name(icon);
@@ -314,7 +353,8 @@ impl SelectionActions {
     }
 
     /// The header's items: the count and its icon (clearing it), the
-    /// other icons (the favourite's heart), then the actions with a label.
+    /// other icons (the favourite's heart), then the actions with a label,
+    /// the Share menu's among them.
     /// Each shows only while something is selected and the action applies.
     pub fn header_items(&self) -> Vec<HeaderItem> {
         let icons = |of_selection: bool| {
@@ -329,7 +369,7 @@ impl SelectionActions {
         let labelled = self
             .buttons
             .iter()
-            .filter(|(action, _)| matches!(action.in_header(), InHeader::Label))
+            .filter(|(action, _)| matches!(action.in_header(), InHeader::Label | InHeader::Share))
             .map(|(_, button)| HeaderItem::Button(button.clone()));
         std::iter::once(HeaderItem::Pinned(self.count.clone().upcast()))
             .chain(icons(true))
@@ -361,6 +401,13 @@ impl SelectionActions {
         }
     }
 
+    /// Whether `action` applies to the selection.
+    pub fn is_enabled(&self, action: Action) -> bool {
+        self.actions
+            .iter()
+            .any(|(known, simple)| *known == action && simple.is_enabled())
+    }
+
     /// Runs `action` if it applies: for shortcuts. Whether it ran.
     pub fn activate(&self, action: Action) -> bool {
         let Some((_, simple)) = self.actions.iter().find(|(known, _)| *known == action) else {
@@ -389,6 +436,7 @@ mod tests {
             tag: false,
             trash: false,
             missing: false,
+            originals_missing: 0,
             people,
         }
     }
@@ -403,6 +451,12 @@ mod tests {
     #[test]
     fn each_action_applies_to_the_selection_it_suits() {
         use Action::*;
+        let (copy, email, open_with, wallpaper) = (
+            Share(crate::share::Share::Copy),
+            Share(crate::share::Share::Email),
+            Share(crate::share::Share::OpenWith),
+            Share(crate::share::Share::Wallpaper),
+        );
         let items = generate_items(200, 3);
         let photo = items
             .iter()
@@ -421,6 +475,10 @@ mod tests {
                 Slideshow,
                 ChangeDate,
                 Export,
+                copy,
+                email,
+                open_with,
+                wallpaper,
                 AddFavourite,
                 AddToAlbum,
                 AddTag,
@@ -437,6 +495,10 @@ mod tests {
                 Slideshow,
                 ChangeDate,
                 Export,
+                copy,
+                email,
+                open_with,
+                wallpaper,
                 AddFavourite,
                 AddToAlbum,
                 AddTag,
@@ -452,6 +514,9 @@ mod tests {
                 Slideshow,
                 ChangeDate,
                 Export,
+                copy,
+                email,
+                open_with,
                 AddFavourite,
                 AddToAlbum,
                 AddTag,
@@ -466,6 +531,8 @@ mod tests {
                 Slideshow,
                 ChangeDate,
                 Export,
+                copy,
+                email,
                 AddFavourite,
                 AddToAlbum,
                 AddTag,
@@ -480,6 +547,8 @@ mod tests {
                 Slideshow,
                 ChangeDate,
                 Export,
+                copy,
+                email,
                 AddFavourite,
                 AddToAlbum,
                 AddTag,
@@ -530,6 +599,16 @@ mod tests {
         };
         assert!(!tagged(false).contains(&Action::RemoveTag));
         assert!(tagged(true).contains(&Action::RemoveTag));
+        // Nothing is shared while an original is missing.
+        let copy = Action::Share(crate::share::Share::Copy);
+        assert!(applying(&selected(3, None, false)).contains(&copy));
+        assert!(
+            !applying(&Selected {
+                originals_missing: 1,
+                ..selected(3, None, false)
+            })
+            .contains(&copy)
+        );
         // Only Missing files' pictures can be removed from the library.
         assert!(!applying(&selected(3, None, false)).contains(&Action::RemoveFromLibrary));
         assert!(

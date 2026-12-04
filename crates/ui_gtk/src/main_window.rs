@@ -19,6 +19,9 @@
 //! picture. "Change date and time…" and the favourite's heart also work on
 //! the picture the viewer shows, from its header, Ctrl+Shift+D or Ctrl+D.
 //! "Add tag…" (Ctrl+T) also tags the picture the viewer shows.
+//! The selection, or the picture viewed, can be shared: dragged out,
+//! copied (Ctrl+C), sent by email, opened with another application or set
+//! as wallpaper ([`crate::share`], `share` here).
 //! The window stores what they change, favourites, albums, tags and the Trash,
 //! through the source, then shows the change everywhere without reading
 //! the timeline again. Delete moves the selection, or the picture viewed,
@@ -54,6 +57,7 @@ use std::{
 use gtk::{gio, glib, prelude::*};
 
 mod missing;
+mod share;
 
 use crate::{
     albums,
@@ -76,6 +80,7 @@ use crate::{
     search_field::SearchField,
     selection_actions::{self, Action, Selected, SelectionActions},
     settings_page::SettingsPage,
+    share::{Desktop, Portals, Share},
     shortcuts::{self, Command, Scope},
     sidebar::{Destination, Sidebar},
     source::{
@@ -251,6 +256,8 @@ struct Navigation {
     undo_history: RefCell<History>,
     /// Those changes, and undo and redo, one at a time in the order asked.
     writes: Rc<Writes>,
+    /// What sharing asks of the desktop.
+    desktop: Rc<dyn Desktop>,
 }
 
 impl Navigation {
@@ -300,6 +307,7 @@ impl Navigation {
         self.header.set_visible(false);
         self.viewer
             .allow_slideshow(self.current.get() != Page::Trash);
+        self.viewer.allow_sharing(self.current.get() != Page::Trash);
         self.viewer.open(items, index, origin, opening);
         self.update_selection();
     }
@@ -1599,6 +1607,7 @@ impl Navigation {
             tag: view == self.collection.timeline && matches!(self.current.get(), Page::Tag(_)),
             trash: view == self.collection.timeline && self.current.get() == Page::Trash,
             missing: view == self.collection.timeline && self.current.get() == Page::Missing,
+            originals_missing: view.selected_missing(&self.missing.borrow()),
             people: self.enabled.get(),
         });
         self.selection.update(selected.as_ref());
@@ -1668,6 +1677,8 @@ impl Navigation {
             }
             Command::SelectAll => self.selection.activate(Action::SelectAll),
             Command::SelectNone => self.selection.activate(Action::SelectNone),
+            Command::Copy if viewing => self.viewer.share(Share::Copy),
+            Command::Copy => self.selection.activate(Action::Share(Share::Copy)),
             Command::ChangeDate => match viewed {
                 Some(item) => {
                     self.change_dates(vec![item]);
@@ -1738,6 +1749,7 @@ impl Navigation {
             }
             Action::ChangeDate => self.change_dates(view.selected_items()),
             Action::Export => self.export(view.selected_items()),
+            Action::Share(share) => self.share(share, view.selected_items()),
             Action::SelectAll => view.select_all(),
             Action::SelectNone => {
                 view.clear_selection();
@@ -2180,6 +2192,8 @@ fn follow_selection(view: &TimelineView, host: &gtk::Box, navigation: &Rc<Naviga
     view.connect_selection_changed(update.clone());
     view.connect_map(update.clone());
     view.connect_unmap(update);
+    let weak = Rc::downgrade(navigation);
+    view.set_drag_content(move |view| weak.upgrade()?.drag_content(view));
     let host = host.downgrade();
     let navigation = Rc::downgrade(navigation);
     view.connect_context_menu(move |view, x, y| {
@@ -2215,24 +2229,27 @@ pub fn build(
     devices: Option<Rc<dyn DeviceSource>>,
     origin: Option<glister_profiler::ProfileScope>,
 ) -> gtk::ApplicationWindow {
-    build_playing(
+    build_with(
         app,
         source,
         people,
         devices,
         origin,
         Rc::new(video_player::preview),
+        Rc::new(Portals),
     )
 }
 
-/// The same, with the videos of the timeline's tiles played by `play`.
-pub fn build_playing(
+/// The same, with the videos of the timeline's tiles played by `play`,
+/// and what is shared handed to `desktop`.
+pub fn build_with(
     app: &gtk::Application,
     source: Rc<dyn LibrarySource>,
     people: Option<Rc<dyn PeopleSource>>,
     devices: Option<Rc<dyn DeviceSource>>,
     origin: Option<glister_profiler::ProfileScope>,
     play: Play,
+    desktop: Rc<dyn Desktop>,
 ) -> gtk::ApplicationWindow {
     let window = gtk::ApplicationWindow::new(app);
     window.set_title(Some("Glister"));
@@ -2364,6 +2381,7 @@ pub fn build_playing(
         export_choices: Rc::default(),
         undo_history: RefCell::default(),
         writes: Rc::default(),
+        desktop,
     });
     window.insert_action_group(selection_actions::GROUP, Some(&navigation.selection.group));
     navigation
@@ -2578,6 +2596,12 @@ pub fn build_playing(
     viewer.connect_export(move |item| {
         if let Some(navigation) = weak.upgrade() {
             navigation.export(vec![item]);
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
+    viewer.connect_share(move |item, share| {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.share(share, vec![item]);
         }
     });
     let weak = Rc::downgrade(&navigation);

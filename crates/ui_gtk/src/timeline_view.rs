@@ -15,8 +15,12 @@
 //!
 //! The view holds its [`Selection`]: a click, Ctrl+click or Shift+click on
 //! a tile, a click on a month's header, or a rubber band dragged from
-//! anywhere, which scrolls the view near its top and bottom edges. A
-//! double click or Enter opens an item without changing the selection.
+//! anywhere but a selected picture, which scrolls the view near its top
+//! and bottom edges. A double click or Enter opens an item without
+//! changing the selection. A drag from a selected picture takes the whole
+//! selection out of the window, as the window offers it
+//! ([`TimelineView::set_drag_content`]); so a plain click on a selected
+//! picture narrows the selection to it on release, not on press.
 //! The hover card shows only over a selected item. The view says when its
 //! selection changed and when a menu is asked for over an item; the window
 //! shows what can be done with the selection (see
@@ -47,6 +51,7 @@ use crate::{
         TileStyle, YearMark,
     },
     selection::Selection,
+    share,
     shortcuts::{self, Command, Scope},
     source::{ItemId, LibrarySource, LocalDateTime, MediaKind, NoThumbnail, TimelineItem},
     thumbnails::{self, ThumbnailCache},
@@ -165,6 +170,13 @@ struct State {
     /// restores: opening a picture does not select it.
     before_click: Option<Selection>,
     band: Option<Band>,
+    /// The picture of the last press, if it was selected and pressed
+    /// without Ctrl or Shift: a drag from there takes the selection out
+    /// rather than draw a band.
+    drag_armed: Option<u32>,
+    /// That press's picture, which a release without a drag selects alone,
+    /// as a click does.
+    narrow_on_release: Option<u32>,
     /// The item last clicked or opened, which Enter opens when the
     /// pointer is on none.
     current: Option<u32>,
@@ -255,6 +267,10 @@ fn rubber_band_gesture(view: &TimelineView) -> gtk::GestureDrag {
         };
         let pointer = ((x + dx) as f32, (y + dy) as f32);
         if !band.get() {
+            // A drag from a selected picture takes the selection out.
+            if view.imp().state.borrow().drag_armed.is_some() {
+                return;
+            }
             if !view.drag_check_threshold(x as i32, y as i32, pointer.0 as i32, pointer.1 as i32) {
                 return;
             }
@@ -285,6 +301,45 @@ fn rubber_band_gesture(view: &TimelineView) -> gtk::GestureDrag {
     drag
 }
 
+/// What a drag of the selection out of a view offers.
+type DragContent = Box<dyn Fn(&TimelineView) -> Option<gdk::ContentProvider>>;
+
+/// The drag source that takes the selection out of the window, from a
+/// selected picture: a copy, never a move. Its picture is the pressed
+/// tile's thumbnail.
+fn drag_out_source(view: &TimelineView) -> gtk::DragSource {
+    let source = gtk::DragSource::new();
+    source.set_actions(gdk::DragAction::COPY);
+    let weak = view.downgrade();
+    source.connect_prepare(move |_, _, _| {
+        let view = weak.upgrade()?;
+        view.imp().state.borrow().drag_armed?;
+        let content = view.imp().drag_content.borrow();
+        content.as_ref().and_then(|content| content(&view))
+    });
+    let weak = view.downgrade();
+    source.connect_drag_begin(move |_, drag| {
+        let Some(view) = weak.upgrade() else {
+            return;
+        };
+        view.end_hover();
+        let texture = {
+            let state = view.imp().state.borrow();
+            state
+                .drag_armed
+                .and_then(|index| state.tiles.get(&index)?.texture())
+        };
+        share::drag_icon(drag, texture);
+    });
+    let weak = view.downgrade();
+    source.connect_drag_end(move |_, _, _| {
+        if let Some(view) = weak.upgrade() {
+            view.imp().state.borrow_mut().drag_armed = None;
+        }
+    });
+    source
+}
+
 mod imp {
     use super::*;
 
@@ -311,6 +366,8 @@ mod imp {
         pub(super) preview: RefCell<Option<Rc<HoverPreview>>>,
         /// Whether its videos play under the pointer: not in the Trash.
         pub(super) plays_videos: Cell<bool>,
+        /// What a drag of the selection offers, if anything.
+        pub(super) drag_content: RefCell<Option<DragContent>>,
     }
 
     impl Default for TimelineView {
@@ -332,6 +389,7 @@ mod imp {
                 autoscrolling: Cell::new(false),
                 preview: RefCell::default(),
                 plays_videos: Cell::new(true),
+                drag_content: RefCell::default(),
             }
         }
     }
@@ -450,7 +508,7 @@ mod imp {
                     1 => {
                         let before = view.imp().state.borrow().selection.clone();
                         view.imp().state.borrow_mut().before_click = Some(before);
-                        view.select_at(x as f32, y as f32, gesture.current_event_state());
+                        view.press_at(x as f32, y as f32, gesture.current_event_state());
                     }
                     2 => {
                         if let Some((index, _, _)) = view.index_at(x as f32, y as f32) {
@@ -466,8 +524,32 @@ mod imp {
                     _ => {}
                 }
             });
+            // A release that ended no drag selects the picture pressed
+            // alone; a press that became a drag, or two, does not.
+            let weak = view.downgrade();
+            click.connect_released(move |_, presses, _, _| {
+                if let Some(view) = weak.upgrade() {
+                    let pressed = view.imp().state.borrow_mut().narrow_on_release.take();
+                    if let Some(index) = pressed.filter(|_| presses == 1) {
+                        view.narrow_to(index);
+                    }
+                }
+            });
+            let weak = view.downgrade();
+            click.connect_stopped(move |_| {
+                if let Some(view) = weak.upgrade() {
+                    view.imp().state.borrow_mut().narrow_on_release = None;
+                }
+            });
+            let weak = view.downgrade();
+            click.connect_cancel(move |_, _| {
+                if let Some(view) = weak.upgrade() {
+                    view.imp().state.borrow_mut().narrow_on_release = None;
+                }
+            });
             view.add_controller(click);
             view.add_controller(rubber_band_gesture(&view));
+            view.add_controller(drag_out_source(&view));
 
             // A secondary click asks for the item's menu.
             let menu_click = gtk::GestureClick::new();
@@ -1303,6 +1385,51 @@ impl TimelineView {
         }
     }
 
+    /// What a drag of the selection out of the view offers: `content`
+    /// makes it as the drag starts, or refuses it.
+    pub fn set_drag_content(
+        &self,
+        content: impl Fn(&Self) -> Option<gdk::ContentProvider> + 'static,
+    ) {
+        self.imp().drag_content.replace(Some(Box::new(content)));
+    }
+
+    /// A single press of the primary button at (`x`, `y`) with
+    /// `modifiers`. On a selected picture without Ctrl or Shift, it may
+    /// start a drag of the selection: the click's selection waits for the
+    /// release. Anything else selects at once ([`Self::select_at`]).
+    fn press_at(&self, x: f32, y: f32, modifiers: gdk::ModifierType) {
+        let plain =
+            !modifiers.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK);
+        let index = self.index_at(x, y).map(|(index, _, _)| index);
+        let mut state = self.imp().state.borrow_mut();
+        let on_selected = index.filter(|&index| {
+            state
+                .items
+                .get(index as usize)
+                .is_some_and(|item| state.selection.contains(item.id))
+        });
+        let armed = on_selected.filter(|_| plain);
+        state.drag_armed = armed;
+        state.narrow_on_release = armed;
+        if armed.is_some() {
+            state.current = armed;
+            return;
+        }
+        drop(state);
+        self.select_at(x, y, modifiers);
+    }
+
+    /// A click released on the item at `index`, with no drag: it alone is
+    /// selected, or, if it already was, none.
+    fn narrow_to(&self, index: u32) {
+        let mut guard = self.imp().state.borrow_mut();
+        let state = &mut *guard;
+        state.selection.click(&state.items, index);
+        drop(guard);
+        self.selection_changed();
+    }
+
     /// A press of the primary button at (`x`, `y`) with `modifiers`: on a
     /// tile, selects it alone, toggles it with Ctrl, or selects up to it
     /// from the anchor with Shift (adding with Ctrl too); on a month's
@@ -1434,6 +1561,23 @@ impl TimelineView {
     /// Whether the item `id` is selected.
     pub fn is_selected(&self, id: ItemId) -> bool {
         self.imp().state.borrow().selection.contains(id)
+    }
+
+    /// How many of the selected items are in `missing`, or found missing
+    /// by the view.
+    pub fn selected_missing(&self, missing: &HashSet<ItemId>) -> usize {
+        let state = self.imp().state.borrow();
+        if missing.is_empty() && state.missing.is_empty() {
+            return 0;
+        }
+        state
+            .items
+            .iter()
+            .filter(|item| {
+                (missing.contains(&item.id) || state.missing.contains_key(&item.id))
+                    && state.selection.contains(item.id)
+            })
+            .count()
     }
 
     /// How many of the selected items are favourites.

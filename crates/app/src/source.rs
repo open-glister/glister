@@ -915,6 +915,13 @@ impl LibrarySource for StoreSource {
         Box::pin(async move { found.recv().await.ok().flatten() })
     }
 
+    fn originals(&self, ids: &[ItemId]) -> Vec<PathBuf> {
+        let files = self.files.borrow();
+        ids.iter()
+            .filter_map(|id| files.get(id).map(|file| file.path.clone()))
+            .collect()
+    }
+
     fn viewer_blurred_fill(&self) -> LocalFuture<Result<bool, String>> {
         let read = self
             .library
@@ -1975,6 +1982,13 @@ mod tests {
                 );
                 let first = context.block_on(source.timeline()).expect("timeline");
                 let newest = first[0].id;
+                // Sharing names the originals, in the order asked; an
+                // unknown item has none.
+                let ids = [first[1].id, ItemId(u64::MAX), newest];
+                assert_eq!(
+                    source.originals(&ids),
+                    [pictures[1].clone(), pictures[0].clone()]
+                );
 
                 let started = Instant::now();
                 // A change from the indexer, waiting its delay, does not

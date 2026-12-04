@@ -163,13 +163,14 @@ fn window(
     player: &Rc<FakePlayer>,
 ) -> (gtk::ApplicationWindow, gtk::Widget) {
     crate::style::install();
-    let window = crate::main_window::build_playing(
+    let window = crate::main_window::build_with(
         &test_application(),
         Rc::clone(library) as _,
         None,
         None,
         None,
         player.play(),
+        Rc::new(super::share::RecordingDesktop::default()),
     );
     window.set_default_size(1000, 700);
     window.present();
@@ -510,13 +511,14 @@ fn scrolling_frame_times_with_previews_on_and_off() {
         library.play_videos_on_hover.set(on);
         let player = Rc::new(FakePlayer::default());
         crate::style::install();
-        let window = crate::main_window::build_playing(
+        let window = crate::main_window::build_with(
             &test_application(),
             Rc::clone(&library) as _,
             None,
             None,
             None,
             player.play(),
+            Rc::new(super::share::RecordingDesktop::default()),
         );
         crate::frame_profile::install(&window);
         window.set_default_size(1400, 900);

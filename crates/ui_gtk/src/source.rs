@@ -8,10 +8,10 @@
 //! thumbnail cache and the originals;
 //! `glister --demo` runs the interface over a synthetic library.
 //!
-//! Every method returns a future the GTK main loop polls. An
-//! implementation does its disk, database and decode work on its own
-//! threads and only completes the future on the main loop, so the user
-//! interface never waits on it.
+//! Every method but [`LibrarySource::originals`] returns a future the GTK
+//! main loop polls. An implementation does its disk, database and decode
+//! work on its own threads and only completes the future on the main loop,
+//! so the user interface never waits on it.
 
 use std::{
     future::Future,
@@ -623,6 +623,12 @@ pub trait LibrarySource {
     /// viewer to play in place; `None` for another item, or one whose file
     /// is missing or whose clip is not where its metadata says.
     fn motion_video(&self, id: ItemId) -> LocalFuture<Option<EmbeddedVideo>>;
+
+    /// Where the library expects the originals of `ids`, in their order,
+    /// for those whose file it knows; a file may be missing. Answered from
+    /// what the source holds in memory, without touching the disk, so that
+    /// a drag can ask as it starts: the one method that returns no future.
+    fn originals(&self, ids: &[ItemId]) -> Vec<PathBuf>;
 
     /// Whether the library holds no item, not even in the Trash: a new
     /// one, which opens on the Shotwell import.

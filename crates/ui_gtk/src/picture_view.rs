@@ -11,6 +11,8 @@
 //!   wheel moves the picture.
 //! - While drawing ([`PictureView::set_drawing`]), a drag draws a box over
 //!   the picture instead, handed to [`PictureView::connect_box_drawn`].
+//! - Fitted, a drag from the picture takes it out of the window, as
+//!   [`PictureView::set_drag_content`] offers it: a copy, never a move.
 //! - It opens by growing from where the item's thumbnail was, the backdrop
 //!   fading in, and closes by shrinking back to it.
 //!
@@ -42,6 +44,9 @@ use crate::{
 
 /// Called with each box drawn.
 type BoxDrawn = Box<dyn Fn(FaceBox)>;
+
+/// What a drag of the picture out of the view offers, if anything.
+type DragContent = Box<dyn Fn() -> Option<gdk::ContentProvider>>;
 
 /// The backdrop: near black, as in the mockup, in both themes, so the
 /// picture's colours read the same.
@@ -266,6 +271,8 @@ mod imp {
         pub(super) pinch_from: Cell<Option<graphene::Rect>>,
         pub(super) pointer: Cell<(f32, f32)>,
         pub(super) box_drawn: RefCell<Option<BoxDrawn>>,
+        /// What a drag of the picture out of the view offers.
+        pub(super) drag_content: RefCell<Option<DragContent>>,
         /// Whether the picture is surrounded by its blurred fill.
         pub(super) blurred: Cell<bool>,
         /// The blurred fill, once made.
@@ -807,6 +814,12 @@ impl PictureView {
         self.queue_allocate();
     }
 
+    /// What a drag of the fitted picture out of the view offers: `content`
+    /// makes it as the drag starts, or refuses it.
+    pub fn set_drag_content(&self, content: impl Fn() -> Option<gdk::ContentProvider> + 'static) {
+        self.imp().drag_content.replace(Some(Box::new(content)));
+    }
+
     /// Whether a drag draws a box, rather than moving a zoomed picture.
     pub fn set_drawing(&self, drawing: bool) {
         self.imp().drawing.set(drawing);
@@ -972,6 +985,28 @@ impl PictureView {
             }
         });
         self.add_controller(drag);
+
+        // Fitted and not drawing, a drag from the picture takes it out.
+        let out = gtk::DragSource::new();
+        out.set_actions(gdk::DragAction::COPY);
+        out.connect_prepare(|source, x, y| {
+            let view = source.widget().and_downcast::<PictureView>()?;
+            let imp = view.imp();
+            let on_picture = view
+                .picture_rect()
+                .contains_point(&graphene::Point::new(x as f32, y as f32));
+            if imp.drawing.get() || view.is_zoomed() || !on_picture {
+                return None;
+            }
+            let content = imp.drag_content.borrow();
+            content.as_ref().and_then(|content| content())
+        });
+        out.connect_drag_begin(|source, drag| {
+            if let Some(view) = source.widget().and_downcast::<PictureView>() {
+                crate::share::drag_icon(drag, view.texture());
+            }
+        });
+        self.add_controller(out);
     }
 
     /// A box was drawn: hands it on, unless it was a slip.

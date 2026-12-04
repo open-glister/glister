@@ -42,6 +42,7 @@ use crate::{
 
 mod hover_preview;
 mod missing;
+mod share;
 
 /// A library whose timeline arrives at once, and changes only with a
 /// Shotwell import, which brings in `shotwell_items`, or a change of
@@ -236,6 +237,13 @@ impl LibrarySource for SmallLibrary {
 
     fn motion_video(&self, id: ItemId) -> LocalFuture<Option<EmbeddedVideo>> {
         ready(self.motion_videos.borrow().get(&id).cloned())
+    }
+
+    /// Each item's file is `/home/user/Pictures/<id>.jpg`.
+    fn originals(&self, ids: &[ItemId]) -> Vec<PathBuf> {
+        ids.iter()
+            .map(|id| PathBuf::from(format!("/home/user/Pictures/{}.jpg", id.0)))
+            .collect()
     }
 
     fn is_empty(&self) -> LocalFuture<Result<bool, String>> {
@@ -2051,10 +2059,13 @@ fn clicks_select_one_toggle_with_ctrl_and_extend_with_shift() {
     assert_eq!(selected(&view), [2, 3, 4, 9, 10, 11]);
 
     // Double-clicking the only selected picture opens it and leaves it
-    // selected: the first press deselects, the second restores.
+    // selected: the first click deselects (on release: a press on a
+    // selected picture may start a drag), the second press restores.
     click(&view, 5, NONE);
     let (x, y) = tile_centre(&view, 5);
     gesture.emit_by_name::<()>("pressed", &[&1i32, &f64::from(x), &f64::from(y)]);
+    assert_eq!(selected(&view), [5]);
+    gesture.emit_by_name::<()>("released", &[&1i32, &f64::from(x), &f64::from(y)]);
     assert!(selected(&view).is_empty());
     gesture.emit_by_name::<()>("pressed", &[&2i32, &f64::from(x), &f64::from(y)]);
     run_for(Duration::from_millis(100));
@@ -2312,7 +2323,9 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Add to album…",
             "Add to favourites",
             "Change date and time…",
+            "Copy",
             "Ctrl+A",
+            "Ctrl+C",
             "Ctrl+D",
             "Ctrl+T",
             "Delete",
@@ -2321,6 +2334,7 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Move to Trash",
             "Select all",
             "Select none",
+            "Send by email…",
             "Shift+Ctrl+A",
             "Shift+Ctrl+D",
             "Shift+Ctrl+E",
@@ -2338,7 +2352,9 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Add to album…",
             "Add to favourites",
             "Change date and time…",
+            "Copy",
             "Ctrl+A",
+            "Ctrl+C",
             "Ctrl+D",
             "Ctrl+T",
             "Delete",
@@ -2347,8 +2363,11 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Faces in this photo…",
             "Move to Trash",
             "Open",
+            "Open with…",
             "Select all",
             "Select none",
+            "Send by email…",
+            "Set as wallpaper…",
             "Shift+Ctrl+A",
             "Shift+Ctrl+D",
             "Shift+Ctrl+E",

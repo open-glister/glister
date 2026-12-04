@@ -19,7 +19,9 @@
 //!
 //! The header's heart, centred with "Change date and time…", marks the
 //! item as a favourite or not; its filled or outlined shape says which it
-//! is. Delete moves the item to the Trash (the main window does it); the
+//! is. Its Share menu, and a drag of the fitted picture, share the item
+//! ([`crate::share`]), unless it is in the Trash or its original missing.
+//! Delete moves the item to the Trash (the main window does it); the
 //! viewer then shows the next one.
 //!
 //! A video plays as it is shown, under its controls, which come and go
@@ -61,6 +63,7 @@ use crate::{
     notifications::Notifications,
     people_pages::PeopleContext,
     picture_view::PictureView,
+    share::{self, Share, ShareMenu},
     shortcuts::{self, Command, Scope},
     slideshow::{self, Controls, Slideshow},
     source::{ItemId, LibrarySource, LocalDateTime, MediaKind, NoThumbnail, TimelineItem},
@@ -218,9 +221,18 @@ pub struct Viewer {
     change_date: RefCell<Option<ItemCallback>>,
     /// Opens "Export…" for the item shown.
     export: RefCell<Option<ItemCallback>>,
+    /// The header's Share menu, and whether the items shown may be
+    /// shared: not in the Trash.
+    share: ShareMenu,
+    shareable: Cell<bool>,
+    /// Shares the item shown.
+    share_item: RefCell<Option<ShareItem>>,
     /// Marks an item as a favourite, or not.
     favourite: RefCell<Option<FavouriteCallback>>,
 }
+
+/// Shares an item as asked.
+type ShareItem = Box<dyn Fn(TimelineItem, Share)>;
 
 /// Marks an item as a favourite, or no longer.
 type FavouriteCallback = Box<dyn Fn(ItemId, bool)>;
@@ -264,11 +276,13 @@ impl Viewer {
         let slideshow_button = gtk::Button::with_label("Slideshow");
         slideshow_button.set_tooltip_text(Some("Slideshow (F5)"));
         slideshow_button.set_focus_on_click(false);
+        let share = ShareMenu::default();
         let actions = HeaderActions::default();
         actions.set_items(vec![
             HeaderItem::Pinned(heart.clone().upcast()),
             HeaderItem::Button(change_date.clone()),
             HeaderItem::Button(export.clone()),
+            HeaderItem::Button(share.button.clone()),
             HeaderItem::Button(slideshow_button.clone()),
         ]);
         let header = bar(
@@ -381,8 +395,12 @@ impl Viewer {
             back: RefCell::default(),
             change_date: RefCell::default(),
             export: RefCell::default(),
+            share,
+            shareable: Cell::new(true),
+            share_item: RefCell::default(),
             favourite: RefCell::default(),
         });
+        viewer.connect_sharing();
         viewer.connect_controls(&back);
         let weak = Rc::downgrade(&viewer);
         change_date.connect_clicked(move |_| {
@@ -423,6 +441,53 @@ impl Viewer {
     /// `callback` opens "Export…" for the item shown.
     pub fn connect_export(&self, callback: impl Fn(TimelineItem) + 'static) {
         self.export.replace(Some(Box::new(callback)));
+    }
+
+    /// `callback` shares the item shown, as its Share menu or Ctrl+C
+    /// asks.
+    pub fn connect_share(&self, callback: impl Fn(TimelineItem, Share) + 'static) {
+        self.share_item.replace(Some(Box::new(callback)));
+    }
+
+    /// Wires the Share menu and the picture's drag to the item shown; the
+    /// menu keeps the header up while open.
+    fn connect_sharing(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.share.connect(move |share| {
+            if let Some(viewer) = weak.upgrade()
+                && let Some(item) = viewer.shown()
+                && let Some(share_item) = viewer.share_item.borrow().as_ref()
+            {
+                share_item(item, share);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.share.button.connect_clicked(move |_| {
+            if let Some(viewer) = weak.upgrade() {
+                let menu = viewer.share.popup();
+                viewer.keep_header_while(menu.upcast_ref());
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.picture.set_drag_content(move || {
+            let viewer = weak.upgrade()?;
+            let item = viewer
+                .shown()
+                .filter(|_| viewer.share.applies(Share::Copy))?;
+            let files = viewer.source.originals(&[item.id]);
+            (!files.is_empty()).then(|| share::content(&files))
+        });
+    }
+
+    /// Whether the items shown may be shared: not in the Trash.
+    pub fn allow_sharing(&self, allowed: bool) {
+        self.shareable.set(allowed);
+    }
+
+    /// Shares the item shown as `share` says, if it applies: for
+    /// shortcuts. Whether it did.
+    pub fn share(&self, share: Share) -> bool {
+        self.is_open() && self.share.activate(share)
     }
 
     /// `callback` marks an item as a favourite, or not: the heart and
@@ -1317,11 +1382,15 @@ impl Viewer {
     }
 
     /// Says where the original of `id` was expected, if it is missing;
-    /// else hides the message.
+    /// else hides the message. Only an item whose original is there is
+    /// offered to share.
     fn show_missing(&self, id: ItemId) {
         let state = self.state.borrow();
-        self.missing
-            .show(state.missing.get(&id).map(PathBuf::as_path));
+        let missing = state.missing.get(&id);
+        self.missing.show(missing.map(PathBuf::as_path));
+        let item = state.items.get(state.index).filter(|item| item.id == id);
+        self.share
+            .update(item, self.shareable.get() && missing.is_none());
     }
 
     fn thumbnail_arrived(&self, id: ItemId, edge: u32, texture: Option<gdk::Texture>) {
