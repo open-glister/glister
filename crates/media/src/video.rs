@@ -8,10 +8,12 @@
 //! first frame is often black or a fade-in. Rotation tags written by phones
 //! are applied (`videoflip video-direction=auto`). `playbin` picks the
 //! decoder by rank, so VA-API hardware decoders are used when present.
+//! Cancelling a poster ends its waits at once and stops its pipeline.
 
 use std::path::Path;
 use std::sync::OnceLock;
 
+use gio::prelude::CancellableExtManual;
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
@@ -36,7 +38,10 @@ fn error(message: impl std::fmt::Display) -> ThumbnailError {
 
 /// Extracts one representative frame, oriented and downscaled to the cached
 /// thumbnail size.
-pub(crate) fn render_poster(path: &Path) -> Result<Thumbnail, ThumbnailError> {
+pub(crate) fn render_poster(
+    path: &Path,
+    cancellable: &gio::Cancellable,
+) -> Result<Thumbnail, ThumbnailError> {
     init()?;
     if !path.is_file() {
         return Err(ThumbnailError::Io(std::io::Error::from(
@@ -87,19 +92,44 @@ pub(crate) fn render_poster(path: &Path) -> Result<Thumbnail, ThumbnailError> {
         )
         .build()
         .map_err(error)?;
-    let result = poster_from(&playbin, &sink);
-    let _ = playbin.set_state(gst::State::Null);
-    let frame = result?;
+    let frame = poster(&playbin, &sink, cancellable)?;
     let (width, height) = thumbnail::fit(frame.width, frame.height, THUMBNAIL_SHORT_EDGE);
     Ok(thumbnail::downscale(&frame, width, height))
 }
 
+/// Takes the frame from `pipeline`, whose video ends in `sink`, then stops
+/// the pipeline, however it ended. Cancelling `cancellable` ends the wait.
+fn poster(
+    pipeline: &gst::Element,
+    sink: &gst_app::AppSink,
+    cancellable: &gio::Cancellable,
+) -> Result<Thumbnail, ThumbnailError> {
+    let bus = pipeline
+        .bus()
+        .ok_or_else(|| error("pipeline without bus"))?;
+    // Runs on the cancelling thread (now, if already cancelled); the
+    // message wakes the bus wait in progress or the next one.
+    let waker = bus.clone();
+    let handler = cancellable.connect_cancelled(move |_| {
+        let _ = waker.post(gst::message::Application::new(gst::Structure::new_empty(
+            "glister-cancelled",
+        )));
+    });
+    let result = poster_from(pipeline, &bus, sink);
+    let _ = pipeline.set_state(gst::State::Null);
+    if let Some(handler) = handler {
+        cancellable.disconnect_cancelled(handler);
+    }
+    result
+}
+
 fn poster_from(
     playbin: &gst::Element,
+    bus: &gst::Bus,
     sink: &gst_app::AppSink,
 ) -> Result<Thumbnail, ThumbnailError> {
     playbin.set_state(gst::State::Paused).map_err(error)?;
-    wait_for_preroll(playbin)?;
+    wait_for_preroll(bus)?;
     if let Some(duration) = playbin.query_duration::<gst::ClockTime>() {
         let target = (duration / 10).min(MAX_POSTER_OFFSET);
         if target > gst::ClockTime::ZERO
@@ -107,7 +137,7 @@ fn poster_from(
                 .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, target)
                 .is_ok()
         {
-            wait_for_preroll(playbin)?;
+            wait_for_preroll(bus)?;
         }
     }
     let sample = sink
@@ -138,15 +168,20 @@ fn poster_from(
     })
 }
 
-/// Waits until the pipeline reached `PAUSED` with a frame, or failed.
-fn wait_for_preroll(playbin: &gst::Element) -> Result<(), ThumbnailError> {
-    let bus = playbin.bus().ok_or_else(|| error("pipeline without bus"))?;
+/// Waits until the pipeline reached `PAUSED` with a frame, failed, or was
+/// cancelled.
+fn wait_for_preroll(bus: &gst::Bus) -> Result<(), ThumbnailError> {
     match bus.timed_pop_filtered(
         STEP_TIMEOUT,
-        &[gst::MessageType::AsyncDone, gst::MessageType::Error],
+        &[
+            gst::MessageType::AsyncDone,
+            gst::MessageType::Error,
+            gst::MessageType::Application,
+        ],
     ) {
         Some(message) => match message.view() {
             gst::MessageView::Error(failure) => Err(error(failure.error())),
+            gst::MessageView::Application(_) => Err(ThumbnailError::Cancelled),
             _ => Ok(()),
         },
         None => Err(error("timed out")),
@@ -237,6 +272,8 @@ fn orientation_from_tag(tag: &str) -> Orientation {
 
 #[cfg(test)]
 mod tests {
+    use gio::prelude::CancellableExt;
+
     use super::*;
 
     /// Encodes two seconds of 320 × 240 test pattern, tagged as turned a
@@ -282,6 +319,36 @@ mod tests {
             metadata.duration.map(|duration| duration.as_millis()),
             Some(2000)
         );
+    }
+
+    #[test]
+    fn cancelling_a_poster_stops_its_pipeline_at_once() {
+        gst::init().expect("GStreamer");
+        // A live source never prerolls: without cancellation, the wait
+        // would last its full timeout.
+        let pipeline = gst::parse::launch("videotestsrc is-live=true ! appsink name=sink")
+            .expect("pipeline")
+            .downcast::<gst::Bin>()
+            .expect("bin");
+        let sink = pipeline
+            .by_name("sink")
+            .expect("sink")
+            .downcast::<gst_app::AppSink>()
+            .expect("appsink");
+        let cancellable = gio::Cancellable::new();
+        let cancel = cancellable.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            cancel.cancel();
+        });
+
+        let started = std::time::Instant::now();
+        let result = poster(pipeline.upcast_ref(), &sink, &cancellable);
+
+        assert!(matches!(result, Err(ThumbnailError::Cancelled)));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(pipeline.current_state(), gst::State::Null);
+        canceller.join().expect("canceller");
     }
 
     #[test]

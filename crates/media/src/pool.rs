@@ -17,11 +17,11 @@
 //!
 //! Cancellation is by ownership: dropping the ticket (the tile scrolled out
 //! of view and was unbound) cancels the request. A queued request is then
-//! skipped, a glycin decode in progress is aborted, and no result is sent,
-//! except by a worker already waiting on a full result channel. So match
-//! each result's [`ThumbnailResult::id`] against the live ticket's
-//! [`ThumbnailTicket::id`], not just its key: a stale result for the same
-//! key (an older size, a since-edited source) must be ignored.
+//! skipped, a glycin decode or a video poster in progress is aborted, and
+//! no result is sent, except by a worker already waiting on a full result
+//! channel. So match each result's [`ThumbnailResult::id`] against the live
+//! ticket's [`ThumbnailTicket::id`], not just its key: a stale result for
+//! the same key (an older size, a since-edited source) must be ignored.
 //!
 //! Every queue is bounded. When a stage queue is full, cancelled entries are
 //! pruned and then the oldest request is dropped without a result: a caller
@@ -251,7 +251,7 @@ impl Shared {
         }
         let rendered = match request.kind {
             MediaKind::Photo => thumbnail::render_photo(&request.source, &request.cancellable),
-            MediaKind::Video => video::render_poster(&request.source),
+            MediaKind::Video => video::render_poster(&request.source, &request.cancellable),
         };
         match rendered {
             Ok(image) => {

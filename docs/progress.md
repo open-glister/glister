@@ -521,6 +521,10 @@
   large; XMP is not read from WebP, HEIF/AVIF or JPEG XL; ffmpeg's JPEG XL EXIF uses the TIFF
   `IFD` type for directory pointers, which `kamadak-exif` rejects, so ffmpeg-made JPEG XL files
   lose their date. Camera raw: #42.
+- 2026-12-04: a cancelled video poster stops at once (#54): dropping the ticket posts a message
+  that wakes the poster's GStreamer bus wait, and the pipeline goes to Null, instead of holding
+  a renderer for up to the 15 s step timeouts. Tested on a live source that never prerolls:
+  cancelled after 0.2 s, it returns at once (16 s and a timeout error without the change).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
