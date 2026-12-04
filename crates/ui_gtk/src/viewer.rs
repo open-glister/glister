@@ -153,8 +153,9 @@ impl State {
     fn neighbour(&self, delta: isize) -> Option<usize> {
         let count = self.items.len();
         if self.slideshow.is_some() && count > 0 {
-            let index = (self.index as isize + delta).rem_euclid(count as isize);
-            return Some(index as usize);
+            let index = (self.index as isize + delta).rem_euclid(count as isize) as usize;
+            // A lone item is not its own neighbour.
+            return (index != self.index).then_some(index);
         }
         self.index
             .checked_add_signed(delta)

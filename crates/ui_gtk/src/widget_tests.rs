@@ -93,6 +93,8 @@ struct SmallLibrary {
     picture_gate: RefCell<Option<(Vec<ItemId>, async_channel::Receiver<()>)>>,
     /// The files of the videos that have one.
     video_files: RefCell<std::collections::HashMap<ItemId, PathBuf>>,
+    /// How many full-size pictures were asked for.
+    picture_requests: Cell<usize>,
 }
 
 impl SmallLibrary {
@@ -125,6 +127,7 @@ impl SmallLibrary {
             export_gate: None,
             picture_gate: RefCell::default(),
             video_files: RefCell::default(),
+            picture_requests: Cell::default(),
         }
     }
 }
@@ -176,6 +179,7 @@ impl LibrarySource for SmallLibrary {
     }
 
     fn picture(&self, id: ItemId) -> LocalFuture<Option<gdk::Texture>> {
+        self.picture_requests.set(self.picture_requests.get() + 1);
         let gate = self
             .picture_gate
             .borrow()
@@ -4578,6 +4582,26 @@ fn f5_plays_the_selection_full_screen_until_esc() {
     let mut chosen = chosen.to_vec();
     chosen.sort_unstable();
     assert_eq!(selected(&view), chosen);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_lone_slideshow_item_whose_picture_fails_is_not_asked_for_again_and_again() {
+    let library = Rc::new(SmallLibrary::new(generate_items(1, 7)));
+    let (window, root) = small_window(Rc::clone(&library));
+    shown_timeline(&root);
+    assert!(press_shortcut(&window, "F5"));
+    run_for(Duration::from_millis(500));
+    assert!(viewer_shown(&root));
+    // Every picture fails here: the item is asked for once or twice, not
+    // again as its own neighbour after each failure.
+    assert!(
+        library.picture_requests.get() <= 2,
+        "{} requests",
+        library.picture_requests.get()
+    );
+    press_escape(&window);
     window.close();
     run_for(Duration::from_millis(50));
 }
