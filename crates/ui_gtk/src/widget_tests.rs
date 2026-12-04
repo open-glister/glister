@@ -1102,7 +1102,8 @@ fn assert_at_the_right(root: &gtk::Widget, control: &impl IsA<gtk::Widget>, what
 fn actions_sit_in_the_header_as_tall_as_the_toggle_groups() {
     let items = generate_items(20, 7);
     let people = Rc::new(FakePeople::new(&items));
-    // Wide enough for a face's first six actions beside the search field.
+    // Wide enough for a face's first six actions beside the search field:
+    // at the default width the sixth folds into "More actions".
     let (window, root) = people_window_of(Rc::clone(&people), Some(1600));
     let actions = header_actions(&root);
     assert!(
@@ -1556,12 +1557,11 @@ fn a_box_drawn_before_the_shape_is_known_stays_on_its_face() {
     run_for(Duration::from_millis(50));
 }
 
-/// The main window over a small library without People, shown, wider
-/// than the header's minimum with a selection, so it keeps its size.
+/// The main window over a small library without People, shown.
 fn small_window(library: Rc<SmallLibrary>) -> (gtk::ApplicationWindow, gtk::Widget) {
     crate::style::install();
     let window = crate::main_window::build(&test_application(), library, None, None, None);
-    window.set_default_size(1100, 700);
+    window.set_default_size(1000, 700);
     window.present();
     run_for(Duration::from_millis(200));
     let root = window.clone().upcast::<gtk::Widget>();
@@ -5145,6 +5145,88 @@ fn ctrl_f_puts_the_keys_in_the_search_field() {
     open_first_photo(&root);
     assert!(!press_shortcut(&window, "<Control>f"));
     press_escape(&window);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// The search field's slot in the header, and its search button.
+fn search_slot(root: &gtk::Widget) -> (gtk::Widget, gtk::Button) {
+    let slot = search_field(root)
+        .ancestor(crate::search_field::SearchField::static_type())
+        .expect("the field's slot");
+    let button = descendants::<gtk::Button>(&slot)
+        .into_iter()
+        .find(|button| button.icon_name().as_deref() == Some("system-search-symbolic"))
+        .expect("the search button");
+    (slot, button)
+}
+
+#[gtk::test]
+fn a_narrow_header_gives_the_search_field_up_for_a_button_then_for_nothing() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let (slot, button) = search_slot(&root);
+    // The search adds nothing to the window's minimum width, with or
+    // without a selection.
+    let minimum = || window.measure(gtk::Orientation::Horizontal, -1).0;
+    let minimum_without_search = || {
+        slot.set_visible(false);
+        let width = minimum();
+        slot.set_visible(true);
+        width
+    };
+    assert_eq!(minimum(), minimum_without_search());
+    let width = window.width();
+    let photo = photos(&view)[0] as usize;
+    click(&view, photo, NONE);
+    run_for(Duration::from_millis(50));
+    assert_eq!(minimum(), minimum_without_search());
+    assert_eq!(
+        window.width(),
+        width,
+        "the selection does not widen the window"
+    );
+
+    // At 1,000 px, the selection's actions leave too little: nothing shows.
+    let field = search_field(&root);
+    assert!(!field.is_drawable() && !button.is_drawable());
+    // A little wider, the button.
+    window.set_default_size(1050, 700);
+    run_for(Duration::from_millis(100));
+    assert!(!field.is_drawable() && button.is_drawable());
+
+    // Ctrl+F opens the field under it, with the keys.
+    assert!(press_shortcut(&window, "<Control>f"));
+    run_for(Duration::from_millis(100));
+    assert!(field.is_drawable());
+    assert!(field.ancestor(gtk::Popover::static_type()).is_some());
+    assert!(
+        GtkWindowExt::focus(&window).is_some_and(|focus| focus.is_ancestor(&field)),
+        "the field has the keys"
+    );
+    search_for(&root, "photo");
+    assert_eq!(header_title(&root), "Search");
+    // Esc empties it, then closes it back to the button.
+    assert!(press_escape_in(&field));
+    assert_eq!(field.text(), "");
+    assert_eq!(header_title(&root), "Photos");
+    assert!(field.is_drawable());
+    assert!(press_escape_in(&field));
+    assert!(field.ancestor(gtk::Popover::static_type()).is_none());
+    assert!(field.is_ancestor(&slot));
+    assert!(!field.is_drawable() && button.is_drawable());
+    // The button opens the same field.
+    button.emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert!(field.is_drawable() && field.ancestor(gtk::Popover::static_type()).is_some());
+    assert!(press_escape_in(&field));
+
+    // Wide enough, the field shows in place.
+    window.set_default_size(1400, 700);
+    run_for(Duration::from_millis(100));
+    assert!(field.is_drawable() && !button.is_drawable());
+    assert!(field.ancestor(gtk::Popover::static_type()).is_none());
     window.close();
     run_for(Duration::from_millis(50));
 }

@@ -33,6 +33,7 @@ mod people_pages;
 pub mod people_source;
 mod picture_view;
 mod scrubber;
+mod search_field;
 mod selection;
 mod selection_actions;
 mod settings_page;

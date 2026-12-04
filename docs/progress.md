@@ -663,8 +663,11 @@
   load average 2.0–4.3, 6 rounds of 7 queries each refined once (84 searches): store 20.3 ms
   median (16.0–29.1), results shown 27.1 ms, results first painted 45.7 ms median, 60.6 p90,
   105 max (the first search of the session); the page itself first paints in 34.0 ms median.
-  The header's minimum width with a selection grows from about 980 to 1,075 px, and at the default
-  width a face's sixth action folds into "More actions": the widget tests run 100 px wider.
+  The field adds nothing to the header's minimum width (the window's): short of room it leaves a
+  search button, then nothing; the button and Ctrl+F open the same field in a popover, and Esc,
+  once the field is empty, closes it. Window minimum, measured in the widget tests: 780 px, 971
+  px with a selection, as before the search (835 and 1,073 with a fixed field). At the default
+  width the field keeps its 210 px and a face's sixth action folds into "More actions".
   Not done: places (only coordinates are stored), night, portrait and screenshot modes (the reader
   never sets them; their names are searched once it does), people. The demo's search is a rough
   stand-in (no accents, no titles). Open: the painted results' tail exceeds 50 ms under Xvfb; a

@@ -31,8 +31,8 @@
 //!
 //! The header's search field (Ctrl+F) shows what it finds as a page of its
 //! own, among the timeline's items, in place of the page shown, which back
-//! or an empty field returns to; Esc in the field empties it, then does
-//! what Esc does elsewhere.
+//! or an empty field returns to; Esc in the field empties it, then closes
+//! it if it was opened from its button, else does what Esc does elsewhere.
 //!
 //! F5 plays a slideshow full screen: of the selection, or of the whole
 //! timeline shown (Photos, an album, Favourites, a person's photos) from
@@ -70,6 +70,7 @@ use crate::{
     people_pages::{PeopleContext, PeoplePages},
     people_source::{GroupId, PeopleSource, PersonId},
     scrubber::YearScrubber,
+    search_field::SearchField,
     selection_actions::{self, Action, Selected, SelectionActions},
     settings_page::SettingsPage,
     shortcuts::{self, Command, Scope},
@@ -205,7 +206,8 @@ struct Navigation {
     albums: RefCell<Vec<Album>>,
     /// Every tag, as a tree, as last read.
     tags: RefCell<Vec<Tag>>,
-    /// The header's search field.
+    /// The header's search field, and the field itself.
+    search_field: SearchField,
     search: gtk::SearchEntry,
     /// The query whose results the search's page shows, if any.
     searched: RefCell<String>,
@@ -489,13 +491,16 @@ impl Navigation {
     }
 
     /// Esc in the search field: it empties the field, then, once empty,
-    /// does what Esc does elsewhere and gives the keys back to the page.
+    /// closes the popover the field was opened in, if it was, else does
+    /// what Esc does elsewhere; the keys go back to the page.
     fn stop_search(self: &Rc<Self>) {
         if !self.search.text().is_empty() {
             self.search.set_text("");
             return;
         }
-        self.shortcut(Command::Back);
+        if !self.search_field.close() {
+            self.shortcut(Command::Back);
+        }
         if let Some(view) = self.shown_timeline() {
             view.grab_focus();
         }
@@ -1610,7 +1615,7 @@ impl Navigation {
                 true
             }
             Command::Search if !viewing => {
-                self.search.grab_focus();
+                self.search_field.open();
                 true
             }
             Command::ToggleSidebar if !viewing => {
@@ -2275,7 +2280,8 @@ pub fn build(
         collection,
         albums: RefCell::default(),
         tags: RefCell::default(),
-        search: header.search.clone(),
+        search_field: header.search.clone(),
+        search: header.search.entry(),
         searched: RefCell::default(),
         selection: SelectionActions::new({
             let weak = weak.clone();
@@ -2472,13 +2478,13 @@ pub fn build(
 
     open_on_activation(&view, Rc::downgrade(&navigation));
     let weak = Rc::downgrade(&navigation);
-    header.search.connect_search_changed(move |_| {
+    header.search.entry().connect_search_changed(move |_| {
         if let Some(navigation) = weak.upgrade() {
             navigation.search_changed();
         }
     });
     let weak = Rc::downgrade(&navigation);
-    header.search.connect_stop_search(move |_| {
+    header.search.entry().connect_stop_search(move |_| {
         if let Some(navigation) = weak.upgrade() {
             navigation.stop_search();
         }
