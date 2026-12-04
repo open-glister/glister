@@ -55,7 +55,9 @@ fn capture_time(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Captu
 impl LibraryStore {
     /// Every item whose sidecar is due a change, in one query: those with
     /// an edited capture time it does not hold yet, and those without one
-    /// whose sidecar holds a capture time Glister wrote.
+    /// whose sidecar holds a capture time Glister wrote. An item waiting to
+    /// be read again (after a Shotwell import) waits for it: reading it may
+    /// bring an edit back.
     pub fn sidecars_due(&self) -> StoreResult<Vec<SidecarDue>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT id, relative_path, \
@@ -66,7 +68,7 @@ impl LibraryStore {
              WHERE CASE WHEN edited & ?1 <> 0 AND captured_local IS NOT NULL \
                         THEN sidecar_captured_local IS NOT captured_local \
                              OR sidecar_captured_utc_offset IS NOT captured_utc_offset \
-                        ELSE sidecar_captured_local IS NOT NULL END \
+                        ELSE sidecar_captured_local IS NOT NULL AND file_facts_read = 1 END \
              ORDER BY id",
         )?;
         let due = statement

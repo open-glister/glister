@@ -2390,9 +2390,27 @@ fn restoring_thousands_of_capture_times_is_one_quick_change() {
     assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
 }
 
+/// The indexer read `ids`' files, which agree with the library's dates.
+fn files_read(store: &mut LibraryStore, ids: &[MediaItemId]) {
+    let facts: Vec<(MediaItemId, FileFacts)> = ids
+        .iter()
+        .map(|id| {
+            let facts = FileFacts {
+                captured: item_of(store, *id).captured,
+                ..FileFacts::default()
+            };
+            (*id, facts)
+        })
+        .collect();
+    store
+        .record_file_facts(&facts, &TimeZone::UTC)
+        .expect("read");
+}
+
 #[test]
 fn an_undone_capture_time_comes_back_out_of_its_sidecar() {
     let (mut store, ids) = dated_photos();
+    files_read(&mut store, &ids);
     let time = wall_clock(1990, 7, 14, 10, 0);
     let changed = store
         .change_capture_times(&ids[..2], CaptureTimeChange::Set(time))
@@ -2428,8 +2446,38 @@ fn an_undone_capture_time_comes_back_out_of_its_sidecar() {
 }
 
 #[test]
+fn a_sidecar_waits_for_its_file_to_be_read_before_losing_its_date() {
+    let (mut store, ids) = dated_photos();
+    let time = wall_clock(1990, 7, 14, 10, 0);
+    let changed = store
+        .change_capture_times(&ids[..1], CaptureTimeChange::Set(time))
+        .expect("change");
+    let written = captured_at(time, Some(9));
+    store
+        .record_sidecars(&[(ids[0], Some(written))])
+        .expect("record");
+    store
+        .restore_capture_times(&[changed[0].before()])
+        .expect("undo");
+
+    // Not read yet (as after a Shotwell import): reading may bring an
+    // edit back, so nothing is due.
+    assert_eq!(store.sidecars_due().expect("due"), []);
+    files_read(&mut store, &ids[..1]);
+    assert_eq!(
+        store.sidecars_due().expect("due"),
+        [SidecarDue {
+            id: ids[0],
+            path: RelativePath::new("tokyo.jpg").expect("path"),
+            change: SidecarChange::Remove(written),
+        }]
+    );
+}
+
+#[test]
 fn undoing_back_to_an_earlier_edit_rewrites_the_sidecar() {
     let (mut store, ids) = dated_photos();
+    files_read(&mut store, &ids);
     let first = wall_clock(1990, 7, 14, 10, 0);
     store
         .change_capture_times(&ids[1..2], CaptureTimeChange::Set(first))

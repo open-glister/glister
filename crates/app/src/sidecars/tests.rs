@@ -11,7 +11,7 @@ use glister_domain::{
     RelativePath,
 };
 use glister_library_store::{
-    CaptureTimeChange, CaptureTimeChanged, CaptureTimeState, LibraryStore,
+    CaptureTimeChange, CaptureTimeChanged, CaptureTimeState, FileFacts, LibraryStore,
 };
 
 use super::*;
@@ -69,6 +69,21 @@ impl Library {
         let mut store = LibraryStore::open(folder.path().join("library.db")).expect("store");
         store.set_library_root(&root).expect("root");
         let ids = store.insert_items(&items).expect("items");
+        // The indexer read the pictures, which agree with the library.
+        let read: Vec<_> = items
+            .iter()
+            .zip(&ids)
+            .map(|(item, id)| {
+                let facts = FileFacts {
+                    captured: item.captured,
+                    ..FileFacts::default()
+                };
+                (*id, facts)
+            })
+            .collect();
+        store
+            .record_file_facts(&read, &jiff::tz::TimeZone::UTC)
+            .expect("read");
         let changed = store
             .change_capture_times(&ids, CaptureTimeChange::Year(1990))
             .expect("change");
