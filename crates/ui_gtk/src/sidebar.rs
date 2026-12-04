@@ -86,6 +86,8 @@ pub enum Destination {
     Favourites,
     RecentlyImported,
     NoDate,
+    /// The items whose original is missing.
+    Missing,
     Trash,
     Album(AlbumId),
     /// "New album": not a page, but what makes one.
@@ -105,6 +107,7 @@ pub struct Sidebar {
     favourites: Row,
     recently_imported: Row,
     no_date: Row,
+    missing: Row,
     trash: Row,
     /// One row per device connected, above "No device connected", which
     /// shows only without them.
@@ -144,6 +147,8 @@ impl Sidebar {
         );
         let no_date = row(&list, "appointment-missed-symbolic", "No date", true);
         no_date.row.set_visible(false);
+        let missing = row(&list, "image-missing-symbolic", "Missing files", true);
+        missing.row.set_visible(false);
         let trash = row(&list, "user-trash-symbolic", "Trash", true);
         heading(&list, "Devices", None);
         let no_device = row(&list, "phone-symbolic", "No device connected", false);
@@ -170,6 +175,7 @@ impl Sidebar {
             favourites,
             recently_imported,
             no_date,
+            missing,
             trash,
             devices: RefCell::default(),
             no_device,
@@ -293,6 +299,13 @@ impl Sidebar {
         self.no_date.count.set_label(&thousands(count));
     }
 
+    /// Shows how many items have lost their original, or hides Missing
+    /// files if none.
+    pub fn set_missing_count(&self, count: usize) {
+        self.missing.row.set_visible(count > 0);
+        self.missing.count.set_label(&thousands(count));
+    }
+
     /// Shows People, with how many people are named, or hides it.
     pub fn set_people(&self, people: Option<usize>) {
         self.people_heading.set_visible(people.is_some());
@@ -339,6 +352,8 @@ impl Sidebar {
                 Destination::RecentlyImported
             } else if *row == sidebar.no_date.row {
                 Destination::NoDate
+            } else if *row == sidebar.missing.row {
+                Destination::Missing
             } else if *row == sidebar.trash.row {
                 Destination::Trash
             } else if let Some(album) = album {
@@ -365,6 +380,7 @@ impl Sidebar {
             Some(Destination::Favourites) => Some(self.favourites.row.clone()),
             Some(Destination::RecentlyImported) => Some(self.recently_imported.row.clone()),
             Some(Destination::NoDate) => Some(self.no_date.row.clone()),
+            Some(Destination::Missing) => Some(self.missing.row.clone()),
             Some(Destination::Trash) => Some(self.trash.row.clone()),
             Some(Destination::Album(album)) => self.album_row(album),
             Some(Destination::Tag(tag)) => self.tag_row(tag),

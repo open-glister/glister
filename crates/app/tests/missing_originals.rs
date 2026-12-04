@@ -3,7 +3,8 @@
 
 //! Originals moved by hand outside Glister, on a synthetic library: their
 //! thumbnails say where they were expected; one located relinks the
-//! folder; undoing points the library back. No file moves.
+//! folder; one deleted is removed from the library; undoing the relink
+//! points the library back. No file moves or goes.
 
 use std::{
     cell::RefCell,
@@ -70,7 +71,7 @@ fn write_photo(path: &Path) -> i64 {
 }
 
 #[gtk::test]
-fn a_folder_moved_by_hand_is_found_from_one_file_and_undone() {
+fn a_folder_moved_by_hand_is_found_from_one_file_and_a_deleted_file_removed() {
     let dir = tempfile::tempdir().expect("temp dir");
     let pictures = dir.path().join("Pictures");
     std::fs::create_dir_all(pictures.join("2019")).expect("folders");
@@ -144,6 +145,19 @@ fn a_folder_moved_by_hand_is_found_from_one_file_and_undone() {
     wait(source.timeline()).expect("the timeline again");
     assert!(thumbnail(a).is_ok());
     assert!(expected("Old/2019/a.jpg").is_file() && !expected("2019").exists());
+
+    // gone.jpg alone is missing now; asked to remove all three, the
+    // library forgets it only, and no file goes.
+    let gone = missing
+        .iter()
+        .find(|(_, path)| *path == expected("gone.jpg"))
+        .expect("gone.jpg missing")
+        .0;
+    assert_eq!(wait(source.missing_originals()), Ok(vec![gone]));
+    let all: Vec<ItemId> = timeline.iter().map(|item| item.id).collect();
+    assert_eq!(wait(source.remove_from_library(all)), Ok(vec![gone]));
+    assert_eq!(wait(source.missing_originals()), Ok(Vec::new()));
+    assert!(expected("Old/2019/a.jpg").is_file() && expected("Old/2019/b.jpg").is_file());
 
     // Undone: the library points where it did.
     let moved =

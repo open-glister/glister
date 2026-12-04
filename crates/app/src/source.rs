@@ -1529,6 +1529,69 @@ impl LibrarySource for StoreSource {
         })
     }
 
+    fn missing_originals(&self) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let started = Instant::now();
+        let listed = self.library.run(|opened| {
+            let files = opened
+                .store
+                .stored_files()
+                .map_err(|error| format!("Cannot look for missing files: {error}"))?;
+            Ok::<_, String>((opened.root.clone(), files))
+        });
+        Box::pin(async move {
+            let (root, files) = listed
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())??;
+            // A library without a folder has no item.
+            let Some(root) = root else {
+                return Ok(Vec::new());
+            };
+            let count = files.len();
+            let missing = on_thread("glister-missing", move || missing::missing(&root, &files))
+                .recv()
+                .await
+                .map_err(|_| "Cannot look for missing files.".to_owned())??;
+            glister_profiler::profile!(
+                "missing: {} of {count} originals missing, looked for in {:.1}ms",
+                missing.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            Ok(missing.into_iter().map(item_id).collect())
+        })
+    }
+
+    fn remove_from_library(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let items = media_items(&items);
+        let cache = self.cache.clone();
+        let removal = self.library.run(move |opened| {
+            // A library without a folder has no item to remove.
+            let Some(root) = opened.root.clone() else {
+                return Ok(Vec::new());
+            };
+            missing::remove_missing(&mut opened.store, &root, &cache, &items)
+        });
+        let files = Rc::clone(&self.files);
+        Box::pin(async move {
+            let removed: Vec<ItemId> = removal
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())??
+                .into_iter()
+                .map(item_id)
+                .collect();
+            let mut files = files.borrow_mut();
+            for item in &removed {
+                files.remove(item);
+            }
+            eprintln!(
+                "glister: {} items whose original was missing removed from the library",
+                removed.len()
+            );
+            Ok(removed)
+        })
+    }
+
     fn trash(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {
         let read = self.library.run(read_trash);
         let files = Rc::clone(&self.files);

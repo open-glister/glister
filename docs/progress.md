@@ -677,7 +677,7 @@
 - 2026-12-04: missing originals (#25, branch `missing`), no migration. A Shotwell import keeps
   every item whose file is not on disk, with all its metadata (nothing skipped them: the import
   reads only Shotwell's database), and its report counts them on a line of its own ("N of M
-  originals not found"), one stat per item in the import pass. The thumbnail pool's failed stat
+  originals not found — see Missing files"), one stat per item in the import pass. The thumbnail pool's failed stat
   is the detection (no extra stat on the UI thread): a tile then shows a centred symbolic icon
   and the tooltip "Original file not found"; the viewer shows that message with the file name
   and its folder (selectable, not focusable, so the arrows keep navigating); a slideshow skips
@@ -692,6 +692,17 @@
   library's paths change, in one transaction (`UPDATE OR IGNORE`, so a path another item holds
   is left); the timeline is read again and the indexer reads files it never could. Undo and
   redo point the library back and forth (`LibraryChange::Relink`).
+  "Missing files" (sidebar, Library, shown with its count while it holds any) lists them; every
+  original is looked for off the main loop (library thread reads the paths, a thread of its own
+  stats them) at startup, when items come or go, when it is opened and after a relink or a
+  removal; refused, rather than listing everything, while the library folder is not there.
+  Roughly 115 ms warm for 52,000 stats (a Python `lstat` loop, on battery, power-saver, load 10;
+  not measured on a real or cold library). Its selection action "Remove from library…" asks
+  with the count, then deletes only rows (faces, album and tag memberships cascade, as for the
+  Trash) and cached thumbnails, in chunks of 256, each file looked for again in its chunk's
+  transaction: one found on disk stays, and the note says so. No file is touched, and it cannot
+  be undone (the history forgets those items). Not done: a "Locate…" button in the viewer's
+  message, a video's "▶ Video" pill over that message.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

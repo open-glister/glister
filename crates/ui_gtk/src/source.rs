@@ -712,6 +712,18 @@ pub trait LibrarySource {
     /// then read again, as for [`LibraryChange::Relink`].
     fn relink(&self, item: ItemId, file: PathBuf) -> LocalFuture<Result<Relinked, String>>;
 
+    /// The items whose original is missing now, the Trash's included, in
+    /// no order: every file is looked for, away from the main loop. An
+    /// error while the library folder is not there, rather than every
+    /// item.
+    fn missing_originals(&self) -> LocalFuture<Result<Vec<ItemId>, String>>;
+
+    /// Removes from the library those of `items` whose original is
+    /// missing, each looked for again; the others stay. No file is
+    /// touched. Their tags, albums, faces and edits go with them, for
+    /// good. Completes with the items removed.
+    fn remove_from_library(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>>;
+
     /// The items in the Trash, newest first, as the timeline orders them.
     fn trash(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>>;
 

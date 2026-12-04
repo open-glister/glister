@@ -5,16 +5,18 @@
 //! tiles say so without being asked again at each layout, until the window
 //! comes back to the front or the timeline changes, and a file put back
 //! shows; the viewer says where the file was expected, and a slideshow
-//! skips them.
+//! skips them. Missing files lists them, and removes from the library,
+//! once confirmed, those still missing.
 
 use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use gtk::prelude::*;
 
 use super::{
-    PAST_INTERVAL, SmallLibrary, descendants, generate_items, press_escape, press_in_viewer,
-    press_shortcut, run_for, shown_timeline, small_window, title_of, viewer_shown, viewer_title,
-    viewer_widget,
+    PAST_INTERVAL, SmallLibrary, choose_in_sidebar, descendants, dialog_button, generate_items,
+    header_button, header_title, ids_of, label_shown, press_escape, press_in_viewer,
+    press_shortcut, run_for, shown_timeline, sidebar_count, small_window, title_of, viewer_shown,
+    viewer_title, viewer_widget,
 };
 use crate::{
     layout::TileStyle,
@@ -183,6 +185,87 @@ fn a_slideshow_opened_on_a_missing_original_moves_on_at_once() {
     assert_eq!(viewer_title(&root), title_of(&items[start + 1]));
     assert_eq!(message_shown(&root), None);
     press_escape(&window);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn missing_files_lists_them_and_removes_from_the_library_only_those_still_missing() {
+    let items = generate_items(20, 7);
+    let library = Rc::new(SmallLibrary::new(items.clone()));
+    let mut lost = vec![items[2].id, items[5].id, items[9].id];
+    lost.sort();
+    for &id in &lost {
+        library.missing.borrow_mut().insert(id, expected_path(id.0));
+    }
+    let (window, root) = small_window(Rc::clone(&library));
+    run_for(Duration::from_millis(100));
+    assert_eq!(sidebar_count(&root, "Missing files"), "3");
+
+    // Photos never offers to remove from the library.
+    assert!(press_shortcut(&window, "<Control>a"));
+    assert!(header_button(&root, "Remove from library…").is_none());
+
+    choose_in_sidebar(&root, "Missing files");
+    assert_eq!(header_title(&root), "Missing files");
+    let view = shown_timeline(&root);
+    let mut shown = ids_of(&view);
+    shown.sort();
+    assert_eq!(shown, lost);
+
+    // One is put back meanwhile: it stays, with its file.
+    library.missing.borrow_mut().remove(&lost[1]);
+    assert!(press_shortcut(&window, "<Control>a"));
+    let selected = view.selected_items();
+    let what = crate::albums::items_text(&selected);
+    header_button(&root, "Remove from library…")
+        .expect("Remove from library")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    let (dialog, cancel) = dialog_button(&format!("Remove {what} from the library?"), "Cancel");
+    assert!(label_shown(
+        dialog.upcast_ref(),
+        "Glister forgets them, with their tags, albums, faces and edits. This cannot be \
+         undone. No file is touched: any found on disk now stays in the library."
+    ));
+    cancel.emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert_eq!(view.item_count(), 3);
+
+    header_button(&root, "Remove from library…")
+        .expect("Remove from library")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    dialog_button(
+        &format!("Remove {what} from the library?"),
+        "Remove from Library",
+    )
+    .1
+    .emit_clicked();
+    run_for(Duration::from_millis(200));
+    let kept = selected
+        .iter()
+        .find(|item| item.id == lost[1])
+        .expect("kept")
+        .clone();
+    let gone: Vec<TimelineItem> = selected
+        .into_iter()
+        .filter(|item| item.id != lost[1])
+        .collect();
+    assert!(label_shown(
+        &root,
+        &format!(
+            "Removed {} from the library. {} stays in the library: found on disk.",
+            crate::albums::items_text(&gone),
+            crate::albums::items_text(&[kept]),
+        )
+    ));
+    assert!(ids_of(&view).is_empty());
+    assert!(label_shown(&root, "No missing files"));
+    choose_in_sidebar(&root, "Photos");
+    let photos = ids_of(&shown_timeline(&root));
+    assert_eq!(photos.len(), 18);
+    assert!(photos.contains(&lost[1]));
     window.close();
     run_for(Duration::from_millis(50));
 }

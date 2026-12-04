@@ -6,7 +6,8 @@
 //! selected) and the pictures' context menu: open, play a slideshow,
 //! change the date, export copies, mark as favourites, add to an album or
 //! take out of the album shown, tag or take the tag shown off, move to
-//! the Trash (or, in the Trash, restore or delete for good), select.
+//! the Trash (or, in the Trash, restore or delete for good), remove from
+//! the library those whose original is missing, select.
 //!
 //! Each action is a window action, `selection.<name>`, enabled while it
 //! applies to the selection: the menu hides the others, and so does the
@@ -41,6 +42,7 @@ pub enum Action {
     MoveToTrash,
     Restore,
     DeleteForGood,
+    RemoveFromLibrary,
     SelectAll,
     SelectNone,
 }
@@ -75,13 +77,15 @@ pub struct Selected {
     pub tag: bool,
     /// Whether the timeline shown is the Trash.
     pub trash: bool,
+    /// Whether the timeline shown is Missing files.
+    pub missing: bool,
     /// Whether People is on.
     pub people: bool,
 }
 
 impl Action {
     /// Every action, in the menu's order; the header keeps it.
-    pub const ALL: [Action; 16] = [
+    pub const ALL: [Action; 17] = [
         Action::Open,
         Action::Faces,
         Action::Slideshow,
@@ -96,6 +100,7 @@ impl Action {
         Action::MoveToTrash,
         Action::Restore,
         Action::DeleteForGood,
+        Action::RemoveFromLibrary,
         Action::SelectAll,
         Action::SelectNone,
     ];
@@ -116,6 +121,7 @@ impl Action {
             Action::MoveToTrash => "move-to-trash",
             Action::Restore => "restore",
             Action::DeleteForGood => "delete-for-good",
+            Action::RemoveFromLibrary => "remove-from-library",
             Action::SelectAll => "select-all",
             Action::SelectNone => "select-none",
         }
@@ -137,6 +143,7 @@ impl Action {
             Action::MoveToTrash => "Move to Trash",
             Action::Restore => "Restore",
             Action::DeleteForGood => "Delete permanently…",
+            Action::RemoveFromLibrary => "Remove from library…",
             Action::SelectAll => "Select all",
             Action::SelectNone => "Select none",
         }
@@ -157,7 +164,10 @@ impl Action {
             | Action::RemoveFromAlbum
             | Action::AddTag
             | Action::RemoveTag => 1,
-            Action::MoveToTrash | Action::Restore | Action::DeleteForGood => 2,
+            Action::MoveToTrash
+            | Action::Restore
+            | Action::DeleteForGood
+            | Action::RemoveFromLibrary => 2,
             Action::SelectAll | Action::SelectNone => SELECTION_SECTION,
         }
     }
@@ -175,7 +185,8 @@ impl Action {
             | Action::AddTag
             | Action::RemoveTag
             | Action::Restore
-            | Action::DeleteForGood => InHeader::Label,
+            | Action::DeleteForGood
+            | Action::RemoveFromLibrary => InHeader::Label,
             Action::AddFavourite => InHeader::Icon("glister-heart-outline-symbolic"),
             Action::RemoveFavourite => InHeader::Icon("glister-heart-filled-symbolic"),
             Action::MoveToTrash => InHeader::Icon("user-trash-symbolic"),
@@ -227,6 +238,8 @@ impl Action {
             Action::RemoveFromAlbum => organised && selected.album,
             Action::RemoveTag => organised && selected.tag,
             Action::Restore | Action::DeleteForGood => trashed,
+            // Only in Missing files: the library then checks each file.
+            Action::RemoveFromLibrary => organised && selected.missing,
             Action::SelectAll => selected.count < selected.total,
             Action::SelectNone => selected.count > 0,
         }
@@ -375,6 +388,7 @@ mod tests {
             album: false,
             tag: false,
             trash: false,
+            missing: false,
             people,
         }
     }
@@ -516,5 +530,14 @@ mod tests {
         };
         assert!(!tagged(false).contains(&Action::RemoveTag));
         assert!(tagged(true).contains(&Action::RemoveTag));
+        // Only Missing files' pictures can be removed from the library.
+        assert!(!applying(&selected(3, None, false)).contains(&Action::RemoveFromLibrary));
+        assert!(
+            applying(&Selected {
+                missing: true,
+                ..selected(3, None, false)
+            })
+            .contains(&Action::RemoveFromLibrary)
+        );
     }
 }

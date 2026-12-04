@@ -101,3 +101,25 @@ fn relinking_moves_paths_and_leaves_one_another_item_holds() {
     );
     assert_eq!(paths(&store)[0], (ids[0], path("old/1.jpg")));
 }
+
+#[test]
+fn only_items_found_missing_are_removed() {
+    let (mut store, ids) = library(&["a.jpg", "b.jpg", "c.jpg"]);
+    let mut asked = Vec::new();
+    let removed = store
+        .remove_missing(&ids[..2], |at| {
+            asked.push(at.to_path_buf());
+            at == std::path::Path::new("a.jpg")
+        })
+        .expect("removed");
+    assert_eq!(removed, vec![ids[0]]);
+    asked.sort();
+    assert_eq!(
+        asked,
+        vec![std::path::PathBuf::from("a.jpg"), "b.jpg".into()]
+    );
+    assert_eq!(
+        paths(&store),
+        vec![(ids[1], path("b.jpg")), (ids[2], path("c.jpg"))]
+    );
+}

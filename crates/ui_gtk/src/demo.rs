@@ -931,6 +931,14 @@ impl LibrarySource for DemoSource {
         )))
     }
 
+    fn missing_originals(&self) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
+    fn remove_from_library(&self, _items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
     fn trash(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {
         // Nothing is in the Trash before the library is generated.
         let library = self.items.get().map_or(&[][..], Vec::as_slice);

@@ -27,7 +27,7 @@ use crate::{
 /// How many items one transaction deletes for good: emptying holds the
 /// write lock while it deletes their files, so other writers (the face
 /// scanner, People, an import) wait at most that long.
-const DELETE_CHUNK: usize = 256;
+pub(crate) const DELETE_CHUNK: usize = 256;
 
 /// The Trash in timeline order, as [`crate::items::TIMELINE_SQL`] orders
 /// the timeline.
@@ -52,19 +52,18 @@ fn changed_items(
     Ok(changed)
 }
 
-/// Deletes for good those of `items` that are in the Trash, within
-/// `transaction`: each file through `delete_file`, then the rows of those
-/// whose file is gone. Returns those rows' items.
-fn delete_chunk(
+/// Deletes the rows of those of `items` that `select` lists, within
+/// `transaction`, once `delete_file` says each one's file is gone (it
+/// deleted it, or found it missing). `select` takes the items as `?1`
+/// and lists their `id, relative_path`. Returns those rows' items.
+pub(crate) fn delete_chunk(
     transaction: &Transaction<'_>,
+    select: &str,
     items: &[MediaItemId],
     mut delete_file: impl FnMut(MediaItemId, &Path) -> bool,
 ) -> StoreResult<Vec<MediaItemId>> {
     let selected: Vec<(MediaItemId, Vec<u8>)> = {
-        let mut statement = transaction.prepare_cached(
-            "SELECT id, relative_path FROM media_items \
-             WHERE trashed_at_unix IS NOT NULL AND id IN rarray(?1)",
-        )?;
+        let mut statement = transaction.prepare_cached(select)?;
         statement
             .query_map([id_array(items)], |row| {
                 Ok((id_from_db(row, 0, MediaItemId::new)?, row.get(1)?))
@@ -142,7 +141,13 @@ impl LibraryStore {
         let mut deleted = Vec::new();
         for chunk in items.chunks(DELETE_CHUNK) {
             let transaction = self.connection.transaction()?;
-            deleted.extend(delete_chunk(&transaction, chunk, &mut delete_file)?);
+            deleted.extend(delete_chunk(
+                &transaction,
+                "SELECT id, relative_path FROM media_items \
+                 WHERE trashed_at_unix IS NOT NULL AND id IN rarray(?1)",
+                chunk,
+                &mut delete_file,
+            )?);
             transaction.commit()?;
         }
         Ok(deleted)

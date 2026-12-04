@@ -107,6 +107,8 @@ pub enum Page {
     Favourites,
     RecentlyImported,
     NoDate,
+    /// Missing files: the items whose original is missing.
+    Missing,
     Trash,
     Album(AlbumId),
     Tag(TagId),
@@ -129,6 +131,7 @@ impl Page {
             Page::Favourites
             | Page::RecentlyImported
             | Page::NoDate
+            | Page::Missing
             | Page::Trash
             | Page::Album(_)
             | Page::Tag(_)
@@ -152,6 +155,7 @@ impl Page {
             Page::Favourites => Some(Collection::Favourites),
             Page::RecentlyImported => Some(Collection::RecentlyImported),
             Page::NoDate => Some(Collection::NoDate),
+            Page::Missing => Some(Collection::Missing),
             Page::Trash => Some(Collection::Trash),
             Page::Album(album) => Some(Collection::Album(album)),
             Page::Tag(tag) => Some(Collection::Tag(tag)),
@@ -167,6 +171,7 @@ impl Page {
             Page::Favourites => Some(Destination::Favourites),
             Page::RecentlyImported => Some(Destination::RecentlyImported),
             Page::NoDate => Some(Destination::NoDate),
+            Page::Missing => Some(Destination::Missing),
             Page::Trash => Some(Destination::Trash),
             Page::Album(album) => Some(Destination::Album(album)),
             Page::Tag(tag) => Some(Destination::Tag(tag)),
@@ -202,6 +207,8 @@ struct Navigation {
     items: Rc<RefCell<Vec<TimelineItem>>>,
     /// The items in the Trash, in the timeline's order.
     trash: RefCell<Vec<TimelineItem>>,
+    /// The items whose original was missing when last looked for.
+    missing: RefCell<HashSet<ItemId>>,
     /// Favourites, the Trash, an album or a tag.
     collection: CollectionPage,
     /// Every album, by name, as last read.
@@ -330,6 +337,7 @@ impl Navigation {
                 Page::Favourites
                 | Page::RecentlyImported
                 | Page::NoDate
+                | Page::Missing
                 | Page::Trash
                 | Page::Album(_)
                 | Page::Tag(_)
@@ -402,6 +410,7 @@ impl Navigation {
             Page::RecentlyImported => "Recently imported".to_owned(),
             Page::NoDate => "No date".to_owned(),
             Page::Search => "Search".to_owned(),
+            Page::Missing => "Missing files".to_owned(),
             _ => "Favourites".to_owned(),
         }
     }
@@ -466,6 +475,15 @@ impl Navigation {
                 glister_profiler::profile!(
                     "{}: {count} items shown in {:.2}ms",
                     collection.name(),
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+            Page::Missing => {
+                let items = self.missing_items();
+                let count = items.len();
+                self.collection.show(items);
+                glister_profiler::profile!(
+                    "missing files: {count} items shown in {:.2}ms",
                     started.elapsed().as_secs_f64() * 1000.0
                 );
             }
@@ -1193,6 +1211,7 @@ impl Navigation {
         self.sidebar.set_counts(items.len() - videos, videos);
         self.sidebar
             .set_no_date_count(items.iter().filter(|item| !item.dated).count());
+        self.sidebar.set_missing_count(self.missing_items().len());
         self.photos.set_items(items);
         self.refresh_collection();
     }
@@ -1572,6 +1591,7 @@ impl Navigation {
             album: view == self.collection.timeline && matches!(self.current.get(), Page::Album(_)),
             tag: view == self.collection.timeline && matches!(self.current.get(), Page::Tag(_)),
             trash: view == self.collection.timeline && self.current.get() == Page::Trash,
+            missing: view == self.collection.timeline && self.current.get() == Page::Missing,
             people: self.enabled.get(),
         });
         self.selection.update(selected.as_ref());
@@ -1739,6 +1759,7 @@ impl Navigation {
             Action::MoveToTrash => self.move_to_trash(view.selected_items()),
             Action::Restore => self.restore(view.selected_items()),
             Action::DeleteForGood => self.delete_for_good(view.selected_items(), false),
+            Action::RemoveFromLibrary => self.remove_from_library(view.selected_items()),
         }
     }
 
@@ -1932,7 +1953,7 @@ impl Navigation {
                 self.restored(&changed);
             }
             // The timeline is read again.
-            LibraryChange::Relink(_) => {}
+            LibraryChange::Relink(_) => self.look_for_missing(),
         }
     }
 
@@ -2285,6 +2306,7 @@ pub fn build(
         photos: view.clone(),
         items: Rc::clone(&items),
         trash: RefCell::default(),
+        missing: RefCell::default(),
         collection,
         albums: RefCell::default(),
         tags: RefCell::default(),
@@ -2544,6 +2566,10 @@ pub fn build(
                 Destination::Favourites => navigation.go_top(Page::Favourites),
                 Destination::RecentlyImported => navigation.go_top(Page::RecentlyImported),
                 Destination::NoDate => navigation.go_top(Page::NoDate),
+                Destination::Missing => {
+                    navigation.go_top(Page::Missing);
+                    navigation.look_for_missing();
+                }
                 Destination::Trash => navigation.go_top(Page::Trash),
                 Destination::Album(album) => navigation.go_top(Page::Album(album)),
                 Destination::NewAlbum => navigation.new_album(),
@@ -2607,6 +2633,8 @@ pub fn build(
     // says what it found or where it looked.
     glib::spawn_future_local(async move {
         let mut first = true;
+        // Missing originals are looked for again when items come or go.
+        let mut looked_for = None;
         loop {
             let timeline = match source.timeline().await {
                 Ok(timeline) => timeline,
@@ -2628,6 +2656,9 @@ pub fn build(
                     navigation.refresh();
                 }
                 navigation.timeline_changed();
+                if looked_for.replace(count) != Some(count) {
+                    navigation.look_for_missing();
+                }
                 // An import may have brought tags.
                 glib::spawn_future_local(navigation.read_tags());
             }

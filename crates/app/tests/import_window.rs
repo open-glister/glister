@@ -158,7 +158,7 @@ fn the_first_run_imports_shotwells_library_and_leaves_it_untouched() {
         "{report}"
     );
     assert!(
-        report.contains("1 of 3 originals not found: they stay in the library"),
+        report.contains("1 of 3 originals not found — see Missing files."),
         "{report}"
     );
     assert_eq!(fingerprint(&shotwell).expect("Shotwell's state"), before);

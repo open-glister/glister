@@ -507,6 +507,21 @@ impl LibrarySource for SmallLibrary {
         ready(Err("The test library has no files.".to_owned()))
     }
 
+    fn missing_originals(&self) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        ready(Ok(self.missing.borrow().keys().copied().collect()))
+    }
+
+    /// Those whose original is missing go; nothing reads the timeline
+    /// again for it.
+    fn remove_from_library(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let mut missing = self.missing.borrow_mut();
+        let removed = items
+            .into_iter()
+            .filter(|item| missing.remove(item).is_some())
+            .collect();
+        ready(Ok(removed))
+    }
+
     fn trash(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {
         Box::pin(std::future::ready(Ok(self.trash.items(&self.items))))
     }

@@ -11,6 +11,10 @@
 //! whole from one of its files. Only the library's paths change; no file
 //! is moved or written, and an item whose original is where the library
 //! expects it is never relinked.
+//!
+//! Removing from the library forgets items whose original is missing,
+//! and only those: each file is looked for again as its item goes, and
+//! nothing at all goes while the library folder is not there.
 
 use std::{
     collections::HashSet,
@@ -19,7 +23,10 @@ use std::{
 };
 
 use glister_domain::{MediaItemId, RelativePath};
-use glister_library_store::LibraryStore;
+use glister_library_store::{LibraryStore, StoredFile};
+use glister_media::ThumbnailCache;
+
+use crate::source::{item_id, thumbnail_key};
 
 /// An item pointed at another file.
 #[derive(Debug, PartialEq, Eq)]
@@ -49,6 +56,40 @@ pub fn available_root(root: &Path) -> Result<PathBuf, String> {
             root.display()
         )),
     }
+}
+
+/// The items among `files` whose original is missing from the library
+/// folder `root`. One stat each; refused while the folder is not there.
+pub fn missing(root: &Path, files: &[StoredFile]) -> Result<Vec<MediaItemId>, String> {
+    let root = available_root(root)?;
+    Ok(files
+        .iter()
+        .filter(|file| is_missing(&file.path.resolve(&root)))
+        .map(|file| file.id)
+        .collect())
+}
+
+/// Removes from the library those of `items` whose original is missing
+/// from the library folder `root`, and their thumbnails from `cache`. No
+/// file is touched. Returns the items removed.
+pub fn remove_missing(
+    store: &mut LibraryStore,
+    root: &Path,
+    cache: &ThumbnailCache,
+    items: &[MediaItemId],
+) -> Result<Vec<MediaItemId>, String> {
+    let root = available_root(root)?;
+    let removed = store
+        .remove_missing(items, |stored| is_missing(&root.join(stored)))
+        .map_err(|error| format!("Cannot remove from the library: {error}"))?;
+    let thumbnails_kept = removed
+        .iter()
+        .filter(|item| cache.remove(&thumbnail_key(item_id(**item))).is_err())
+        .count();
+    if thumbnails_kept > 0 {
+        eprintln!("glister: {thumbnails_kept} cached thumbnails of removed items stay");
+    }
+    Ok(removed)
 }
 
 /// The folder `lost` was in and the one `found` is in, as far up as their
@@ -296,6 +337,33 @@ mod tests {
             relink(&mut store, &root, ids[4], &root.join("Found/renamed.jpg")).expect("relinked");
         assert_eq!(moved.len(), 1);
         assert_eq!(stored(&store, ids[4]), path("Found/renamed.jpg"));
+    }
+
+    #[test]
+    fn only_missing_originals_are_listed_and_removed_and_never_without_the_folder() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().join("Pictures");
+        let mut store = LibraryStore::open_in_memory().expect("store");
+        let ids = store
+            .insert_items(&[photo("a.jpg", 1), photo("b/c.jpg", 1), photo("d.jpg", 1)])
+            .expect("insert");
+        let files = store.stored_files().expect("files");
+        let cache = ThumbnailCache::new(dir.path().join("cache"));
+        // The folder is not there (an unmounted drive): every file would
+        // look missing.
+        assert!(missing(&root, &files).is_err());
+        assert!(remove_missing(&mut store, &root, &cache, &ids).is_err());
+        assert_eq!(store.stored_files().expect("files").len(), 3);
+
+        write(&root, "a.jpg", 1);
+        let mut gone = missing(&root, &files).expect("listed");
+        gone.sort();
+        assert_eq!(gone, vec![ids[1], ids[2]]);
+        // Asked for all three: the one on disk stays, and its file.
+        let removed = remove_missing(&mut store, &root, &cache, &ids).expect("removed");
+        assert_eq!(removed, vec![ids[1], ids[2]]);
+        assert_eq!(store.stored_files().expect("files").len(), 1);
+        assert!(root.join("a.jpg").is_file());
     }
 
     #[test]

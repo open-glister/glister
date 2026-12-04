@@ -3,8 +3,12 @@
 
 //! Items whose original is missing: moved or deleted outside Glister. The
 //! store never touches a file. It lists every item's file for the caller
-//! to look for ([`LibraryStore::stored_files`]), and points items at the
-//! paths their originals were found at ([`LibraryStore::relink`]).
+//! to look for ([`LibraryStore::stored_files`]), points items at the
+//! paths their originals were found at ([`LibraryStore::relink`]), and
+//! removes from the library those the caller finds missing
+//! ([`LibraryStore::remove_missing`]).
+
+use std::path::Path;
 
 use glister_domain::{MediaItemId, RelativePath};
 use rusqlite::{OptionalExtension, params};
@@ -12,6 +16,7 @@ use rusqlite::{OptionalExtension, params};
 use crate::{
     LibraryStore, StoreResult,
     codec::{id_from_db, path_from_db, path_to_db},
+    trash::{DELETE_CHUNK, delete_chunk},
 };
 
 /// An item's file, as the library records it.
@@ -65,6 +70,31 @@ impl LibraryStore {
         }
         transaction.commit()?;
         Ok(moved)
+    }
+
+    /// Removes from the library those of `items` whose file `is_missing`
+    /// says is missing, given its path relative to the library root, as
+    /// stored; the others stay. Their faces, album and tag memberships
+    /// go with them. Works in chunks, as emptying the Trash does, each
+    /// file looked for in the transaction that removes its item. Returns
+    /// the items removed.
+    pub fn remove_missing(
+        &mut self,
+        items: &[MediaItemId],
+        mut is_missing: impl FnMut(&Path) -> bool,
+    ) -> StoreResult<Vec<MediaItemId>> {
+        let mut removed = Vec::new();
+        for chunk in items.chunks(DELETE_CHUNK) {
+            let transaction = self.connection.transaction()?;
+            removed.extend(delete_chunk(
+                &transaction,
+                "SELECT id, relative_path FROM media_items WHERE id IN rarray(?1)",
+                chunk,
+                |_, path| is_missing(path),
+            )?);
+            transaction.commit()?;
+        }
+        Ok(removed)
     }
 }
 

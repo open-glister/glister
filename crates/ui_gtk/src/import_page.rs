@@ -115,7 +115,7 @@ fn report_text(report: &ImportReport) -> String {
     if report.missing > 0 {
         // A line of its own: in a library moved by hand, most can be.
         text.push_str(&format!(
-            "\n\n{} of {} not found: they stay in the library, marked missing.",
+            "\n\n{} of {} not found — see Missing files.",
             thousands(report.missing as usize),
             counted(report.added + report.updated, "original", "originals"),
         ));
@@ -388,8 +388,7 @@ mod tests {
             text.starts_with(
                 "Imported 1,002 photos and videos, 4 events and 0 tags in 0.4 s. 1,000 of them, \
                  imported before, were brought up to date. 3 outside the library's folder were \
-                 left out.\n\n1,001 of 1,002 originals not found: they stay in the library, \
-                 marked missing."
+                 left out.\n\n1,001 of 1,002 originals not found — see Missing files."
             ),
             "{text}"
         );

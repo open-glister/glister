@@ -38,6 +38,9 @@ pub enum Collection {
     /// The items without a capture time, which the timeline places at
     /// their import time.
     NoDate,
+    /// The items whose original is missing: moved or deleted outside
+    /// Glister.
+    Missing,
     /// Every item, by import.
     RecentlyImported,
     /// The items the header's search finds, out of the Trash.
@@ -53,6 +56,7 @@ impl Collection {
             Collection::Album(_) => "album",
             Collection::Tag(_) => "tag",
             Collection::NoDate => "no date",
+            Collection::Missing => "missing files",
             Collection::RecentlyImported => "recently imported",
             Collection::Search => "search",
         }
@@ -65,7 +69,8 @@ impl Collection {
             | Collection::Trash
             | Collection::Album(_)
             | Collection::Tag(_)
-            | Collection::Search => Grouping::Month,
+            | Collection::Search
+            | Collection::Missing => Grouping::Month,
         }
     }
 
@@ -82,9 +87,11 @@ impl Collection {
             ),
             Collection::NoDate => Some(by_import(items.iter().filter(|item| !item.dated))),
             Collection::RecentlyImported => Some(by_import(items.iter())),
-            Collection::Trash | Collection::Album(_) | Collection::Tag(_) | Collection::Search => {
-                None
-            }
+            Collection::Trash
+            | Collection::Album(_)
+            | Collection::Tag(_)
+            | Collection::Search
+            | Collection::Missing => None,
         }
     }
 }
@@ -191,6 +198,12 @@ impl CollectionPage {
                     "Every photo and video has a date",
                     "Those without a capture date wait here, by import, to be dated: \
                      select them, then press Ctrl+Shift+D.",
+                ),
+                Some(Collection::Missing) => (
+                    "No missing files",
+                    "Photos and videos whose original was moved or deleted outside Glister \
+                     wait here: double-click one to locate it, or select them and choose \
+                     “Remove from library…”.",
                 ),
                 Some(Collection::RecentlyImported) => (
                     "Nothing imported yet",
