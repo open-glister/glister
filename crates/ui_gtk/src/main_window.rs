@@ -28,6 +28,11 @@
 //! dates, and Ctrl+Shift+Z redoes it ([`crate::undo`]); the note after
 //! such a change offers to undo it.
 //!
+//! F5 plays a slideshow full screen: of the selection, or of the whole
+//! timeline shown (Photos, an album, Favourites, a person's photos) from
+//! the picture selected if any; in the viewer, of the items it goes
+//! through, from the one it shows. The Trash's items never play.
+//!
 //! Every shortcut is a row of [`crate::shortcuts`]' table, which the
 //! window's "Keyboard Shortcuts" (Ctrl+?, and the main menu) lists.
 
@@ -67,7 +72,7 @@ use crate::{
     timeline_view::TimelineView,
     trash,
     undo::{Direction, Entry, History, Step, Taken, Writes},
-    viewer::Viewer,
+    viewer::{Opening, Viewer},
 };
 
 /// Space between the header and the first row beneath it.
@@ -229,13 +234,13 @@ impl Navigation {
     }
 
     /// Opens the viewer on `items` at `index`, from the timeline `origin`
-    /// if any; `faces` opens it in the faces mode.
+    /// if any, as `opening` says.
     fn open(
         self: &Rc<Self>,
         items: Vec<TimelineItem>,
         index: usize,
         origin: Option<&TimelineView>,
-        faces: bool,
+        opening: Opening,
     ) {
         if !self.viewer.is_open() {
             let focus = self.content.root().and_then(|root| root.focus());
@@ -244,7 +249,9 @@ impl Navigation {
         }
         self.content.set_can_focus(false);
         self.header.set_visible(false);
-        self.viewer.open(items, index, origin, faces);
+        self.viewer
+            .allow_slideshow(self.current.get() != Page::Trash);
+        self.viewer.open(items, index, origin, opening);
         self.update_selection();
     }
 
@@ -1181,6 +1188,9 @@ impl Navigation {
                 self.selection.activate(Action::AddFavourite)
                     || self.selection.activate(Action::RemoveFavourite)
             }
+            // Not in the Trash, nor during a slideshow.
+            Command::Slideshow if viewing => self.viewer.start_slideshow(),
+            Command::Slideshow => self.selection.activate(Action::Slideshow),
             Command::Delete if viewing => self.delete_shown(),
             Command::Delete => {
                 self.selection.activate(Action::MoveToTrash)
@@ -1200,13 +1210,23 @@ impl Navigation {
         match action {
             Action::Open | Action::Faces => {
                 if let Some((index, _)) = view.single_selected() {
-                    self.open(
-                        view.items(),
-                        index as usize,
-                        Some(&view),
-                        action == Action::Faces,
-                    );
+                    let opening = if action == Action::Faces {
+                        Opening::Faces
+                    } else {
+                        Opening::Item
+                    };
+                    self.open(view.items(), index as usize, Some(&view), opening);
                 }
+            }
+            Action::Slideshow => {
+                // A single picture selected starts the view's slideshow.
+                let (items, index) = if view.selection_count() > 1 {
+                    (view.selected_items(), 0)
+                } else {
+                    let index = view.single_selected().map_or(0, |(index, _)| index);
+                    (view.items(), index as usize)
+                };
+                self.open(items, index, Some(&view), Opening::Slideshow);
             }
             Action::ChangeDate => self.change_dates(view.selected_items()),
             Action::Export => self.export(view.selected_items()),
@@ -1522,7 +1542,7 @@ fn merge(items: &mut Vec<TimelineItem>, added: &[TimelineItem]) {
 fn open_on_activation(view: &TimelineView, navigation: Weak<Navigation>) {
     view.connect_item_activated(move |view, index| {
         if let Some(navigation) = navigation.upgrade() {
-            navigation.open(view.items(), index as usize, Some(view), false);
+            navigation.open(view.items(), index as usize, Some(view), Opening::Item);
         }
     });
 }
@@ -1842,7 +1862,7 @@ pub fn build(
             drop(by_id);
             drop(all);
             if let Some(index) = photos.iter().position(|photo| photo.id == item) {
-                navigation.open(photos, index, None, true);
+                navigation.open(photos, index, None, Opening::Faces);
             }
         });
 

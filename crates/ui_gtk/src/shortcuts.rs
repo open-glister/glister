@@ -42,6 +42,8 @@ pub enum Command {
     Next,
     First,
     Last,
+    Slideshow,
+    PauseSlideshow,
 }
 
 /// Where a command works, which decides the widget its controller is on.
@@ -65,7 +67,11 @@ impl Command {
         match self {
             Command::Back => Scope::WindowAfterFocus,
             Command::Open | Command::ContextMenu => Scope::Timeline,
-            Command::Previous | Command::Next | Command::First | Command::Last => Scope::Viewer,
+            Command::Previous
+            | Command::Next
+            | Command::First
+            | Command::Last
+            | Command::PauseSlideshow => Scope::Viewer,
             _ => Scope::Window,
         }
     }
@@ -158,6 +164,18 @@ pub const SECTIONS: &[Section] = &[
             row(Command::Next, "Next picture", &["Right", "Page_Down"]),
             row(Command::First, "First picture", &["Home"]),
             row(Command::Last, "Last picture", &["End"]),
+        ],
+    },
+    // The viewer's arrows and Esc work in a slideshow too.
+    Section {
+        title: "Slideshow",
+        shortcuts: &[
+            row(Command::Slideshow, "Play a slideshow", &["F5"]),
+            row(
+                Command::PauseSlideshow,
+                "Pause or play the slideshow",
+                &["space"],
+            ),
         ],
     },
 ];

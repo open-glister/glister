@@ -21,6 +21,14 @@
 //! item as a favourite or not; its filled or outlined shape says which it
 //! is. Delete moves the item to the Trash (the main window does it); the
 //! viewer then shows the next one.
+//!
+//! The header's Slideshow, or F5, plays the items full screen from the one
+//! shown ([`crate::slideshow`]); it can also open straight into one. Each
+//! picture stays [`slideshow::INTERVAL`], then cross-fades into the next
+//! once that is decoded; the end loops to the start. The pointer brings up
+//! the slideshow's controls instead of the header and filmstrip; Space
+//! pauses, ← and → move, and Esc ends it, back to the viewer or, if it
+//! opened straight into the slideshow, to where it was opened from.
 
 use std::{
     cell::{Cell, RefCell},
@@ -43,6 +51,7 @@ use crate::{
     people_pages::PeopleContext,
     picture_view::PictureView,
     shortcuts::{self, Command, Scope},
+    slideshow::{self, Controls, Slideshow},
     source::{ItemId, LibrarySource, LocalDateTime, MediaKind, TimelineItem},
     thumbnails::{self, ThumbnailCache},
     tile::Tile,
@@ -87,6 +96,17 @@ struct Filmstrip {
     count: usize,
 }
 
+/// How the viewer opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opening {
+    /// On the item, to look through the items.
+    Item,
+    /// In the faces mode; leaving it closes the viewer.
+    Faces,
+    /// Playing a slideshow; ending it closes the viewer.
+    Slideshow,
+}
+
 /// What a step to another item still has to report under --profile.
 struct Pending {
     started: Instant,
@@ -113,6 +133,23 @@ struct State {
     pointer: Option<(f64, f64)>,
     /// The full picture of the item is still to be reported.
     pending: Option<Pending>,
+    /// The slideshow playing, if one is.
+    slideshow: Option<Slideshow>,
+}
+
+impl State {
+    /// The index `delta` items away from the item shown, if there is one
+    /// there; a slideshow loops, so there always is.
+    fn neighbour(&self, delta: isize) -> Option<usize> {
+        let count = self.items.len();
+        if self.slideshow.is_some() && count > 0 {
+            let index = (self.index as isize + delta).rem_euclid(count as isize);
+            return Some(index as usize);
+        }
+        self.index
+            .checked_add_signed(delta)
+            .filter(|index| *index < count)
+    }
 }
 
 /// Called with the item shown.
@@ -134,6 +171,9 @@ pub struct Viewer {
     facts: ItemFacts,
     hint: gtk::Label,
     video: gtk::Label,
+    /// Starts a slideshow from the item shown.
+    slideshow_button: gtk::Button,
+    controls: Controls,
     notifications: Notifications,
     faces: Option<Rc<FacesMode>>,
     /// Whether People is on.
@@ -191,11 +231,15 @@ impl Viewer {
         change_date.set_focus_on_click(false);
         let export = gtk::Button::with_label("Export…");
         export.set_focus_on_click(false);
+        let slideshow_button = gtk::Button::with_label("Slideshow");
+        slideshow_button.set_tooltip_text(Some("Slideshow (F5)"));
+        slideshow_button.set_focus_on_click(false);
         let actions = HeaderActions::default();
         actions.set_items(vec![
             HeaderItem::Pinned(heart.clone().upcast()),
             HeaderItem::Button(change_date.clone()),
             HeaderItem::Button(export.clone()),
+            HeaderItem::Button(slideshow_button.clone()),
         ]);
         let header = bar(
             &[
@@ -247,6 +291,8 @@ impl Viewer {
         video.set_can_target(false);
         video.set_visible(false);
 
+        let controls = Controls::default();
+
         let widget = GlassFrame::new(&picture);
         widget.add_css_class("viewer");
         widget.add_pane(&header, Pane::Frosted { corner_radius: 0.0 });
@@ -255,6 +301,7 @@ impl Viewer {
             (inspector.upcast_ref(), INSPECTOR_RADIUS),
             (hint.upcast_ref(), PILL_RADIUS),
             (video.upcast_ref(), PILL_RADIUS),
+            (controls.widget.upcast_ref(), slideshow::CONTROLS_RADIUS),
         ] {
             widget.add_pane(
                 pane,
@@ -284,6 +331,8 @@ impl Viewer {
             facts,
             hint,
             video,
+            slideshow_button,
+            controls,
             notifications: notifications.clone(),
             people_on: Cell::new(false),
             thumbnails: RefCell::new(ThumbnailCache::with_budget(THUMBNAIL_BUDGET)),
@@ -443,6 +492,35 @@ impl Viewer {
             }
         });
         let weak = Rc::downgrade(self);
+        self.slideshow_button.connect_clicked(move |_| {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.start_slideshow();
+            }
+        });
+        for (button, delta) in [(&self.controls.previous, -1), (&self.controls.next, 1)] {
+            let weak = Rc::downgrade(self);
+            button.connect_clicked(move |_| {
+                if let Some(viewer) = weak.upgrade() {
+                    viewer.step(delta);
+                }
+            });
+        }
+        let weak = Rc::downgrade(self);
+        self.controls.pause.connect_clicked(move |_| {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.toggle_pause();
+            }
+        });
+        // Ends it as Esc does.
+        let weak = Rc::downgrade(self);
+        self.controls.close.connect_clicked(move |_| {
+            if let Some(viewer) = weak.upgrade()
+                && let Some(back) = viewer.back.borrow().as_ref()
+            {
+                back();
+            }
+        });
+        let weak = Rc::downgrade(self);
         self.faces_button.connect_toggled(move |button| {
             if let Some(viewer) = weak.upgrade() {
                 viewer.set_faces(button.is_active());
@@ -475,6 +553,9 @@ impl Viewer {
                 Command::Next => viewer.step(1),
                 Command::First => viewer.go_to(0),
                 Command::Last => viewer.go_to(last),
+                Command::PauseSlideshow if viewer.state.borrow().slideshow.is_some() => {
+                    viewer.toggle_pause();
+                }
                 // The window's and the timeline's own.
                 _ => return false,
             }
@@ -498,14 +579,15 @@ impl Viewer {
         self.widget.add_controller(motion);
     }
 
-    /// Opens `items` at `index`; from the timeline `origin`, if any, which
-    /// it grows from and closes back to. `faces` opens in the faces mode.
+    /// Opens `items` at `index`, as `opening` says; from the timeline
+    /// `origin`, if any, which it grows from and closes back to. A
+    /// slideshow fades in and out in place, as the window goes full screen.
     pub fn open(
         self: &Rc<Self>,
         items: Vec<TimelineItem>,
         index: usize,
         origin: Option<&TimelineView>,
-        faces: bool,
+        opening: Opening,
     ) {
         let Some(item) = items.get(index).cloned() else {
             return;
@@ -522,6 +604,7 @@ impl Viewer {
             ))
         });
         let (from, texture) = from.map_or((None, None), |(rect, texture)| (Some(rect), texture));
+        let from = from.filter(|_| opening != Opening::Slideshow);
         {
             let mut state = self.state.borrow_mut();
             state.open = true;
@@ -529,7 +612,7 @@ impl Viewer {
             state.index = index;
             state.direction = 1;
             state.origin = origin.map(ObjectExt::downgrade);
-            state.faces_only = faces;
+            state.faces_only = opening == Opening::Faces;
         }
         if let Some(texture) = texture {
             let edge = texture.width().max(texture.height()) as u32;
@@ -538,6 +621,9 @@ impl Viewer {
         self.widget.set_can_target(true);
         self.widget.set_visible(true);
         self.picture.grab_focus();
+        if opening == Opening::Slideshow {
+            self.begin_slideshow(true);
+        }
         self.show_header();
         self.show_current(started, "viewer: opened, full resolution", true);
         self.picture.open_from(from);
@@ -546,22 +632,153 @@ impl Viewer {
             started,
             "viewer: opened, first frame".to_owned(),
         );
-        if faces {
+        if opening == Opening::Faces {
             self.faces_button.set_active(true);
         }
     }
 
-    /// Goes back one level: out of the faces mode, unless the viewer was
-    /// opened in it, else closed. Whether the viewer was open.
+    /// Whether the header offers the slideshow, and F5 starts one: not
+    /// in the Trash, whose items never play.
+    pub fn allow_slideshow(&self, allowed: bool) {
+        self.slideshow_button.set_visible(allowed);
+    }
+
+    /// Plays the items from the one shown, while the viewer is open and
+    /// the slideshow allowed. Whether it started.
+    pub fn start_slideshow(self: &Rc<Self>) -> bool {
+        let playing = self.state.borrow().slideshow.is_some();
+        if !self.is_open() || playing || !self.slideshow_button.is_visible() {
+            return false;
+        }
+        self.begin_slideshow(false);
+        self.show_header();
+        // The neighbours loop now.
+        self.keep_near();
+        self.prefetch();
+        self.schedule_advance();
+        true
+    }
+
+    /// The window goes full screen and the screen stays awake; the
+    /// header, the filmstrip, the inspector and the faces mode make way.
+    /// `alone`: ending it closes the viewer.
+    fn begin_slideshow(self: &Rc<Self>, alone: bool) {
+        let window = self.widget.root().and_downcast::<gtk::Window>();
+        let slideshow = Slideshow::start(window.as_ref(), alone);
+        let count = {
+            let mut state = self.state.borrow_mut();
+            state.slideshow = Some(slideshow);
+            state.direction = 1;
+            state.items.len()
+        };
+        self.faces_button.set_active(false);
+        self.info_button.set_active(false);
+        self.set_filmstrip(false);
+        self.video.set_visible(false);
+        self.controls.set_paused(false);
+        glister_profiler::profile!("slideshow: started on {count} items");
+    }
+
+    /// Ends the slideshow, if one plays: the window leaves full screen,
+    /// and the screen may blank again. Whether one played.
+    fn end_slideshow(&self) -> bool {
+        let Some(slideshow) = self.state.borrow_mut().slideshow.take() else {
+            return false;
+        };
+        // Dropped out of the state's borrow: leaving full screen may
+        // reach back into the viewer.
+        drop(slideshow);
+        self.controls.widget.set_visible(false);
+        true
+    }
+
+    /// Pauses the slideshow, or plays it again for a whole interval.
+    fn toggle_pause(self: &Rc<Self>) {
+        let paused = {
+            let mut state = self.state.borrow_mut();
+            let Some(slideshow) = state.slideshow.as_mut() else {
+                return;
+            };
+            slideshow.paused = !slideshow.paused;
+            slideshow.paused
+        };
+        self.controls.set_paused(paused);
+        self.show_header();
+        self.schedule_advance();
+    }
+
+    /// Moves on after an interval, unless paused or with a single item;
+    /// replaces any wait under way.
+    fn schedule_advance(self: &Rc<Self>) {
+        let mut state = self.state.borrow_mut();
+        let several = state.items.len() > 1;
+        let Some(slideshow) = state.slideshow.as_mut() else {
+            return;
+        };
+        slideshow.due = false;
+        if let Some(timer) = slideshow.timer.take() {
+            timer.remove();
+        }
+        if slideshow.paused || !several {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        slideshow.timer = Some(glib::timeout_add_local_once(
+            slideshow::INTERVAL,
+            move || {
+                if let Some(viewer) = weak.upgrade() {
+                    viewer.advance();
+                }
+            },
+        ));
+    }
+
+    /// The interval is over: moves to the next item now if its picture is
+    /// decoded (or it has none, as a video), else once it is.
+    fn advance(self: &Rc<Self>) {
+        let waiting = {
+            let mut state = self.state.borrow_mut();
+            let Some(slideshow) = state.slideshow.as_mut() else {
+                return;
+            };
+            // It fired: nothing to remove any more.
+            slideshow.timer = None;
+            let next = state.neighbour(1).and_then(|index| state.items.get(index));
+            let waiting = next
+                .filter(|item| {
+                    item.kind == MediaKind::Photo && !state.pictures.contains_key(&item.id)
+                })
+                .map(|item| item.id);
+            if let Some(slideshow) = state.slideshow.as_mut() {
+                slideshow.due = waiting.is_some();
+            }
+            waiting
+        };
+        match waiting {
+            Some(id) => self.decode(id),
+            None => self.step(1),
+        }
+    }
+
+    /// Goes back one level: out of the slideshow or the faces mode, unless
+    /// the viewer was opened in it, else closed. Whether the viewer was
+    /// open.
     pub fn back(self: &Rc<Self>) -> bool {
-        let (open, faces_only) = {
+        let (open, faces_only, slideshow_alone) = {
             let state = self.state.borrow();
-            (state.open, state.faces_only)
+            let alone = state.slideshow.as_ref().map(|slideshow| slideshow.alone);
+            (state.open, state.faces_only, alone)
         };
         if !open {
             return false;
         }
-        if self.faces_button.is_active() && !faces_only {
+        if slideshow_alone == Some(false) {
+            self.end_slideshow();
+            self.show_header();
+            if let Some(item) = self.current() {
+                self.show_kind(&item);
+            }
+        } else if self.faces_button.is_active() && !faces_only {
             self.faces_button.set_active(false);
         } else {
             self.close();
@@ -581,6 +798,9 @@ impl Viewer {
             let id = state.items.get(state.index).map(|item| item.id);
             (id, state.origin.take().and_then(|origin| origin.upgrade()))
         };
+        // Out of full screen, the tile's place is not known yet: the
+        // picture fades out in place.
+        let in_place = self.end_slideshow();
         self.faces_button.set_active(false);
         self.end_hide_timer();
         self.header.set_visible(false);
@@ -592,6 +812,9 @@ impl Viewer {
         self.widget.set_can_target(false);
         let to = origin.zip(id).and_then(|(view, id)| {
             view.reveal(id);
+            if in_place {
+                return None;
+            }
             let (rect, _) = view.picture_of(id)?;
             let origin =
                 view.compute_point(&self.picture, &graphene::Point::new(rect.x(), rect.y()))?;
@@ -685,11 +908,16 @@ impl Viewer {
         ));
     }
 
-    /// Moves `delta` items on, if there are any.
+    /// Moves `delta` items on, if there are any; round, in a slideshow.
     fn step(self: &Rc<Self>, delta: isize) {
-        let index = self.state.borrow().index;
-        self.state.borrow_mut().direction = delta.signum();
-        self.go_to(index.saturating_add_signed(delta));
+        let target = {
+            let mut state = self.state.borrow_mut();
+            state.direction = delta.signum();
+            state.neighbour(delta)
+        };
+        if let Some(target) = target {
+            self.go_to(target);
+        }
     }
 
     fn go_to(self: &Rc<Self>, index: usize) {
@@ -704,28 +932,34 @@ impl Viewer {
             }
             state.index = index;
         }
-        self.show_current(started, "viewer: moved, full resolution", false);
+        let what = if self.state.borrow().slideshow.is_some() {
+            "slideshow: moved, full resolution"
+        } else {
+            "viewer: moved, full resolution"
+        };
+        self.show_current(started, what, false);
     }
 
     /// Shows the item at the current index: its full picture if decoded,
-    /// else its thumbnail while it is.
-    /// Shows the current item; `opening`, the viewer is opening on it.
+    /// else its thumbnail while it is; `opening`, the viewer is opening on
+    /// it. A slideshow cross-fades into it, then waits an interval.
     fn show_current(self: &Rc<Self>, started: Instant, what: &'static str, opening: bool) {
         let Some(item) = self.current() else {
             return;
         };
         self.show_title(&item);
-        match item.kind {
-            MediaKind::Video { duration } => {
-                self.video
-                    .set_label(&format!("▶  Video {}", format::duration(duration)));
-                self.video.set_visible(true);
-            }
-            MediaKind::Photo => self.video.set_visible(false),
-        }
+        self.show_kind(&item);
         self.show_favourite(item.favourite);
         self.update_faces_button();
 
+        let playing = self.state.borrow().slideshow.is_some();
+        let show = |aspect: f32, texture: Option<gdk::Texture>| {
+            if playing && !opening {
+                self.picture.cross_fade_to(aspect, texture);
+            } else {
+                self.picture.show(aspect, texture);
+            }
+        };
         let full = self.state.borrow().pictures.get(&item.id).cloned();
         let thumbnail = self.best_thumbnail(item.id);
         if thumbnail.is_none() {
@@ -733,12 +967,12 @@ impl Viewer {
         }
         match full {
             Some(texture) => {
-                self.picture.show(item.aspect_ratio, Some(texture));
+                show(item.aspect_ratio, Some(texture));
                 self.state.borrow_mut().pending = None;
                 frame_profile::next_paint(&self.picture, started, format!("{what}, prefetched,"));
             }
             None => {
-                self.picture.show(item.aspect_ratio, thumbnail.clone());
+                show(item.aspect_ratio, thumbnail.clone());
                 self.state.borrow_mut().pending = Some(Pending { started, what });
                 if item.kind == MediaKind::Photo {
                     self.decode(item.id);
@@ -776,6 +1010,20 @@ impl Viewer {
         }
         self.show_details();
         self.bind_filmstrip();
+        self.schedule_advance();
+    }
+
+    /// The pill that says `item` is a video, outside a slideshow, which
+    /// shows its poster frame as a picture.
+    fn show_kind(&self, item: &TimelineItem) {
+        match item.kind {
+            MediaKind::Video { duration } if self.state.borrow().slideshow.is_none() => {
+                self.video
+                    .set_label(&format!("▶  Video {}", format::duration(duration)));
+                self.video.set_visible(true);
+            }
+            _ => self.video.set_visible(false),
+        }
     }
 
     /// Whether pictures are surrounded by their blurred fill, or by the
@@ -816,14 +1064,28 @@ impl Viewer {
     }
 
     fn decoded(self: &Rc<Self>, id: ItemId, texture: Option<gdk::Texture>) {
-        let current = {
+        let (current, due) = {
             let mut state = self.state.borrow_mut();
             state.decoding.remove(&id);
             if let Some(texture) = &texture {
                 state.pictures.insert(id, texture.clone());
             }
-            state.items.get(state.index).map(|item| item.id) == Some(id)
+            let next = state.neighbour(1).and_then(|index| state.items.get(index));
+            let due = state
+                .slideshow
+                .as_ref()
+                .is_some_and(|slideshow| slideshow.due)
+                && next.is_some_and(|item| item.id == id);
+            (
+                state.items.get(state.index).map(|item| item.id) == Some(id),
+                due,
+            )
         };
+        // The slideshow waited for it; one that failed shows its thumbnail.
+        if due {
+            self.step(1);
+            return;
+        }
         if !current {
             return;
         }
@@ -842,7 +1104,7 @@ impl Viewer {
             let state = self.state.borrow();
             [state.direction, -state.direction]
                 .into_iter()
-                .filter_map(|delta| state.items.get(state.index.checked_add_signed(delta)?))
+                .filter_map(|delta| state.items.get(state.neighbour(delta)?))
                 .cloned()
                 .collect()
         };
@@ -860,9 +1122,9 @@ impl Viewer {
     /// shown and its neighbours.
     fn keep_near(&self) {
         let mut state = self.state.borrow_mut();
-        let index = state.index;
-        let near: Vec<ItemId> = (index.saturating_sub(1)..=index + 1)
-            .filter_map(|index| state.items.get(index).map(|item| item.id))
+        let near: Vec<ItemId> = [Some(state.index), state.neighbour(-1), state.neighbour(1)]
+            .into_iter()
+            .filter_map(|index| state.items.get(index?).map(|item| item.id))
             .collect();
         state.pictures.retain(|id, _| near.contains(id));
         state.decoding.retain(|id, task| {
@@ -1004,13 +1266,17 @@ impl Viewer {
             self.show_header();
         }
         let near_bottom = y > f64::from(self.widget.height()) - FILMSTRIP_ZONE;
-        self.set_filmstrip(near_bottom && !self.faces_button.is_active());
+        let playing = self.state.borrow().slideshow.is_some();
+        self.set_filmstrip(near_bottom && !self.faces_button.is_active() && !playing);
     }
 
-    /// Shows the header and the pointer, then hides them after a second
-    /// without movement, unless the pointer rests on the header.
+    /// Shows the header, or a slideshow's controls, and the pointer, then
+    /// hides them after a second without movement, unless the pointer
+    /// rests on them.
     fn show_header(self: &Rc<Self>) {
-        self.header.set_visible(true);
+        let playing = self.state.borrow().slideshow.is_some();
+        self.header.set_visible(!playing);
+        self.controls.widget.set_visible(playing);
         self.widget.set_cursor(None);
         self.end_hide_timer();
         let weak = Rc::downgrade(self);
@@ -1022,16 +1288,22 @@ impl Viewer {
             if !viewer.is_open() {
                 return;
             }
-            let over_header = viewer
-                .state
-                .borrow()
-                .pointer
-                .is_some_and(|(_, y)| y < f64::from(HEADER_HEIGHT));
-            if over_header {
+            let pointer = viewer.state.borrow().pointer;
+            let controls = viewer
+                .controls
+                .widget
+                .compute_bounds(&viewer.widget)
+                .filter(|_| viewer.controls.widget.is_visible());
+            let resting = pointer.is_some_and(|(x, y)| match &controls {
+                Some(bounds) => bounds.contains_point(&graphene::Point::new(x as f32, y as f32)),
+                None => y < f64::from(HEADER_HEIGHT),
+            });
+            if resting {
                 viewer.show_header();
                 return;
             }
             viewer.header.set_visible(false);
+            viewer.controls.widget.set_visible(false);
             viewer.widget.set_cursor_from_name(Some("none"));
         });
         self.state.borrow_mut().hide_header = Some(timer);

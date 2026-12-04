@@ -37,6 +37,7 @@ mod selection_actions;
 mod settings_page;
 mod shortcuts;
 mod sidebar;
+mod slideshow;
 pub mod source;
 mod style;
 mod thumbnails;

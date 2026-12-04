@@ -468,6 +468,17 @@
   Faces, the ⓘ toggle and People's corrections (no GNOME convention; menus and Tab reach them).
   ISO_Enter no longer opens a picture (no common layout sends it; Return and the keypad's Enter
   do).
+- 2026-12-04 (branch slideshow, #33): slideshow. F5, the pictures' menu and the viewer's header
+  play the selection (two or more items), else the whole timeline shown (Photos, an album in its
+  order, Favourites, a person's photos) from the picture selected; in the viewer, its items from
+  the one shown. Never in the Trash. It is the viewer in a slideshow mode, reusing its decoding,
+  prefetch (now looping) and blurred fill: the window goes full screen and the screen is kept
+  awake (`gtk::Application::inhibit`, IDLE), both undone when the slideshow is dropped. Each
+  picture stays 4 s, then cross-fades (600 ms GSK cross-fade node, fills included) into the next
+  once it is decoded; the end loops. Videos show their poster frame. The pointer brings up
+  previous, pause, next and close over the bottom, hidden with the cursor after 1 s; Space
+  pauses, ← → move, Esc ends it (back to the viewer, or to the timeline when started there).
+  Not measured: the slideshow's own frame timings (`slideshow: moved` landmarks are in place).
 
 - 2026-12-04: photo formats (#20, branch `formats`), no migration. Measured first on this
   machine (Debian sid, glycin-loaders 2.2.3: image-rs, heif with libheif 1.23 and its libde265,

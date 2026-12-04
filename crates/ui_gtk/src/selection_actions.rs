@@ -3,10 +3,10 @@
 
 //! What can be done with the selection of the timeline shown: one list,
 //! [`Action::ALL`], which feeds both the header (while something is
-//! selected) and the pictures' context menu: open, change the date,
-//! export copies, mark as favourites, add to an album or take out of the
-//! album shown, move to the Trash (or, in the Trash, restore or delete
-//! for good), select.
+//! selected) and the pictures' context menu: open, play a slideshow,
+//! change the date, export copies, mark as favourites, add to an album or
+//! take out of the album shown, move to the Trash (or, in the Trash,
+//! restore or delete for good), select.
 //!
 //! Each action is a window action, `selection.<name>`, enabled while it
 //! applies to the selection: the menu hides the others, and so does the
@@ -29,6 +29,7 @@ pub const GROUP: &str = "selection";
 pub enum Action {
     Open,
     Faces,
+    Slideshow,
     ChangeDate,
     Export,
     AddFavourite,
@@ -76,9 +77,10 @@ pub struct Selected {
 
 impl Action {
     /// Every action, in the menu's order; the header keeps it.
-    pub const ALL: [Action; 13] = [
+    pub const ALL: [Action; 14] = [
         Action::Open,
         Action::Faces,
+        Action::Slideshow,
         Action::ChangeDate,
         Action::Export,
         Action::AddFavourite,
@@ -96,6 +98,7 @@ impl Action {
         match self {
             Action::Open => "open",
             Action::Faces => "faces",
+            Action::Slideshow => "slideshow",
             Action::ChangeDate => "change-date",
             Action::Export => "export",
             Action::AddFavourite => "add-favourite",
@@ -114,6 +117,7 @@ impl Action {
         match self {
             Action::Open => "Open",
             Action::Faces => "Faces in this photo…",
+            Action::Slideshow => "Slideshow",
             Action::ChangeDate => "Change date and time…",
             Action::Export => "Export…",
             Action::AddFavourite => "Add to favourites",
@@ -132,7 +136,11 @@ impl Action {
     /// Trash, then the selection itself.
     fn section(self) -> u8 {
         match self {
-            Action::Open | Action::Faces | Action::ChangeDate | Action::Export => 0,
+            Action::Open
+            | Action::Faces
+            | Action::Slideshow
+            | Action::ChangeDate
+            | Action::Export => 0,
             Action::AddFavourite
             | Action::RemoveFavourite
             | Action::AddToAlbum
@@ -157,7 +165,9 @@ impl Action {
             Action::AddFavourite => InHeader::Icon("glister-heart-outline-symbolic"),
             Action::RemoveFavourite => InHeader::Icon("glister-heart-filled-symbolic"),
             Action::MoveToTrash => InHeader::Icon("user-trash-symbolic"),
-            Action::SelectAll => InHeader::No,
+            // The header stays uncrowded: the menu, F5 and the viewer's
+            // header offer it.
+            Action::Slideshow | Action::SelectAll => InHeader::No,
             Action::SelectNone => InHeader::Icon("window-close-symbolic"),
         }
     }
@@ -165,6 +175,7 @@ impl Action {
     /// The window's shortcut for the action, which the menu shows.
     pub fn accel(self) -> Option<&'static str> {
         let command = match self {
+            Action::Slideshow => Command::Slideshow,
             Action::ChangeDate => Command::ChangeDate,
             Action::Export => Command::Export,
             Action::AddFavourite | Action::RemoveFavourite => Command::Favourite,
@@ -177,7 +188,9 @@ impl Action {
     }
 
     /// Whether the action applies to `selected`. In the Trash, a picture
-    /// can only be opened, restored or deleted for good.
+    /// can only be opened, restored or deleted for good. A slideshow plays
+    /// the selection, or the whole view when one item at most is selected,
+    /// so it applies without a selection.
     pub fn applies(self, selected: &Selected) -> bool {
         let organised = selected.count > 0 && !selected.trash;
         let trashed = selected.count > 0 && selected.trash;
@@ -191,6 +204,7 @@ impl Action {
                         .as_ref()
                         .is_some_and(|item| item.kind == MediaKind::Photo)
             }
+            Action::Slideshow => selected.total > 0 && !selected.trash,
             Action::ChangeDate | Action::Export => organised,
             Action::AddFavourite => organised && selected.favourites < selected.count,
             Action::RemoveFavourite => organised && selected.favourites == selected.count,
@@ -367,12 +381,13 @@ mod tests {
             .iter()
             .find(|item| item.kind != MediaKind::Photo)
             .cloned();
-        assert_eq!(applying(&selected(0, None, true)), [SelectAll]);
+        assert_eq!(applying(&selected(0, None, true)), [Slideshow, SelectAll]);
         assert_eq!(
             applying(&selected(1, photo.clone(), true)),
             [
                 Open,
                 Faces,
+                Slideshow,
                 ChangeDate,
                 Export,
                 AddFavourite,
@@ -387,6 +402,7 @@ mod tests {
             applying(&selected(1, photo.clone(), false)),
             [
                 Open,
+                Slideshow,
                 ChangeDate,
                 Export,
                 AddFavourite,
@@ -400,6 +416,7 @@ mod tests {
             applying(&selected(1, video, true)),
             [
                 Open,
+                Slideshow,
                 ChangeDate,
                 Export,
                 AddFavourite,
@@ -412,6 +429,7 @@ mod tests {
         assert_eq!(
             applying(&selected(3, None, true)),
             [
+                Slideshow,
                 ChangeDate,
                 Export,
                 AddFavourite,
@@ -424,6 +442,7 @@ mod tests {
         assert_eq!(
             applying(&selected(10, None, true)),
             [
+                Slideshow,
                 ChangeDate,
                 Export,
                 AddFavourite,
@@ -432,7 +451,8 @@ mod tests {
                 SelectNone
             ]
         );
-        // In the Trash: open, restore or delete for good.
+        // In the Trash: open, restore or delete for good; never a
+        // slideshow.
         assert_eq!(
             applying(&Selected {
                 trash: true,

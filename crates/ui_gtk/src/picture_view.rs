@@ -18,6 +18,8 @@
 //!   the same picture fills the view, blurred and dimmed, so its colours
 //!   continue past its edges. The blur is made once per picture, from a
 //!   thumbnail, into a small texture the view then stretches.
+//! - A slideshow cross-fades from one picture, with its fill, to the next
+//!   ([`PictureView::cross_fade_to`]).
 //!
 //! The texture is drawn by the GPU, with mipmaps when it is shown smaller
 //! than it is, so a full-resolution picture stays smooth when fitted.
@@ -56,6 +58,9 @@ const FILL_FADE: Duration = Duration::from_millis(150);
 /// back to it.
 const OPEN_DURATION: Duration = Duration::from_millis(200);
 const CLOSE_DURATION: Duration = Duration::from_millis(160);
+
+/// How long a picture takes to cross-fade into the next.
+const CROSS_FADE: Duration = Duration::from_millis(600);
 
 /// How far zooming goes past 100 %.
 const MAX_ZOOM: f32 = 4.0;
@@ -211,6 +216,14 @@ fn ease(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
+/// The picture a cross-fade leaves, fitted, with its fill.
+struct Outgoing {
+    texture: gdk::Texture,
+    aspect: f32,
+    fill: Option<gdk::Texture>,
+    fill_opacity: f32,
+}
+
 /// A transition under way: the picture moving from `from` to `to`
 /// (`None`: where it is shown), the backdrop fading in when opening, out
 /// when closing.
@@ -258,6 +271,10 @@ mod imp {
         pub(super) fill_tick: RefCell<Option<gtk::TickCallbackId>>,
         /// Whether the item was painted since it was shown.
         pub(super) painted: Cell<bool>,
+        /// The picture being cross-faded from, and how far the fade is.
+        pub(super) outgoing: RefCell<Option<Outgoing>>,
+        pub(super) fade: Cell<f32>,
+        pub(super) fade_tick: RefCell<Option<gtk::TickCallbackId>>,
     }
 
     #[glib::object_subclass]
@@ -337,29 +354,29 @@ mod imp {
             let mut color = BACKDROP;
             color.set_alpha(backdrop);
             snapshot.append_color(&color, &bounds);
-            if let Some(fill) = self.fill.borrow().as_ref() {
-                let opacity = backdrop * self.fill_opacity.get();
-                let aspect = fill.width() as f32 / fill.height().max(1) as f32;
-                snapshot.push_opacity(f64::from(opacity));
-                snapshot.append_scaled_texture(
-                    fill,
-                    gsk::ScalingFilter::Linear,
-                    &covering(width, height, aspect),
+            let outgoing = self.outgoing.borrow();
+            if let Some(outgoing) = outgoing.as_ref() {
+                snapshot.push_cross_fade(f64::from(self.fade.get()));
+                view.snapshot_picture(
+                    snapshot,
+                    outgoing.fill.as_ref(),
+                    backdrop * outgoing.fill_opacity,
+                    Some(&outgoing.texture),
+                    &fitted(width, height, outgoing.aspect),
                 );
                 snapshot.pop();
             }
-            self.painted.set(true);
-            if let Some(texture) = self.texture.borrow().as_ref() {
-                let device_width = rect.width() * view.scale_factor() as f32;
-                // Mipmaps when shown smaller: no shimmer from a picture
-                // several times the screen's size.
-                let filter = if device_width < texture.width() as f32 {
-                    gsk::ScalingFilter::Trilinear
-                } else {
-                    gsk::ScalingFilter::Linear
-                };
-                snapshot.append_scaled_texture(texture, filter, &rect);
+            view.snapshot_picture(
+                snapshot,
+                self.fill.borrow().as_ref(),
+                backdrop * self.fill_opacity.get(),
+                self.texture.borrow().as_ref(),
+                &rect,
+            );
+            if outgoing.is_some() {
+                snapshot.pop();
             }
+            self.painted.set(true);
             if self.transition.borrow().is_some() {
                 return;
             }
@@ -415,9 +432,81 @@ impl PictureView {
             tick.remove();
         }
         imp.painted.set(false);
+        imp.outgoing.replace(None);
+        if let Some(tick) = imp.fade_tick.take() {
+            tick.remove();
+        }
         self.set_marks(Vec::new());
         self.queue_allocate();
         self.queue_draw();
+    }
+
+    /// Shows a new item as [`Self::show`] does, cross-fading into it from
+    /// the picture shown, if any.
+    pub fn cross_fade_to(&self, aspect: f32, texture: Option<gdk::Texture>) {
+        let imp = self.imp();
+        let outgoing = imp.texture.borrow().clone().map(|texture| Outgoing {
+            texture,
+            // Fitted: a zoomed picture fades out fitted.
+            aspect: imp.aspect.get(),
+            fill: imp.fill.borrow().clone(),
+            fill_opacity: imp.fill_opacity.get(),
+        });
+        self.show(aspect, texture);
+        let Some(outgoing) = outgoing else {
+            return;
+        };
+        imp.outgoing.replace(Some(outgoing));
+        imp.fade.set(0.0);
+        let from: Cell<Option<i64>> = Cell::new(None);
+        let id = self.add_tick_callback(move |view, clock| {
+            let now = clock.frame_time();
+            let started = from.get().unwrap_or(now);
+            from.set(Some(started));
+            let progress = ((now - started) as f32 / CROSS_FADE.as_micros() as f32).min(1.0);
+            let imp = view.imp();
+            imp.fade.set(progress);
+            view.queue_draw();
+            if progress < 1.0 {
+                return glib::ControlFlow::Continue;
+            }
+            imp.outgoing.replace(None);
+            imp.fade_tick.take();
+            glib::ControlFlow::Break
+        });
+        imp.fade_tick.replace(Some(id));
+    }
+
+    /// Draws `fill`, at `fill_opacity`, over the whole view, and `texture`
+    /// at `rect`.
+    fn snapshot_picture(
+        &self,
+        snapshot: &gtk::Snapshot,
+        fill: Option<&gdk::Texture>,
+        fill_opacity: f32,
+        texture: Option<&gdk::Texture>,
+        rect: &graphene::Rect,
+    ) {
+        if let Some(fill) = fill {
+            snapshot.push_opacity(f64::from(fill_opacity));
+            snapshot.append_scaled_texture(
+                fill,
+                gsk::ScalingFilter::Linear,
+                &covering(self.width() as f32, self.height() as f32, aspect_of(fill)),
+            );
+            snapshot.pop();
+        }
+        if let Some(texture) = texture {
+            let device_width = rect.width() * self.scale_factor() as f32;
+            // Mipmaps when shown smaller: no shimmer from a picture
+            // several times the screen's size.
+            let filter = if device_width < texture.width() as f32 {
+                gsk::ScalingFilter::Trilinear
+            } else {
+                gsk::ScalingFilter::Linear
+            };
+            snapshot.append_scaled_texture(texture, filter, rect);
+        }
     }
 
     /// Whether the picture is surrounded by its blurred fill, or by the

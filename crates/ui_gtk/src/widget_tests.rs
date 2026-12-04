@@ -1963,12 +1963,14 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Ctrl+D",
             "Delete",
             "Export…",
+            "F5",
             "Move to Trash",
             "Select all",
             "Select none",
             "Shift+Ctrl+A",
             "Shift+Ctrl+D",
-            "Shift+Ctrl+E"
+            "Shift+Ctrl+E",
+            "Slideshow"
         ]
     );
 
@@ -1985,6 +1987,7 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Ctrl+D",
             "Delete",
             "Export…",
+            "F5",
             "Faces in this photo…",
             "Move to Trash",
             "Open",
@@ -1992,7 +1995,8 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Select none",
             "Shift+Ctrl+A",
             "Shift+Ctrl+D",
-            "Shift+Ctrl+E"
+            "Shift+Ctrl+E",
+            "Slideshow"
         ]
     );
 
@@ -4323,11 +4327,19 @@ fn the_new_shortcuts_reach_the_settings_sidebar_menu_and_selection() {
     run_for(Duration::from_millis(50));
 }
 
-/// The title the viewer shows.
-fn viewer_title(root: &gtk::Widget) -> String {
-    descendants::<gtk::Label>(root)
+/// The viewer, laid over the window's content.
+fn viewer_widget(root: &gtk::Widget) -> gtk::Widget {
+    descendants::<gtk::Widget>(root)
         .into_iter()
-        .find(|label| label.has_css_class("header-title") && label.is_drawable())
+        .find(|widget| widget.has_css_class("viewer"))
+        .expect("the viewer")
+}
+
+/// The viewer's title, shown or not: when the item it shows was captured.
+fn viewer_title(root: &gtk::Widget) -> String {
+    descendants::<gtk::Label>(&viewer_widget(root))
+        .into_iter()
+        .find(|label| label.has_css_class("header-title"))
         .expect("the viewer's title")
         .label()
         .to_string()
@@ -4357,6 +4369,169 @@ fn the_viewers_keys_move_through_the_pictures() {
     assert!(press_own_shortcut(&frame, "Left|Page_Up"));
     run_for(Duration::from_millis(50));
     assert_eq!(viewer_title(&root), first);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// The viewer's title for `item`.
+fn title_of(item: &TimelineItem) -> String {
+    let captured = item.captured_at.civil();
+    format!(
+        "{} · {}",
+        crate::format::short_date(captured),
+        crate::format::time_of_day(captured)
+    )
+}
+
+/// Runs the viewer's shortcut for `trigger`, as its picture with the
+/// focus would: whether the viewer took it.
+fn press_in_viewer(root: &gtk::Widget, trigger: &str) -> bool {
+    let taken = press_own_shortcut(&viewer_widget(root), trigger);
+    run_for(Duration::from_millis(50));
+    taken
+}
+
+/// Past a slideshow's interval.
+const PAST_INTERVAL: Duration = Duration::from_millis(4500);
+
+#[gtk::test]
+fn f5_plays_the_selection_full_screen_until_esc() {
+    assert_eq!(
+        crate::slideshow::INTERVAL + Duration::from_millis(500),
+        PAST_INTERVAL
+    );
+    let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let photos = photos(&view);
+    let chosen = [photos[0], photos[2], photos[4]].map(|index| index as usize);
+    let titles: Vec<String> = chosen
+        .iter()
+        .map(|&index| title_of(&view.items()[index]))
+        .collect();
+    assert!(titles[0] != titles[1] && titles[1] != titles[2] && titles[0] != titles[2]);
+    click(&view, chosen[0], NONE);
+    click(&view, chosen[1], CTRL);
+    click(&view, chosen[2], CTRL);
+
+    // F5 plays the selection from its first picture, keeping the screen
+    // awake, with the controls instead of the header.
+    assert!(press_shortcut(&window, "F5"));
+    run_for(Duration::from_millis(200));
+    assert!(viewer_shown(&root));
+    assert_eq!(viewer_title(&root), titles[0]);
+    assert_eq!(crate::slideshow::keeping_awake(), 1);
+    assert!(button_labelled(&root, "Pause (Space)").is_some());
+    assert!(button_labelled(&root, "Slideshow").is_none(), "no header");
+
+    // After the interval, the next picture.
+    run_for(PAST_INTERVAL);
+    assert_eq!(viewer_title(&root), titles[1]);
+
+    // Space pauses: it stays.
+    assert!(press_in_viewer(&root, "space"));
+    assert!(button_labelled(&root, "Play (Space)").is_some());
+    run_for(PAST_INTERVAL);
+    assert_eq!(viewer_title(&root), titles[1]);
+
+    // The arrows move, round past either end.
+    assert!(press_in_viewer(&root, "Right|Page_Down"));
+    assert_eq!(viewer_title(&root), titles[2]);
+    assert!(press_in_viewer(&root, "Right|Page_Down"));
+    assert_eq!(viewer_title(&root), titles[0]);
+    assert!(press_in_viewer(&root, "Left|Page_Up"));
+    assert_eq!(viewer_title(&root), titles[2]);
+
+    // Esc ends it, back to the timeline and its selection; the screen
+    // may blank again.
+    press_escape(&window);
+    assert!(!viewer_shown(&root));
+    assert_eq!(crate::slideshow::keeping_awake(), 0);
+    let mut chosen = chosen.to_vec();
+    chosen.sort_unstable();
+    assert_eq!(selected(&view), chosen);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn an_albums_slideshow_plays_in_its_order_and_the_trash_never_plays() {
+    let items = items_without_favourites(20);
+    let held: Vec<ItemId> = items
+        .iter()
+        .filter(|item| item.kind == crate::source::MediaKind::Photo)
+        .map(|item| item.id)
+        .take(4)
+        .collect();
+    let library = Rc::new(SmallLibrary::new(items));
+    // Added out of order: the album shows them in its own.
+    library
+        .albums
+        .create("Trip".to_owned(), held.iter().rev().copied().collect());
+    let (window, root) = small_window(Rc::clone(&library));
+
+    // One of them goes to the Trash.
+    let view = shown_timeline(&root);
+    let gone = ids_of(&view)
+        .iter()
+        .position(|id| *id == held[3])
+        .expect("the photo");
+    click(&view, gone, NONE);
+    assert!(press_shortcut(&window, "Delete"));
+    choose_in_sidebar(&root, "Trip");
+    let album = shown_timeline(&root);
+    let titles: Vec<String> = album.items().iter().map(title_of).collect();
+    assert_eq!(titles.len(), 3);
+    assert!(titles[0] != titles[1] && titles[1] != titles[2] && titles[0] != titles[2]);
+
+    // Without a selection, F5 plays the whole album, in its order.
+    assert!(press_shortcut(&window, "F5"));
+    run_for(Duration::from_millis(200));
+    assert_eq!(viewer_title(&root), titles[0]);
+    for title in [&titles[1], &titles[2], &titles[0]] {
+        assert!(press_in_viewer(&root, "Right|Page_Down"));
+        assert_eq!(&viewer_title(&root), title);
+    }
+    press_escape(&window);
+    assert!(!viewer_shown(&root));
+
+    // One picture selected: the album plays from it.
+    click(&album, 1, NONE);
+    assert!(press_shortcut(&window, "F5"));
+    run_for(Duration::from_millis(200));
+    assert_eq!(viewer_title(&root), titles[1]);
+    press_escape(&window);
+    assert!(!viewer_shown(&root));
+
+    // The viewer's Slideshow plays from its picture; Esc goes back to the
+    // viewer, then out.
+    album.emit_by_name::<()>("item-activated", &[&2u32]);
+    run_for(Duration::from_millis(100));
+    header_button(&root, "Slideshow")
+        .expect("the viewer's Slideshow")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert_eq!(crate::slideshow::keeping_awake(), 1);
+    assert!(press_in_viewer(&root, "Right|Page_Down"));
+    assert_eq!(viewer_title(&root), titles[0]);
+    press_escape(&window);
+    assert!(viewer_shown(&root), "back to the viewer");
+    assert_eq!(crate::slideshow::keeping_awake(), 0);
+    assert_eq!(viewer_title(&root), titles[0]);
+    assert!(!press_in_viewer(&root, "space"));
+    press_escape(&window);
+    assert!(!viewer_shown(&root));
+
+    // The Trash's items never play, from its page or its viewer.
+    choose_in_sidebar(&root, "Trash");
+    assert!(!press_shortcut(&window, "F5"));
+    assert!(!viewer_shown(&root));
+    shown_timeline(&root).emit_by_name::<()>("item-activated", &[&0u32]);
+    run_for(Duration::from_millis(100));
+    assert!(viewer_shown(&root));
+    assert!(header_button(&root, "Slideshow").is_none());
+    assert!(!press_shortcut(&window, "F5"));
+    assert_eq!(crate::slideshow::keeping_awake(), 0);
     window.close();
     run_for(Duration::from_millis(50));
 }
