@@ -21,7 +21,7 @@ use std::{
     time::Instant,
 };
 
-use gtk::{gio, glib, prelude::*};
+use gtk::{gdk, gio, glib, prelude::*};
 
 use crate::{
     face_avatar::FaceAvatar,
@@ -556,6 +556,7 @@ impl FaceGrid {
         let view = gtk::GridView::new(Some(selection.clone()), Some(factory));
         view.set_max_columns(30);
         view.set_enable_rubberband(true);
+        view.add_controller(deselect_gesture(&view));
         view.add_css_class("face-grid");
         let weak_context = Rc::downgrade(context);
         let weak_store = store.downgrade();
@@ -769,6 +770,79 @@ impl FaceGrid {
 fn show_count(label: &gtk::Label, active: bool, count: u64) {
     label.set_label(&format!("{count} selected"));
     label.set_visible(active && count > 0);
+}
+
+/// What a plain click pressed on in a grid of faces.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pressed {
+    /// Empty space.
+    Nothing,
+    /// The only face selected.
+    SoleSelected,
+    /// Another face.
+    Face,
+}
+
+/// What is under `x`, `y` in `view`.
+pub(crate) fn pressed_on(view: &gtk::GridView, x: f64, y: f64) -> Pressed {
+    let mut picked = view.pick(x, y, gtk::PickFlags::DEFAULT);
+    while let Some(widget) = picked {
+        if widget.parent().as_ref() == Some(view.upcast_ref()) {
+            let sole = view
+                .model()
+                .is_some_and(|selection| selection.selection().size() == 1)
+                && widget.state_flags().contains(gtk::StateFlags::SELECTED);
+            return if sole {
+                Pressed::SoleSelected
+            } else {
+                Pressed::Face
+            };
+        }
+        picked = widget.parent();
+    }
+    Pressed::Nothing
+}
+
+/// A plain click's release, after GTK's own, which selects the face
+/// clicked: as in the timeline, a click on empty space clears the
+/// selection, and one on the only face selected deselects it.
+pub(crate) fn released_on(view: &gtk::GridView, pressed: Pressed) {
+    if pressed != Pressed::Face
+        && let Some(selection) = view.model()
+    {
+        selection.unselect_all();
+    }
+}
+
+/// The gesture behind [`pressed_on`] and [`released_on`]. Ctrl and Shift
+/// clicks, double clicks and drags are left to GTK.
+fn deselect_gesture(view: &gtk::GridView) -> gtk::GestureClick {
+    let click = gtk::GestureClick::new();
+    click.set_button(gdk::BUTTON_PRIMARY);
+    let pressed = Rc::new(Cell::new(None));
+    let (weak, on_press) = (view.downgrade(), Rc::clone(&pressed));
+    click.connect_pressed(move |gesture, presses, x, y| {
+        let plain = !gesture
+            .current_event_state()
+            .intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK);
+        let under = weak
+            .upgrade()
+            .filter(|_| presses == 1 && plain)
+            .map(|view| (pressed_on(&view, x, y), x, y));
+        on_press.set(under);
+    });
+    let weak = view.downgrade();
+    click.connect_released(move |_, presses, x, y| {
+        let (Some(view), Some((under, start_x, start_y))) = (weak.upgrade(), pressed.take()) else {
+            return;
+        };
+        if presses == 1
+            && !view.drag_check_threshold(start_x as i32, start_y as i32, x as i32, y as i32)
+        {
+            released_on(&view, under);
+        }
+    });
+    click
 }
 
 /// An action on the selected faces, and whether it takes exactly one.

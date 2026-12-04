@@ -1254,6 +1254,65 @@ fn a_change_waiting_for_the_database_leaves_the_window_usable() {
 }
 
 #[gtk::test]
+fn a_click_on_empty_space_or_on_the_only_face_selected_deselects() {
+    use crate::people_pages::{pressed_on, released_on};
+    let items = generate_items(20, 7);
+    let (window, root) = people_window(Rc::new(FakePeople::new(&items)));
+    open_people(&root);
+    select_adas_second_face(&root);
+    let grid = descendants::<gtk::GridView>(&root)
+        .into_iter()
+        .find(|grid| grid.is_drawable() && grid.has_css_class("face-grid"))
+        .expect("Ada's faces");
+    let selection = grid.model().expect("a selection");
+    // A plain click, as the grid's gesture sees it once GTK has had it.
+    let click_at = |(x, y): (f64, f64)| {
+        released_on(&grid, pressed_on(&grid, x, y));
+        run_for(Duration::from_millis(50));
+    };
+    let mut faces = Vec::new();
+    let mut child = grid.first_child();
+    while let Some(face) = child {
+        child = face.next_sibling();
+        if face.is_drawable() {
+            faces.push(face);
+        }
+    }
+    assert!(faces.len() >= 2);
+    let centre = |face: &gtk::Widget| {
+        let bounds = face.compute_bounds(&grid).expect("in the grid");
+        (
+            f64::from(bounds.x() + bounds.width() / 2.0),
+            f64::from(bounds.y() + bounds.height() / 2.0),
+        )
+    };
+
+    // The only face selected, clicked again: none is.
+    let selected = faces
+        .iter()
+        .find(|face| face.state_flags().contains(gtk::StateFlags::SELECTED))
+        .expect("the selected face");
+    click_at(centre(selected));
+    assert_eq!(selection.selection().size(), 0);
+    assert!(header_button(&root, "Confirm").is_none());
+
+    // One of several, clicked: GTK's own click narrows to it, not this.
+    selection.select_all();
+    run_for(Duration::from_millis(50));
+    let all = selection.selection().size();
+    assert!(all >= 2);
+    click_at(centre(&faces[0]));
+    assert_eq!(selection.selection().size(), all);
+
+    // Empty space, past the last face: none is selected.
+    let (_, row) = centre(&faces[0]);
+    click_at((f64::from(grid.width()) - 4.0, row));
+    assert_eq!(selection.selection().size(), 0);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
 fn a_main_face_chosen_on_a_persons_page_shows_on_their_card() {
     let items = generate_items(20, 7);
     let people = Rc::new(FakePeople::new(&items));
