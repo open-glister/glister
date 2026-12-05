@@ -12,6 +12,12 @@
 //! the library says ([`LibraryStore::edited_photos`]), and its sidecar
 //! mirrors the orientation (`crate::sidecars`).
 //!
+//! A photo from Shotwell without edits made there is shown as its file
+//! says until then, whatever orientation Shotwell holds for it. Its first
+//! rotation starts from what is shown: the caller reads the files of
+//! [`LibraryStore::shown_as_their_files`] and hands their orientations to
+//! [`LibraryStore::rotate`].
+//!
 //! Videos are not rotated: their orientation is their file's, which the
 //! player applies itself.
 //!
@@ -21,12 +27,12 @@
 
 use std::{collections::HashMap, rc::Rc};
 
-use glister_domain::{MediaItemId, Orientation, QuarterTurn};
+use glister_domain::{MediaItemId, Orientation, QuarterTurn, RelativePath};
 use rusqlite::{params, types::Value};
 
 use crate::{
     EditedFacts, LibraryStore, StoreResult,
-    codec::{id_from_db, orientation_from_db},
+    codec::{id_from_db, orientation_from_db, path_from_db},
 };
 
 /// A photo's orientation and the mark saying who set it: what undoing or
@@ -84,19 +90,58 @@ fn photo_states(
 }
 
 impl LibraryStore {
+    /// The photos among `ids` shown as their files say although the
+    /// library holds another orientation for them, with their paths:
+    /// those from Shotwell without edits made there, not rotated in
+    /// Glister yet.
+    pub fn shown_as_their_files(
+        &self,
+        ids: &[MediaItemId],
+    ) -> StoreResult<Vec<(MediaItemId, RelativePath)>> {
+        let ids: Rc<Vec<Value>> = Rc::new(ids.iter().map(|id| Value::from(id.get())).collect());
+        let mut statement = self.connection.prepare_cached(
+            "SELECT m.id, m.relative_path FROM media_items m \
+             JOIN shotwell_items s ON s.item_id = m.id AND s.shotwell_kind = 0 \
+             WHERE m.id IN rarray(?1) AND m.kind = 0 AND m.edited & ?2 = 0 \
+               AND trim(s.transformations, char(32, 9, 10, 13)) = ''",
+        )?;
+        let photos = statement
+            .query_map(params![ids, EditedFacts::ORIENTATION.bits()], |row| {
+                Ok((id_from_db(row, 0, MediaItemId::new)?, path_from_db(row, 1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(photos)
+    }
+
     /// Turns the photos among `ids` a quarter turn `turn`'s way, in one
     /// transaction, and marks their orientation set in Glister. Videos and
-    /// ids of items that no longer exist are skipped. Returns each photo
-    /// rotated, in no particular order.
+    /// ids of items that no longer exist are skipped. A photo of `shown`
+    /// not rotated in Glister yet is turned from the orientation given
+    /// there, the one it is shown in
+    /// ([`LibraryStore::shown_as_their_files`]). Returns each photo
+    /// rotated, in no particular order; `before` is what the library
+    /// held, which undoing puts back.
     pub fn rotate(
         &mut self,
         ids: &[MediaItemId],
         turn: QuarterTurn,
+        shown: &[(MediaItemId, Orientation)],
     ) -> StoreResult<Vec<OrientationChanged>> {
         let ids: Rc<Vec<Value>> = Rc::new(ids.iter().map(|id| Value::from(id.get())).collect());
         let mark = EditedFacts::ORIENTATION;
         let transaction = self.connection.transaction()?;
         let before = photo_states(&transaction, &ids)?;
+        {
+            let mut start = transaction.prepare_cached(
+                "UPDATE media_items SET orientation = ?2 \
+                 WHERE id = ?1 AND kind = 0 AND edited & ?3 = 0",
+            )?;
+            for (id, orientation) in shown {
+                if before.contains_key(id) {
+                    start.execute(params![id.get(), orientation.exif(), mark.bits()])?;
+                }
+            }
+        }
         let mut changed = Vec::with_capacity(before.len());
         {
             let mut update = transaction.prepare(&format!(

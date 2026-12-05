@@ -6181,6 +6181,10 @@ fn a_query_left_in_a_closed_popover_comes_back_with_the_button() {
 fn a_narrow_header_opens_the_search_field_under_its_button_or_shows_nothing() {
     let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
     let (window, root) = small_window(Rc::clone(&library));
+    // Wide enough for the selection's actions beside the header's
+    // controls, the two rotate buttons included.
+    window.set_default_size(1060, 700);
+    run_for(Duration::from_millis(300));
     let view = shown_timeline(&root);
     let (slot, button) = search_slot(&root);
     // The search adds nothing to the window's minimum width, with or
@@ -6204,15 +6208,15 @@ fn a_narrow_header_opens_the_search_field_under_its_button_or_shows_nothing() {
         "the selection does not widen the window"
     );
 
-    // At 1,000 px, the closed field shows only its button.
+    // At 1,060 px, the closed field shows only its button.
     let field = search_field(&root);
     assert!(!field.is_drawable() && button.is_drawable());
     // At the narrowest, the selection's actions leave too little: nothing
     // shows.
-    window.set_default_size(900, 700);
+    window.set_default_size(960, 700);
     run_for(Duration::from_millis(300));
     assert!(!field.is_drawable() && !button.is_drawable());
-    window.set_default_size(1000, 700);
+    window.set_default_size(1060, 700);
     run_for(Duration::from_millis(300));
     assert!(!field.is_drawable() && button.is_drawable());
 

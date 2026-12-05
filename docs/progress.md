@@ -1252,6 +1252,10 @@
   read or a Shotwell re-import no longer replaces its orientation. The sidecar mirrors it as
   `tiff:Orientation` (`sidecar_orientation`), and a sidecar orientation differing from the
   file's is adopted when the file is read.
+  A photo from Shotwell without edits there, shown as its file says, turns from that
+  orientation (its file is read at the first rotation); a rotated photo stays turned when its
+  file is replaced or shrunk. The header's minimum width with a selection grew by the two
+  buttons, about 60 px.
   Limits: a rotation made in Shotwell without any other edit is still shown as the file says
   until rotated in Glister; a rotated photo offers no Motion Photo clip; a rotated HEIF, AVIF or
   JPEG XL shows no face boxes; the zoom returns to fit once the turned picture is decoded; the

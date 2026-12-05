@@ -328,6 +328,13 @@ impl LibraryStore {
             }
             let old = file_values(transaction, item)?.ok_or_else(changed)?;
             write_file_values(transaction, item, new_file_values(&replacement.to, new))?;
+            // A photo rotated in Glister stays as the user turned it: its
+            // orientation is the item's, not its file's.
+            transaction.execute(
+                "UPDATE media_items SET orientation = ?2 \
+                 WHERE id = ?1 AND kind = 0 AND edited & ?3 <> 0",
+                params![item.get(), old[5], EditedFacts::ORIENTATION.bits()],
+            )?;
             // The capture time is the item's, no longer its file's.
             transaction.execute(
                 "UPDATE media_items SET edited = edited | ?2 \

@@ -455,3 +455,26 @@ fn a_named_face_keeps_its_name_once_the_new_file_is_scanned() {
     assert_eq!(faces[0].person(), Some(person));
     assert_eq!(faces[0].bounds, face_near_the_first().bounds);
 }
+
+#[test]
+fn a_photo_rotated_in_glister_stays_turned_once_replaced() {
+    let (mut store, id) = library();
+    let turned = store
+        .rotate(&[id], glister_domain::QuarterTurn::Clockwise, &[])
+        .expect("rotate")[0]
+        .after
+        .orientation;
+    assert_eq!(turned, Orientation::Rotate180);
+
+    replace(&mut store, id, "2020/a.png");
+
+    // The new file says upright; the item is still as the user turned it.
+    let after = store.item(id).expect("item").expect("exists");
+    assert_eq!(after.orientation, turned);
+    assert!(
+        store
+            .edited_facts(id)
+            .expect("edited")
+            .contains(EditedFacts::ORIENTATION)
+    );
+}

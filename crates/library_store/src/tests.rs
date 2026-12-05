@@ -3291,7 +3291,7 @@ fn a_rotation_turns_photos_only_and_is_put_back_exactly() {
     assert!(store.edited_photos().expect("edited").is_empty());
 
     let changed = store
-        .rotate(&[photo, video, missing], QuarterTurn::Clockwise)
+        .rotate(&[photo, video, missing], QuarterTurn::Clockwise, &[])
         .expect("rotate");
     assert_eq!(changed.len(), 1, "the photo alone");
     let change = changed[0];
@@ -3314,7 +3314,7 @@ fn a_rotation_turns_photos_only_and_is_put_back_exactly() {
 
     // Left again: where it was, still the user's.
     let back = store
-        .rotate(&[photo], QuarterTurn::CounterClockwise)
+        .rotate(&[photo], QuarterTurn::CounterClockwise, &[])
         .expect("rotate back");
     assert_eq!(back[0].before, change.after);
     assert_eq!(back[0].after.orientation, photo_before);
@@ -3361,7 +3361,9 @@ fn a_rotation_survives_reading_the_file_and_a_shotwell_import() {
     let root = Path::new("/shotwell");
     store.merge_shotwell(&batch, root).expect("merge");
     let id = path_id(&store, "a.jpg");
-    let rotated = store.rotate(&[id], QuarterTurn::Clockwise).expect("rotate")[0]
+    let rotated = store
+        .rotate(&[id], QuarterTurn::Clockwise, &[])
+        .expect("rotate")[0]
         .after
         .orientation;
     let shown = |store: &LibraryStore| store.item(id).expect("read").expect("item").orientation;
@@ -3426,7 +3428,9 @@ fn a_rotation_is_due_in_the_sidecar_until_written_and_leaves_it_once_undone() {
         .record_file_facts(&[(ids[0], read_facts())], &TimeZone::UTC)
         .expect("record");
     assert!(store.sidecars_due().expect("due").is_empty());
-    let change = store.rotate(&ids, QuarterTurn::Clockwise).expect("rotate")[0];
+    let change = store
+        .rotate(&ids, QuarterTurn::Clockwise, &[])
+        .expect("rotate")[0];
     let due = store.sidecars_due().expect("due");
     assert_eq!(due.len(), 1);
     assert_eq!(due[0].wanted.orientation, Some(change.after.orientation));
@@ -3443,4 +3447,50 @@ fn a_rotation_is_due_in_the_sidecar_until_written_and_leaves_it_once_undone() {
     assert_eq!(due.len(), 1);
     assert_eq!(due[0].wanted.orientation, None);
     assert_eq!(due[0].written.orientation, Some(change.after.orientation));
+}
+
+#[test]
+fn the_first_rotation_of_a_shotwell_photo_starts_from_what_is_shown() {
+    use glister_domain::QuarterTurn;
+
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    store
+        .merge_shotwell(&shotwell_batch(), Path::new("/shotwell"))
+        .expect("merge");
+    let id = path_id(&store, "a.jpg");
+    // Shotwell holds a rotation the file does not: the photo is shown
+    // as its file says, upright.
+    store
+        .connection
+        .execute(
+            "UPDATE media_items SET orientation = 6 WHERE id = ?1",
+            [id.get()],
+        )
+        .expect("shotwell's orientation");
+    store
+        .connection
+        .execute(
+            "UPDATE shotwell_items SET transformations = '' WHERE item_id = ?1",
+            [id.get()],
+        )
+        .expect("no edits");
+    let shown = store.shown_as_their_files(&[id]).expect("shown");
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].0, id);
+
+    let change = store
+        .rotate(&[id], QuarterTurn::Clockwise, &[(id, Orientation::Normal)])
+        .expect("rotate")[0];
+
+    // A quarter turn from upright, not from Shotwell's orientation.
+    assert_eq!(change.after.orientation, Orientation::Rotate90);
+    // Undoing puts back what the library held, shown as the file says.
+    assert_eq!(change.before.orientation, Orientation::Rotate90);
+    assert_eq!(change.before.edited, EditedFacts::empty());
+    // From now on the library's orientation is the one shown.
+    assert!(store.shown_as_their_files(&[id]).expect("shown").is_empty());
+    let again = store
+        .rotate(&[id], QuarterTurn::Clockwise, &[(id, Orientation::Normal)])
+        .expect("rotate")[0];
+    assert_eq!(again.after.orientation, Orientation::Rotate180);
 }

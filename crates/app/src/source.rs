@@ -1554,9 +1554,28 @@ impl LibrarySource for StoreSource {
             Turn::Right => QuarterTurn::Clockwise,
         };
         let started = Instant::now();
-        let write = self
-            .library
-            .run(move |opened| opened.store.rotate(&ids, turn));
+        let write = self.library.run(move |opened| {
+            // A photo from Shotwell shown as its file says turns from
+            // there: its file is read, on the library's thread.
+            let shown: Vec<_> = match &opened.root {
+                Some(root) => opened
+                    .store
+                    .shown_as_their_files(&ids)?
+                    .into_iter()
+                    .filter_map(|(id, path)| {
+                        let metadata =
+                            glister_media::metadata::read_photo_metadata(&path.resolve(root))
+                                .ok()?;
+                        let orientation = glister_domain::Orientation::from_exif(
+                            metadata.orientation.exif_value(),
+                        )?;
+                        Some((id, orientation))
+                    })
+                    .collect(),
+                None => Vec::new(),
+            };
+            opened.store.rotate(&ids, turn, &shown)
+        });
         let (library, changed, sidecars, files) = (
             self.library.clone(),
             self.changed.clone(),
