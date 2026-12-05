@@ -42,6 +42,7 @@ use crate::{
     timeline_view::TimelineView,
 };
 
+mod accessibility;
 mod changed;
 mod duplicates;
 mod events;

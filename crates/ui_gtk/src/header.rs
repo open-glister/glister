@@ -124,9 +124,17 @@ pub fn bar(
     handle
 }
 
+/// Names an icon-only control: `text` is both the tooltip the pointer
+/// shows and the label a screen reader reads, so the two cannot drift.
+pub fn set_icon_label(control: &impl IsA<gtk::Widget>, text: &str) {
+    let control = control.as_ref();
+    control.set_tooltip_text(Some(text));
+    control.update_property(&[gtk::accessible::Property::Label(text)]);
+}
+
 pub fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
     let button = gtk::Button::from_icon_name(icon);
-    button.set_tooltip_text(Some(tooltip));
+    set_icon_label(&button, tooltip);
     button.add_css_class("flat");
     button.set_valign(gtk::Align::Center);
     button
@@ -145,7 +153,7 @@ impl Header {
     pub fn new(title: &str) -> Self {
         let sidebar_toggle = gtk::ToggleButton::new();
         sidebar_toggle.set_icon_name("sidebar-show-symbolic");
-        sidebar_toggle.set_tooltip_text(Some("Sidebar"));
+        set_icon_label(&sidebar_toggle, "Sidebar");
         sidebar_toggle.set_active(true);
         sidebar_toggle.add_css_class("flat");
         sidebar_toggle.set_valign(gtk::Align::Center);
@@ -239,7 +247,7 @@ impl Header {
         }
         let menu = gtk::MenuButton::new();
         menu.set_icon_name("open-menu-symbolic");
-        menu.set_tooltip_text(Some("Main menu"));
+        set_icon_label(&menu, "Main menu");
         menu.set_menu_model(Some(&menu_model));
         menu.add_css_class("flat");
         menu.set_valign(gtk::Align::Center);

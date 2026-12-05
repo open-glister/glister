@@ -153,6 +153,7 @@ impl Sidebar {
     pub fn new(top_inset: i32) -> Self {
         let list = gtk::ListBox::new();
         list.add_css_class("sidebar-list");
+        list.update_property(&[gtk::accessible::Property::Label("Sidebar")]);
         list.set_selection_mode(gtk::SelectionMode::Single);
         list.set_margin_top(top_inset);
 

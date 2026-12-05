@@ -77,6 +77,7 @@ impl DuplicatesPage {
             None::<gtk::ListItemFactory>,
         );
         list.add_css_class("duplicates-list");
+        list.update_property(&[gtk::accessible::Property::Label("Duplicates")]);
         let rows = gtk::ScrolledWindow::new();
         rows.set_hscrollbar_policy(gtk::PolicyType::Never);
         rows.set_vexpand(true);

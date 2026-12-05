@@ -16,6 +16,8 @@ use std::time::Duration;
 
 use gtk::{glib, prelude::*};
 
+use crate::header::set_icon_label;
+
 /// How long each picture stays.
 pub const INTERVAL: Duration = Duration::from_secs(4);
 
@@ -125,7 +127,7 @@ pub struct Controls {
 
 fn control(icon: &str, tooltip: &str) -> gtk::Button {
     let button = gtk::Button::from_icon_name(icon);
-    button.set_tooltip_text(Some(tooltip));
+    set_icon_label(&button, tooltip);
     button.add_css_class("flat");
     button.add_css_class("circular");
     // The picture keeps the focus, and with it Space and the arrows.
@@ -168,6 +170,6 @@ impl Controls {
             ("media-playback-pause-symbolic", "Pause (Space)")
         };
         self.pause.set_icon_name(icon);
-        self.pause.set_tooltip_text(Some(tooltip));
+        set_icon_label(&self.pause, tooltip);
     }
 }

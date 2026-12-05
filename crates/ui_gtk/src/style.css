@@ -26,9 +26,15 @@ scrubber {
 }
 
 /* Frosted surfaces: the blurred content behind them (glass.rs) under a
-   veil of the theme's background, which keeps their text legible. */
+   veil of the theme's background, which keeps their text legible. Over
+   anything from black to white, the veil keeps the theme's text at 4.5:1
+   or more (WCAG AA) on the surface and on its buttons, hovered too, in
+   light and dark alike; dimmed text there is at least 80 % opaque. Only
+   the filmstrip, which holds no text, keeps a lighter veil. */
+@define-color glister_veil alpha(@theme_bg_color, 0.84);
+
 .glass-header {
-    background-color: alpha(@theme_bg_color, 0.62);
+    background-color: @glister_veil;
     border-bottom: 1px solid alpha(@theme_fg_color, 0.10);
     padding: 0 8px 0 10px;
 }
@@ -218,7 +224,7 @@ scrubber {
     padding: 4px 10px;
     font-weight: bold;
     font-size: 0.92em;
-    background-color: alpha(@theme_bg_color, 0.62);
+    background-color: @glister_veil;
     border: 1px solid alpha(@theme_fg_color, 0.10);
 }
 
@@ -328,7 +334,7 @@ tile.selected {
 
 /* A frosted popover (glass.rs) draws its glass itself, card and arrow as
    one shape, in these colours: CSS cannot draw that shape. */
-@define-color glister_popover_veil alpha(@theme_bg_color, 0.62);
+@define-color glister_popover_veil @glister_veil;
 @define-color glister_popover_border alpha(@theme_fg_color, 0.12);
 
 /* The hover card, a frosted popover: the contents and the arrow are left
@@ -360,7 +366,7 @@ popover.hover-card-popover > arrow {
 
 .card-subtitle {
     margin-bottom: 8px;
-    color: alpha(@theme_fg_color, 0.62);
+    color: alpha(@theme_fg_color, 0.8);
 }
 
 .card-badges {
@@ -408,12 +414,12 @@ popover.hover-card-popover > arrow {
 
 .exposure-caption {
     font-size: 0.8em;
-    color: alpha(@theme_fg_color, 0.6);
+    color: alpha(@theme_fg_color, 0.8);
 }
 
 .card-footer {
     margin-top: 6px;
-    color: alpha(@theme_fg_color, 0.62);
+    color: alpha(@theme_fg_color, 0.8);
 }
 
 /* The note at the bottom of the window, frosted (notifications.rs). The
@@ -421,7 +427,7 @@ popover.hover-card-popover > arrow {
 .notification {
     padding: 10px 18px;
     border-radius: 12px;
-    background-color: alpha(@theme_bg_color, 0.62);
+    background-color: @glister_veil;
     border: 1px solid alpha(@theme_fg_color, 0.10);
     box-shadow: 0 6px 20px alpha(black, 0.22);
 }
@@ -625,7 +631,7 @@ eventcover {
 .viewer-inspector {
     padding: 14px;
     border-radius: 14px;
-    background-color: alpha(@theme_bg_color, 0.62);
+    background-color: @glister_veil;
     border: 1px solid alpha(@theme_fg_color, 0.10);
 }
 
@@ -633,12 +639,12 @@ eventcover {
 .viewer-message {
     padding: 18px 24px;
     border-radius: 14px;
-    background-color: alpha(@theme_bg_color, 0.62);
+    background-color: @glister_veil;
     border: 1px solid alpha(@theme_fg_color, 0.10);
 }
 
 .viewer-message image {
-    color: alpha(@theme_fg_color, 0.55);
+    color: alpha(@theme_fg_color, 0.65);
     -gtk-icon-size: 48px;
 }
 
@@ -648,13 +654,13 @@ eventcover {
 }
 
 .viewer-message-folder {
-    color: alpha(@theme_fg_color, 0.62);
+    color: alpha(@theme_fg_color, 0.8);
 }
 
 .viewer-pill {
     padding: 7px 16px;
     border-radius: 16px;
-    background-color: alpha(@theme_bg_color, 0.62);
+    background-color: @glister_veil;
     border: 1px solid alpha(@theme_fg_color, 0.10);
 }
 
@@ -664,7 +670,7 @@ eventcover {
 .video-controls {
     padding: 4px;
     border-radius: 22px;
-    background-color: alpha(@theme_bg_color, 0.62);
+    background-color: @glister_veil;
     border: 1px solid alpha(@theme_fg_color, 0.10);
 }
 
@@ -674,12 +680,12 @@ button.motion-badge {
     min-height: 0;
     padding: 6px 14px;
     border-radius: 18px;
-    background-color: alpha(@theme_bg_color, 0.62);
+    background-color: @glister_veil;
     border: 1px solid alpha(@theme_fg_color, 0.10);
 }
 
 button.motion-badge:hover {
-    background-color: alpha(@theme_bg_color, 0.78);
+    background-color: alpha(@theme_bg_color, 0.92);
 }
 
 /* A face's box over its photo: black and white, which read on any

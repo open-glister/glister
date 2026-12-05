@@ -50,6 +50,7 @@ use gtk::{gdk, glib, prelude::*};
 
 use crate::{
     format, frame_profile,
+    header::set_icon_label,
     hover_preview::Playing,
     notifications::Notifications,
     picture_view::PictureView,
@@ -550,7 +551,7 @@ pub struct VideoPlayback {
 
 fn control(icon: &str, tooltip: &str) -> gtk::Button {
     let button = gtk::Button::from_icon_name(icon);
-    button.set_tooltip_text(Some(tooltip));
+    set_icon_label(&button, tooltip);
     button.add_css_class("flat");
     button.add_css_class("circular");
     // The picture keeps the focus, and with it Space and the arrows.
@@ -581,7 +582,7 @@ impl VideoPlayback {
         let total = time_label();
         let mute = gtk::ToggleButton::new();
         mute.set_icon_name("audio-volume-high-symbolic");
-        mute.set_tooltip_text(Some("Mute"));
+        set_icon_label(&mute, "Mute");
         mute.add_css_class("flat");
         mute.add_css_class("circular");
         mute.set_focus_on_click(false);
@@ -634,7 +635,7 @@ impl VideoPlayback {
                 ("audio-volume-high-symbolic", "Mute")
             };
             mute.set_icon_name(icon);
-            mute.set_tooltip_text(Some(tooltip));
+            set_icon_label(mute, tooltip);
             if let Some(playback) = weak.upgrade()
                 && let Some(open) = playback.open.borrow().as_ref()
                 && let Some(player) = &open.player
@@ -896,6 +897,6 @@ impl VideoPlayback {
             ("media-playback-start-symbolic", "Play (Space)")
         };
         self.play.set_icon_name(icon);
-        self.play.set_tooltip_text(Some(tooltip));
+        set_icon_label(&self.play, tooltip);
     }
 }

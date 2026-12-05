@@ -405,6 +405,9 @@ mod imp {
 
         fn class_init(klass: &mut Self::Class) {
             klass.set_css_name("timeline");
+            // A grid of pictures, as GTK's own grid view, which a screen
+            // reader can name (a generic widget cannot have a name).
+            klass.set_accessible_role(gtk::AccessibleRole::Grid);
         }
     }
 

@@ -462,10 +462,7 @@ impl SelectionActions {
                 InHeader::Label => gtk::Button::with_label(action.label()),
                 InHeader::Icon(icon) => {
                     let button = gtk::Button::from_icon_name(icon);
-                    button.set_tooltip_text(Some(action.header_label()));
-                    button.update_property(&[gtk::accessible::Property::Label(
-                        action.header_label(),
-                    )]);
+                    crate::header::set_icon_label(&button, action.header_label());
                     button.add_css_class("flat");
                     button
                 }

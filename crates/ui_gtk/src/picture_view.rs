@@ -22,6 +22,9 @@
 //!   thumbnail, into a small texture the view then stretches.
 //! - A slideshow cross-fades from one picture, with its fill, to the next
 //!   ([`PictureView::cross_fade_to`]).
+//! - Without animations (`gtk-enable-animations` off, as GNOME's "Reduce
+//!   Animation" sets it), opening and closing, the cross-fade and the
+//!   fill's fade happen at once.
 //! - A video playing is drawn in place of its poster, from the frames of
 //!   its paintable ([`PictureView::set_video`]), until the next item.
 //!   A Motion Photo's clip is drawn over the photo, within its place,
@@ -301,6 +304,9 @@ mod imp {
 
         fn class_init(klass: &mut Self::Class) {
             klass.set_css_name("pictureview");
+            // An image, as GTK's own picture, which a screen reader can
+            // name (a generic widget cannot have a name).
+            klass.set_accessible_role(gtk::AccessibleRole::Img);
         }
     }
 
@@ -484,8 +490,12 @@ impl PictureView {
     }
 
     /// Shows a new item as [`Self::show`] does, cross-fading into it from
-    /// the picture shown, if any.
+    /// the picture shown, if any, unless animations are off.
     pub fn cross_fade_to(&self, aspect: f32, texture: Option<gdk::Texture>) {
+        if !self.animates() {
+            self.show(aspect, texture);
+            return;
+        }
         let imp = self.imp();
         let outgoing = imp.texture.borrow().clone().map(|texture| Outgoing {
             texture,
@@ -568,8 +578,8 @@ impl PictureView {
     }
 
     /// Fills the view around the picture with `source`, a thumbnail of the
-    /// item shown, blurred; at once while the item is new on screen, else
-    /// fading in.
+    /// item shown, blurred; at once while the item is new on screen or
+    /// without animations, else fading in.
     pub fn fill_from(&self, source: &gdk::Texture) {
         let imp = self.imp();
         if !imp.blurred.get() {
@@ -585,7 +595,7 @@ impl PictureView {
             started.elapsed().as_secs_f64() * 1000.0
         );
         self.queue_draw();
-        if !imp.painted.get() {
+        if !imp.painted.get() || !self.animates() {
             imp.fill_opacity.set(1.0);
             return;
         }
@@ -692,6 +702,13 @@ impl PictureView {
         self.imp().texture.borrow().clone()
     }
 
+    /// Whether the desktop wants animations: GNOME's "Reduce Animation"
+    /// turns `gtk-enable-animations` off, and the picture then changes at
+    /// once.
+    fn animates(&self) -> bool {
+        self.settings().is_gtk_enable_animations()
+    }
+
     /// Where the picture is, fitted or zoomed, out of any transition.
     pub fn picture_rect(&self) -> graphene::Rect {
         let imp = self.imp();
@@ -752,7 +769,11 @@ impl PictureView {
         });
     }
 
-    fn start_transition(&self, transition: Transition) {
+    fn start_transition(&self, mut transition: Transition) {
+        // Without animations, it ends on its first frame.
+        if !self.animates() {
+            transition.duration = Duration::ZERO;
+        }
         let imp = self.imp();
         // A transition under way ends where it is: a close during the
         // open shrinks from where the picture got to.
@@ -782,8 +803,11 @@ impl PictureView {
             return;
         };
         let started = *transition.started.get_or_insert(now);
-        let progress =
-            ((now - started) as f32 / transition.duration.as_micros() as f32).clamp(0.0, 1.0);
+        let progress = if transition.duration.is_zero() {
+            1.0
+        } else {
+            ((now - started) as f32 / transition.duration.as_micros() as f32).clamp(0.0, 1.0)
+        };
         imp.progress.set(progress);
         self.queue_draw();
         if progress < 1.0 {
@@ -1031,7 +1055,71 @@ impl PictureView {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
+
+    /// Turns the desktop's animations off until dropped.
+    struct NoAnimations(gtk::Settings);
+
+    impl NoAnimations {
+        fn new() -> Self {
+            let settings = gtk::Settings::default().expect("GTK's settings");
+            settings.set_gtk_enable_animations(false);
+            Self(settings)
+        }
+    }
+
+    impl Drop for NoAnimations {
+        fn drop(&mut self) {
+            self.0.set_gtk_enable_animations(true);
+        }
+    }
+
+    fn texture() -> gdk::Texture {
+        gdk::MemoryTexture::new(
+            2,
+            1,
+            gdk::MemoryFormat::R8g8b8a8,
+            &glib::Bytes::from_static(&[0; 8]),
+            8,
+        )
+        .upcast()
+    }
+
+    #[gtk::test]
+    fn without_animations_the_picture_changes_at_once() {
+        let view = PictureView::default();
+        let closed = Rc::new(Cell::new(false));
+        let close = |view: &PictureView| {
+            closed.set(false);
+            let closed = Rc::clone(&closed);
+            view.close_to(None, move || closed.set(true));
+        };
+
+        // Animated: a cross-fade leaves the picture it fades from, and the
+        // first frame of a close is its start.
+        view.show(2.0, Some(texture()));
+        view.cross_fade_to(2.0, Some(texture()));
+        assert!(view.imp().outgoing.borrow().is_some());
+        close(&view);
+        view.advance(0);
+        assert!(!closed.get());
+        view.advance(i64::MAX / 2);
+        assert!(closed.get());
+
+        // Without animations: no fade, and the first frame ends the close.
+        let _off = NoAnimations::new();
+        view.show(2.0, Some(texture()));
+        view.cross_fade_to(2.0, Some(texture()));
+        assert!(view.imp().outgoing.borrow().is_none());
+        close(&view);
+        view.advance(0);
+        assert!(closed.get());
+        view.open_from(None);
+        view.advance(0);
+        assert!(view.imp().transition.borrow().is_none());
+    }
 
     #[test]
     fn a_drawn_box_is_a_fraction_of_the_fitted_picture() {

@@ -162,7 +162,7 @@ mod imp {
             popover.set_child(Some(&self.menu));
             self.more.set_popover(Some(&popover));
             self.more.set_icon_name("view-more-symbolic");
-            self.more.set_tooltip_text(Some("More actions"));
+            crate::header::set_icon_label(&self.more, "More actions");
             self.more.add_css_class("flat");
             self.more.set_valign(gtk::Align::Center);
             let weak = actions.downgrade();

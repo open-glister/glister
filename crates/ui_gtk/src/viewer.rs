@@ -54,7 +54,7 @@ use crate::{
     faces_mode::FacesMode,
     format, frame_profile,
     glass::{GlassFrame, Pane},
-    header::{HEADER_HEIGHT, bar, icon_button, view_controls, window_controls},
+    header::{HEADER_HEIGHT, bar, icon_button, set_icon_label, view_controls, window_controls},
     header_actions::{HeaderActions, HeaderItem},
     item_facts::ItemFacts,
     layout::TileStyle,
@@ -151,6 +151,9 @@ struct State {
     hide_header: Option<glib::SourceId>,
     /// A popover hangs from the header: it stays shown until it closes.
     header_held: bool,
+    /// Tab came after the pointer last moved: the header, while it holds
+    /// the focus, holds the keyboard's, not a click's.
+    tabbed: bool,
     pointer: Option<(f64, f64)>,
     /// The full picture of the item is still to be reported.
     pending: Option<Pending>,
@@ -240,7 +243,7 @@ type FavouriteCallback = Box<dyn Fn(ItemId, bool)>;
 fn toggle(icon: &str, tooltip: &str) -> gtk::ToggleButton {
     let button = gtk::ToggleButton::new();
     button.set_icon_name(icon);
-    button.set_tooltip_text(Some(tooltip));
+    set_icon_label(&button, tooltip);
     button.add_css_class("flat");
     button.set_valign(gtk::Align::Center);
     button.set_focus_on_click(false);
@@ -260,6 +263,8 @@ impl Viewer {
         let title = gtk::Label::new(None);
         title.add_css_class("header-title");
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        // A screen reader names the picture as the header titles it.
+        picture.update_relation(&[gtk::accessible::Relation::LabelledBy(&[title.upcast_ref()])]);
         let faces_button = toggle("auth-face-symbolic", "Faces in this photo");
         faces_button.set_visible(false);
         let info_button = toggle("help-about-symbolic", "Information");
@@ -619,7 +624,7 @@ impl Viewer {
             )
         };
         self.heart.set_icon_name(icon);
-        self.heart.set_tooltip_text(Some(tooltip));
+        set_icon_label(&self.heart, tooltip);
     }
 
     fn connect_controls(self: &Rc<Self>, back: &gtk::Button) {
@@ -712,6 +717,25 @@ impl Viewer {
             true
         });
         self.widget.add_controller(keys);
+
+        // Tab shows the header before GTK moves the focus, so the keyboard
+        // reaches its buttons once it has hidden.
+        let tab = gtk::EventControllerKey::new();
+        tab.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        tab.connect_key_pressed(move |_, key, _, _| {
+            if matches!(
+                key,
+                gdk::Key::Tab | gdk::Key::ISO_Left_Tab | gdk::Key::KP_Tab
+            ) && let Some(viewer) = weak.upgrade()
+                && viewer.is_open()
+            {
+                viewer.state.borrow_mut().tabbed = true;
+                viewer.show_header();
+            }
+            glib::Propagation::Proceed
+        });
+        self.widget.add_controller(tab);
 
         // Pressing and holding a Motion Photo plays its clip until
         // released; not while drawing a face's box.
@@ -1504,6 +1528,7 @@ impl Viewer {
         // changes, as when the header hides: that is no movement.
         let moved = self.state.borrow_mut().pointer.replace((x, y)) != Some((x, y));
         if moved {
+            self.state.borrow_mut().tabbed = false;
             self.show_header();
         }
         let near_bottom = y > f64::from(self.widget.height()) - FILMSTRIP_ZONE;
@@ -1513,7 +1538,8 @@ impl Viewer {
 
     /// Shows the header and a video's controls, or a slideshow's
     /// controls, and the pointer, then hides them after a second without
-    /// movement, unless the pointer rests on them.
+    /// movement, unless the pointer rests on them or the header has the
+    /// keyboard's focus.
     fn show_header(self: &Rc<Self>) {
         let playing = self.state.borrow().slideshow.is_some();
         self.header.set_visible(!playing);
@@ -1547,7 +1573,15 @@ impl Viewer {
                     || over(viewer.video.widget.upcast_ref())
                     || over(viewer.motion.widget.upcast_ref())
             };
-            if resting {
+            // The keyboard's focus only: a click on a header button also
+            // focuses it, and must not keep the header.
+            let focused = viewer.state.borrow().tabbed
+                && viewer
+                    .widget
+                    .root()
+                    .and_then(|root| root.focus())
+                    .is_some_and(|focus| focus.is_ancestor(&viewer.header));
+            if resting || focused {
                 viewer.show_header();
                 return;
             }

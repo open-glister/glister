@@ -68,7 +68,7 @@ mod imp {
             entry.set_parent(&*field);
 
             self.button.set_icon_name("system-search-symbolic");
-            self.button.set_tooltip_text(Some("Search (Ctrl+F)"));
+            crate::header::set_icon_label(&self.button, "Search (Ctrl+F)");
             self.button.add_css_class("flat");
             self.button.set_parent(&*field);
             let weak = field.downgrade();

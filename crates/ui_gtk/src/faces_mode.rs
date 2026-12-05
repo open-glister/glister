@@ -93,7 +93,7 @@ impl FacesMode {
                 if face.ignored {
                     frame.add_css_class("ignored");
                 }
-                frame.set_tooltip_text(Some(name.as_deref().unwrap_or("Unnamed")));
+                crate::header::set_icon_label(&frame, name.as_deref().unwrap_or("Unnamed"));
                 let weak = Rc::downgrade(self);
                 frame.connect_clicked(move |button| {
                     if let Some(mode) = weak.upgrade() {

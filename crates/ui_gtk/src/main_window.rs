@@ -3265,6 +3265,10 @@ pub fn build_with(
     for view in &timelines {
         view.set_style(DEFAULT_STYLE);
         view.set_hover_preview(&preview);
+        // A screen reader names the timeline as the header titles its page.
+        view.update_relation(&[gtk::accessible::Relation::LabelledBy(&[header
+            .title
+            .upcast_ref()])]);
     }
     // A preview plays only in the window with the focus.
     window.connect_is_active_notify(move |window| {

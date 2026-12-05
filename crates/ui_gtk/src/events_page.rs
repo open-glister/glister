@@ -682,6 +682,7 @@ impl EventsPage {
             Some(factory),
         );
         list.add_css_class("events-list");
+        list.update_property(&[gtk::accessible::Property::Label("Events")]);
         let scroller = gtk::ScrolledWindow::new();
         scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
         scroller.vscrollbar().set_margin_top(top_inset as i32);
@@ -715,8 +716,7 @@ impl EventsPage {
         let count = gtk::Label::new(None);
         count.add_css_class("selection-count");
         let clear = gtk::Button::from_icon_name("window-close-symbolic");
-        clear.set_tooltip_text(Some("Select none"));
-        clear.update_property(&[gtk::accessible::Property::Label("Select none")]);
+        crate::header::set_icon_label(&clear, "Select none");
         clear.add_css_class("flat");
         let merge = gtk::Button::with_label("Merge");
         merge.set_tooltip_text(Some("Merge the selected events into the earliest"));

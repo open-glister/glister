@@ -347,6 +347,11 @@ impl OverviewPage {
         let groups_heading = heading("Who is this?");
         let groups = flow_box();
         let hidden_people = flow_box();
+        for (flow, heading) in [(&people, &people_heading), (&groups, &groups_heading)] {
+            flow.update_relation(&[gtk::accessible::Relation::LabelledBy(&[
+                heading.upcast_ref()
+            ])]);
+        }
         let hidden = gtk::Expander::new(None);
         hidden.add_css_class("people-hidden");
         hidden.set_child(Some(&hidden_people));
@@ -558,6 +563,7 @@ impl FaceGrid {
         view.set_enable_rubberband(true);
         view.add_controller(deselect_gesture(&view));
         view.add_css_class("face-grid");
+        view.update_property(&[gtk::accessible::Property::Label("Faces")]);
         let weak_context = Rc::downgrade(context);
         let weak_store = store.downgrade();
         view.connect_activate(move |_, position| {

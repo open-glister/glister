@@ -1064,6 +1064,24 @@
   shows every file as changed once. Not done: a "Locate…" button in the viewer, and relinking
   outside the library folder (both deferred by the maintainer).
 
+- 2026-12-05: accessibility baseline, part 1 (#18, branch `a11y`; no layout change). Every
+  icon-only button and toggle takes its tooltip as its accessible label (`header::set_icon_label`,
+  one text for both); the timelines (role grid) are named by the header's title, the viewer's
+  picture (role img) by the viewer's title, and the sidebar, events, duplicates, faces and people
+  lists by their page or heading. Without `gtk-enable-animations` (GNOME's Reduce Animation), the
+  viewer opens and closes, cross-fades and fades in its fill at once; nothing else in Glister
+  animates (skim swaps covers, no revealers, GTK animates its own widgets). Tab in the viewer shows
+  its header, which stays while it holds the focus: after a second without pointer movement it was
+  out of the keyboard's reach. Contrast, measured over a black and a white backdrop: the veil of
+  the frosted surfaces holding text went from 62 % to 84 % (`@glister_veil`), dimmed text on them
+  from 60-62 % to 80 %, the missing-original icon from 55 % to 65 %; the filmstrip keeps 62 %.
+  Widget tests assert a label on every icon-only control of Photos, the viewer, a person's page and
+  both Heavy views. Left: listening with Orca; the timeline's tiles are not exposed one by one
+  (arrows move the selection silently); the video's mute and seek are not reachable by keyboard;
+  at 1.5x text the 210 px sidebar ellipsizes "Heavy pictures", "Recently imported" and "No device
+  connected"; most GNOME accents give 3.4-4.4:1 with white text, lower at 82 % over the glass in
+  light; the theme's placeholder text (55 %) stays under 4.5:1 on the glass.
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
