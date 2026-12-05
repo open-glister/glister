@@ -1193,6 +1193,52 @@
   then zoom frames paint in 1.3–2.3 ms as before. Memory: each kept picture adds its copy
   (≤ 9 MB at 1920x1200, ≤ 21 MB at 2880x1800), and a picture not zoomed no longer has a full
   GPU copy. The 12 MP first open still misses 100 ms here; not measured on balanced.
+- 2026-12-05: battery scrolling complaint and #66 measured (branch `perf-probe`, from 963c284,
+  measurements only, no product change). Setup: release build; `tools/isolated` with a headless
+  GNOME Shell 51 on the GPU (amdgpu render node), Wayland only, one virtual monitor at the
+  laptop panel's 2880x1800@120 (from its EDID) at scale 1.5 (1920x1200 logical, as in the
+  maintainer's monitor configuration); Glister native on Wayland, maximised, driven through
+  Mutter's RemoteDesktop D-Bus API on the private bus: touchpad-like scrolling at ~1,250 px/s
+  (8 s down, 8 s up, twice), then a picture opened and Ctrl+touchpad-scroll zoom (1.5 s in,
+  1.5 s out, twice). Per-frame intervals from the frame clock (a temporary trace, not
+  committed). **On AC** (unplugging was not possible), load average 1.1–6 from other agents,
+  profiles switched with `powerprofilesctl` and restored. Demo: 50,000 items, 12 MP pictures,
+  3 interleaved sessions per profile. Background load: `--demo` runs none of it, so the real
+  path on the synthetic 4,000-photo library (generated, `cargo xtask synthetic-shotwell`), warm
+  thumbnails, either with the face scan and the duplicate signer running through the whole
+  measurement ("running", ~7 photos/s scanned, signer busy for ~65 s) or both finished
+  ("idle"); the check for changed files and the place naming finish within 1.5 s of launch.
+  2 interleaved sessions each. Pooled frames (zoom with the background work: the one session
+  each where the double-click opened the viewer):
+
+  | Condition | Scroll median | p5 | worst | > 16.7 ms | Zoom median / p5 / worst |
+  |---|---|---|---|---|---|
+  | demo, balanced | 120.6 fps | 91.3 | 25.7 ms | 0.3 % | 120.0 / 115.9 / 25.3 ms |
+  | demo, power-saver | 120.2 | 78.6 | 34.2 | 0.8 % | 120.1 / 106.9 / 21.1 |
+  | library idle, balanced | 120.7 | 85.2 | 35.6 | 0.6 % | 120.2 / 100.5 / 25.8 |
+  | library idle, power-saver | 120.0 | 74.0 | 35.8 | 1.3 % | 120.1 / 97.3 / 29.6 |
+  | scan + signer, balanced | 119.9 | 66.5 | 44.0 | 3.3 % | 120.4 / 100.9 / 32.5 |
+  | scan + signer, power-saver | 119.3 | 62.6 | 43.3 | 4.2 % | 120.4 / 107.3 / 28.7 |
+
+  No condition drops the median below 60 fps (or below 119): power-saver and background work
+  each thicken the tail, background work the most (3–5× the frames over 16.7 ms, p5 down by
+  ~12–19 fps), so the scan and signer do not clearly cause the complaint here and no pause is
+  proposed on this evidence. A first, faster probe (~3,000 px/s, demo) gave medians of
+  112–116 fps on power-saver against 118–120 on balanced. Each zoom's first step past the
+  screen copy uploads the full picture: one 21–29 ms frame, then 1–2 ms frames. Real-library
+  open (12 MP): first frame 9.5–15.4 ms; full resolution 128–143 ms on balanced and 166–181 ms
+  on power-saver (budget 100). Not reproduced here: the battery itself (firmware power limits
+  on DC, which the CPU and the integrated GPU share), the panel's real scanout and VRR, the
+  maintainer's session load, a 50k real library with a cold thumbnail cache (cold renders
+  competed hardest with scrolling in earlier runs: median 65–75 fps). The face scan already
+  pauses on battery (UPower `OnBattery`); the signer, the changed-files check and the place
+  naming do not. Next step: a `--profile` session on his laptop, on battery, as planned.
+  **#66 does not hold on the GPU** (same setup, power-saver, 4 sessions each, window tiled to
+  half width): first Favourites visit 31.6–38.8 ms against 9.7–10.9 ms on later visits, with
+  the demo data changed (for the measurement only) so that no heart shows before Favourites, and
+  33–47 ms with a heart already on the first screen; the first return to Photos, which draws no
+  new heart, also costs 24–26 ms against 8–13 ms later. The ~100 ms was Xvfb's software
+  rendering; a first visit stays within the 50 ms budget, so no preload was added.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
