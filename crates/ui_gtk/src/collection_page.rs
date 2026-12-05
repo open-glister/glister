@@ -107,9 +107,8 @@ impl Collection {
     fn grouping(self) -> Grouping {
         match self {
             Collection::NoDate | Collection::RecentlyImported => Grouping::Import,
-            Collection::HeavyPictures | Collection::HeavyVideos | Collection::TagSuggestions(_) => {
-                Grouping::Largest
-            }
+            Collection::HeavyPictures | Collection::HeavyVideos => Grouping::Largest,
+            Collection::TagSuggestions(_) => Grouping::MostAlike,
             Collection::Favourites
             | Collection::Videos
             | Collection::Trash

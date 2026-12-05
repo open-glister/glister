@@ -131,7 +131,8 @@ fn describe_undescribed(library: &Library, model: &Path, stop: &AtomicBool) {
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        let threads = background_threads(library);
+        // A model per photo at most: an import of one photo loads one.
+        let threads = background_threads(library).min(batch.len());
         while embedders.len() < threads {
             match ThemeEmbedder::new(model, 1) {
                 Ok(embedder) => embedders.push(embedder),

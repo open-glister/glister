@@ -188,15 +188,19 @@ pub fn decode_photo(
     decode_original(path, cancellable, None)
 }
 
-/// Decodes an untrusted original as [`decode_photo`] does, reduced to
-/// about `short_edge` pixels on its short side ([`fit`]), never enlarged:
-/// JPEGs at a reduced DCT scale, as fast as a thumbnail.
+/// Decodes an untrusted original as [`decode_photo`] does, in a glycin
+/// sandbox, reduced to about `short_edge` pixels on its short side
+/// ([`fit`]), never enlarged. The in-process JPEG fast path is for grid
+/// thumbnails only.
 pub fn decode_photo_reduced(
     path: &Path,
     cancellable: &gio::Cancellable,
     short_edge: u32,
 ) -> Result<Thumbnail, ThumbnailError> {
-    decode_original(path, cancellable, Some(Fit::ShortEdge(short_edge)))
+    if cancellable.is_cancelled() {
+        return Err(ThumbnailError::Cancelled);
+    }
+    decode_in_sandbox(path, cancellable, Some(Fit::ShortEdge(short_edge)))
 }
 
 /// An original's displayed pixels, resampled as `fit` says when given,

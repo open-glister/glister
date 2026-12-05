@@ -5939,6 +5939,7 @@ fn a_tags_suggestions_show_most_alike_first_and_join_it_undoably() {
         .emit_clicked();
     run_for(Duration::from_millis(50));
     assert!(label_shown(&root, "Suggested for “Cars”"));
+    assert!(label_shown(&root, "Most alike first"));
     let suggested = shown_timeline(&root);
     // In the source's order, the most alike first, not the timeline's.
     let ranked: Vec<ItemId> = all[3..].iter().rev().copied().collect();

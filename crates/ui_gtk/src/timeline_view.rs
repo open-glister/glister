@@ -120,6 +120,7 @@ impl SectionHeader {
             SectionKey::Month { year, month } => format::month_title(year, month),
             SectionKey::Import(import) => format::import_title(import),
             SectionKey::Largest => "Largest first".to_owned(),
+            SectionKey::MostAlike => "Most alike first".to_owned(),
         });
         self.counts.set_label(&format::photo_and_video_counts(
             section.photos(),
@@ -805,7 +806,7 @@ impl TimelineView {
             .section_at(offset + self.imp().top_inset.get())?;
         match state.sections.get(section as usize)?.key {
             SectionKey::Month { year, month } => Some((year, month)),
-            SectionKey::Import(_) | SectionKey::Largest => None,
+            SectionKey::Import(_) | SectionKey::Largest | SectionKey::MostAlike => None,
         }
     }
 

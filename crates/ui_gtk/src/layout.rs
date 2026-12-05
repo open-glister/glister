@@ -47,6 +47,8 @@ pub enum SectionKey {
     Import(ImportBatch),
     /// Every item, largest file first.
     Largest,
+    /// Every item, the most alike first.
+    MostAlike,
 }
 
 /// The items of one month, or of one import: a run of consecutive items,
@@ -80,6 +82,8 @@ pub enum Grouping {
     Import,
     /// All in one section, in the order given: largest file first.
     Largest,
+    /// All in one section, in the order given: the most alike first.
+    MostAlike,
 }
 
 impl Grouping {
@@ -94,6 +98,7 @@ impl Grouping {
             }
             Grouping::Import => SectionKey::Import(item.import),
             Grouping::Largest => SectionKey::Largest,
+            Grouping::MostAlike => SectionKey::MostAlike,
         }
     }
 
