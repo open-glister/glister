@@ -18,10 +18,6 @@
 
 use std::collections::HashMap;
 
-use glister_domain::{MediaItemId, RelativePath};
-use jiff::tz::TimeZone;
-use rusqlite::params;
-
 use crate::{
     FileFacts, LibraryStore, StoreResult, StoredFile,
     codec::{id_from_db, path_to_db},
@@ -30,6 +26,8 @@ use crate::{
     missing::{STORED_FILE_COLUMNS, stored_file},
     replace::forget_looks,
 };
+use glister_domain::{MediaItemId, RelativePath};
+use jiff::tz::TimeZone;
 
 impl LibraryStore {
     /// Every item's file that was read, those in the Trash included, in no
@@ -81,17 +79,18 @@ impl LibraryStore {
                 .get(id)
                 .is_some_and(|stored| stored.as_slice() == path_to_db(path))
         };
-        {
-            let mut known = transaction.prepare_cached(
-                "UPDATE media_items SET file_modified_unix = ?2 \
-                 WHERE id = ?1 AND file_modified_unix IS NULL",
-            )?;
-            for (id, path, modified) in unchanged {
-                if still(id, path) {
-                    known.execute(params![id.get(), modified])?;
-                }
-            }
-        }
+        // One statement for the batch: `[[id, time], …]`, integers only.
+        let known: Vec<String> = unchanged
+            .iter()
+            .filter(|(id, path, _)| still(id, path))
+            .map(|(id, _, modified)| format!("[{},{modified}]", id.get()))
+            .collect();
+        transaction.execute(
+            "UPDATE media_items SET file_modified_unix = seen.value ->> 1 \
+             FROM json_each(?1) AS seen \
+             WHERE media_items.id = seen.value ->> 0 AND file_modified_unix IS NULL",
+            [format!("[{}]", known.join(","))],
+        )?;
         let changed: Vec<(MediaItemId, FileFacts)> = changed
             .iter()
             .filter(|(id, path, _)| still(id, path))

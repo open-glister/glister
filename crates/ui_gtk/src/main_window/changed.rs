@@ -8,14 +8,18 @@
 //! ([`crate::source::LibrarySource::changed_files`]) and reads them again;
 //! a note says how many there were, if any. "Rebuild thumbnails", in the
 //! pictures' menu, makes the selected items' thumbnails again from their
-//! files.
+//! files; a missing original's thumbnail is kept.
 
 use std::rc::Rc;
 
 use gtk::glib;
 
 use super::Navigation;
-use crate::{source::TimelineItem, thumbnails, timeline_view::TimelineView};
+use crate::{
+    source::{ItemId, TimelineItem},
+    thumbnails,
+    timeline_view::TimelineView,
+};
 
 /// What the note says once `count` changed files were read again.
 fn changed_note(count: usize) -> String {
@@ -57,12 +61,20 @@ impl Navigation {
         items: Vec<TimelineItem>,
         view: &TimelineView,
     ) {
+        // A missing original's cached thumbnail may be the last image of
+        // it left: it stays.
+        let items: Vec<ItemId> = {
+            let missing = self.missing.borrow();
+            items
+                .iter()
+                .map(|item| item.id)
+                .filter(|id| !missing.contains(id))
+                .collect()
+        };
         if items.is_empty() {
             return;
         }
-        let rebuilding = self
-            .source
-            .rebuild_thumbnails(items.iter().map(|item| item.id).collect());
+        let rebuilding = self.source.rebuild_thumbnails(items);
         let (navigation, view) = (Rc::downgrade(self), view.clone());
         glib::spawn_future_local(async move {
             let result = rebuilding.await;

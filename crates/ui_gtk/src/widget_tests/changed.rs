@@ -5,7 +5,7 @@
 //! opens. "Rebuild thumbnails", in the pictures' menu only, makes the
 //! selected items' thumbnails again, which the timeline asks for again.
 
-use std::{rc::Rc, time::Duration};
+use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use gtk::{gdk, prelude::*};
 
@@ -52,4 +52,30 @@ fn rebuild_thumbnails_is_in_the_menu_and_the_timeline_asks_for_them_again() {
 
     assert_eq!(*library.rebuilt.borrow(), vec![selected]);
     assert!(library.thumbnails_asked.get() > asked, "asked again");
+}
+
+#[gtk::test]
+fn rebuilding_keeps_the_thumbnail_of_a_missing_original() {
+    let items = generate_items(20, 7);
+    let (there, missing) = (items[0].id, items[1].id);
+    let library = Rc::new(SmallLibrary::new(items));
+    library
+        .missing
+        .borrow_mut()
+        .insert(missing, PathBuf::from("/home/user/Pictures/gone.jpg"));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let index = |id| {
+        view.items()
+            .iter()
+            .position(|item| item.id == id)
+            .expect("shown")
+    };
+    click(&view, index(there), NONE);
+    click(&view, index(missing), CTRL);
+
+    WidgetExt::activate_action(&window, "selection.rebuild-thumbnails", None).expect("rebuild");
+    run_for(Duration::from_millis(200));
+
+    assert_eq!(*library.rebuilt.borrow(), vec![vec![there]]);
 }
