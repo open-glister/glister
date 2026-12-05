@@ -35,6 +35,7 @@ use crate::{
         HeavyItem, HeavyKind, ItemId, LibraryChange, LocalFuture, ShrinkProgress, ShrinkReport,
         TimelineItem,
     },
+    timeline_view::TimelineView,
     undo::{Entry, Step},
 };
 
@@ -250,6 +251,47 @@ impl Navigation {
 
     /// Shrinks `items`, of `kind`, once confirmed, one at a time in the
     /// background, then says what it did and offers to undo it.
+    /// What "Shrink…" would shrink of the selection of `view`, a timeline
+    /// other than the two lists: the kind most of its heavy items are, and
+    /// those. `None` when it holds no heavy item.
+    pub(super) fn heavy_selected(
+        &self,
+        view: &TimelineView,
+    ) -> Option<(HeavyKind, HashSet<ItemId>)> {
+        let heavy = self.heavy.borrow();
+        let selected = |kind| -> HashSet<ItemId> {
+            heavy
+                .of(kind)
+                .iter()
+                .map(|heavy| heavy.id)
+                .filter(|id| view.is_selected(*id))
+                .collect()
+        };
+        let (pictures, videos) = (selected(HeavyKind::Pictures), selected(HeavyKind::Videos));
+        if videos.is_empty() && pictures.is_empty() {
+            None
+        } else if videos.len() >= pictures.len() {
+            Some((HeavyKind::Videos, videos))
+        } else {
+            Some((HeavyKind::Pictures, pictures))
+        }
+    }
+
+    /// "Shrink…" on the selection of `view`, outside the two lists: its
+    /// heavy items of one kind, the others left as they are. The progress
+    /// shows in the lists' header.
+    pub(super) fn shrink_selected(self: &Rc<Self>, view: &TimelineView) {
+        let Some((kind, ids)) = self.heavy_selected(view) else {
+            return;
+        };
+        let items = view
+            .selected_items()
+            .into_iter()
+            .filter(|item| ids.contains(&item.id))
+            .collect();
+        self.shrink(kind, items);
+    }
+
     pub(super) fn shrink(self: &Rc<Self>, kind: HeavyKind, items: Vec<TimelineItem>) {
         if items.is_empty() || self.shrinking.borrow().is_some() {
             return;
@@ -283,6 +325,16 @@ impl Navigation {
         let started = Instant::now();
         let cancel = Arc::new(AtomicBool::new(false));
         self.shrinking.replace(Some((kind, Arc::clone(&cancel))));
+        // Elsewhere, nothing shows the job: say where it does.
+        if self.current.get().heavy_kind().is_none() {
+            let list = match kind {
+                HeavyKind::Pictures => "Heavy pictures",
+                HeavyKind::Videos => "Heavy videos",
+            };
+            self.notifications.show(&format!(
+                "Shrinking in the background: {list} shows how far it is."
+            ));
+        }
         let bar = self.collection.shrink_progress.clone();
         bar.set_fraction(0.0);
         bar.set_text(Some(&format!("0 of {}", ids.len())));

@@ -100,7 +100,8 @@ fn heavy_pictures_shrinks_only_those_selected_once_confirmed() {
     let (window, root) = small_window(Rc::clone(&library));
     run_for(Duration::from_millis(100));
 
-    // Shrink is offered in Heavy pictures only.
+    // The header offers Shrink in Heavy pictures only; elsewhere the
+    // context menu does, for a heavy picture selected.
     assert!(press_shortcut(&window, "<Control>a"));
     assert!(header_button(&root, "Shrink…").is_none());
 

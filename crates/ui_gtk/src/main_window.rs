@@ -2110,6 +2110,8 @@ impl Navigation {
             heavy: view == self.collection.timeline
                 && self.current.get().heavy_kind().is_some()
                 && self.shrinking.borrow().is_none(),
+            heavy_elsewhere: self.shrinking.borrow().is_none()
+                && self.heavy_selected(&view).is_some(),
             originals_missing: view.selected_missing(&self.missing.borrow()),
             people: self.enabled.get(),
         });
@@ -2445,11 +2447,12 @@ impl Navigation {
             Action::DeleteForGood => self.delete_for_good(view.selected_items(), false),
             Action::RemoveFromLibrary => self.remove_from_library(view.selected_items()),
             Action::RebuildThumbnails => self.rebuild_thumbnails(view.selected_items(), &view),
-            Action::Shrink => {
-                if let Some(kind) = self.current.get().heavy_kind() {
+            Action::Shrink => match self.current.get().heavy_kind() {
+                Some(kind) if view == self.collection.timeline => {
                     self.shrink(kind, view.selected_items());
                 }
-            }
+                _ => self.shrink_selected(&view),
+            },
         }
     }
 

@@ -113,9 +113,12 @@ pub struct Selected {
     pub trash: bool,
     /// Whether the timeline shown is Missing files.
     pub missing: bool,
-    /// Whether the timeline shown is Heavy pictures, and nothing is being
-    /// shrunk.
+    /// Whether the timeline shown is Heavy pictures or Heavy videos, and
+    /// nothing is being shrunk.
     pub heavy: bool,
+    /// Whether a heavy item is selected in another timeline, and nothing
+    /// is being shrunk: the menu offers to shrink it, the header does not.
+    pub heavy_elsewhere: bool,
     /// How many of the selected items' originals are missing.
     pub originals_missing: usize,
     /// Whether People is on.
@@ -374,8 +377,8 @@ impl Action {
             Action::Restore | Action::DeleteForGood => trashed,
             // Only in Missing files: the library then checks each file.
             Action::RemoveFromLibrary => organised && selected.missing,
-            // Only in Heavy pictures, one run at a time.
-            Action::Shrink => organised && selected.heavy,
+            // Heavy items, one run at a time.
+            Action::Shrink => organised && (selected.heavy || selected.heavy_elsewhere),
             // Made from the originals: one at least must be there.
             Action::RebuildThumbnails => organised && selected.originals_missing < selected.count,
             Action::SelectAll => selected.count < selected.total,
@@ -568,7 +571,13 @@ impl SelectionActions {
         let count = selected.map_or(0, |selected| selected.count);
         self.count.set_label(&format!("{count} selected"));
         self.count.set_visible(count > 0);
-        let applies = |action: &Action| count > 0 && selected.is_some_and(|s| action.applies(s));
+        // The header stays as it is outside the two lists.
+        let applies = |action: &Action| {
+            count > 0
+                && selected.is_some_and(|selected| {
+                    action.applies(selected) && (*action != Action::Shrink || selected.heavy)
+                })
+        };
         for (_, button) in &self.buttons {
             let shown = self
                 .buttons
@@ -621,6 +630,7 @@ mod tests {
             trash: false,
             missing: false,
             heavy: false,
+            heavy_elsewhere: false,
             originals_missing: 0,
             people,
         }
