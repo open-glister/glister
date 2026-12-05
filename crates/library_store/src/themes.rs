@@ -18,15 +18,17 @@ use glister_domain::MediaItemId;
 pub const THEME_VALUES: usize = 384;
 
 impl LibraryStore {
-    /// The photos out of the Trash without a theme by `embedder`, newest
-    /// first, so the top of the timeline comes first.
+    /// The photos out of the Trash without a theme by `embedder`: the
+    /// tagged ones first, the examples every tag's suggestions start from,
+    /// then newest first, so the top of the timeline comes first.
     pub fn photos_without_theme(&self, embedder: &str) -> StoreResult<Vec<UnreadFile>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT id, kind, relative_path FROM media_items AS m \
              WHERE kind = 0 AND trashed_at_unix IS NULL \
                AND NOT EXISTS (SELECT 1 FROM photo_themes \
                                WHERE item_id = m.id AND embedder = ?1) \
-             ORDER BY COALESCE(captured_local, imported_at_unix) DESC, id DESC",
+             ORDER BY EXISTS (SELECT 1 FROM item_tags WHERE item_id = m.id) DESC, \
+                      COALESCE(captured_local, imported_at_unix) DESC, id DESC",
         )?;
         let files = statement
             .query_map([embedder], |row| {
@@ -138,7 +140,14 @@ mod tests {
                 .map(|file| file.id)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(pending(&store, "one").len(), 3);
+        // Newest first, but tagged photos before any other.
+        assert_eq!(pending(&store, "one"), [ids[2], ids[1], ids[0]]);
+        let trip = glister_domain::Tag {
+            name: "Trip".to_owned(),
+            parent: None,
+        };
+        store.create_tag(&trip, &[ids[0]]).expect("tag");
+        assert_eq!(pending(&store, "one"), [ids[0], ids[2], ids[1]]);
         let vector = vec![0.5; THEME_VALUES];
         store
             .record_themes("one", &[(ids[0], Some(vector.clone())), (ids[1], None)])
