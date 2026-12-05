@@ -201,16 +201,13 @@ struct State {
 }
 
 impl State {
-    /// Stop showing every tile and header, keeping their widgets.
+    /// Stop showing every tile and header, keeping their widgets: they are
+    /// hidden by the next [`TimelineView::place_children`].
     fn release_all(&mut self) {
-        for (_, tile) in self.tiles.drain() {
-            tile.set_child_visible(false);
-            self.spare_tiles.push(tile);
-        }
-        for (_, header) in self.headers.drain() {
-            header.row.set_child_visible(false);
-            self.spare_headers.push(header);
-        }
+        self.spare_tiles
+            .extend(self.tiles.drain().map(|(_, tile)| tile));
+        self.spare_headers
+            .extend(self.headers.drain().map(|(_, header)| header));
     }
 }
 
@@ -1045,10 +1042,38 @@ impl TimelineView {
         }
     }
 
-    /// Make, recycle and place the widgets of the rows in view.
+    /// Lay out the rows in view. Three steps, so that no widget is hidden
+    /// while the state is borrowed: hiding the tile under the pointer, or
+    /// a part of it, makes GTK tell the view at once that the pointer
+    /// left, and that handler changes the state. The widgets no longer in
+    /// view become spares; the spares are hidden; the rows in view are
+    /// placed, from spares hidden by then.
     fn place_children(&self, height: f32) {
+        let in_view = self.recycle_rows(height);
+        let spares: Vec<gtk::Widget> = {
+            let state = self.imp().state.borrow();
+            let tiles = state.spare_tiles.iter().map(|tile| tile.clone().upcast());
+            let headers = state
+                .spare_headers
+                .iter()
+                .map(|header| header.row.clone().upcast());
+            tiles
+                .chain(headers)
+                .filter(|widget: &gtk::Widget| widget.is_child_visible())
+                .collect()
+        };
+        for widget in spares {
+            widget.set_child_visible(false);
+        }
+        if in_view {
+            self.place_rows(height);
+        }
+    }
+
+    /// Makes spares of the tiles and headers no longer in view. Returns
+    /// whether any row is in view.
+    fn recycle_rows(&self, height: f32) -> bool {
         let imp = self.imp();
-        let scale = self.scale_factor() as f32;
         let offset = self.offset();
         let mut state = imp.state.borrow_mut();
         let state = &mut *state;
@@ -1064,13 +1089,13 @@ impl TimelineView {
         }
         let Some(layout) = state.layout.as_ref() else {
             state.release_all();
-            return;
+            return false;
         };
         let rows =
             &layout.rows()[layout.rows_between(offset - OVERSCAN, offset + height + OVERSCAN)];
         let (Some(first_row), Some(last_row)) = (rows.first(), rows.last()) else {
             state.release_all();
-            return;
+            return false;
         };
         // Rows hold consecutive items, so the tiles in view are one range.
         // A month's heading is in view only if its own row is: the month's
@@ -1090,7 +1115,6 @@ impl TimelineView {
                 if let Some(preview) = preview.as_ref() {
                     preview.release(tile);
                 }
-                tile.set_child_visible(false);
                 spare_tiles.push(tile.clone());
             }
             keep
@@ -1100,12 +1124,27 @@ impl TimelineView {
         state.headers.retain(|index, header| {
             let keep = headings.contains(index);
             if !keep {
-                header.row.set_child_visible(false);
                 spare_headers.push(header.clone());
             }
             keep
         });
 
+        true
+    }
+
+    /// Makes and places the widgets of the rows in view, and asks for
+    /// their thumbnails.
+    fn place_rows(&self, height: f32) {
+        let imp = self.imp();
+        let scale = self.scale_factor() as f32;
+        let offset = self.offset();
+        let mut state = imp.state.borrow_mut();
+        let state = &mut *state;
+        let Some(layout) = state.layout.as_ref() else {
+            return;
+        };
+        let rows =
+            &layout.rows()[layout.rows_between(offset - OVERSCAN, offset + height + OVERSCAN)];
         let style = state.style;
         // The thumbnails wanted, in the order to ask for them: the tiles in
         // view first.
