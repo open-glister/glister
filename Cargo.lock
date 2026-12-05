@@ -1108,6 +1108,7 @@ name = "glister-ui-gtk"
 version = "0.1.0-alpha.1"
 dependencies = [
  "async-channel",
+ "fast_image_resize",
  "gio-unix",
  "glib-build-tools",
  "glister-profiler",

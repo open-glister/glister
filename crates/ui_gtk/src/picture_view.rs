@@ -31,7 +31,11 @@
 //!   which keeps its shape ([`PictureView::set_clip`]).
 //!
 //! The texture is drawn by the GPU, with mipmaps when it is shown smaller
-//! than it is, so a full-resolution picture stays smooth when fitted.
+//! than it is, so a full-resolution picture stays smooth when fitted. A
+//! picture larger than the screen comes with a copy no larger than it
+//! ([`crate::screen_copy`]), drawn in its place while the picture shows no
+//! larger than the copy: the GPU uploads the full picture only once zoomed
+//! past it, and keeps it only while the item is shown.
 
 use std::{
     cell::{Cell, RefCell},
@@ -218,6 +222,30 @@ fn blurred_fill(renderer: &gsk::Renderer, source: &gdk::Texture) -> gdk::Texture
     renderer.render_texture(&node, Some(&extent))
 }
 
+/// Whether a screen copy `copy_width` pixels wide draws the picture
+/// `device_width` device pixels wide as sharp as the full picture does.
+fn copy_suffices(copy_width: i32, device_width: f32) -> bool {
+    // Half a pixel short is rounding, not a blur.
+    device_width <= copy_width as f32 + 0.5
+}
+
+/// `texture` again, over the same pixels, which a memory texture shares
+/// without copying: a texture of its own, whose GPU copy goes with it.
+fn rewrapped(texture: &gdk::Texture) -> gdk::Texture {
+    let mut downloader = gdk::TextureDownloader::new(texture);
+    downloader.set_format(texture.format());
+    downloader.set_color_state(&texture.color_state());
+    let (bytes, stride) = downloader.download_bytes();
+    gdk::MemoryTextureBuilder::new()
+        .set_width(texture.width())
+        .set_height(texture.height())
+        .set_format(texture.format())
+        .set_color_state(&texture.color_state())
+        .set_bytes(Some(&bytes))
+        .set_stride(stride)
+        .build()
+}
+
 /// Width over height of `texture`, which is oriented.
 fn aspect_of(texture: &gdk::Texture) -> f32 {
     texture.width() as f32 / texture.height().max(1) as f32
@@ -257,6 +285,12 @@ mod imp {
     #[derive(Default)]
     pub struct PictureView {
         pub(super) texture: RefCell<Option<gdk::Texture>>,
+        /// A copy of the texture no larger than the screen, drawn in its
+        /// place while the picture shows no larger.
+        pub(super) screen: RefCell<Option<gdk::Texture>>,
+        /// The texture as drawn past its screen copy, made then: its GPU
+        /// copy goes once another item is shown.
+        pub(super) full: RefCell<Option<gdk::Texture>>,
         pub(super) aspect: Cell<f32>,
         /// The picture's rectangle when zoomed; `None` when fitted.
         pub(super) zoomed: Cell<Option<graphene::Rect>>,
@@ -392,14 +426,12 @@ mod imp {
             let video = self.video.borrow();
             let video = video.as_ref().map(|(paintable, _)| paintable);
             let clip = self.clip.get();
+            let texture = view.texture_for(&rect).filter(|_| video.is_none() || clip);
             view.snapshot_picture(
                 snapshot,
                 self.fill.borrow().as_ref(),
                 backdrop * self.fill_opacity.get(),
-                self.texture
-                    .borrow()
-                    .as_ref()
-                    .filter(|_| video.is_none() || clip),
+                texture.as_ref(),
                 &rect,
             );
             if let Some(video) = video {
@@ -466,14 +498,16 @@ impl Default for PictureView {
 
 impl PictureView {
     /// Shows a new item, `aspect` wide over high, fitted, with `texture`
-    /// meanwhile if any.
-    pub fn show(&self, aspect: f32, texture: Option<gdk::Texture>) {
+    /// meanwhile if any, and its `screen` copy if it has one.
+    pub fn show(&self, aspect: f32, texture: Option<gdk::Texture>, screen: Option<gdk::Texture>) {
         let imp = self.imp();
         // The texture's shape wins: an item not indexed yet has none.
         let aspect = texture.as_ref().map_or(aspect, aspect_of);
         imp.aspect.set(aspect.max(0.01));
         imp.zoomed.set(None);
         imp.texture.replace(texture);
+        imp.screen.replace(screen);
+        imp.full.replace(None);
         imp.fill.replace(None);
         if let Some(tick) = imp.fill_tick.take() {
             tick.remove();
@@ -491,20 +525,31 @@ impl PictureView {
 
     /// Shows a new item as [`Self::show`] does, cross-fading into it from
     /// the picture shown, if any, unless animations are off.
-    pub fn cross_fade_to(&self, aspect: f32, texture: Option<gdk::Texture>) {
+    pub fn cross_fade_to(
+        &self,
+        aspect: f32,
+        texture: Option<gdk::Texture>,
+        screen: Option<gdk::Texture>,
+    ) {
         if !self.animates() {
-            self.show(aspect, texture);
+            self.show(aspect, texture, screen);
             return;
         }
         let imp = self.imp();
-        let outgoing = imp.texture.borrow().clone().map(|texture| Outgoing {
+        // Fitted, so its screen copy if it has one: a zoomed picture fades
+        // out fitted.
+        let shown = imp
+            .screen
+            .borrow()
+            .clone()
+            .or_else(|| imp.texture.borrow().clone());
+        let outgoing = shown.map(|texture| Outgoing {
             texture,
-            // Fitted: a zoomed picture fades out fitted.
             aspect: imp.aspect.get(),
             fill: imp.fill.borrow().clone(),
             fill_opacity: imp.fill_opacity.get(),
         });
-        self.show(aspect, texture);
+        self.show(aspect, texture, screen);
         let Some(outgoing) = outgoing else {
             return;
         };
@@ -549,7 +594,7 @@ impl PictureView {
             snapshot.pop();
         }
         if let Some(texture) = texture {
-            let device_width = rect.width() * self.scale_factor() as f32;
+            let device_width = rect.width() * self.device_scale();
             // Mipmaps when shown smaller: no shimmer from a picture
             // several times the screen's size.
             let filter = if device_width < texture.width() as f32 {
@@ -621,10 +666,11 @@ impl PictureView {
         imp.fill_tick.replace(Some(id));
     }
 
-    /// Shows the same item sharper: as large as before.
+    /// Shows the same item sharper: as large as before, with the
+    /// texture's `screen` copy if it has one.
     /// A texture of another shape, as an unindexed item's first one, is
     /// fitted afresh; a thumbnail's rounding is not a new shape.
-    pub fn sharpen(&self, texture: gdk::Texture) {
+    pub fn sharpen(&self, texture: gdk::Texture, screen: Option<gdk::Texture>) {
         let imp = self.imp();
         let aspect = aspect_of(&texture);
         if (aspect - imp.aspect.get()).abs() > 0.01 * imp.aspect.get() {
@@ -633,7 +679,45 @@ impl PictureView {
             self.queue_allocate();
         }
         imp.texture.replace(Some(texture));
+        imp.screen.replace(screen);
+        imp.full.replace(None);
         self.queue_draw();
+    }
+
+    /// The texture to draw at `rect`: the screen copy while it is large
+    /// enough, else the full texture, as drawn past its copy.
+    fn texture_for(&self, rect: &graphene::Rect) -> Option<gdk::Texture> {
+        let imp = self.imp();
+        let texture = imp.texture.borrow();
+        let texture = texture.as_ref()?;
+        let screen = imp.screen.borrow();
+        let Some(screen) = screen.as_ref() else {
+            return Some(texture.clone());
+        };
+        if copy_suffices(screen.width(), rect.width() * self.device_scale()) {
+            return Some(screen.clone());
+        }
+        let mut full = imp.full.borrow_mut();
+        Some(full.get_or_insert_with(|| rewrapped(texture)).clone())
+    }
+
+    /// Device pixels per pixel of the view: the surface's scale, a
+    /// fractional one included.
+    fn device_scale(&self) -> f32 {
+        self.native()
+            .and_then(|native| native.surface())
+            .map_or(f64::from(self.scale_factor()), |surface| surface.scale()) as f32
+    }
+
+    /// The size of the screen the view is on, in device pixels: the
+    /// largest a fitted picture shows. `None` while it is on none.
+    pub fn screen_size(&self) -> Option<(u32, u32)> {
+        let surface = self.native()?.surface()?;
+        let monitor = self.display().monitor_at_surface(&surface)?;
+        let geometry = monitor.geometry();
+        let scale = surface.scale();
+        let device = |size: i32| (f64::from(size) * scale).ceil() as u32;
+        Some((device(geometry.width()), device(geometry.height())))
     }
 
     /// Draws `video`'s frames in place of the texture, fitted to its
@@ -874,7 +958,8 @@ impl PictureView {
         self.queue_draw();
     }
 
-    /// The picture's width at 100 %, in pixels of the view.
+    /// The picture's width at 100 %, in pixels of the view: one pixel of
+    /// the full picture per device pixel.
     fn actual_width(&self) -> f32 {
         let width = self
             .imp()
@@ -882,7 +967,7 @@ impl PictureView {
             .borrow()
             .as_ref()
             .map_or(0, gdk::Texture::width);
-        width as f32 / self.scale_factor().max(1) as f32
+        width as f32 / self.device_scale().max(0.01)
     }
 
     /// Fitted, or 100 % around (`x`, `y`).
@@ -1027,7 +1112,9 @@ impl PictureView {
         });
         out.connect_drag_begin(|source, drag| {
             if let Some(view) = source.widget().and_downcast::<PictureView>() {
-                crate::share::drag_icon(drag, view.texture());
+                // Fitted: its screen copy if it has one, uploaded already.
+                let fitted = view.imp().screen.borrow().clone();
+                crate::share::drag_icon(drag, fitted.or_else(|| view.texture()));
             }
         });
         self.add_controller(out);
@@ -1099,8 +1186,8 @@ mod tests {
 
         // Animated: a cross-fade leaves the picture it fades from, and the
         // first frame of a close is its start.
-        view.show(2.0, Some(texture()));
-        view.cross_fade_to(2.0, Some(texture()));
+        view.show(2.0, Some(texture()), None);
+        view.cross_fade_to(2.0, Some(texture()), None);
         assert!(view.imp().outgoing.borrow().is_some());
         close(&view);
         view.advance(0);
@@ -1110,8 +1197,8 @@ mod tests {
 
         // Without animations: no fade, and the first frame ends the close.
         let _off = NoAnimations::new();
-        view.show(2.0, Some(texture()));
-        view.cross_fade_to(2.0, Some(texture()));
+        view.show(2.0, Some(texture()), None);
+        view.cross_fade_to(2.0, Some(texture()), None);
         assert!(view.imp().outgoing.borrow().is_none());
         close(&view);
         view.advance(0);
@@ -1161,6 +1248,101 @@ mod tests {
         assert_eq!((kept.x(), kept.y()), (0.0, -500.0));
         let narrow = graphene::Rect::new(-50.0, -100.0, 400.0, 1000.0);
         assert_eq!(kept_in_view(&narrow, 1000.0, 500.0).x(), 300.0);
+    }
+
+    #[test]
+    fn at_fit_the_screen_copy_is_drawn_at_any_window_size_and_scale() {
+        // A 12 MP picture on a 1920x1200 screen at 100 %, 150 % and 200 %.
+        let aspect = 4000.0 / 3000.0;
+        for scale in [1.0_f32, 1.5, 2.0] {
+            let screen = (
+                (1920.0 * scale).ceil() as u32,
+                (1200.0 * scale).ceil() as u32,
+            );
+            let (copy_width, _) =
+                crate::screen_copy::shrunk_size(4000, 3000, screen).expect("a smaller copy");
+            // Windows up to the whole screen, in pixels of the view.
+            for (width, height) in [(800.0, 600.0), (1400.0, 900.0), (1920.0, 1200.0)] {
+                let shown = fitted(width, height, aspect).width() * scale;
+                assert!(copy_suffices(copy_width as i32, shown), "{scale} {width}");
+            }
+            // One device pixel wider than the copy: the full picture.
+            assert!(!copy_suffices(copy_width as i32, copy_width as f32 + 1.0));
+        }
+    }
+
+    /// Runs the main loop for `duration`.
+    fn run_for(duration: Duration) {
+        let until = std::time::Instant::now() + duration;
+        let context = glib::MainContext::default();
+        while std::time::Instant::now() < until {
+            context.iteration(false);
+        }
+    }
+
+    /// The pixels `texture` holds, without copying them.
+    fn bytes_of(texture: &gdk::Texture) -> glib::Bytes {
+        let mut downloader = gdk::TextureDownloader::new(texture);
+        downloader.set_format(texture.format());
+        downloader.download_bytes().0
+    }
+
+    #[gtk::test]
+    fn zoomed_past_its_screen_copy_the_full_picture_is_drawn() {
+        let view = PictureView::default();
+        let window = gtk::Window::new();
+        window.set_child(Some(&view));
+        window.set_default_size(400, 400);
+        window.present();
+        let full: gdk::Texture = gdk::MemoryTexture::new(
+            1600,
+            800,
+            gdk::MemoryFormat::R8g8b8,
+            &glib::Bytes::from_owned(vec![128u8; 1600 * 800 * 3]),
+            1600 * 3,
+        )
+        .upcast();
+        let screen = crate::screen_copy::screen_copy(&full, (800, 600));
+        assert_eq!(screen.as_ref().map(gdk::Texture::width), Some(800));
+        view.show(2.0, Some(full.clone()), screen.clone());
+        run_for(Duration::from_millis(100));
+        let scale = view.device_scale();
+
+        // Fitted: the copy, and no upload of the full picture.
+        let fit = view.picture_rect();
+        assert_eq!(view.texture_for(&fit), screen);
+        assert!(view.imp().full.borrow().is_none());
+        // Up to the copy's own size, still the copy; past it, the full
+        // picture, at the same place.
+        let at_copy = scaled_around(&fit, 800.0 / scale / fit.width(), 200.0, 200.0);
+        assert_eq!(view.texture_for(&at_copy), screen);
+        let past = scaled_around(&fit, 801.0 / scale / fit.width(), 200.0, 200.0);
+        let drawn = view.texture_for(&past).expect("a texture");
+        assert_eq!((drawn.width(), drawn.height()), (1600, 800));
+        // Over the same pixels, not a copy of them, and kept while shown.
+        assert_eq!(bytes_of(&drawn).as_ptr(), bytes_of(&full).as_ptr());
+        assert_eq!(view.texture_for(&past), Some(drawn));
+
+        // 100 %: one pixel of the full picture per device pixel.
+        view.toggle_actual_size(200.0, 200.0);
+        let actual = view.picture_rect();
+        assert!((actual.width() * scale - 1600.0).abs() < 0.01);
+        let drawn = view.texture_for(&actual).expect("a texture");
+        assert_eq!(drawn.width(), 1600);
+
+        // A cross-fade leaves fitted, from the copy; the next item lets
+        // the full picture's upload go.
+        view.cross_fade_to(2.0, Some(texture()), None);
+        let outgoing = view
+            .imp()
+            .outgoing
+            .borrow()
+            .as_ref()
+            .map(|out| out.texture.clone());
+        assert_eq!(outgoing, screen);
+        assert!(view.imp().full.borrow().is_none());
+        window.close();
+        run_for(Duration::from_millis(50));
     }
 
     #[test]

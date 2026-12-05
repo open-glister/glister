@@ -13,6 +13,7 @@ path = "src/lib.rs"
 
 [dependencies]
 async-channel = "2"
+fast_image_resize = "6.2"
 # Reads the day watch's timer on the main loop.
 gio-unix = "0.22"
 glister-profiler = { path = "../profiler" }

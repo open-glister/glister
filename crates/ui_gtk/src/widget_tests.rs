@@ -2287,7 +2287,7 @@ fn a_box_drawn_before_the_shape_is_known_stays_on_its_face() {
     window.set_default_size(400, 400);
     window.present();
     // An item not indexed yet: its shape is unknown, so square.
-    view.show(1.0, None);
+    view.show(1.0, None, None);
     run_for(Duration::from_millis(100));
     let square = view.picture_rect();
     assert_eq!((square.width(), square.height()), (400.0, 400.0));
@@ -2303,7 +2303,7 @@ fn a_box_drawn_before_the_shape_is_known_stays_on_its_face() {
         &glib::Bytes::from_owned(vec![0u8; 6]),
         6,
     );
-    view.sharpen(texture.upcast());
+    view.sharpen(texture.upcast(), None);
     run_for(Duration::from_millis(100));
     let picture = view.picture_rect();
     assert_eq!((picture.width(), picture.height()), (400.0, 200.0));

@@ -42,6 +42,7 @@ pub mod people_source;
 mod picture_view;
 mod print;
 mod rescaling_settings;
+mod screen_copy;
 mod scrubber;
 mod search_field;
 mod selection;

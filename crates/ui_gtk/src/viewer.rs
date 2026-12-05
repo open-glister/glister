@@ -9,9 +9,11 @@
 //!
 //! Opening shows the item's thumbnail at once, growing from its tile,
 //! then the full-resolution picture replaces it as soon as it is decoded,
-//! off the GTK thread. The neighbours are decoded next, so that moving to
-//! one shows it at full resolution at once. Only the item and its two
-//! neighbours are kept; moving on cancels decodes nobody waits for.
+//! off the GTK thread, with a copy no larger than the screen, made there
+//! too, which is drawn until zoomed past it ([`crate::screen_copy`]). The
+//! neighbours are decoded next, so that moving to one shows it at full
+//! resolution at once. Only the item and its two neighbours are kept;
+//! moving on cancels decodes nobody waits for.
 //!
 //! The faces mode lays each face's box and name over a photo, to correct
 //! them or draw a missed face; it is toggled from the header, or opened
@@ -48,7 +50,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gtk::{gdk, glib, graphene, prelude::*};
+use gtk::{gdk, gio, glib, graphene, prelude::*};
 
 use crate::{
     faces_mode::FacesMode,
@@ -63,6 +65,7 @@ use crate::{
     notifications::Notifications,
     people_pages::PeopleContext,
     picture_view::PictureView,
+    screen_copy::screen_copy,
     share::{self, Share, ShareMenu},
     shortcuts::{self, Command, Scope},
     slideshow::{self, Controls, Slideshow},
@@ -126,6 +129,14 @@ pub enum Opening {
     Slideshow,
 }
 
+/// An item's picture at full resolution, and its copy no larger than the
+/// screen, if it is larger.
+#[derive(Clone)]
+struct Decoded {
+    full: gdk::Texture,
+    screen: Option<gdk::Texture>,
+}
+
 /// What a step to another item still has to report under --profile.
 struct Pending {
     started: Instant,
@@ -144,7 +155,7 @@ struct State {
     /// Opened straight into the faces mode: leaving it closes the viewer.
     faces_only: bool,
     /// Full pictures of the item and its neighbours.
-    pictures: HashMap<ItemId, gdk::Texture>,
+    pictures: HashMap<ItemId, Decoded>,
     decoding: HashMap<ItemId, glib::JoinHandle<()>>,
     thumbnail_requests: HashMap<(ItemId, u32), glib::JoinHandle<()>>,
     details: Option<glib::JoinHandle<()>>,
@@ -1058,7 +1069,7 @@ impl Viewer {
         }
         state.pending = None;
         drop(state);
-        self.picture.show(1.0, None);
+        self.picture.show(1.0, None, None);
     }
 
     /// People was turned on or off.
@@ -1151,11 +1162,11 @@ impl Viewer {
         self.show_missing(item.id);
 
         let playing = self.state.borrow().slideshow.is_some();
-        let show = |aspect: f32, texture: Option<gdk::Texture>| {
+        let show = |aspect: f32, texture: Option<gdk::Texture>, screen: Option<gdk::Texture>| {
             if playing && !opening {
-                self.picture.cross_fade_to(aspect, texture);
+                self.picture.cross_fade_to(aspect, texture, screen);
             } else {
-                self.picture.show(aspect, texture);
+                self.picture.show(aspect, texture, screen);
             }
         };
         let full = self.state.borrow().pictures.get(&item.id).cloned();
@@ -1164,13 +1175,13 @@ impl Viewer {
             self.request_thumbnail(item.id, PREVIEW_EDGE);
         }
         match full {
-            Some(texture) => {
-                show(item.aspect_ratio, Some(texture));
+            Some(decoded) => {
+                show(item.aspect_ratio, Some(decoded.full), decoded.screen);
                 self.state.borrow_mut().pending = None;
                 frame_profile::next_paint(&self.picture, started, format!("{what}, prefetched,"));
             }
             None => {
-                show(item.aspect_ratio, thumbnail.clone());
+                show(item.aspect_ratio, thumbnail.clone(), None);
                 self.state.borrow_mut().pending = Some(Pending { started, what });
                 self.decode(item.id);
             }
@@ -1257,29 +1268,58 @@ impl Viewer {
             .find_map(|edge| cache.get(id, edge))
     }
 
-    /// Decodes the full picture of `id`, unless it is decoded or under way.
+    /// Decodes the full picture of `id`, and copies it to the screen's
+    /// size if larger, unless it is decoded or under way.
     fn decode(self: &Rc<Self>, id: ItemId) {
         let mut state = self.state.borrow_mut();
         if state.pictures.contains_key(&id) || state.decoding.contains_key(&id) {
             return;
         }
         let picture = self.source.picture(id);
+        let bounds = self.picture.screen_size();
         let weak = Rc::downgrade(self);
         let task = glib::spawn_future_local(async move {
-            let texture = picture.await;
+            let Some(full) = picture.await else {
+                if let Some(viewer) = weak.upgrade() {
+                    viewer.decoded(id, None);
+                }
+                return;
+            };
+            let screen = match bounds {
+                Some(bounds) => {
+                    let full = full.clone();
+                    gio::spawn_blocking(move || {
+                        let started = Instant::now();
+                        let copy = screen_copy(&full, bounds);
+                        if let Some(copy) = &copy {
+                            glister_profiler::profile!(
+                                "viewer: {}x{} screen copy made in {:.1}ms",
+                                copy.width(),
+                                copy.height(),
+                                started.elapsed().as_secs_f64() * 1000.0
+                            );
+                        }
+                        copy
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                }
+                None => None,
+            };
             if let Some(viewer) = weak.upgrade() {
-                viewer.decoded(id, texture);
+                viewer.decoded(id, Some(Decoded { full, screen }));
             }
         });
         state.decoding.insert(id, task);
     }
 
-    fn decoded(self: &Rc<Self>, id: ItemId, texture: Option<gdk::Texture>) {
+    fn decoded(self: &Rc<Self>, id: ItemId, decoded: Option<Decoded>) {
         let (current, due) = {
             let mut state = self.state.borrow_mut();
             state.decoding.remove(&id);
-            if let Some(texture) = &texture {
-                state.pictures.insert(id, texture.clone());
+            if let Some(decoded) = &decoded {
+                state.pictures.insert(id, decoded.clone());
             }
             let next = state.neighbour(1).and_then(|index| state.items.get(index));
             let due = state
@@ -1300,8 +1340,8 @@ impl Viewer {
         if !current {
             return;
         }
-        if let Some(texture) = texture {
-            self.picture.sharpen(texture);
+        if let Some(decoded) = decoded {
+            self.picture.sharpen(decoded.full, decoded.screen);
             if let Some(pending) = self.state.borrow_mut().pending.take() {
                 frame_profile::next_paint(&self.picture, pending.started, pending.what.to_owned());
             }
@@ -1440,7 +1480,7 @@ impl Viewer {
             .texture()
             .is_none_or(|shown| shown.width() < texture.width());
         if current && !decoded && larger {
-            self.picture.sharpen(texture.clone());
+            self.picture.sharpen(texture.clone(), None);
         }
         if current && !self.picture.has_fill() {
             self.picture.fill_from(&texture);

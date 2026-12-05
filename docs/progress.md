@@ -1172,6 +1172,27 @@
   comment kept as an edit (Shotwell's, on the first read after an import) wins over another
   program's sidecar. A sidecar `dc:description` equal to the file's EXIF `ImageDescription`
   (darktable copies "OLYMPUS DIGITAL CAMERA") is no comment; `PhotoMetadata` now reads it.
+- 2026-12-05: viewer screen copies (#63, branch `viewer-first-open`), no migration. Once a
+  picture is decoded, a worker thread (`gio::spawn_blocking`) shrinks it with Lanczos 3 to fit
+  the screen's device pixels (monitor size × surface scale, fractional included); the view
+  draws that copy while the picture shows no larger, else the full picture, at the same
+  rectangle: no blurry frame, 100 % shows the full picture's pixels. 100 % now counts the
+  surface's fractional scale (at 150 % it showed 0.75 device pixel per picture pixel). The full
+  picture's GPU upload happens on the first zoom past the copy and is kept only while the item
+  is shown (a view-owned texture over the same bytes, no copy). Cross-fades and the drag icon
+  use the copy. Orientation and the SDR base of Ultra HDR are the decoder's, unchanged.
+  Measured (release demo with a temporary 4000 or 8000 px picture edge, ~12 and ~48 MP;
+  `tools/isolated` with a headless GNOME Shell 1920x1200@100 on the GPU, the demo on its
+  Xwayland, 1400x900 window; AC, **power-saver** (not changed), load average 0.7–4.5; 3
+  sessions each, before = df5d553): 12 MP first open to full resolution 129–144 ms before,
+  119–136 after; second open 110–115 before, 112–128 after (within noise: the copy takes
+  29–43 ms, about the upload it saves). 48 MP first open 423–438 → 339–374 ms, second
+  393–422 → 377–378 (copy 92–151 ms). Next/previous prefetched: 12 MP 42–58 → 8–14 ms,
+  48 MP 111–218 → 8–15 ms (budget 50). Each new picture's upload paint was 34–41 ms (12 MP)
+  and 106–160 ms (48 MP); it now happens once, on the first zoom past the copy (37 ms, 129 ms),
+  then zoom frames paint in 1.3–2.3 ms as before. Memory: each kept picture adds its copy
+  (≤ 9 MB at 1920x1200, ≤ 21 MB at 2880x1800), and a picture not zoomed no longer has a full
+  GPU copy. The 12 MP first open still misses 100 ms here; not measured on balanced.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
