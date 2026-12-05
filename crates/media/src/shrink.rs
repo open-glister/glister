@@ -16,9 +16,10 @@
 //!    - TIFF: one page (no `SubIFDs`, and no second directory but a
 //!      reduced copy of the first, which is left behind), greyscale or
 //!      RGB, 1 or 3 samples of 8 or 16 bits, unsigned, chunky, no alpha,
-//!      no colour map, uncompressed, LZW, Deflate or PackBits; no
-//!      Photoshop layers or maker note. An IPTC block and Photoshop's
-//!      resources go along in the rebuilt EXIF. Every other tag must be one
+//!      no colour map, uncompressed, LZW, Deflate or PackBits; no maker
+//!      note. Photoshop's layers are left behind (the flattened picture is
+//!      kept). An IPTC block and Photoshop's resources go along in the
+//!      rebuilt EXIF. Every other tag must be one
 //!      the rebuilt EXIF carries (`TIFF_DESCRIPTIVE`, and EXIF, GPS and
 //!      interoperability tags kamadak-exif knows) or a structural one the
 //!      new file states itself.
@@ -627,7 +628,17 @@ fn encode_jpeg_xl(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    run(request, command)?;
+    match run(request, command) {
+        // libjxl reads the colours a profile describes and refuses one it
+        // cannot work out, such as some scanners' table-based profiles;
+        // a JPEG carries any profile as it is.
+        Err(Kept::Failed(_)) if carried.icc.is_some() => {
+            return Err(Kept::Refused(
+                "JPEG XL cannot store its colour profile; shrink it to JPEG instead".into(),
+            ));
+        }
+        result => result?,
+    }
     drop((pixels, keep));
     Ok(output)
 }

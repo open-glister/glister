@@ -265,7 +265,10 @@ fn inspect_tiff(bytes: &[u8]) -> Result<Carried, Kept> {
                 // settings): IFD0 tags, which the result's EXIF carries as
                 // they are.
                 33723 | 34377 => kept.push(field.clone()),
-                37724 => return Err(refused("it holds Photoshop layers")),
+                // Photoshop's layers: an editing copy beside the flattened
+                // picture, which is what every viewer shows. Left behind; the
+                // original stays in the Trash for 30 days.
+                37724 => {}
                 TIFF_XMP => carried.xmp = Some(bytes_of(field)?),
                 TIFF_ICC => carried.icc = Some(bytes_of(field)?),
                 274 => {

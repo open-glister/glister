@@ -570,7 +570,7 @@ fn what_cannot_be_carried_is_refused() {
     alpha_fields.push(field(Tag(Context::Tiff, 338), Value::Short(vec![2])));
     let alpha = tiff(&[(alpha_fields, four())]);
     let (jpeg, _) = camera_jpeg(64, 48);
-    let cases: [(&str, Vec<u8>, &str); 7] = [
+    let cases: [(&str, Vec<u8>, &str); 6] = [
         (
             "two-pages.tif",
             tiff(&[page(), page()]),
@@ -578,14 +578,6 @@ fn what_cannot_be_carried_is_refused() {
         ),
         ("cmyk.tif", cmyk, "not greyscale or RGB"),
         ("alpha.tif", alpha, "alpha"),
-        (
-            "layers.tif",
-            with(field(
-                Tag(Context::Tiff, 37724),
-                Value::Undefined(vec![0x1C; 8], 0),
-            )),
-            "Photoshop layers",
-        ),
         (
             "private.tif",
             with(field(Tag(Context::Tiff, 50_000), Value::Long(vec![1]))),
