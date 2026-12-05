@@ -1050,7 +1050,7 @@ fn read_facts() -> FileFacts {
             utc_offset: UtcOffset::from_seconds(3600),
         }),
         pixel_size: PixelSize::new(4000, 3000),
-        orientation: Some(Orientation::Rotate90),
+        orientation: Some(Orientation::Normal),
         video_duration: None,
         capture: Some(CaptureFacts {
             camera_make: Some("Google".to_owned()),
@@ -1111,12 +1111,18 @@ fn file_facts_replace_what_the_file_records_and_keep_the_rest() {
 fn an_item_not_from_shotwell_takes_the_files_orientation() {
     let (mut store, ids) = store_with(&[photo("a.jpg", Some(NOV_28_2026))]);
 
+    let file = FileFacts {
+        orientation: Some(Orientation::Rotate90),
+        ..read_facts()
+    };
     store
-        .record_file_facts(&[(ids[0], read_facts())], &TimeZone::UTC)
+        .record_file_facts(&[(ids[0], file)], &TimeZone::UTC)
         .expect("facts");
 
     let item = store.item(ids[0]).expect("item").expect("a.jpg");
     assert_eq!(item.orientation, Orientation::Rotate90);
+    // Nothing rotated it.
+    assert_eq!(store.edited_facts(ids[0]), Ok(EditedFacts::empty()));
 }
 
 #[test]
@@ -3350,6 +3356,76 @@ fn a_rotation_turns_photos_only_and_is_put_back_exactly() {
         }]
     );
     assert_eq!(orientation(&store, photo), change.after.orientation);
+}
+
+#[test]
+fn a_shotwell_orientation_that_is_not_the_files_is_a_rotation() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    let mut batch = shotwell_batch();
+    // Shotwell shows a.jpg upside down and b.jpg, which has edits, on its
+    // side; both files state a quarter turn.
+    batch.items[0].item.orientation = Orientation::Rotate180;
+    batch.items[1].item.orientation = Orientation::Rotate90;
+    let root = Path::new("/shotwell");
+    store.merge_shotwell(&batch, root).expect("merge");
+    let (a, b) = (path_id(&store, "a.jpg"), path_id(&store, "b.jpg"));
+    let rotated = |store: &LibraryStore, id| {
+        store
+            .edited_facts(id)
+            .expect("edited")
+            .contains(EditedFacts::ORIENTATION)
+    };
+    let shown = |store: &LibraryStore, id| store.item(id).expect("read").expect("item").orientation;
+
+    let file = FileFacts {
+        orientation: Some(Orientation::Rotate90),
+        ..read_facts()
+    };
+    store
+        .record_file_facts(&[(a, file.clone()), (b, file)], &TimeZone::UTC)
+        .expect("record");
+
+    // Rotated in Shotwell: marked, and shown as Shotwell showed it.
+    assert!(rotated(&store, a));
+    assert_eq!(shown(&store, a), Orientation::Rotate180);
+    let edited = store.edited_photos().expect("edited photos");
+    let of_a = edited.iter().find(|photo| photo.item == a).expect("a.jpg");
+    assert!(of_a.turned);
+    assert_eq!(of_a.orientation, Orientation::Rotate180);
+    // Shown as its file says: nothing to mark.
+    assert!(!rotated(&store, b));
+    assert_eq!(shown(&store, b), Orientation::Rotate90);
+}
+
+#[test]
+fn only_a_first_read_tells_a_rotation_made_in_shotwell() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    let mut batch = shotwell_batch();
+    batch.items[0].item.orientation = Orientation::Rotate90;
+    let root = Path::new("/shotwell");
+    store.merge_shotwell(&batch, root).expect("merge");
+    let a = path_id(&store, "a.jpg");
+    let file = FileFacts {
+        orientation: Some(Orientation::Rotate90),
+        ..read_facts()
+    };
+    store
+        .record_file_facts(&[(a, file.clone())], &TimeZone::UTC)
+        .expect("record");
+
+    // Shotwell's orientation changed since.
+    batch.items[0].item.orientation = Orientation::Rotate180;
+    store.merge_shotwell(&batch, root).expect("merge again");
+    store
+        .record_file_facts(&[(a, file)], &TimeZone::UTC)
+        .expect("record again");
+
+    assert!(
+        !store
+            .edited_facts(a)
+            .expect("edited")
+            .contains(EditedFacts::ORIENTATION)
+    );
 }
 
 #[test]

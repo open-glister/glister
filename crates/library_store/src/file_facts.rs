@@ -139,7 +139,10 @@ impl LibraryStore {
     /// A capture time, title or comment the file's XMP sidecar states fills
     /// in one the library holds no edit for (see `edits::sidecar_time`), and
     /// an orientation it states that is not the file's is a rotation the
-    /// user made: the photo keeps it.
+    /// user made: the photo keeps it. On its first read, a photo from
+    /// Shotwell whose orientation there is not its file's was rotated
+    /// there: it is marked rotated, as by [`LibraryStore::rotate`], so the
+    /// rotation is shown, exported and mirrored to the sidecar.
     pub fn record_file_facts(
         &mut self,
         facts: &[(MediaItemId, FileFacts)],
@@ -234,6 +237,14 @@ pub(crate) fn record_facts(
         )?;
         let mut take_orientation = transaction.prepare_cached(
             "UPDATE media_items SET orientation = ?2, sidecar_orientation = ?2 WHERE id = ?1",
+        )?;
+        // A Shotwell photo whose orientation there is not its file's was
+        // rotated in Shotwell: a rotation like one made in Glister.
+        let mut rotated_in_shotwell = transaction.prepare_cached(
+            "UPDATE media_items SET edited = edited | ?3, sidecar_mirror = 1 \
+             WHERE id = ?1 AND kind = 0 AND edited & ?3 = 0 AND orientation <> ?2 \
+               AND EXISTS (SELECT 1 FROM shotwell_items \
+                           WHERE item_id = ?1 AND shotwell_kind = 0)",
         )?;
         for (id, facts) in facts {
             let read = |statement: &mut rusqlite::CachedStatement<'_>| {
@@ -362,6 +373,13 @@ pub(crate) fn record_facts(
             ])?;
             if let Some(orientation) = orientation_from_sidecar {
                 take_orientation.execute(params![id.get(), orientation.exif()])?;
+            }
+            if let Some(file) = facts.orientation.filter(|_| !already_read) {
+                rotated_in_shotwell.execute(params![
+                    id.get(),
+                    file.exif(),
+                    EditedFacts::ORIENTATION.bits(),
+                ])?;
             }
             changed |= read(&mut timeline_columns)? != before;
         }

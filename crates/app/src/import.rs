@@ -198,6 +198,92 @@ mod tests {
         );
     }
 
+    /// A small JPEG whose EXIF states `orientation`.
+    fn jpeg(orientation: glister_media::metadata::Orientation) -> Vec<u8> {
+        use glister_media::metadata::{CaptureModes, ImageFormat, PhotoMetadata};
+
+        let metadata = PhotoMetadata {
+            format: ImageFormat::Jpeg,
+            width: 8,
+            height: 8,
+            orientation,
+            captured: None,
+            camera_make: None,
+            camera_model: None,
+            lens: None,
+            f_number: None,
+            exposure_time: None,
+            iso: None,
+            focal_length_mm: None,
+            focal_length_35mm: None,
+            gps: None,
+            title: None,
+            comment: None,
+            image_description: None,
+            capture_modes: CaptureModes::default(),
+        };
+        glister_media::synthetic::jpeg(&[128; 8 * 8 * 3], 8, 8, &metadata, None).expect("jpeg")
+    }
+
+    #[test]
+    fn a_rotation_made_in_shotwell_is_imported_as_a_rotation() {
+        use glister_domain::Orientation;
+        use glister_library_store::EditedFacts;
+        use glister_media::metadata::Orientation as InFile;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().join("photos");
+        std::fs::create_dir_all(&root).expect("photos");
+        // Both files state a quarter turn. Shotwell shows the first as its
+        // file says, and the second, turned back there, upright.
+        let photo = |id, name: &str, shown| {
+            std::fs::write(root.join(name), jpeg(InFile::Rotate90)).expect("file");
+            let mut photo = SyntheticPhoto::new(id, root.join(name).to_string_lossy().into_owned());
+            photo.orientation = shown;
+            photo.original_orientation = 6;
+            photo
+        };
+        let shotwell = dir.path().join("photo.db");
+        write_synthetic_shotwell_db(
+            &shotwell,
+            &SyntheticShotwellLibrary {
+                photos: vec![photo(1, "as-shot.jpg", 6), photo(2, "turned.jpg", 1)],
+                ..SyntheticShotwellLibrary::default()
+            },
+        )
+        .expect("Shotwell db");
+        let database = dir.path().join("library.db");
+
+        import(&database, Some(&root), &shotwell).expect("import");
+        assert_eq!(read_new_files(&database).expect("read").read, 2);
+
+        let store = LibraryStore::open(&database).expect("store");
+        let rotated = |name: &str| {
+            let entry = store
+                .timeline()
+                .expect("timeline")
+                .into_iter()
+                .find(|entry| entry.path.as_path() == Path::new(name))
+                .expect("the photo");
+            let item = store.item(entry.id).expect("read").expect("item");
+            let marked = store
+                .edited_facts(entry.id)
+                .expect("edited")
+                .contains(EditedFacts::ORIENTATION);
+            (item.orientation, marked)
+        };
+        assert_eq!(rotated("as-shot.jpg"), (Orientation::Rotate90, false));
+        assert_eq!(rotated("turned.jpg"), (Orientation::Normal, true));
+
+        // Importing again changes neither.
+        import(&database, None, &shotwell).expect("import again");
+        let store = LibraryStore::open(&database).expect("store");
+        let turned = store.edited_photos().expect("edited photos");
+        assert_eq!(turned.len(), 1);
+        assert_eq!(turned[0].orientation, Orientation::Normal);
+        assert!(turned[0].turned);
+    }
+
     #[test]
     fn an_empty_first_import_reads_nothing() {
         let dir = tempfile::tempdir().expect("temp dir");

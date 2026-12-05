@@ -20,6 +20,12 @@
 //!   first read and disagrees, or has none, Shotwell's value is kept as the
 //!   user's edit, which reading the file again never replaces
 //!   ([`LibraryStore::record_file_facts`]).
+//! - Rotation: Shotwell keeps the orientation a photo is shown in, and
+//!   leaves the file's as it was. The import keeps Shotwell's, and when
+//!   the file is first read and states another, the photo is marked
+//!   rotated, exactly as one rotated in Glister
+//!   ([`LibraryStore::record_file_facts`]). A photo whose file was read
+//!   before this rule existed is not marked by importing again.
 //! - Favourite: Shotwell's "flagged" mark, its deprecated favourite flag, or
 //!   a five-star rating (what Shotwell turns that flag into).
 //! - Trash: the item enters Glister's Trash on the first import that sees
