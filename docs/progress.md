@@ -546,7 +546,7 @@
   of sizes that are not whole coding blocks; phones' tiled HEIC are fine) reads a few pixels too
   large; XMP is not read from WebP, HEIF/AVIF or JPEG XL; ffmpeg's JPEG XL EXIF uses the TIFF
   `IFD` type for directory pointers, which `kamadak-exif` rejects, so ffmpeg-made JPEG XL files
-  lose their date. Camera raw: #42.
+  lose their date. All three closed by #67. Camera raw: #42.
 - 2026-12-04: a cancelled video poster stops at once (#54): dropping the ticket posts a message
   that wakes the poster's GStreamer bus wait, and the pipeline goes to Null, instead of holding
   a renderer for up to the 15 s step timeouts. Tested on a live source that never prerolls:
@@ -1101,6 +1101,21 @@
   the menu entry and Ctrl+P, and a real run to PDF through GTK's Export action (one page per photo,
   one decode at a time), the pixel size a large scan reaches Cairo at, the tab's reference and the
   page range reset. Not tested: the dialog itself (showing it would query the system's CUPS).
+- 2026-12-05: format metadata gaps (#67, branch `formats`), no migration. HEIF/AVIF sizes are the
+  primary item's (`pitm`, `ipma`): its `ispe`, then its transformative properties in order (`clap`
+  cropped to whole pixels, `irot`), from a bounded box reader (`metadata::heif`: the `meta` box read
+  whole up to 4 MiB, every field length-checked, loops bounded by the bytes they consume); a file
+  whose primary item has no `ispe` keeps `imagesize`'s size. Phones' tiled HEIC (a `grid` primary)
+  read as before. XMP is read from WebP (`XMP ` chunk), HEIF/AVIF (the `mime` item of type
+  `application/rdf+xml` describing the primary item, in the file or in `idat`) and JPEG XL (`xml `
+  box, now also Brotli-compressed as `cjxl` stores it by default), with JPEG's precedence (EXIF
+  date first, title and panorama from XMP). EXIF, GPS and Interoperability pointers of TIFF's
+  `IFD` type (13), which ffmpeg writes, are read as the `LONG` they stand for, so ffmpeg-made
+  JPEG XL keep their date. Stored facts of files already imported are not re-read: the integrity
+  check re-reads only files that change on disk. Tests: synthetic HEIC built in the test (clap,
+  irot, grid, XMP selection, invalid clap) with every truncation and single-byte change of it and
+  of a fixture, and three small committed fixtures (`metadata/tests/`: libheif `clap.heic`
+  1,059 bytes, `cjxl` `xmp.jxl` 589 bytes, ffmpeg `ffmpeg.jxl` 472 bytes, all synthetic).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

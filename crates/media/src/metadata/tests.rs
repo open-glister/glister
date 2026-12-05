@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use super::*;
 use crate::synthetic;
 
+mod formats;
 mod motion;
 
 /// Stands in for an MP4: detection only checks the `ftyp` box.
@@ -365,7 +366,7 @@ fn a_jpeg_xl_exif_box_reads_stored_as_well_as_compressed() {
             width: 64,
             height: 128,
             orientation: Orientation::Normal,
-            // XMP is not read from JPEG XL.
+            // The sample has no XMP.
             title: None,
             ..full_metadata()
         },

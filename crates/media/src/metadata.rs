@@ -12,14 +12,22 @@
 //!   video containers we do not need here. WebP's `EXIF` chunk and JPEG
 //!   XL's `Exif` box, usually Brotli-compressed (`brob`), are found by the
 //!   `container` module, which bounds them.
-//!   BMP and GIF carry no EXIF.
+//!   BMP and GIF carry no EXIF. Directory pointers written with TIFF's
+//!   `IFD` type, as ffmpeg writes them, are read as the `LONG` EXIF
+//!   requires (`parse_exif`).
 //! - XMP: no pure-Rust crate reads XMP from all these containers, so
-//!   the `container` module locates the packet (JPEG `APP1`, PNG `iTXt`, TIFF tag 700)
-//!   and `roxmltree` parses it namespace-aware: prefixes vary between writers,
-//!   namespace URIs do not.
+//!   the `container` module locates the packet (JPEG `APP1`, PNG `iTXt`,
+//!   TIFF tag 700, WebP `XMP ` chunk, JPEG XL `xml ` box), the `heif` module
+//!   the HEIF/AVIF XMP item, and `roxmltree` parses it namespace-aware:
+//!   prefixes vary between writers, namespace URIs do not.
 //! - Pixel dimensions: `imagesize` reads them from the container header
-//!   (JPEG `SOF`, PNG `IHDR`, TIFF IFD0, HEIF/AVIF `ispe`), never from the
-//!   EXIF `PixelXDimension` that editors leave stale.
+//!   (JPEG `SOF`, PNG `IHDR`, TIFF IFD0, JPEG XL codestream), never from
+//!   the EXIF `PixelXDimension` that editors leave stale. HEIF/AVIF sizes
+//!   are the primary item's, from its properties (`ispe`, cropped by
+//!   `clap`, turned by `irot`): `imagesize` takes the largest `ispe` and
+//!   ignores `clap`, which encoders add when they pad an image to whole
+//!   coding blocks. It remains the fallback for a file whose primary item
+//!   states no `ispe`.
 //!
 //! Files are untrusted input. Every parser is pure Rust and every read is
 //! bounded, so a hostile file can at worst yield an error or missing fields.
@@ -34,17 +42,14 @@
 //!
 //! # Known gaps
 //!
-//! - XMP is not read from HEIF/AVIF/WebP/JPEG XL (their EXIF is), so HEIF
-//!   capture modes are not detected. The reference library has no HEIF file.
-//! - A HEIF image whose coded size is cropped by a `clap` box (an encoder's
-//!   padding to whole coding blocks, as libheif adds to sizes that are not
-//!   multiples of them) reads at its coded size, a few pixels larger.
-//!   Phones' tiled HEIC (a `grid` item) read right.
+//! - Ultra HDR and Motion Photo are detected in JPEG only; HEIF gain maps
+//!   and motion photos are not. The reference library has no HEIF file.
 //! - Extended XMP (JPEG `APP1` continuation packets) is ignored; Ultra HDR and
 //!   Motion Photo declarations live in the main packet.
 //! - Compressed PNG `iTXt` XMP is ignored (rare; writers store it plain).
 
 pub(crate) mod container;
+mod heif;
 pub(crate) mod xmp;
 
 use std::fs::File;
@@ -202,7 +207,7 @@ pub struct PhotoMetadata {
     pub format: ImageFormat,
     /// Stored pixel dimensions, before orientation. For HEIF/AVIF and JPEG
     /// XL these are already the displayed dimensions (the container's
-    /// `irot`, the codestream's orientation apply).
+    /// `clap` and `irot`, the codestream's orientation apply).
     pub width: u32,
     pub height: u32,
     pub orientation: Orientation,
@@ -297,6 +302,8 @@ pub fn read_photo_metadata(path: &Path) -> Result<PhotoMetadata, MetadataError> 
         .reader_size(&mut reader)
         .map_err(|_| MetadataError::UnsupportedFormat)?;
     reader.seek(SeekFrom::Start(0))?;
+    let mut width = u32::try_from(size.width).map_err(|_| MetadataError::UnsupportedFormat)?;
+    let mut height = u32::try_from(size.height).map_err(|_| MetadataError::UnsupportedFormat)?;
 
     let mut jpeg = JpegFacts::default();
     let (exif, xmp_packet) = match format {
@@ -321,18 +328,23 @@ pub fn read_photo_metadata(path: &Path) -> Result<PhotoMetadata, MetadataError> 
         }
         // kamadak-exif would read through the image data, and an EXIF chunk
         // of any size; the container walk seeks and bounds it.
-        ImageFormat::Webp => (
-            container::scan_webp(&mut reader)?.and_then(parse_exif),
-            None,
-        ),
-        ImageFormat::Heif | ImageFormat::Avif => (
-            exif::Reader::new()
+        ImageFormat::Webp => {
+            let webp = container::scan_webp(&mut reader)?;
+            (webp.exif.and_then(parse_exif), webp.xmp)
+        }
+        ImageFormat::Heif | ImageFormat::Avif => {
+            let heif = heif::scan_heif(&mut reader)?;
+            if let Some(size) = heif.size {
+                (width, height) = size;
+            }
+            reader.seek(SeekFrom::Start(0))?;
+            let exif = exif::Reader::new()
                 .continue_on_error(true)
                 .read_from_container(&mut reader)
                 .or_else(|error| error.distill_partial_result(|_| {}))
-                .ok(),
-            None,
-        ),
+                .ok();
+            (exif, heif.xmp)
+        }
         ImageFormat::Jxl => {
             let jxl = container::scan_jxl(&mut reader)?;
             (jxl.exif.and_then(parse_exif), jxl.xmp)
@@ -343,8 +355,8 @@ pub fn read_photo_metadata(path: &Path) -> Result<PhotoMetadata, MetadataError> 
 
     let mut metadata = PhotoMetadata {
         format,
-        width: u32::try_from(size.width).map_err(|_| MetadataError::UnsupportedFormat)?,
-        height: u32::try_from(size.height).map_err(|_| MetadataError::UnsupportedFormat)?,
+        width,
+        height,
         orientation: Orientation::Normal,
         captured: None,
         camera_make: None,
@@ -410,12 +422,87 @@ fn orientation(exif: &Exif) -> Orientation {
         .unwrap_or_default()
 }
 
-fn parse_exif(tiff: Vec<u8>) -> Option<Exif> {
+fn parse_exif(mut tiff: Vec<u8>) -> Option<Exif> {
+    normalise_ifd_pointers(&mut tiff);
     exif::Reader::new()
         .continue_on_error(true)
         .read_raw(tiff)
         .or_else(|error| error.distill_partial_result(|_| {}))
         .ok()
+}
+
+/// Gives the EXIF, GPS and Interoperability IFD pointers of IFD0 and the
+/// EXIF IFD that use TIFF's `IFD` type (13, Adobe TIFF Technical Note 1) the
+/// `LONG` type (4) EXIF requires of them (EXIF 2.32, 4.6.3), which
+/// kamadak-exif expects. Both are a 32-bit unsigned count of one, stored in
+/// place: only the type changes, never a value. ffmpeg writes the `IFD`
+/// type. A malformed structure is left as it is.
+fn normalise_ifd_pointers(tiff: &mut [u8]) {
+    const EXIF_POINTER: u16 = 0x8769;
+    const GPS_POINTER: u16 = 0x8825;
+    const INTEROP_POINTER: u16 = 0xA005;
+    const TYPE_LONG: u16 = 4;
+    const TYPE_IFD: u16 = 13;
+
+    let little = match tiff.get(..4) {
+        Some(b"II*\0") => true,
+        Some(b"MM\0*") => false,
+        _ => return,
+    };
+    let read_u16 = |tiff: &[u8], at: usize| -> Option<u16> {
+        let bytes = tiff.get(at..at.checked_add(2)?)?.try_into().ok()?;
+        Some(if little {
+            u16::from_le_bytes(bytes)
+        } else {
+            u16::from_be_bytes(bytes)
+        })
+    };
+    let read_u32 = |tiff: &[u8], at: usize| -> Option<u32> {
+        let bytes = tiff.get(at..at.checked_add(4)?)?.try_into().ok()?;
+        Some(if little {
+            u32::from_le_bytes(bytes)
+        } else {
+            u32::from_be_bytes(bytes)
+        })
+    };
+    let long = if little {
+        TYPE_LONG.to_le_bytes()
+    } else {
+        TYPE_LONG.to_be_bytes()
+    };
+
+    // IFD0, then the EXIF IFD it points to: two IFDs at most.
+    let mut next = read_u32(tiff, 4);
+    for _ in 0..2 {
+        let Some(ifd) = next.take().map(|offset| offset as usize) else {
+            return;
+        };
+        let Some(count) = read_u16(tiff, ifd) else {
+            return;
+        };
+        for index in 0..usize::from(count) {
+            let entry = ifd.saturating_add(2 + index * 12);
+            if entry >= tiff.len() {
+                break;
+            }
+            let (Some(tag), Some(kind), Some(1)) = (
+                read_u16(tiff, entry),
+                read_u16(tiff, entry + 2),
+                read_u32(tiff, entry + 4),
+            ) else {
+                continue;
+            };
+            if !matches!(tag, EXIF_POINTER | GPS_POINTER | INTEROP_POINTER) {
+                continue;
+            }
+            if kind == TYPE_IFD {
+                tiff[entry + 2..entry + 4].copy_from_slice(&long);
+            }
+            if tag == EXIF_POINTER && matches!(kind, TYPE_LONG | TYPE_IFD) {
+                next = read_u32(tiff, entry + 8);
+            }
+        }
+    }
 }
 
 /// TIFF stores its XMP packet in IFD0 tag 700 (XMP part 3, 1.2.2).

@@ -206,9 +206,10 @@ pub struct FormatSample {
 ///
 /// The GIF's second frame is the first one's negative, so a decoder that
 /// shows it is caught. ffmpeg writes the EXIF directory
-/// pointers with the TIFF `IFD` type, which EXIF readers reject, so the
-/// JPEG XL's `brob` box was then replaced by one holding the JPEG's own
-/// EXIF block, Brotli-compressed as `cjxl` stores it.
+/// pointers with the TIFF `IFD` type, which EXIF readers rejected then, so
+/// the JPEG XL's `brob` box was replaced by one holding the JPEG's own
+/// EXIF block, Brotli-compressed as `cjxl` stores it. (Glister now reads
+/// that type; ffmpeg's own output is a metadata test fixture.)
 pub fn format_samples() -> Result<Vec<FormatSample>, SyntheticError> {
     let (width, height) = (128, 64);
     let rgb: Vec<u8> = (0..width * height)

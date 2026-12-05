@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Container walking: finds the EXIF and XMP blocks of JPEG and PNG files,
-//! the EXIF chunk of WebP files and the EXIF box of JPEG XL files, the MPF
-//! image index, and checks that appended payloads really exist.
+//! Container walking: finds the EXIF and XMP blocks of JPEG, PNG, WebP and
+//! JPEG XL files, the MPF image index, and checks that appended payloads
+//! really exist. HEIF/AVIF items are the `heif` module's.
 //!
 //! Only metadata segments are read into memory, each bounded by its format
 //! (JPEG segments are at most 64 KiB) or by [`MAX_METADATA_BLOCK`]; image
@@ -26,7 +26,7 @@ const PNG_XMP_KEYWORD: &[u8] = b"XML:com.adobe.xmp";
 
 /// PNG and WebP metadata chunks and JPEG XL metadata boxes (compressed or
 /// not) larger than this are skipped, not read.
-const MAX_METADATA_BLOCK: u32 = 4 * 1024 * 1024;
+pub(super) const MAX_METADATA_BLOCK: u32 = 4 * 1024 * 1024;
 
 /// The JPEG XL container's signature box (ISO/IEC 18181-2, 9.1).
 const JXL_CONTAINER_SIGNATURE: &[u8] = b"\0\0\0\x0cJXL \r\n\x87\n";
@@ -255,10 +255,11 @@ pub(crate) struct JxlFacts {
     pub(crate) xmp: Option<Vec<u8>>,
 }
 
-/// Walks the boxes of a JPEG XL container for its `Exif` box, stored as it
-/// is or Brotli-compressed in a `brob` box, and its `xml ` box (XMP), each
-/// the first of its kind. A bare codestream has no boxes, so neither. A
-/// truncated file keeps what was found before the end.
+/// Walks the boxes of a JPEG XL container for its `Exif` box and its `xml `
+/// box (XMP), each stored as it is or Brotli-compressed in a `brob` box (as
+/// `cjxl` stores both by default), and each the first of its kind. A bare
+/// codestream has no boxes, so neither. A truncated file keeps what was
+/// found before the end.
 pub(crate) fn scan_jxl<R: Read + Seek>(reader: &mut R) -> io::Result<JxlFacts> {
     let mut facts = JxlFacts::default();
     tolerate_truncation(walk_jxl(reader, &mut facts))?;
@@ -274,7 +275,7 @@ fn walk_jxl<R: Read + Seek>(reader: &mut R, facts: &mut JxlFacts) -> io::Result<
     while facts.exif.is_none() || facts.xmp.is_none() {
         let mut header = [0; 8];
         reader.read_exact(&mut header)?;
-        let kind = [header[4], header[5], header[6], header[7]];
+        let mut kind = [header[4], header[5], header[6], header[7]];
         // ISO/IEC 14496-12 box sizes: 1 means a 64-bit size follows, 0 a box
         // up to the end of the file (the codestream, never metadata).
         let size = match u32::from_be_bytes([header[0], header[1], header[2], header[3]]) {
@@ -292,26 +293,33 @@ fn walk_jxl<R: Read + Seek>(reader: &mut R, facts: &mut JxlFacts) -> io::Result<
             // A box smaller than its header, or past any file: corrupt.
             return Ok(());
         };
-        let compressed = match &kind {
-            b"Exif" if facts.exif.is_none() => Some(false),
-            b"brob" if length >= 4 && facts.exif.is_none() => {
-                let mut inner = [0; 4];
-                reader.read_exact(&mut inner)?;
-                (inner == *b"Exif").then_some(true)
-            }
+        // A `brob` box names the type of the box it compresses first.
+        let compressed = &kind == b"brob" && length >= 4;
+        if compressed {
+            reader.read_exact(&mut kind)?;
+        }
+        let slot = match &kind {
+            b"Exif" => Some(&mut facts.exif),
+            b"xml " => Some(&mut facts.xmp),
             _ => None,
         };
-        let small = length <= u64::from(MAX_METADATA_BLOCK);
-        match compressed {
-            Some(compressed) if small => {
-                let length = end - reader.stream_position()?;
-                let data = read_up_to(reader, length)?;
-                facts.exif = data.and_then(|data| jxl_exif(data, compressed));
-            }
-            _ if &kind == b"xml " && small && facts.xmp.is_none() => {
-                facts.xmp = read_up_to(reader, length)?;
-            }
-            _ => {}
+        if let Some(slot) = slot
+            && slot.is_none()
+            && length <= u64::from(MAX_METADATA_BLOCK)
+        {
+            let length = end - reader.stream_position()?;
+            let data = read_up_to(reader, length)?.and_then(|data| {
+                if compressed {
+                    decompress_brotli(&data)
+                } else {
+                    Some(data)
+                }
+            });
+            *slot = if &kind == b"Exif" {
+                data.and_then(jxl_exif)
+            } else {
+                data
+            };
         }
         reader.seek(SeekFrom::Start(end))?;
     }
@@ -320,10 +328,7 @@ fn walk_jxl<R: Read + Seek>(reader: &mut R, facts: &mut JxlFacts) -> io::Result<
 
 /// The TIFF structure in an `Exif` box's content: the offset of the TIFF
 /// header (usually 0), then the EXIF block.
-fn jxl_exif(mut data: Vec<u8>, compressed: bool) -> Option<Vec<u8>> {
-    if compressed {
-        data = decompress_brotli(&data)?;
-    }
+fn jxl_exif(data: Vec<u8>) -> Option<Vec<u8>> {
     let offset = u32::from_be_bytes(data.get(..4)?.try_into().ok()?) as usize;
     Some(data.get(offset.checked_add(4)?..)?.to_vec())
 }
@@ -348,36 +353,57 @@ pub(super) fn decompress_brotli(compressed: &[u8]) -> Option<Vec<u8>> {
     (plain.len() <= MAX_METADATA_BLOCK as usize).then_some(plain)
 }
 
-/// Walks the chunks of a WebP file (RIFF) for its `EXIF` chunk, a TIFF
-/// structure. A truncated file keeps what was found before the end.
-pub(super) fn scan_webp<R: Read + Seek>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
-    let mut exif = None;
-    tolerate_truncation(walk_webp(reader, &mut exif))?;
-    Ok(exif)
+/// The metadata chunks of a WebP file.
+#[derive(Debug, Default)]
+pub(super) struct WebpFacts {
+    /// Its `EXIF` chunk: a TIFF structure.
+    pub(super) exif: Option<Vec<u8>>,
+    /// Its `XMP ` chunk: an XMP packet.
+    pub(super) xmp: Option<Vec<u8>>,
 }
 
-fn walk_webp<R: Read + Seek>(reader: &mut R, exif: &mut Option<Vec<u8>>) -> io::Result<()> {
+/// Walks the chunks of a WebP file (RIFF) for its `EXIF` and `XMP ` chunks,
+/// each the first of its kind. A truncated file keeps what was found
+/// before the end.
+pub(super) fn scan_webp<R: Read + Seek>(reader: &mut R) -> io::Result<WebpFacts> {
+    let mut facts = WebpFacts::default();
+    tolerate_truncation(walk_webp(reader, &mut facts))?;
+    Ok(facts)
+}
+
+fn walk_webp<R: Read + Seek>(reader: &mut R, facts: &mut WebpFacts) -> io::Result<()> {
     let mut header = [0; 12];
     reader.read_exact(&mut header)?;
     if &header[..4] != b"RIFF" || &header[8..] != b"WEBP" {
         return Ok(());
     }
-    loop {
+    while facts.exif.is_none() || facts.xmp.is_none() {
         let mut chunk = [0; 8];
         reader.read_exact(&mut chunk)?;
         let size = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
-        if &chunk[..4] == b"EXIF" && size <= MAX_METADATA_BLOCK {
-            *exif = read_up_to(reader, u64::from(size))?;
-            return Ok(());
-        }
+        let slot = match &chunk[..4] {
+            b"EXIF" => Some(&mut facts.exif),
+            b"XMP " => Some(&mut facts.xmp),
+            _ => None,
+        };
         // Chunks are padded to an even size.
-        reader.seek(SeekFrom::Current(i64::from(size) + i64::from(size % 2)))?;
+        let padding = i64::from(size % 2);
+        if let Some(slot) = slot
+            && slot.is_none()
+            && size <= MAX_METADATA_BLOCK
+        {
+            *slot = read_up_to(reader, u64::from(size))?;
+            reader.seek(SeekFrom::Current(padding))?;
+        } else {
+            reader.seek(SeekFrom::Current(i64::from(size) + padding))?;
+        }
     }
+    Ok(())
 }
 
 /// The next `length` bytes, or `None` if the file ends before them. Memory
 /// grows with the bytes read, never with a length the file claims.
-fn read_up_to<R: Read>(reader: &mut R, length: u64) -> io::Result<Option<Vec<u8>>> {
+pub(super) fn read_up_to<R: Read>(reader: &mut R, length: u64) -> io::Result<Option<Vec<u8>>> {
     let mut data = Vec::new();
     reader.take(length).read_to_end(&mut data)?;
     Ok((data.len() as u64 == length).then_some(data))
