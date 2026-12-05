@@ -45,6 +45,7 @@ mod shotwell;
 mod shotwell_edits;
 mod sidecars;
 mod tags;
+mod themes;
 mod trash;
 
 pub use albums::AlbumSummary;
@@ -73,6 +74,7 @@ pub use shotwell::{
 pub use shotwell_edits::EditedPhoto;
 pub use sidecars::{KeywordsDue, KeywordsWritten, SidecarDue, SidecarKeywords, SidecarValues};
 pub use tags::{DeletedTag, TagSummary};
+pub use themes::THEME_VALUES;
 
 pub type StoreResult<T> = Result<T, StoreError>;
 

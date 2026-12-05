@@ -832,3 +832,15 @@ pub(crate) const SCHEMA_V31_SQL: &str = r#"
 ALTER TABLE preferences ADD COLUMN background_usage INTEGER NOT NULL DEFAULT 1
     CHECK (background_usage IN (0, 1, 2));
 "#;
+
+/// Migration 32: what each photo shows, for tag suggestions.
+pub(crate) const SCHEMA_V32_SQL: &str = r#"
+-- A photo's theme vector (glister_faces::theme): 384 little-endian f32 of
+-- unit length, by `embedder`; NULL when the photo cannot be decoded. Machine
+-- state, made again when the file changes or the model does.
+CREATE TABLE photo_themes (
+    item_id INTEGER PRIMARY KEY REFERENCES media_items (id) ON DELETE CASCADE,
+    embedder TEXT NOT NULL,
+    vector BLOB CHECK (vector IS NULL OR length(vector) = 1536)
+);
+"#;

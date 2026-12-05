@@ -204,8 +204,8 @@ fn new_file_values(path: &RelativePath, new: &NewFile) -> FileValues {
 }
 
 /// Forgets what was looked at in the files of `items`, now others: their
-/// perceptual signatures and face scans, which Duplicates and People make
-/// again.
+/// perceptual signatures, face scans and themes, which Duplicates, People
+/// and tag suggestions make again.
 pub(crate) fn forget_looks(
     transaction: &Transaction<'_>,
     items: &[MediaItemId],
@@ -217,6 +217,10 @@ pub(crate) fn forget_looks(
     )?;
     transaction.execute(
         "DELETE FROM face_scans WHERE item_id IN rarray(?1)",
+        [&items],
+    )?;
+    transaction.execute(
+        "DELETE FROM photo_themes WHERE item_id IN rarray(?1)",
         [&items],
     )?;
     Ok(())

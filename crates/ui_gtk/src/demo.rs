@@ -1120,6 +1120,21 @@ impl LibrarySource for DemoSource {
         Box::pin(std::future::ready(Ok(self.tags.items(tag))))
     }
 
+    /// The photos without the tag, a few, as if alike.
+    fn tag_suggestions(&self, tag: TagId) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let tagged = self.tags.items(tag);
+        let items: Vec<ItemId> = self
+            .items
+            .get()
+            .into_iter()
+            .flatten()
+            .map(|item| item.id)
+            .filter(|id| !tagged.contains(id))
+            .take(24)
+            .collect();
+        Box::pin(std::future::ready(Ok(items)))
+    }
+
     fn tagged_count(&self, tag: TagId) -> LocalFuture<Result<u32, String>> {
         Box::pin(std::future::ready(Ok(self.tags.tagged_count(tag))))
     }

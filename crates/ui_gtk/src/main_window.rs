@@ -167,6 +167,8 @@ pub enum Page {
     Trash,
     Album(AlbumId),
     Tag(TagId),
+    /// The photos that look like the tag's.
+    TagSuggestions(TagId),
     /// What the header's search finds.
     Search,
     People,
@@ -197,6 +199,7 @@ impl Page {
             | Page::Trash
             | Page::Album(_)
             | Page::Tag(_)
+            | Page::TagSuggestions(_)
             | Page::Search => "collection",
             Page::People => "people",
             Page::Person(_) => "person",
@@ -237,6 +240,7 @@ impl Page {
             Page::Trash => Some(Collection::Trash),
             Page::Album(album) => Some(Collection::Album(album)),
             Page::Tag(tag) => Some(Collection::Tag(tag)),
+            Page::TagSuggestions(tag) => Some(Collection::TagSuggestions(tag)),
             Page::Search => Some(Collection::Search),
             _ => None,
         }
@@ -259,7 +263,7 @@ impl Page {
             Page::Hidden => Some(Destination::Hidden),
             Page::Trash => Some(Destination::Trash),
             Page::Album(album) => Some(Destination::Album(album)),
-            Page::Tag(tag) => Some(Destination::Tag(tag)),
+            Page::Tag(tag) | Page::TagSuggestions(tag) => Some(Destination::Tag(tag)),
             Page::Settings | Page::Import | Page::FolderImport | Page::Search => None,
             Page::DeviceImport(device) => Some(Destination::Device(device)),
             Page::People | Page::Person(_) | Page::Group(_) => Some(Destination::People),
@@ -467,6 +471,7 @@ impl Navigation {
                 | Page::Trash
                 | Page::Album(_)
                 | Page::Tag(_)
+                | Page::TagSuggestions(_)
                 | Page::Search,
                 _,
             ) => self.collection_title(page),
@@ -543,6 +548,9 @@ impl Navigation {
                 .unwrap_or_default(),
             Page::Album(album) => self.album_name(album).unwrap_or_default(),
             Page::Tag(tag) => self.tag_name(tag).unwrap_or_default(),
+            Page::TagSuggestions(tag) => {
+                format!("Suggested for “{}”", self.tag_name(tag).unwrap_or_default())
+            }
             Page::Trash => "Trash".to_owned(),
             Page::RecentlyImported => "Recently imported".to_owned(),
             Page::NoDate => "No date".to_owned(),
@@ -694,6 +702,9 @@ impl Navigation {
             Page::Event(event) => self.show_listed(page, self.source.event_items(event), started),
             Page::Album(album) => self.show_listed(page, self.source.album_items(album), started),
             Page::Tag(tag) => self.show_listed(page, self.source.tag_items(tag), started),
+            Page::TagSuggestions(tag) => {
+                self.show_listed(page, self.source.tag_suggestions(tag), started);
+            }
             Page::Search => self.show_found(started),
             _ => {}
         }
@@ -779,7 +790,8 @@ impl Navigation {
     }
 
     /// Shows the items `listed` gives, those of the collection `page`, in
-    /// the timeline's order, if it is still shown.
+    /// the timeline's order, or in theirs for ranked suggestions, if it is
+    /// still shown.
     fn show_listed(
         self: &Rc<Self>,
         page: Page,
@@ -792,8 +804,8 @@ impl Navigation {
             let Some(navigation) = navigation.upgrade() else {
                 return;
             };
-            let ids: HashSet<ItemId> = match result {
-                Ok(ids) => ids.into_iter().collect(),
+            let ids = match result {
+                Ok(ids) => ids,
                 Err(error) => {
                     navigation.notifications.show(&error);
                     return;
@@ -805,13 +817,22 @@ impl Navigation {
             else {
                 return;
             };
-            let items: Vec<TimelineItem> = navigation
-                .items
-                .borrow()
-                .iter()
-                .filter(|item| ids.contains(&item.id))
-                .cloned()
-                .collect();
+            let timeline = navigation.items.borrow();
+            let items: Vec<TimelineItem> = if let Collection::TagSuggestions(_) = collection {
+                let by_id: HashMap<ItemId, &TimelineItem> =
+                    timeline.iter().map(|item| (item.id, item)).collect();
+                ids.iter()
+                    .filter_map(|id| by_id.get(id).map(|item| (*item).clone()))
+                    .collect()
+            } else {
+                let ids: HashSet<ItemId> = ids.into_iter().collect();
+                timeline
+                    .iter()
+                    .filter(|item| ids.contains(&item.id))
+                    .cloned()
+                    .collect()
+            };
+            drop(timeline);
             let count = items.len();
             navigation.collection.show(items);
             glister_profiler::profile!(
@@ -903,7 +924,7 @@ impl Navigation {
         let known: HashSet<TagId> = tags.iter().map(|tag| tag.id).collect();
         self.tags.replace(tags);
         self.pages_changed(|page| match page {
-            Page::Tag(tag) => known.contains(tag),
+            Page::Tag(tag) | Page::TagSuggestions(tag) => known.contains(tag),
             _ => true,
         });
     }
@@ -922,7 +943,7 @@ impl Navigation {
             });
             return;
         }
-        if let Page::Event(_) | Page::Album(_) | Page::Tag(_) = current {
+        if let Page::Event(_) | Page::Album(_) | Page::Tag(_) | Page::TagSuggestions(_) = current {
             self.title.set_label(&self.collection_title(current));
         }
         self.back.set_visible(!self.history.borrow().is_empty());
@@ -1474,7 +1495,9 @@ impl Navigation {
     /// inspector follow.
     fn tags_changed(self: &Rc<Self>) {
         glib::spawn_future_local(self.read_tags());
-        if matches!(self.current.get(), Page::Tag(_)) || self.shows_search() {
+        if matches!(self.current.get(), Page::Tag(_) | Page::TagSuggestions(_))
+            || self.shows_search()
+        {
             self.refresh_collection();
         }
         self.viewer.tags_changed();
@@ -2132,6 +2155,9 @@ impl Navigation {
                 selected.photos > 0 && !selected.trash && !selected.missing
             }),
         );
+        self.collection
+            .accept_suggestions
+            .set_sensitive(selected.as_ref().is_some_and(|selected| selected.count > 0));
         self.selection.update(selected.as_ref());
     }
 
@@ -3154,6 +3180,26 @@ pub fn build_with(
             navigation.merge_events();
         }
     });
+    let weak = Rc::downgrade(&navigation);
+    navigation.collection.suggest.connect_clicked(move |_| {
+        if let Some(navigation) = weak.upgrade()
+            && let Page::Tag(tag) = navigation.current.get()
+        {
+            navigation.go(Page::TagSuggestions(tag));
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
+    navigation
+        .collection
+        .accept_suggestions
+        .connect_clicked(move |_| {
+            if let Some(navigation) = weak.upgrade()
+                && let Page::TagSuggestions(tag) = navigation.current.get()
+            {
+                let items = navigation.collection.timeline.selected_items();
+                navigation.add_tag(Choice::Existing(tag), &items);
+            }
+        });
     let weak = Rc::downgrade(&navigation);
     navigation.collection.delete_tag.connect_clicked(move |_| {
         if let Some(navigation) = weak.upgrade() {

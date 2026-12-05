@@ -59,6 +59,7 @@ use crate::{
     replace,
     shotwell_edits::{self, EditedPhoto},
     sidecars::SidecarWriter,
+    themes::{self, Describer},
     trash,
 };
 
@@ -108,6 +109,9 @@ pub struct StoreSource {
     /// Names the located items' places, after the indexer and once the
     /// place index is read ([`StoreSource::use_places`]).
     namer: Namer,
+    /// Describes the photos for tag suggestions, after the indexer and
+    /// once the model is known ([`StoreSource::use_themes`]).
+    describer: Describer,
     /// Gets a message after each batch of photos signed for Duplicates.
     signed: async_channel::Receiver<()>,
     /// Writes the edited values to the files' sidecars once committed.
@@ -161,6 +165,7 @@ impl StoreSource {
         let sidecars = SidecarWriter::default();
         let (signer, signed) = async_channel::unbounded();
         let namer = Namer::default();
+        let describer = Describer::default();
         Self {
             library,
             pool,
@@ -170,8 +175,9 @@ impl StoreSource {
             files: Rc::default(),
             changed,
             changes,
-            indexer: Indexer::new(sidecars.clone(), signer, namer.clone()),
+            indexer: Indexer::new(sidecars.clone(), signer, namer.clone(), describer.clone()),
             namer,
+            describer,
             signed,
             sidecars,
             shotwell: shotwell.into(),
@@ -206,6 +212,21 @@ impl StoreSource {
     /// application has quit: the rest waits for the next start.
     pub fn stop_naming(&self) {
         self.namer.stop();
+    }
+
+    /// Describes the photos for tag suggestions with the theme model in
+    /// `models`, if it is there.
+    pub fn use_themes(&self, models: &std::path::Path) {
+        self.describer.use_model(
+            models.join(glister_faces::theme::THEME_MODEL_FILE),
+            &self.library,
+        );
+    }
+
+    /// Describes no more photos after the batch under way. Called once the
+    /// application has quit: the rest waits for the next start.
+    pub fn stop_describing(&self) {
+        self.describer.stop();
     }
 
     /// The library's people, read through the same library thread and
@@ -2425,6 +2446,27 @@ impl LibrarySource for StoreSource {
         };
         self.with_store("read the tag", move |store| {
             Ok(store.tag_items(tag)?.into_iter().map(item_id).collect())
+        })
+    }
+
+    fn tag_suggestions(&self, tag: TagId) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let Some(tag) = store_tag(tag) else {
+            return Box::pin(std::future::ready(Ok(Vec::new())));
+        };
+        let read = self.with_store("read the tag", move |store| {
+            Ok((store.tag_items(tag)?, themes::vectors(store)?))
+        });
+        Box::pin(async move {
+            let (members, vectors) = read.await?;
+            on_thread("glister-suggestions", move || {
+                themes::suggestions(&members, vectors)
+                    .into_iter()
+                    .map(item_id)
+                    .collect()
+            })
+            .recv()
+            .await
+            .map_err(|_| "Cannot look for suggestions.".to_owned())
         })
     }
 

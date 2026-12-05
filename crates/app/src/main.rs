@@ -35,7 +35,8 @@ Usage: glister [--profile] [--models DIR] [--places FILE]
                          counts and rates, and exit.
   --people-stats         Print People's counts and exit.
   --people-delete        Delete all face data, turn People off, and exit.
-  --models DIR           The face models (default /usr/share/glister/models).
+  --models DIR           The face and theme models (default
+                         /usr/share/glister/models).
   --places FILE          The place index, which names where pictures were
                          taken (default /usr/share/glister/places.bin).
   --profile              Print startup and frame-timing landmarks to stderr.
@@ -190,6 +191,12 @@ fn main() -> ExitCode {
             .places
             .unwrap_or_else(|| PathBuf::from(places::DEFAULT_PLACES)),
     );
+    source.use_themes(
+        options
+            .models
+            .as_deref()
+            .unwrap_or(std::path::Path::new(people::DEFAULT_MODELS)),
+    );
     let people = Rc::new(source.people(&database, options.models));
     glister_profiler::profile_mark!(origin, "library opening started");
     // The volume monitor starts only once the window lists the devices.
@@ -205,6 +212,7 @@ fn main() -> ExitCode {
     source.stop_checking();
     // And the naming of places, which stops between two batches.
     source.stop_naming();
+    source.stop_describing();
     exit.into()
 }
 

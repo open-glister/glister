@@ -1190,6 +1190,10 @@ pub trait LibrarySource {
     /// for a tag that is gone.
     fn tag_items(&self, tag: TagId) -> LocalFuture<Result<Vec<ItemId>, String>>;
 
+    /// The photos without `tag` that look like its own, most alike first;
+    /// none until enough of the library has been looked at.
+    fn tag_suggestions(&self, tag: TagId) -> LocalFuture<Result<Vec<ItemId>, String>>;
+
     /// How many items, those in the Trash included, have `tag` or one of
     /// the tags under it: what deleting it takes the tags off.
     fn tagged_count(&self, tag: TagId) -> LocalFuture<Result<u32, String>>;

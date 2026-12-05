@@ -34,7 +34,10 @@ use std::{
 use glister_library_store::LibraryStore;
 use jiff::tz::TimeZone;
 
-use crate::{duplicates::Signer, facts, places::Namer, sidecars::SidecarWriter, source::Reload};
+use crate::{
+    duplicates::Signer, facts, places::Namer, sidecars::SidecarWriter, source::Reload,
+    themes::Describer,
+};
 
 /// Files read between two writes.
 pub(crate) const INDEX_BATCH: usize = 256;
@@ -227,6 +230,7 @@ pub struct Indexer {
     sidecars: SidecarWriter,
     signer: Signer,
     namer: Namer,
+    describer: Describer,
 }
 
 impl Indexer {
@@ -235,30 +239,34 @@ impl Indexer {
         sidecars: SidecarWriter,
         signed: async_channel::Sender<()>,
         namer: Namer,
+        describer: Describer,
     ) -> Self {
         Self {
             rerun: Rerun::default(),
             sidecars,
             signer: Signer::new(signed),
             namer,
+            describer,
         }
     }
 
     /// Read the unread files. `changed` gets a message after each batch
     /// that changed the timeline.
     pub fn request(&self, library: &Library, changed: &async_channel::Sender<Reload>) {
-        let (library, changed, sidecars, signer, namer) = (
+        let (library, changed, sidecars, signer, namer, describer) = (
             library.clone(),
             changed.clone(),
             self.sidecars.clone(),
             self.signer.clone(),
             self.namer.clone(),
+            self.describer.clone(),
         );
         self.rerun.request("glister-indexer", move || {
             index_unread(&library, &changed);
             sidecars.request(&library);
             signer.request(&library);
             namer.request(&library);
+            describer.request(&library);
         });
     }
 }

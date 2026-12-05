@@ -28,6 +28,7 @@ pub mod replace;
 mod shotwell_edits;
 pub mod sidecars;
 pub mod source;
+mod themes;
 pub mod trash;
 
 use std::{path::PathBuf, time::SystemTime};

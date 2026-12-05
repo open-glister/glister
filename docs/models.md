@@ -1,6 +1,7 @@
-# Face models and face test photos
+# Face and theme models, and face test photos
 
-People (issue #37, design in `docs/research/faces.md`) uses two ONNX models.
+People (issue #37, design in `docs/research/faces.md`) uses two ONNX models, and tag
+suggestions a third (below).
 Neither the models nor the test photos are committed. `cargo xtask fetch-models`
 downloads them from the pinned URLs below and checks each SHA-256:
 
@@ -39,6 +40,24 @@ Identities. The code names the pair `yunet-2026may` + `sface-2021dec`
 file must get a different identity, and its faces are re-embedded, never compared with
 the old ones.
 
+## Theme model
+
+Tag suggestions describe each photo with the class token of DINOv2 ViT-S/14
+(384 values; short side to 256, bicubic, centre crop 224, ImageNet normalisation;
+`glister_faces::theme`). A photo is suggested for a tag when the mean similarity of its
+three closest tagged photos reaches 0.7; the tag needs three tagged photos.
+
+| Role | File | Size | SHA-256 | Licence |
+|---|---|---|---|---|
+| Theme embedder, DINOv2 ViT-S/14 (fp32) | `dinov2_small.onnx` | 88,532,934 B | `f22797eabf810a75e41de68d378541ebea372122b25c4ce3ef25ff618250c20a` | Apache-2.0 |
+
+Source: [onnx-community/dinov2-small](https://huggingface.co/onnx-community/dinov2-small)
+at revision `8b1f705a3a7f6f062f6bdd21986c1583d3ef105d`, file `onnx/model.onnx`, an ONNX
+export of Meta's [facebook/dinov2-small](https://huggingface.co/facebook/dinov2-small)
+([DINOv2](https://github.com/facebookresearch/dinov2), Apache-2.0). Its identity in the
+database is `dinov2-small`: another file gets another identity, and the photos are
+described again.
+
 ## Runtime
 
 `ort` `=2.0.0-rc.15` with `default-features = false` and the features `std`,
@@ -60,7 +79,7 @@ large dependency tree to the lock file. Revisit if the system library becomes a 
 
 ## Packaging
 
-The `.deb` ships both files in the `glister` package under `/usr/share/glister/models/`
+The `.deb` ships the three models in the `glister` package under `/usr/share/glister/models/`
 and depends on `libonnxruntime1.23` explicitly, since nothing can see a `dlopen`
 (`docs/packaging.md`). The build does not fetch them from the network.
 

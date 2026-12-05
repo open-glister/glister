@@ -82,10 +82,16 @@ impl LibraryStore {
                 moved.extend(changed);
             }
         }
-        // Another file: Duplicates signs it again.
+        // Another file: Duplicates signs it again, tag suggestions look at
+        // it again.
+        let moved_ids = crate::items::id_array(&moved);
         transaction.execute(
             "DELETE FROM picture_signatures WHERE item_id IN rarray(?1)",
-            [crate::items::id_array(&moved)],
+            [&moved_ids],
+        )?;
+        transaction.execute(
+            "DELETE FROM photo_themes WHERE item_id IN rarray(?1)",
+            [&moved_ids],
         )?;
         transaction.commit()?;
         Ok(moved)

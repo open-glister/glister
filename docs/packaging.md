@@ -7,7 +7,7 @@
 `[package.metadata.deb]` table of `crates/app/Cargo.toml`. Install it with
 `apt install ./target/debian/glister_*.deb`, which also installs what it depends on.
 
-The build downloads nothing. The face models and the place index are not committed, so
+The build downloads nothing. The face and theme models and the place index are not committed, so
 fetch them once beforehand: `cargo xtask fetch-models` and `cargo xtask fetch-places`.
 
 One package holds everything:
@@ -15,7 +15,7 @@ One package holds everything:
 | Installed | What |
 |---|---|
 | `/usr/bin/glister`, `/usr/bin/glister-faces-worker` | The application and its face worker |
-| `/usr/share/glister/models/` | The two face models (`docs/models.md`), about 39 MB |
+| `/usr/share/glister/models/` | The two face models and the theme model (`docs/models.md`), about 128 MB |
 | `/usr/share/glister/places.bin` | The place index (`docs/places.md`) |
 | `/usr/share/doc/glister/NOTICE` | The notices GeoNames and the models require |
 

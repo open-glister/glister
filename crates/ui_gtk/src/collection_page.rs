@@ -59,6 +59,8 @@ pub enum Collection {
     SmartAlbum(crate::source::AlbumId),
     /// The items with the tag, not counting the tags under it.
     Tag(crate::source::TagId),
+    /// The photos that look like the tag's, most alike first.
+    TagSuggestions(crate::source::TagId),
     /// The items without a capture time, which the timeline places at
     /// their import time.
     NoDate,
@@ -90,6 +92,7 @@ impl Collection {
             Collection::Album(_) => "album",
             Collection::SmartAlbum(_) => "smart album",
             Collection::Tag(_) => "tag",
+            Collection::TagSuggestions(_) => "tag suggestions",
             Collection::NoDate => "no date",
             Collection::Missing => "missing files",
             Collection::HeavyPictures => "heavy pictures",
@@ -104,7 +107,9 @@ impl Collection {
     fn grouping(self) -> Grouping {
         match self {
             Collection::NoDate | Collection::RecentlyImported => Grouping::Import,
-            Collection::HeavyPictures | Collection::HeavyVideos => Grouping::Largest,
+            Collection::HeavyPictures | Collection::HeavyVideos | Collection::TagSuggestions(_) => {
+                Grouping::Largest
+            }
             Collection::Favourites
             | Collection::Videos
             | Collection::Trash
@@ -142,6 +147,7 @@ impl Collection {
             | Collection::Album(_)
             | Collection::SmartAlbum(_)
             | Collection::Tag(_)
+            | Collection::TagSuggestions(_)
             | Collection::Search
             | Collection::Missing
             | Collection::HeavyPictures
@@ -171,6 +177,10 @@ pub struct CollectionPage {
     pub rename: gtk::Button,
     pub delete: gtk::Button,
     pub delete_tag: gtk::Button,
+    /// Opens the tag's suggestions.
+    pub suggest: gtk::Button,
+    /// Adds the selected suggestions to their tag.
+    pub accept_suggestions: gtk::Button,
     pub empty_trash: gtk::Button,
     /// Saves the search shown as a smart album.
     pub save_search: gtk::Button,
@@ -225,6 +235,8 @@ impl CollectionPage {
             rename: gtk::Button::with_label("Rename…"),
             delete: gtk::Button::with_label("Delete album…"),
             delete_tag: gtk::Button::with_label("Delete tag…"),
+            suggest: gtk::Button::with_label("Find suggestions"),
+            accept_suggestions: gtk::Button::with_label("Add to tag"),
             empty_trash: gtk::Button::with_label("Empty Trash…"),
             save_search: gtk::Button::with_label("Save as smart album…"),
             shrinking,
@@ -274,6 +286,12 @@ impl CollectionPage {
                 Some(Collection::Tag(_)) => (
                     "Nothing has this tag",
                     "Select photos or videos, then choose “Add tag…” or press Ctrl+T.",
+                ),
+                Some(Collection::TagSuggestions(_)) => (
+                    "No suggestions",
+                    "Glister suggests photos that look like at least three with this tag. \
+                     It looks at new photos in the background, at the pace set in \
+                     Settings → Background work.",
                 ),
                 Some(Collection::Trash) => (
                     "The Trash is empty",
@@ -359,7 +377,8 @@ impl CollectionPage {
             }
             Some(Collection::Event(_)) => vec![&self.rename],
             Some(Collection::Search) => vec![&self.save_search],
-            Some(Collection::Tag(_)) => vec![&self.rename, &self.delete_tag],
+            Some(Collection::Tag(_)) => vec![&self.suggest, &self.rename, &self.delete_tag],
+            Some(Collection::TagSuggestions(_)) => vec![&self.accept_suggestions],
             Some(Collection::Trash) => vec![&self.empty_trash],
             _ => Vec::new(),
         };

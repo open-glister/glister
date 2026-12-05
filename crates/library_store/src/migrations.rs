@@ -18,6 +18,7 @@ use crate::{
         SCHEMA_V17_SQL, SCHEMA_V18_SQL, SCHEMA_V19_SQL, SCHEMA_V20_SQL, SCHEMA_V21_SQL,
         SCHEMA_V22_SQL, SCHEMA_V23_SQL, SCHEMA_V24_SQL, SCHEMA_V25_SQL, SCHEMA_V26_SQL,
         SCHEMA_V27_SQL, SCHEMA_V28_SQL, SCHEMA_V29_SQL, SCHEMA_V30_SQL, SCHEMA_V31_SQL,
+        SCHEMA_V32_SQL,
     },
     shotwell::shotwell_levels,
 };
@@ -218,9 +219,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V31_SQL,
         then: None,
     },
+    Migration {
+        version: 32,
+        description: "what each photo shows, for tag suggestions",
+        sql: SCHEMA_V32_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 31;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 32;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -506,6 +513,7 @@ mod tests {
                 "library",
                 "media_items",
                 "persons",
+                "photo_themes",
                 "picture_signatures",
                 "places",
                 "preferences",

@@ -828,6 +828,19 @@ impl LibrarySource for SmallLibrary {
         ready(Ok(self.tags.items(tag)))
     }
 
+    /// The items without the tag, the timeline's last as the most alike,
+    /// so that a page in the timeline's order shows.
+    fn tag_suggestions(&self, tag: TagId) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let tagged = self.tags.items(tag);
+        ready(Ok(self
+            .items
+            .iter()
+            .rev()
+            .map(|item| item.id)
+            .filter(|id| !tagged.contains(id))
+            .collect()))
+    }
+
     fn tagged_count(&self, tag: TagId) -> LocalFuture<Result<u32, String>> {
         ready(Ok(self.tags.tagged_count(tag)))
     }
@@ -5909,6 +5922,55 @@ fn a_tag_is_given_listed_renamed_and_deleted_without_its_pictures() {
     run_for(Duration::from_millis(100));
     assert_eq!(sidebar_tags(&root), [("Holiday".to_owned(), 0)]);
     assert_eq!(library.tags.items(trip), ids[1..]);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_tags_suggestions_show_most_alike_first_and_join_it_undoably() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(8)));
+    let all: Vec<ItemId> = library.items.iter().map(|item| item.id).collect();
+    let cars = library.tags.create("Cars", None, &all[..3]).expect("Cars");
+    let (window, root) = small_window(Rc::clone(&library));
+
+    choose_in_sidebar(&root, "Cars");
+    header_button(&root, "Find suggestions")
+        .expect("Find suggestions")
+        .emit_clicked();
+    run_for(Duration::from_millis(50));
+    assert!(label_shown(&root, "Suggested for “Cars”"));
+    let suggested = shown_timeline(&root);
+    // In the source's order, the most alike first, not the timeline's.
+    let ranked: Vec<ItemId> = all[3..].iter().rev().copied().collect();
+    assert_eq!(ids_of(&suggested), ranked);
+    let add = header_button(&root, "Add to tag").expect("Add to tag");
+    assert!(!add.is_sensitive(), "nothing selected");
+
+    click(&suggested, 0, NONE);
+    click(&suggested, 1, CTRL);
+    assert!(add.is_sensitive());
+    add.emit_clicked();
+    run_for(Duration::from_millis(50));
+    let mut tagged = library.tags.items(cars);
+    tagged.sort_unstable();
+    let mut expected = [&all[..3], &ranked[..2]].concat();
+    expected.sort_unstable();
+    assert_eq!(tagged, expected);
+    assert_eq!(
+        ids_of(&suggested),
+        ranked[2..],
+        "those added leave the suggestions"
+    );
+
+    // Undone, they are suggested again; back returns to the tag.
+    assert!(press_shortcut(&window, "<Control>z"));
+    run_for(Duration::from_millis(100));
+    assert_eq!(library.tags.items(cars), all[..3]);
+    assert_eq!(ids_of(&suggested), ranked);
+    assert!(press_shortcut(&window, "Escape"));
+    run_for(Duration::from_millis(50));
+    assert!(label_shown(&root, "Cars"));
+    assert!(header_button(&root, "Find suggestions").is_some());
     window.close();
     run_for(Duration::from_millis(50));
 }

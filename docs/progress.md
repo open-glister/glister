@@ -1261,6 +1261,15 @@
   JPEG XL shows no face boxes; the zoom returns to fit once the turned picture is decoded; the
   demo library refuses rotation (its pictures are painted); no rotation from the Events cards
   or the grids of faces.
+- 2026-12-05: Settings → Background work (Innocuous, Balanced, Aggressive: 1, half the
+  processors less two, or all less two threads; schema v31), followed by the face scan,
+  shrinking and re-encoding, always at idle priority.
+- 2026-12-05: tag suggestions. A background pass after the indexer describes each photo with
+  DINOv2 ViT-S/14 (`docs/models.md`; schema v32, `photo_themes`), at the Background work pace.
+  A tag's "Find suggestions" opens the photos whose three closest tagged photos average a
+  similarity of 0.7 or more, most alike first (up to 200; the tag needs three photos);
+  "Add to tag" tags the selection, undoably, and the suggestions follow. Only what the user
+  tagged teaches it: a skipped suggestion is not remembered. Videos are not described.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
