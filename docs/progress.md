@@ -1130,6 +1130,13 @@
   Tests: synthetic JPEG and PNG for each XMP and EXIF signal, other and malformed special types,
   Pixel and screenshot names with their near misses, and camera photos named or commented like
   screenshots (never flagged).
+- 2026-12-05: date ranges in search (#12, branch `date-ranges`), no migration. A word `A..B`,
+  where A and B are each a year, month or day (`2019..2021`, `2019-07..2020-03`,
+  `2019-07-14..2019-08`), matches the items captured from the start of A to the end of B; a range
+  written backwards is turned around, and either end may be left out (`2019..`, `..2019-07`). It
+  is one more date word: ANDed with the others, the same single query. Anything else with `..`
+  (`2019..abc`, `...`, `2019-13..2020`) stays a text word. The search field's tooltip lists
+  `2019..2021`. Not measured: the SQL is unchanged, only the bounds differ.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

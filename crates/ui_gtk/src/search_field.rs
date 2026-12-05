@@ -59,7 +59,7 @@ mod imp {
             entry.set_placeholder_text(Some("Search…"));
             entry.set_tooltip_text(Some(
                 "Titles, comments, tags, albums, events, cameras, file names, or a date: \
-                 2019, 2019-07, 2019-07-14",
+                 2019, 2019-07, 2019-07-14, 2019..2021",
             ));
             entry.set_search_delay(SEARCH_DELAY_MS);
             // Its natural width is the mockup's 210 px; it shows from this

@@ -15,8 +15,10 @@
 //! - the name of one of its albums, or of its event.
 //!
 //! A word that is a date, `2019`, `2019-07` or `2019-07-14`, also matches
-//! the items captured that year, month or day. Items without a capture
-//! date have no date to match.
+//! the items captured that year, month or day, and a range of two,
+//! `2019-07..2020`, those captured from the start of the first to the end
+//! of the second; either end may be left out (`2019..`). Items without a
+//! capture date have no date to match.
 //!
 //! Nothing is stored for it: the items' text is folded as SQLite reads
 //! each row ([`MATCHES`], a function made in Rust), so it can never be
@@ -104,9 +106,38 @@ fn words(query: &str) -> Vec<Word> {
     words
 }
 
-/// The wall-clock seconds `word` spans if it is a date: a year (`2019`),
-/// a month (`2019-07`) or a day (`2019-07-14`).
+/// The wall-clock seconds `word` spans if it is a date or a range of
+/// dates. A range, `2019-07..2020`, runs from the start of its first
+/// [`period`] to the end of its last; either may be left out (`2019..`,
+/// `..2019-07`), and one written backwards is turned around.
 fn dates(word: &str) -> Option<(i64, i64)> {
+    let Some((first, last)) = word.split_once("..") else {
+        return period(word);
+    };
+    if first.is_empty() && last.is_empty() {
+        return None;
+    }
+    // An open end reaches as far as seconds go.
+    let first = if first.is_empty() {
+        (i64::MIN, i64::MIN)
+    } else {
+        period(first)?
+    };
+    let last = if last.is_empty() {
+        (i64::MAX, i64::MAX)
+    } else {
+        period(last)?
+    };
+    if first.0 < last.1 {
+        Some((first.0, last.1))
+    } else {
+        Some((last.0, first.1))
+    }
+}
+
+/// The wall-clock seconds a year (`2019`), a month (`2019-07`) or a day
+/// (`2019-07-14`) spans.
+fn period(word: &str) -> Option<(i64, i64)> {
     let parts: Vec<&str> = word.split('-').collect();
     let well_formed = parts.len() <= 3
         && parts.iter().zip([4, 2, 2]).all(|(part, digits)| {
@@ -472,6 +503,33 @@ mod tests {
     }
 
     #[test]
+    fn a_date_range_matches_from_the_start_of_its_first_date_to_the_end_of_its_last() {
+        let mut store = LibraryStore::open_in_memory().expect("store");
+        let ids = store
+            .insert_items(&[
+                photo("a.jpg", Some(day(2019, 7, 1) - 1)),
+                photo("b.jpg", Some(day(2019, 7, 1))),
+                photo("c.jpg", Some(day(2020, 4, 1) - 1)),
+                photo("d.jpg", Some(day(2020, 4, 1))),
+                photo("e.jpg", None),
+                MediaItem {
+                    title: Some("Beach 2019..abc".to_owned()),
+                    ..photo("f.jpg", Some(day(2019, 8, 1)))
+                },
+            ])
+            .expect("insert");
+
+        assert_eq!(found(&store, &ids, "2019-07..2020-03"), [1, 2, 5]);
+        assert_eq!(found(&store, &ids, "2020-03..2019-07"), [1, 2, 5]);
+        assert_eq!(found(&store, &ids, "..2019-06"), [0]);
+        assert_eq!(found(&store, &ids, "2020-04.."), [3]);
+        assert_eq!(found(&store, &ids, "2019-07..2020-03 beach"), [5]);
+        // Not a range: a text word, as any other.
+        assert_eq!(found(&store, &ids, "2019..abc"), [5]);
+        assert_eq!(found(&store, &ids, "2019-13..2020"), Vec::<usize>::new());
+    }
+
+    #[test]
     fn kinds_and_capture_modes_match_by_name() {
         let mut store = LibraryStore::open_in_memory().expect("store");
         let ids = store
@@ -605,5 +663,47 @@ mod tests {
             assert_eq!(dates(not_a_date), None, "{not_a_date}");
         }
         assert_eq!(dates("9999").map(|(_, end)| end), Some(i64::MAX));
+    }
+
+    #[test]
+    fn a_range_spans_any_two_dates_either_way_round_with_open_ends() {
+        let seconds = |year, month, day| {
+            Offset::UTC
+                .to_timestamp(jiff::civil::date(year, month, day).at(0, 0, 0, 0))
+                .expect("in range")
+                .as_second()
+        };
+        assert_eq!(
+            dates("2019..2021"),
+            Some((seconds(2019, 1, 1), seconds(2022, 1, 1)))
+        );
+        assert_eq!(
+            dates("2019-07..2020-03"),
+            Some((seconds(2019, 7, 1), seconds(2020, 4, 1)))
+        );
+        assert_eq!(
+            dates("2019-07-14..2019-08"),
+            Some((seconds(2019, 7, 14), seconds(2019, 9, 1)))
+        );
+        assert_eq!(
+            dates("2019..2019-07-14"),
+            Some((seconds(2019, 1, 1), seconds(2019, 7, 15)))
+        );
+        assert_eq!(dates("2021..2019"), dates("2019..2021"));
+        assert_eq!(dates("2019-08..2019-07-14"), dates("2019-07-14..2019-08"));
+        assert_eq!(dates("2019.."), Some((seconds(2019, 1, 1), i64::MAX)));
+        assert_eq!(dates("..2019-07"), Some((i64::MIN, seconds(2019, 8, 1))));
+        for not_a_range in [
+            "2019..abc",
+            "abc..2019",
+            "..",
+            "...",
+            "2019...2020",
+            "2019..2020..2021",
+            "2019-13..2020",
+            "2019.2020",
+        ] {
+            assert_eq!(dates(not_a_range), None, "{not_a_range}");
+        }
     }
 }
