@@ -44,10 +44,12 @@ pub(super) fn scan_heif<R: Read + Seek>(reader: &mut R) -> io::Result<HeifFacts>
     let Some(meta) = Meta::parse(&meta) else {
         return Ok(HeifFacts::default());
     };
-    let xmp = match meta.xmp_item().and_then(|item| meta.location(item)) {
-        Some(location) => meta.item_data(reader, &location)?,
-        None => None,
-    };
+    // An XMP item that cannot be read (an extent outside the file, a seek
+    // or read error) is no XMP: the size stays.
+    let xmp = meta
+        .xmp_item()
+        .and_then(|item| meta.location(item))
+        .and_then(|location| meta.item_data(reader, &location).ok().flatten());
     Ok(HeifFacts {
         size: meta.primary_size(),
         xmp,

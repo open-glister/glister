@@ -464,3 +464,43 @@ fn ifd_typed_pointers_read_as_longs() {
         let _ = parse_exif(block[..length].to_vec());
     }
 }
+
+/// An XMP extent outside any file (an offset the kernel refuses to seek
+/// to) is no XMP; the primary item's size is still read.
+#[test]
+fn an_xmp_extent_outside_the_file_keeps_the_size() {
+    let file = heic(
+        &[ispe(64, 48), clap((61, 1), (37, 1))],
+        &[Item {
+            id: 1,
+            kind: *b"hvc1",
+            properties: vec![1, 2],
+        }],
+        &[XmpItem {
+            id: 2,
+            describes: Some(1),
+            packet: packet("Primary", "2011-01-01T00:00:00"),
+        }],
+    );
+    // Version 1, 8-byte offsets, 4-byte lengths: item 2 in this file
+    // (construction method 0), one extent past `i64::MAX`.
+    let mut locations = vec![0x84, 0x00, 0, 1, 0, 2, 0, 0, 0, 0, 0, 1];
+    locations.extend((1u64 << 63).to_be_bytes());
+    locations.extend(16u32.to_be_bytes());
+    let iloc = full_box(b"iloc", 1, &locations);
+    let at = file
+        .windows(4)
+        .position(|window| window == b"iloc")
+        .expect("iloc")
+        - 4;
+    let old_size = u32::from_be_bytes(file[at..at + 4].try_into().expect("4 bytes")) as usize;
+    let mut changed = [&file[..at], &iloc, &file[at + old_size..]].concat();
+    // The `meta` box follows the 24-byte `ftyp` box.
+    assert_eq!(&changed[28..32], b"meta");
+    let meta_size = (file.len() - 24 - old_size + iloc.len()) as u32;
+    changed[24..28].copy_from_slice(&meta_size.to_be_bytes());
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let read = read(&dir, "far.heic", &changed);
+    assert_eq!((read.width, read.height, read.title), (61, 37, None));
+}
