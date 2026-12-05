@@ -65,7 +65,7 @@ use crate::{
     notifications::Notifications,
     people_pages::PeopleContext,
     picture_view::PictureView,
-    screen_copy::screen_copy,
+    screen_copy::screen_copy_job,
     share::{self, Share, ShareMenu},
     shortcuts::{self, Command, Scope},
     slideshow::{self, Controls, Slideshow},
@@ -1287,10 +1287,12 @@ impl Viewer {
             };
             let screen = match bounds {
                 Some(bounds) => {
-                    let full = full.clone();
+                    // Holds the picture weakly: a job still queued once
+                    // the viewer moved on keeps no pixels and skips.
+                    let job = screen_copy_job(&full, bounds);
                     gio::spawn_blocking(move || {
                         let started = Instant::now();
-                        let copy = screen_copy(&full, bounds);
+                        let copy = job();
                         if let Some(copy) = &copy {
                             glister_profiler::profile!(
                                 "viewer: {}x{} screen copy made in {:.1}ms",

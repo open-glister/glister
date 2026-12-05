@@ -81,6 +81,17 @@ pub fn screen_copy(texture: &gdk::Texture, bounds: (u32, u32)) -> Option<gdk::Te
     Some(copy)
 }
 
+/// A job making [`screen_copy`] of `texture` later, on another thread,
+/// that holds it weakly: while queued it keeps no pixels alive, and once
+/// nobody else holds the texture it skips.
+pub fn screen_copy_job(
+    texture: &gdk::Texture,
+    bounds: (u32, u32),
+) -> impl FnOnce() -> Option<gdk::Texture> + Send + 'static {
+    let texture = texture.downgrade();
+    move || screen_copy(&texture.upgrade()?, bounds)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +147,20 @@ mod tests {
         // Already no larger: none.
         assert_eq!(shrunk_size(1600, 1200, (1920, 1200)), None);
         assert_eq!(shrunk_size(4000, 3000, (4000, 3000)), None);
+    }
+
+    #[test]
+    fn an_abandoned_job_keeps_no_pixels_and_skips() {
+        let picture = halves(300, 400, gdk::MemoryFormat::R8g8b8);
+        let wanted = screen_copy_job(&picture, (150, 150));
+        assert!(wanted().is_some());
+
+        let job = screen_copy_job(&picture, (150, 150));
+        let weak = picture.downgrade();
+        drop(picture);
+        // Queued, the job does not keep the picture alive.
+        assert!(weak.upgrade().is_none());
+        assert!(job().is_none());
     }
 
     #[test]
