@@ -531,13 +531,15 @@ fn inspect_jpeg(bytes: &[u8], encoding: Encoding) -> Result<Carried, Kept> {
         Some((0xC0..=0xC2, _, _)) => return Err(refused("its samples are not 8 bits")),
         _ => return Err(refused("it uses an unusual JPEG coding")),
     }
-    // Padding only after the image: anything else is a Motion Photo
-    // video, a gain map or another appended picture.
+    // After the image: a Motion Photo's video is refused, as shrinking
+    // would lose it. Anything else (a camera's preview or multi-picture
+    // copy, a gain map, a maker's trailer) is left behind: the new file is
+    // the picture, and the original stays in the Trash for 30 days.
     if bytes[parts.end..]
-        .iter()
-        .any(|&byte| byte != 0 && byte != 0xFF)
+        .windows(4)
+        .any(|window| window == b"ftyp")
     {
-        return Err(refused("it carries data after its picture"));
+        return Err(refused("it carries a Motion Photo video"));
     }
     let mut density = None;
     for (marker, range) in &parts.segments {

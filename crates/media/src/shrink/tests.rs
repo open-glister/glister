@@ -433,6 +433,16 @@ fn a_tag_repeated_with_the_same_value_is_kept_once() {
 }
 
 #[test]
+fn a_picture_appended_after_a_jpeg_is_left_behind() {
+    let space = workspace();
+    let (jpeg, _) = camera_jpeg(640, 480);
+    let (preview, _) = camera_jpeg(64, 48);
+    let source = space.write("with-preview.jpg", &[jpeg, preview].concat());
+    let shrunk = space.shrink(&source, Encoding::Jpeg, 320).expect("shrunk");
+    assert_eq!((shrunk.width, shrunk.height), (320, 240));
+}
+
+#[test]
 fn downscaling_fits_the_long_edge_and_scales_the_resolution() {
     let space = workspace();
     let source = space.write("scan.tif", &scan(640, 480, 3, 16, 2));
@@ -586,7 +596,7 @@ fn what_cannot_be_carried_is_refused() {
         (
             "motion.jpg",
             [jpeg.as_slice(), b"ftypmp42 a video"].concat(),
-            "data after its picture",
+            "Motion Photo video",
         ),
         ("text.txt", b"not a picture".to_vec(), "not a TIFF"),
     ];
