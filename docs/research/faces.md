@@ -177,6 +177,64 @@ YuNet at 1024 takes about 9 ms. Per face: alignment takes under 0.2 ms and SFace
 
 The initial backfill is a one-time job of roughly 10 minutes. Clustering is negligible (0.12 s).
 
+The "fast scaled decode" column is an estimate; §3.4 measures it and finds that it changes the
+embeddings.
+
+### 3.4 Scaled JPEG decode for the scan (#50, measured 2026-12-05)
+
+Candidate: decode a JPEG with `jpeg-decoder` at the smallest DCT scale (1/2 or 1/4) that keeps a
+1,024 px long edge, detect on it, and align from it too unless a face would be upscaled for the
+112 px crop (crop scale above 1), in which case decode again as large as that face needs. Other
+formats keep the full glycin decode. **Not adopted**: see consistency below.
+
+Conditions: Juniperus, `power-saver` profile (as set at the time), on AC, about 96 % idle before
+each run (load average 3–4), release build, `nice -n 19` under `tools/isolated`, each run in a
+systemd scope of its own so the CPU time includes glycin's loaders (`face_throughput --photos DIR`).
+Synthetic JPEGs, q92 4:2:0 with grain so they weigh what phone files weigh (3.9–4.6 MB at 12 MP,
+14 MB at 48 MP): *faces*, the six test photos cropped to 4:3 and upscaled to 4000×3000 or
+8000×6000 (7 faces per photo on average); *plain*, a fractal texture without faces. Second of two
+runs; the first agreed within about 15 %.
+
+| Set | Current: photos/s at 1 / 2 / 4 threads | CPU ms per photo | Candidate: photos/s | CPU ms per photo |
+|---|---|---|---|---|
+| 12 MP, faces | 3.3 / 4.5 / 5.1 | 309 / 443 / 762 | 3.4 / 5.2 / 5.6 | 309 / 405 / 680 |
+| 12 MP, plain | 5.9 / 7.3 / 9.8 | 172 / 269 / 385 | 10.6 / 14.4 / 14.5 | 112 / 154 / 284 |
+| 48 MP, faces | 1.3 / 2.1 / 2.7 | 789 / 967 / 1,392 | 1.7 / 3.1 / 4.1 | 615 / 672 / 871 |
+| 48 MP, plain | 1.6 / 2.8 / 4.0 | 615 / 708 / 912 | 3.1 / 7.5 / 9.6 | 358 / 288 / 428 |
+
+Decode alone, one thread, wall / CPU per photo: 12 MP, glycin 135 / 138 ms, 1/2 scale 73 / 90 ms;
+48 MP, glycin 487 / 493 ms, 1/4 scale 215 / 235 ms. `jpeg-decoder` at full size is slower than
+glycin (141 / 199 and 526 / 728 ms). The 12 MP faces set barely gains, probably because most of its
+faces are small enough to need the second decode (inference). In both paths the CPU time per
+photo grows 2–2.5× from 1 to 4 threads (not investigated).
+
+Consistency, current path against candidate, 113 clusterable faces on the six test photos and
+their 12 and 48 MP versions:
+
+- Embeddings: minimum cosine similarity 0.922; box IoU at least 0.939; three
+  photos gain one weak extra face; one face stops being clusterable. A new face's similarity to an
+  old face of another photo moves by 0.0065 (median), 0.043 (99th percentile), 0.097 at most, with
+  9 crossings of `T_link`, `T_auto` or `T_suggest` over 11,702 pairs.
+- Cause: YuNet's landmarks move when its 1,024 px input is resampled differently. The current
+  pipeline fed a box-filtered half-size copy of glycin's own decode, still aligning from full size,
+  drifts as much (minimum 0.930). The crop is not the cause: with the current landmarks, aligning
+  from the reduced decode keeps at least 0.988 while the crop scale stays at most 1. A different
+  decoder alone (`jpeg-decoder` at full size instead of glycin) keeps 0.984, moves pair
+  similarities by 0.043 at most and crosses no threshold.
+
+The minimum is far below the 0.98 needed to keep new faces comparable with already named ones, and
+the largest move is twice the assignment margin (0.05), so the default stays. Options for the
+maintainer:
+
+1. Treat the scaled decode as a new pipeline version that re-embeds every face (a rescan).
+2. Use the scaled decode only to skip photos without faces, and run the current path unchanged,
+   detection included, on photos with faces (identical embeddings). It costs a reduced decode and
+   a detection more on every photo with faces (12 MP: about 112 ms of CPU), so it pays only when
+   more than about 58–65 % of photos have no face, and it must first be shown never to miss a
+   photo's only face. Aligning from a full decode with landmarks from the reduced detection keeps
+   the drift above.
+3. Keep the current path.
+
 ## 4. Proposed design for Glister
 
 ### 4.1 Pipeline

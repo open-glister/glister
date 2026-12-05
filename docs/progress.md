@@ -1120,8 +1120,9 @@
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
-2. Face scan decode (#50): detect on a fast 1/2 or 1/4 scaled decode (YuNet needs 1,024 px), and
-   decode full size through glycin only for photos with faces, to align from.
+2. Face scan decode (#50): measured, not adopted (`docs/research/faces.md` §3.4). A scaled decode
+   is 1.5–2.7× faster on photos without faces but moves YuNet's landmarks, so embeddings drift
+   (minimum cosine 0.922). Options there wait on the maintainer.
 - 2026-12-04: People corrections in a row (#56, branch `people-confirm`), no migration. After a
   correction, the change thread ran the recompute itself, under the write lock: the next Confirm
   waited for it (n², 5-6 s at 26,642 synthetic faces, more under load), and each read of People

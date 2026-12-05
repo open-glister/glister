@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Measures the face pipeline on the public-domain test photos only:
+//! Measures the face pipeline on the public-domain test photos, or on the
+//! JPEGs of `--photos DIR` (synthetic ones: never a real library):
 //!
 //! ```sh
 //! cargo xtask fetch-models
-//! cargo run --release -p glister-faces --example face_throughput -- [--rounds N]
+//! cargo run --release -p glister-faces --example face_throughput -- [--rounds N] [--photos DIR]
 //! ```
 //!
-//! 1. Per stage, one thread: decode, downscale to the detection size,
-//!    detect, then per face align and embed (medians).
+//! 1. Per stage, one thread: full-size decode, downscale to the detection
+//!    size, detect, then per face align and embed (medians).
 //! 2. End to end, photos per second with 1, 2 and 4 worker threads, each
-//!    owning an engine whose models run on one thread, as the worker does.
+//!    owning an engine whose models run on one thread, as the worker does,
+//!    and the CPU time per photo. That is the CPU time of the process's
+//!    cgroup, glycin's sandboxed loaders included: run the example in a
+//!    scope of its own (`systemd-run --user --scope`), or it counts
+//!    whatever else shares the cgroup.
 //! 3. Recomputing assignments and clusters for 10,000 synthetic faces.
 
 use std::path::{Path, PathBuf};
@@ -26,6 +31,8 @@ use glister_faces::{Embedding, Face, FaceEngine, Models, detection_copy};
 
 fn main() {
     let mut rounds = 5;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut directory = root.join("test-images/faces");
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -35,15 +42,15 @@ fn main() {
                     .and_then(|v| v.parse().ok())
                     .expect("--rounds N")
             }
+            "--photos" => directory = args.next().expect("--photos DIR").into(),
             other => {
                 eprintln!("unknown argument {other}");
                 std::process::exit(2);
             }
         }
     }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let models = Models::in_directory(&root.join("models"));
-    let mut photos: Vec<PathBuf> = std::fs::read_dir(root.join("test-images/faces"))
+    let mut photos: Vec<PathBuf> = std::fs::read_dir(&directory)
         .expect("run `cargo xtask fetch-models` first")
         .map(|entry| entry.expect("directory entry").path())
         .filter(|path| path.extension().is_some_and(|e| e == "jpg"))
@@ -127,6 +134,7 @@ fn end_to_end(models: &Models, photos: &[PathBuf], rounds: usize, threads: usize
     let jobs: Vec<&PathBuf> = (0..rounds).flat_map(|_| photos.iter()).collect();
     let next = AtomicUsize::new(0);
     let faces = AtomicUsize::new(0);
+    let cpu_start = cgroup_cpu();
     let start = Instant::now();
     std::thread::scope(|scope| {
         for engine in &mut engines {
@@ -139,8 +147,14 @@ fn end_to_end(models: &Models, photos: &[PathBuf], rounds: usize, threads: usize
         }
     });
     let seconds = start.elapsed().as_secs_f64();
+    let cpu = cgroup_cpu()
+        .zip(cpu_start)
+        .and_then(|(end, start)| end.checked_sub(start))
+        .map_or("unknown".into(), |used| {
+            format!("{:.0} ms", used.as_secs_f64() * 1e3 / jobs.len() as f64)
+        });
     println!(
-        "{threads} thread(s): {} photos, {} faces in {seconds:.2} s: {:.1} photos/s, {:.0} ms of wall time per photo; RSS with engines loaded {rss} MB",
+        "{threads} thread(s): {} photos, {} faces in {seconds:.2} s: {:.1} photos/s, {:.0} ms of wall time and {cpu} of CPU time per photo; RSS with engines loaded {rss} MB",
         jobs.len(),
         faces.load(Ordering::Relaxed),
         jobs.len() as f64 / seconds,
@@ -211,6 +225,19 @@ fn face(slot: u64, embedding: Embedding) -> Face {
         },
         embedding,
     }
+}
+
+/// CPU time used so far by every process in this process's cgroup (v2).
+fn cgroup_cpu() -> Option<Duration> {
+    let cgroups = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let path = cgroups.lines().find_map(|line| line.strip_prefix("0::"))?;
+    let stat = std::fs::read_to_string(format!("/sys/fs/cgroup{path}/cpu.stat")).ok()?;
+    let micros = stat
+        .lines()
+        .find_map(|line| line.strip_prefix("usage_usec "))?
+        .parse()
+        .ok()?;
+    Some(Duration::from_micros(micros))
 }
 
 fn resident_megabytes() -> u64 {
