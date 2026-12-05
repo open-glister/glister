@@ -68,7 +68,7 @@ fn turned_sql(turn: QuarterTurn) -> String {
 }
 
 /// The orientation and orientation mark of each photo among `ids`.
-fn photo_states(
+pub(crate) fn photo_states(
     transaction: &rusqlite::Transaction<'_>,
     ids: &Rc<Vec<Value>>,
 ) -> StoreResult<HashMap<MediaItemId, OrientationState>> {

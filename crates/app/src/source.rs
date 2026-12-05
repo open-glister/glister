@@ -2971,14 +2971,33 @@ impl LibrarySource for StoreSource {
         &self,
         removals: Vec<DuplicateRemoval>,
     ) -> LocalFuture<Result<RemovedDuplicates, String>> {
-        // Tags merged into the kept items go to their sidecars.
-        let removed = self.with_store("move the copies to the Trash", move |store| {
-            duplicates::remove(store, &removals, now_unix())
+        let removed = self.library.run(move |opened| {
+            duplicates::remove(
+                &mut opened.store,
+                opened.root.as_deref(),
+                &removals,
+                now_unix(),
+            )
         });
-        let (library, sidecars) = (self.library.clone(), self.sidecars.clone());
+        let (library, changed, sidecars, files) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.sidecars.clone(),
+            Rc::clone(&self.files),
+        );
         Box::pin(async move {
-            let removed = removed.await?;
-            if !removed.tagged.is_empty() {
+            let (removed, turned) = removed
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot move the copies to the Trash: {error}"))?;
+            if !turned.is_empty() {
+                // Before the interface asks for their pictures again.
+                show_turned(&files, &turned);
+                let _ = changed.try_send(Reload::Now);
+            }
+            // Tags and orientations passed on go to the kept items' sidecars.
+            if !removed.tagged.is_empty() || !turned.is_empty() {
                 sidecars.request(&library);
             }
             Ok(removed)

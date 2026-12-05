@@ -5,7 +5,8 @@
 //! photos are signed in the background; a smaller copy of a photo is
 //! grouped under it, while the next frame of its burst and another photo
 //! are not. Moving the copy marked puts it, and only it, in the Trash; no
-//! file moves or goes. A photo whose file is missing is never kept.
+//! file moves or goes; the copy's rotation passes to the photo kept. A
+//! photo whose file is missing is never kept.
 
 use std::{
     cell::RefCell,
@@ -23,7 +24,7 @@ use glister_media::{
 use glister_shotwell_import::synthetic::{
     SyntheticPhoto, SyntheticShotwellLibrary, write_synthetic_shotwell_db,
 };
-use glister_ui_gtk::source::{DuplicateRemoval, ItemId, LibraryChange, LibrarySource};
+use glister_ui_gtk::source::{DuplicateRemoval, ItemId, LibraryChange, LibrarySource, Turn};
 use gtk::glib;
 
 fn wait<T: 'static>(future: impl std::future::Future<Output = T> + 'static) -> T {
@@ -211,12 +212,15 @@ fn a_smaller_copy_is_found_and_only_it_moves_to_the_trash() {
     assert!(refused.is_err());
     assert!(wait(source.trash()).expect("the Trash").is_empty());
 
+    // The copy was rotated: the photo kept turns as it did.
+    wait(source.rotate(vec![copy], Turn::Right)).expect("rotated");
     let removed = wait(source.remove_duplicates(vec![DuplicateRemoval {
         keep: kept,
         remove: vec![copy],
     }]))
     .expect("moved");
     assert_eq!(removed.moved, [copy]);
+    assert_eq!(removed.turned, [kept]);
     let trash: Vec<ItemId> = wait(source.trash())
         .expect("the Trash")
         .iter()

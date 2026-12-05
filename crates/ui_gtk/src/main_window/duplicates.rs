@@ -182,6 +182,9 @@ impl Navigation {
                 if !removed.tagged.is_empty() {
                     navigation.tags_changed();
                 }
+                if !removed.turned.is_empty() {
+                    navigation.turned(&removed.turned);
+                }
                 let items = navigation.trashed(&moved);
                 if items.is_empty() {
                     navigation
@@ -191,12 +194,16 @@ impl Navigation {
                 }
                 let merged = !(removed.favourites.is_empty()
                     && removed.tagged.is_empty()
-                    && removed.in_albums.is_empty());
+                    && removed.in_albums.is_empty()
+                    && removed.turned.is_empty());
                 let what = format!("moved {} to the Trash", items_text(&items));
                 navigation.record(
                     Entry {
                         what: if merged {
-                            format!("{what}; the photos kept got their albums, tags and favourites")
+                            format!(
+                                "{what}; the photos kept got their albums, tags, favourites \
+                                 and rotations"
+                            )
                         } else {
                             what
                         },

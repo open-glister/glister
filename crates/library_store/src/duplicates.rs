@@ -10,14 +10,16 @@
 //! Two photos out of the Trash are copies when their files hold the same
 //! bytes (the same content hash), or when all of these hold:
 //!
-//! - their perceptual signatures match: no cell differs by more than the
+//! - their perceptual signatures match, one of them turned by a quarter
+//!   turn or more if need be (a copy may be turned otherwise than its
+//!   picture): no cell differs by more than the
 //!   caller's threshold (`glister_media::MAX_CELL_DIFFERENCE`, which says
 //!   how it was chosen), or twice it for a thumbnail: a copy without a
 //!   capture time and with at most a [`THUMBNAIL_PIXEL_SHARE`]th of the
 //!   other's pixels. Other photo managers wrote such thumbnails, small and
 //!   heavily compressed, without the picture's metadata; frames of a burst
 //!   are neither that small nor undated;
-//! - their shapes match: displayed aspect ratios within
+//! - their shapes match: long side over short side within
 //!   [`MAX_ASPECT_DIFFERENCE`], so a crop is not a copy;
 //! - if both have a capture time, they are at most
 //!   [`MAX_CAPTURE_GAP_SECONDS`] apart: a copy keeps its picture's time or
@@ -37,14 +39,16 @@
 //! one kept, never only of another copy, so groups never chain from frame
 //! to frame. An item the user chose to keep is never marked.
 //!
-//! Comparing every pair would take 50,000² / 2 comparisons. Copies' cells
-//! differ by at most the threshold, so the means of the four quarters of
-//! their grids do too: each photo is filed under those means, in bins twice
-//! the threshold wide, and compared only with the photos filed in its bins
-//! or in the neighbouring bin a copy could fall in (at most 16 bins).
-//! Photos without a capture time, the only ones that can be thumbnails,
-//! are filed a second time in bins twice as wide. Exact copies are filed
-//! by content hash.
+//! Comparing every pair would take 50,000² / 2 comparisons. A photo with
+//! a capture time is compared with those captured at most
+//! [`MAX_CAPTURE_GAP_SECONDS`] apart, found by time, and with those without
+//! one. Copies' cells differ by at most the threshold, so the means of the
+//! four quarters of their grids do too: those without a capture time are
+//! filed under those means, in bins four times the threshold wide (twice
+//! its doubling for thumbnails), and the others in bins twice as wide; a
+//! photo is compared only with those filed in the bins or in the
+//! neighbouring bin a copy could fall in (at most 16 bins), for each of its
+//! four quarter turns. Exact copies are filed by content hash.
 //!
 //! # Removal
 //!
@@ -54,16 +58,23 @@
 //! item: a request that names one both ways moves nothing. A group whose
 //! kept item is gone or in the Trash is left as it is, so no picture loses
 //! its last copy outside the Trash.
+//!
+//! A copy the user rotated, in Glister or in Shotwell, passes its rotation
+//! on: the kept item, unless rotated itself, turns to show the picture as
+//! the first such copy showed it. Signatures are of the pictures as their
+//! files show them, so this takes each file's own orientation, which the
+//! caller reads.
 
 use std::collections::{HashMap, HashSet};
 
-use glister_domain::{MediaItem, MediaItemId};
+use glister_domain::{MediaItem, MediaItemId, Orientation, QuarterTurn, RelativePath};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::{
-    LibraryStore, StoreError, StoreResult, UnreadFile,
+    EditedFacts, LibraryStore, OrientationChanged, StoreError, StoreResult, UnreadFile,
     codec::{id_from_db, kind_from_db, orientation_from_db, path_from_db, pixel_size_from_db},
     items::id_array,
+    orientations::photo_states,
 };
 
 /// Bytes in a perceptual signature: a 16 × 16 grid of cells, row by row.
@@ -72,8 +83,8 @@ pub const SIGNATURE_BYTES: usize = 256;
 /// A photo's perceptual signature (`glister_media::picture_signature`).
 pub type PictureSignature = [u8; SIGNATURE_BYTES];
 
-/// Copies' displayed aspect ratios differ by at most this share of the
-/// larger: a small thumbnail rounds its sides to whole pixels (a 64 × 43
+/// Copies' shapes, long side over short side, differ by at most this
+/// share of the larger: a small thumbnail rounds its sides to whole pixels (a 64 × 43
 /// copy of a 3:2 picture is 0.8 % off).
 pub const MAX_ASPECT_DIFFERENCE: f32 = 0.02;
 
@@ -118,6 +129,8 @@ pub struct RemovedDuplicates {
     pub tagged: Vec<MediaItemId>,
     /// Kept items that joined an album a copy moved was in.
     pub in_albums: Vec<MediaItemId>,
+    /// Kept items turned to show as a copy moved, rotated by the user, did.
+    pub turned: Vec<OrientationChanged>,
     /// Groups left as they were: their kept item is gone, or in the Trash.
     pub skipped: usize,
 }
@@ -141,8 +154,9 @@ struct Photo {
     id: MediaItemId,
     signature: Option<PictureSignature>,
     content_hash: Option<[u8; 32]>,
-    /// Displayed width over height, when the size is known.
-    aspect: Option<f32>,
+    /// Long side over short side, when the size is known: the same
+    /// whichever way the picture is turned.
+    shape: Option<f32>,
     pixels: u64,
     file_size: u64,
     captured: Option<i64>,
@@ -159,18 +173,19 @@ impl Photo {
 }
 
 /// Whether `a` and `b` are copies of one picture (see the module's
-/// documentation).
-fn copies(a: &Photo, b: &Photo, max_cell_difference: u8) -> bool {
+/// documentation); `turns` are `a`'s signature in its four quarter turns
+/// ([`turns`]).
+fn copies(a: &Photo, turns: &[PictureSignature], b: &Photo, max_cell_difference: u8) -> bool {
     if a.content_hash.is_some() && a.content_hash == b.content_hash {
         return true;
     }
-    let (Some(signature_a), Some(signature_b)) = (&a.signature, &b.signature) else {
+    let Some(signature_b) = &b.signature else {
         return false;
     };
-    let (Some(aspect_a), Some(aspect_b)) = (a.aspect, b.aspect) else {
+    let (Some(shape_a), Some(shape_b)) = (a.shape, b.shape) else {
         return false;
     };
-    if (aspect_a - aspect_b).abs() > MAX_ASPECT_DIFFERENCE * aspect_a.max(aspect_b) {
+    if (shape_a - shape_b).abs() > MAX_ASPECT_DIFFERENCE * shape_a.max(shape_b) {
         return false;
     }
     if let (Some(time_a), Some(time_b)) = (a.captured, b.captured)
@@ -183,10 +198,109 @@ fn copies(a: &Photo, b: &Photo, max_cell_difference: u8) -> bool {
     } else {
         max_cell_difference
     };
-    signature_a
+    turns.iter().any(|signature_a| {
+        signature_a
+            .iter()
+            .zip(signature_b)
+            .all(|(a, b)| a.abs_diff(*b) <= max_cell_difference)
+    })
+}
+
+/// `signature` in its four quarter turns, as it is first.
+fn turns(signature: &PictureSignature) -> [PictureSignature; 4] {
+    std::array::from_fn(|turns| turned(signature, turns as u8))
+}
+
+/// The most two signatures' cells differ by.
+fn difference(a: &PictureSignature, b: &PictureSignature) -> u8 {
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0)
+}
+
+/// `signature`'s picture turned `turns` quarter turns clockwise: the top
+/// row becomes the right column.
+fn turned(signature: &PictureSignature, turns: u8) -> PictureSignature {
+    let mut turned = *signature;
+    for _ in 0..turns % 4 {
+        let before = turned;
+        for row in 0..16 {
+            for column in 0..16 {
+                turned[row * 16 + column] = before[(15 - column) * 16 + row];
+            }
+        }
+    }
+    turned
+}
+
+/// The quarter turns clockwise `copy`'s picture takes to look most like
+/// `kept`'s.
+fn closest_turn(kept: &PictureSignature, copy: &PictureSignature) -> u8 {
+    (0..4)
+        .min_by_key(|&turns| difference(kept, &turned(copy, turns)))
+        .unwrap_or(0)
+}
+
+/// `orientation`, shown turned `turns` quarter turns clockwise.
+fn turned_by(orientation: Orientation, turns: u8) -> Orientation {
+    (0..turns % 4).fold(orientation, |orientation, _| {
+        orientation.turned(QuarterTurn::Clockwise)
+    })
+}
+
+/// How a photo of a removal is shown, for its kept item to show as it.
+struct Looks {
+    orientation: Orientation,
+    /// Shown in `orientation`: rotated in Glister or edited in Shotwell.
+    /// Otherwise it shows as its file says.
+    by_library: bool,
+    path: RelativePath,
+    signature: Option<PictureSignature>,
+}
+
+/// The quarter turns clockwise `looks` shows its file's picture turned
+/// by: none for a photo shown as its file says. `None` when its file's
+/// orientation cannot be read, or differs by more than turns (a mirror).
+fn library_turns(
+    looks: &Looks,
+    file_orientation: &dyn Fn(&RelativePath) -> Option<Orientation>,
+) -> Option<u8> {
+    if !looks.by_library {
+        return Some(0);
+    }
+    let file = file_orientation(&looks.path)?;
+    (0..4).find(|&turns| turned_by(file, turns) == looks.orientation)
+}
+
+/// The orientation `keep` takes to show its picture as the first of
+/// `remove` the user rotated shows it, if `keep` is not rotated itself
+/// and they show it otherwise.
+fn inherited(
+    keep: MediaItemId,
+    remove: &[MediaItemId],
+    looks: &HashMap<MediaItemId, Looks>,
+    file_orientation: &dyn Fn(&RelativePath) -> Option<Orientation>,
+) -> Option<Orientation> {
+    let kept = looks.get(&keep)?;
+    if library_turns(kept, file_orientation)? != 0 {
+        return None;
+    }
+    let (copy, copy_turns) = remove
         .iter()
-        .zip(signature_b)
-        .all(|(a, b)| a.abs_diff(*b) <= max_cell_difference)
+        .filter_map(|id| looks.get(id))
+        .find_map(|copy| {
+            let turns = library_turns(copy, file_orientation)?;
+            (turns != 0).then_some((copy, turns))
+        })?;
+    // The kept file's picture is the copy's turned `shift` times.
+    let shift = closest_turn(kept.signature.as_ref()?, copy.signature.as_ref()?);
+    let turns = (copy_turns + 4 - shift) % 4;
+    if turns == 0 {
+        return None;
+    }
+    Some(turned_by(file_orientation(&kept.path)?, turns))
 }
 
 /// Whether `small` may be a thumbnail of `large`: undated, with at most a
@@ -270,18 +384,20 @@ fn group(
 ) -> Vec<Vec<usize>> {
     let reach = f32::from(max_cell_difference);
     let width = (2.0 * reach).max(1.0);
-    // Undated photos, which may be thumbnails, in bins for twice the reach.
+    // Undated photos, which may be thumbnails, in bins for twice the reach;
+    // dated ones in bins for the reach, for the undated photos to find.
     let (wide_reach, wide_width) = (2.0 * reach, 2.0 * width);
-    let mut by_bins: HashMap<[i32; 4], Vec<usize>> = HashMap::new();
+    let mut dated_by_bins: HashMap<[i32; 4], Vec<usize>> = HashMap::new();
     let mut undated_by_bins: HashMap<[i32; 4], Vec<usize>> = HashMap::new();
     let mut by_content: HashMap<[u8; 32], Vec<usize>> = HashMap::new();
     for (index, photo) in photos.iter().enumerate() {
         if let Some(signature) = &photo.signature {
-            by_bins
-                .entry(filed(signature, width, reach).map(|(bin, _)| bin))
-                .or_default()
-                .push(index);
-            if photo.captured.is_none() {
+            if photo.captured.is_some() {
+                dated_by_bins
+                    .entry(filed(signature, width, reach).map(|(bin, _)| bin))
+                    .or_default()
+                    .push(index);
+            } else {
                 undated_by_bins
                     .entry(filed(signature, wide_width, wide_reach).map(|(bin, _)| bin))
                     .or_default()
@@ -292,6 +408,14 @@ fn group(
             by_content.entry(hash).or_default().push(index);
         }
     }
+    // The dated photos, by capture time.
+    let mut by_time: Vec<(i64, usize)> = photos
+        .iter()
+        .enumerate()
+        .filter_map(|(index, photo)| Some((photo.captured?, index)))
+        .collect();
+    by_time.sort_unstable();
+    let by_time_indices: Vec<usize> = by_time.iter().map(|&(_, index)| index).collect();
     let mut order: Vec<usize> = (0..photos.len()).collect();
     order.sort_by(|&a, &b| preference(&photos[a], &photos[b]));
     let mut rank = vec![0; photos.len()];
@@ -299,33 +423,52 @@ fn group(
         rank[index] = position;
     }
     let mut grouped = vec![false; photos.len()];
+    let mut seen = vec![usize::MAX; photos.len()];
     let mut groups = Vec::new();
     for &leader in &order {
         if grouped[leader] {
             continue;
         }
         let kept = &photos[leader];
+        let kept_turns = kept.signature.as_ref().map(turns);
+        let kept_turns = kept_turns.as_ref().map_or(&[][..], |turns| &turns[..]);
+        // Each photo filed in several of the bins looked in is compared
+        // once: `seen` holds the leader that last looked at it.
         let mut found: Vec<usize> = Vec::new();
+        let mut consider = |others: &[usize]| {
+            for &other in others {
+                if std::mem::replace(&mut seen[other], leader) == leader {
+                    continue;
+                }
+                let copy = &photos[other];
+                if other != leader
+                    && !grouped[other]
+                    && !copy.kept
+                    && copies(kept, kept_turns, copy, max_cell_difference)
+                {
+                    found.push(other);
+                }
+            }
+        };
         if let Some(hash) = &kept.content_hash {
-            found.extend(by_content.get(hash).into_iter().flatten());
+            consider(by_content.get(hash).map_or(&[], Vec::as_slice));
         }
-        if let Some(signature) = &kept.signature {
-            for key in keys(filed(signature, width, reach)) {
-                found.extend(by_bins.get(&key).into_iter().flatten());
+        if let Some(time) = kept.captured {
+            let gap = MAX_CAPTURE_GAP_SECONDS;
+            let from = by_time.partition_point(|&(other, _)| other < time - gap);
+            let to = by_time.partition_point(|&(other, _)| other <= time + gap);
+            consider(&by_time_indices[from..to]);
+        }
+        for signature in kept_turns {
+            if kept.captured.is_none() {
+                for key in keys(filed(signature, width, reach)) {
+                    consider(dated_by_bins.get(&key).map_or(&[], Vec::as_slice));
+                }
             }
             for key in keys(filed(signature, wide_width, wide_reach)) {
-                found.extend(undated_by_bins.get(&key).into_iter().flatten());
+                consider(undated_by_bins.get(&key).map_or(&[], Vec::as_slice));
             }
         }
-        found.sort_unstable();
-        found.dedup();
-        found.retain(|&other| {
-            let copy = &photos[other];
-            other != leader
-                && !grouped[other]
-                && !copy.kept
-                && copies(kept, copy, max_cell_difference)
-        });
         // Best kept first; none the user said is not a copy of one taken.
         found.sort_by_key(|&other| rank[other]);
         let apart = |a: MediaItemId, b: MediaItemId| dismissed.contains(&(a.min(b), a.max(b)));
@@ -421,7 +564,7 @@ impl LibraryStore {
     ) -> StoreResult<Vec<DuplicateGroup>> {
         let photos = {
             let mut statement = self.connection.prepare_cached(
-                "SELECT m.id, s.signature, m.content_hash, m.width, m.height, m.orientation, \
+                "SELECT m.id, s.signature, m.content_hash, m.width, m.height, \
                         m.file_size, m.captured_local, m.imported_at_unix, \
                         k.item_id IS NOT NULL \
                  FROM media_items AS m \
@@ -433,7 +576,6 @@ impl LibraryStore {
             statement
                 .query_map([], |row| {
                     let size = pixel_size_from_db(row, 3)?;
-                    let orientation = orientation_from_db(row, 5)?;
                     Ok(Photo {
                         id: id_from_db(row, 0, MediaItemId::new)?,
                         signature: row
@@ -442,13 +584,16 @@ impl LibraryStore {
                         content_hash: row
                             .get::<_, Option<Vec<u8>>>(2)?
                             .and_then(|bytes| bytes.try_into().ok()),
-                        aspect: size.map(|size| size.displayed_aspect_ratio(orientation)),
+                        shape: size.map(|size| {
+                            let (width, height) = (size.width() as f32, size.height() as f32);
+                            width.max(height) / width.min(height).max(1.0)
+                        }),
                         pixels: size
                             .map_or(0, |size| u64::from(size.width()) * u64::from(size.height())),
-                        file_size: u64::try_from(row.get::<_, i64>(6)?).unwrap_or_default(),
-                        captured: row.get(7)?,
-                        imported: row.get(8)?,
-                        kept: row.get(9)?,
+                        file_size: u64::try_from(row.get::<_, i64>(5)?).unwrap_or_default(),
+                        captured: row.get(6)?,
+                        imported: row.get(7)?,
+                        kept: row.get(8)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<Photo>>>()?
@@ -549,9 +694,45 @@ impl LibraryStore {
         Ok(())
     }
 
+    /// How each photo among `ids` is shown ([`Looks`]).
+    fn looks(&self, ids: &[MediaItemId]) -> StoreResult<HashMap<MediaItemId, Looks>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT m.id, m.orientation, \
+                    m.edited & ?2 <> 0 OR EXISTS ( \
+                        SELECT 1 FROM shotwell_items s \
+                        WHERE s.item_id = m.id AND s.shotwell_kind = 0 \
+                          AND trim(s.transformations, char(32, 9, 10, 13)) <> ''), \
+                    m.relative_path, p.signature \
+             FROM media_items AS m \
+             LEFT JOIN picture_signatures AS p ON p.item_id = m.id \
+             WHERE m.id IN rarray(?1) AND m.kind = 0",
+        )?;
+        let looks = statement
+            .query_map(
+                params![id_array(ids), EditedFacts::ORIENTATION.bits()],
+                |row| {
+                    Ok((
+                        id_from_db(row, 0, MediaItemId::new)?,
+                        Looks {
+                            orientation: orientation_from_db(row, 1)?,
+                            by_library: row.get(2)?,
+                            path: path_from_db(row, 3)?,
+                            signature: row
+                                .get::<_, Option<Vec<u8>>>(4)?
+                                .and_then(|bytes| bytes.try_into().ok()),
+                        },
+                    ))
+                },
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(looks)
+    }
+
     /// Moves to the Trash, as of `now_unix`, exactly the items each of
     /// `removals` names to remove, after merging into its kept item the
-    /// albums and tags they are in and their favourite mark; each group in
+    /// albums and tags they are in, their favourite mark, and the rotation
+    /// of the first the user rotated (see the module's documentation;
+    /// `file_orientation` reads a file's own orientation); each group in
     /// the one transaction. Items already in the Trash, or gone, are left
     /// out. A group whose kept item is gone or in the Trash is left as it
     /// is. Fails, moving nothing, when an item is named both to keep and to
@@ -560,6 +741,7 @@ impl LibraryStore {
         &mut self,
         removals: &[DuplicateRemoval],
         now_unix: i64,
+        file_orientation: &dyn Fn(&RelativePath) -> Option<Orientation>,
     ) -> StoreResult<RemovedDuplicates> {
         let kept: HashSet<MediaItemId> = removals.iter().map(|removal| removal.keep).collect();
         if let Some(both) = removals
@@ -569,6 +751,21 @@ impl LibraryStore {
         {
             return Err(StoreError::KeptAndRemoved(both.get()));
         }
+        // Read before the transaction: the files' orientations are read
+        // only for the photos rotated, and the kept items they pass it to.
+        let all: Vec<MediaItemId> = removals
+            .iter()
+            .flat_map(|removal| std::iter::once(&removal.keep).chain(&removal.remove))
+            .copied()
+            .collect();
+        let looks = self.looks(&all)?;
+        let inherits: HashMap<MediaItemId, Orientation> = removals
+            .iter()
+            .filter_map(|removal| {
+                inherited(removal.keep, &removal.remove, &looks, file_orientation)
+                    .map(|orientation| (removal.keep, orientation))
+            })
+            .collect();
         let mut removed = RemovedDuplicates::default();
         let transaction = self.connection.transaction()?;
         for removal in removals {
@@ -626,9 +823,35 @@ impl LibraryStore {
             )?;
             removed.moved.extend(moved);
             removed.favourites.extend(favourite);
-            if !tags.is_empty() {
-                // Its tags changed: its sidecar mirrors them.
+            if let Some(&orientation) = inherits.get(&removal.keep) {
+                let mark = EditedFacts::ORIENTATION;
+                let before = photo_states(
+                    &transaction,
+                    &std::rc::Rc::new(vec![rusqlite::types::Value::from(keep)]),
+                )?;
+                transaction.execute(
+                    "UPDATE media_items SET orientation = ?2, edited = edited | ?3 \
+                     WHERE id = ?1 AND kind = 0",
+                    params![keep, orientation.exif(), mark.bits()],
+                )?;
+                if let Some(&before) = before.get(&removal.keep) {
+                    removed.turned.push(OrientationChanged {
+                        before,
+                        after: crate::OrientationState {
+                            id: removal.keep,
+                            orientation,
+                            edited: mark,
+                        },
+                    });
+                }
+            }
+            let turned = inherits.contains_key(&removal.keep);
+            if !tags.is_empty() || turned {
+                // Its tags or its orientation changed: its sidecar
+                // mirrors them.
                 crate::sidecars::mirror(&transaction, &[removal.keep])?;
+            }
+            if !tags.is_empty() {
                 removed.tagged.push(removal.keep);
             }
             if !albums.is_empty() {

@@ -363,6 +363,112 @@ fn not_duplicates_stays_so_even_when_a_copy_of_one_arrives() {
 }
 
 #[test]
+fn a_copy_turned_otherwise_than_its_picture_is_a_copy() {
+    let base = picture(10);
+    let store = library(&[
+        (photo("upright", 300, 1), Some(base)),
+        // Its pixels turned a quarter turn left: portrait.
+        (
+            sized(photo("turned", 200, 2), 3000, 4000),
+            Some(turned(&base, 3)),
+        ),
+        // Turned half a turn, in a landscape file.
+        (photo("upside-down", 100, 3), Some(turned(&base, 2))),
+        // Another picture, turned.
+        (
+            sized(photo("other", 400, 4), 3000, 4000),
+            Some(turned(&picture(11), 1)),
+        ),
+    ]);
+    assert_eq!(groups(&store), [vec![1, 2, 3]]);
+}
+
+/// The orientation and orientation mark of item `index`.
+fn orientation(store: &LibraryStore, index: i64) -> (Orientation, bool) {
+    store
+        .connection
+        .query_row(
+            "SELECT orientation, edited & ?2 <> 0 FROM media_items WHERE id = ?1",
+            params![index, EditedFacts::ORIENTATION.bits()],
+            |row| Ok((orientation_from_db(row, 0)?, row.get(1)?)),
+        )
+        .expect("orientation")
+}
+
+#[test]
+fn the_kept_item_shows_as_the_copy_the_user_rotated() {
+    let base = picture(10);
+    // Each file says Normal.
+    let files = |_: &RelativePath| Some(Orientation::Normal);
+    let remove = |store: &mut LibraryStore, keep: i64, copies: &[i64]| {
+        store
+            .remove_duplicates(
+                &[DuplicateRemoval {
+                    keep: id(keep),
+                    remove: copies.iter().copied().map(id).collect(),
+                }],
+                NOW,
+                &files,
+            )
+            .expect("remove")
+    };
+
+    // The copy rotated right: the kept one turns right too.
+    let mut store = library(&[
+        (photo("kept", 300, 1), Some(base)),
+        (sized(photo("copy", 200, 2), 2000, 1500), Some(base)),
+    ]);
+    store
+        .rotate(&[id(2)], QuarterTurn::Clockwise, &[])
+        .expect("rotate");
+    store
+        .connection
+        .execute("UPDATE media_items SET sidecar_mirror = 0", [])
+        .expect("untouched");
+    let removed = remove(&mut store, 1, &[2]);
+    assert_eq!(orientation(&store, 1), (Orientation::Rotate90, true));
+    assert_eq!(removed.turned.len(), 1);
+    let mirrored: bool = store
+        .connection
+        .query_row(
+            "SELECT sidecar_mirror FROM media_items WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("mirror");
+    assert!(mirrored, "its sidecar mirrors its orientation");
+
+    // A copy whose file is turned left, rotated right to show upright,
+    // shows as the kept one already does: nothing turns.
+    let mut store = library(&[
+        (photo("kept", 300, 1), Some(base)),
+        (
+            sized(photo("copy", 200, 2), 1500, 2000),
+            Some(turned(&base, 3)),
+        ),
+    ]);
+    store
+        .rotate(&[id(2)], QuarterTurn::Clockwise, &[])
+        .expect("rotate");
+    assert!(remove(&mut store, 1, &[2]).turned.is_empty());
+    assert_eq!(orientation(&store, 1), (Orientation::Normal, false));
+
+    // The kept item rotated itself keeps its own rotation.
+    let mut store = library(&[
+        (photo("kept", 300, 1), Some(base)),
+        (sized(photo("copy", 200, 2), 2000, 1500), Some(base)),
+    ]);
+    store
+        .rotate(&[id(1)], QuarterTurn::CounterClockwise, &[])
+        .expect("rotate");
+    store
+        .rotate(&[id(2)], QuarterTurn::Clockwise, &[])
+        .expect("rotate");
+    assert!(remove(&mut store, 1, &[2]).turned.is_empty());
+    assert_eq!(orientation(&store, 1), (Orientation::Rotate270, true));
+}
+
+#[test]
 fn removing_merges_albums_tags_and_the_favourite_into_the_kept_item() {
     let base = picture(10);
     let favourite = MediaItem {
@@ -399,7 +505,7 @@ fn removing_merges_albums_tags_and_the_favourite_into_the_kept_item() {
         .execute("UPDATE media_items SET sidecar_mirror = 0", [])
         .expect("untouched");
     let mut removed = store
-        .remove_duplicates(&marked(&groups), NOW)
+        .remove_duplicates(&marked(&groups), NOW, &|_| None)
         .expect("remove");
     removed.moved.sort_unstable();
     // The kept item's tags changed: its sidecar mirrors them.
@@ -420,6 +526,7 @@ fn removing_merges_albums_tags_and_the_favourite_into_the_kept_item() {
             favourites: vec![id(1)],
             tagged: vec![id(1)],
             in_albums: vec![id(1)],
+            turned: Vec::new(),
             skipped: 0,
         }
     );
@@ -489,7 +596,9 @@ fn only_the_items_marked_move_and_never_one_kept() {
     // And the user kept group 2 whole after all: no mark there.
     marks[1].remove.clear();
 
-    let removed = store.remove_duplicates(&marks, NOW).expect("remove");
+    let removed = store
+        .remove_duplicates(&marks, NOW, &|_| None)
+        .expect("remove");
 
     // Exactly what was marked when the user confirmed.
     let mut moved: Vec<i64> = removed.moved.iter().map(|id| id.get()).collect();
@@ -499,7 +608,9 @@ fn only_the_items_marked_move_and_never_one_kept() {
     assert_eq!(all(&store), [3, 4, 5, 6, 8, 9]);
 
     // Asked again, nothing more moves: those in the Trash keep their date.
-    let again = store.remove_duplicates(&marks, NOW + 60).expect("again");
+    let again = store
+        .remove_duplicates(&marks, NOW + 60, &|_| None)
+        .expect("again");
     assert!(again.moved.is_empty());
     let dates: Vec<Option<i64>> = [1, 2, 7]
         .into_iter()
@@ -541,7 +652,7 @@ fn a_request_naming_a_kept_item_to_remove_moves_nothing() {
         ],
     ] {
         assert_eq!(
-            store.remove_duplicates(&removals, NOW),
+            store.remove_duplicates(&removals, NOW, &|_| None),
             Err(StoreError::KeptAndRemoved(1))
         );
         assert!(trashed(&store).is_empty());
@@ -565,7 +676,9 @@ fn a_group_whose_kept_item_left_meanwhile_stays_whole() {
     // The kept 1 goes to the Trash from another view before the move.
     store.move_to_trash(&[id(1)], NOW - 10).expect("trash");
 
-    let removed = store.remove_duplicates(&marks, NOW).expect("remove");
+    let removed = store
+        .remove_duplicates(&marks, NOW, &|_| None)
+        .expect("remove");
 
     assert_eq!(removed.moved, [id(4)]);
     assert_eq!(removed.skipped, 1);
@@ -641,7 +754,7 @@ fn twenty_thousand_photos_are_grouped_without_comparing_every_pair() {
                     (index - 20_000) * 37
                 })),
                 content_hash: None,
-                aspect: Some(1.5),
+                shape: Some(1.5),
                 pixels: if original { 12_000_000 } else { 19_200 },
                 file_size: 1,
                 captured: None,

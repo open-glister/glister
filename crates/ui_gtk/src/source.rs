@@ -270,6 +270,8 @@ pub struct RemovedDuplicates {
     pub tagged: Vec<ItemId>,
     /// Kept items that joined an album a copy moved was in.
     pub in_albums: Vec<ItemId>,
+    /// Kept items turned to show as a copy moved, rotated by the user, did.
+    pub turned: Vec<ItemId>,
     /// Groups left as they were: their kept item is gone, or in the Trash.
     pub skipped: usize,
 }

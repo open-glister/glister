@@ -17,7 +17,9 @@
 use std::{collections::HashSet, path::Path, time::Instant};
 
 use glister_domain::{MediaItem, MediaItemId};
-use glister_library_store::{LibraryStore, PictureSignature, StoreResult, Unmerged, UnreadFile};
+use glister_library_store::{
+    LibraryStore, OrientationChanged, PictureSignature, StoreResult, Unmerged, UnreadFile,
+};
 use glister_media::ThumbnailError;
 use glister_ui_gtk::source::{
     DuplicateGroup, DuplicateItem, DuplicateRemoval, ItemId, RemovedDuplicates,
@@ -203,12 +205,15 @@ fn shown(id: ItemId, item: &MediaItem, root: &Path, unmerged: Option<Unmerged>) 
     }
 }
 
-/// Moves the items `removals` mark to the Trash, as of `now_unix`.
+/// Moves the items `removals` mark to the Trash, as of `now_unix`; the
+/// kept items whose orientation a copy passed on, as they were and are.
+/// Files' own orientations are read under `root`.
 pub(crate) fn remove(
     store: &mut LibraryStore,
+    root: Option<&Path>,
     removals: &[DuplicateRemoval],
     now_unix: i64,
-) -> StoreResult<RemovedDuplicates> {
+) -> StoreResult<(RemovedDuplicates, Vec<OrientationChanged>)> {
     let started = Instant::now();
     let removals: Vec<_> = removals
         .iter()
@@ -219,18 +224,30 @@ pub(crate) fn remove(
             })
         })
         .collect();
-    let removed = store.remove_duplicates(&removals, now_unix)?;
+    let file_orientation = |path: &glister_domain::RelativePath| {
+        let metadata = glister_media::metadata::read_photo_metadata(&path.resolve(root?)).ok()?;
+        glister_domain::Orientation::from_exif(metadata.orientation.exif_value())
+    };
+    let removed = store.remove_duplicates(&removals, now_unix, &file_orientation)?;
     glister_profiler::profile!(
         "duplicates: {} copies moved to the Trash in {:.2}ms",
         removed.moved.len(),
         started.elapsed().as_secs_f64() * 1000.0
     );
     let ids = |ids: Vec<_>| ids.into_iter().map(item_id).collect();
-    Ok(RemovedDuplicates {
-        moved: ids(removed.moved),
-        favourites: ids(removed.favourites),
-        tagged: ids(removed.tagged),
-        in_albums: ids(removed.in_albums),
-        skipped: removed.skipped,
-    })
+    Ok((
+        RemovedDuplicates {
+            moved: ids(removed.moved),
+            favourites: ids(removed.favourites),
+            tagged: ids(removed.tagged),
+            in_albums: ids(removed.in_albums),
+            turned: removed
+                .turned
+                .iter()
+                .map(|change| item_id(change.after.id))
+                .collect(),
+            skipped: removed.skipped,
+        },
+        removed.turned,
+    ))
 }
