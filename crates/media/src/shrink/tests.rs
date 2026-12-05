@@ -443,6 +443,24 @@ fn a_picture_appended_after_a_jpeg_is_left_behind() {
 }
 
 #[test]
+fn an_iptc_block_goes_along_into_a_jpeg_only() {
+    let space = workspace();
+    let (jpeg, _) = camera_jpeg(640, 480);
+    let iptc = [b"Photoshop 3.0\0".as_slice(), b"8BIM\x04\x04\0\0\0\0\0\0"].concat();
+    let length = u16::try_from(iptc.len() + 2).expect("short");
+    let segment = [&[0xFF, 0xED][..], &length.to_be_bytes(), &iptc].concat();
+    let source = space.write("iptc.jpg", &[&jpeg[..2], &segment, &jpeg[2..]].concat());
+    let shrunk = space.shrink(&source, Encoding::Jpeg, 320).expect("shrunk");
+    let written = std::fs::read(&shrunk.file).expect("read");
+    assert!(written.windows(iptc.len()).any(|window| window == iptc));
+    let result = space.shrink(&source, Encoding::JpegXl, 320);
+    assert!(
+        matches!(&result, Err(Kept::Refused(reason)) if reason.contains("APP13")),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn downscaling_fits_the_long_edge_and_scales_the_resolution() {
     let space = workspace();
     let source = space.write("scan.tif", &scan(640, 480, 3, 16, 2));

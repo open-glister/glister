@@ -71,6 +71,9 @@ pub(super) struct Carried {
     pub(super) icc: Option<Vec<u8>>,
     /// A JPEG's JFIF density (units, x, y), for a new JPEG.
     pub(super) density: Option<(u8, u16, u16)>,
+    /// A JPEG's other APP segments (marker number, payload), copied as
+    /// they are into a new JPEG.
+    pub(super) segments: Vec<(u8, Vec<u8>)>,
 }
 
 fn refused(why: impl Into<String>) -> Kept {
@@ -542,6 +545,7 @@ fn inspect_jpeg(bytes: &[u8], encoding: Encoding) -> Result<Carried, Kept> {
         return Err(refused("it carries a Motion Photo video"));
     }
     let mut density = None;
+    let mut segments = Vec::new();
     for (marker, range) in &parts.segments {
         let payload = &bytes[range.clone()];
         match marker {
@@ -556,19 +560,20 @@ fn inspect_jpeg(bytes: &[u8], encoding: Encoding) -> Result<Carried, Kept> {
             0xE0 if payload.starts_with(b"JFXX\0") => {}
             0xE1 if payload.starts_with(JPEG_EXIF_SIGNATURE)
                 || payload.starts_with(JPEG_XMP_SIGNATURE) => {}
-            0xE1 if payload.starts_with(b"http://ns.adobe.com/xmp/extension/\0") => {
-                return Err(refused("it holds extended XMP"));
-            }
             0xE2 if payload.starts_with(JPEG_ICC_SIGNATURE) => {}
-            0xE2 if payload.starts_with(b"MPF\0") => {
-                return Err(refused("it holds more pictures (MPF)"));
-            }
+            // The index of pictures appended after this one, which are left
+            // behind.
+            0xE2 if payload.starts_with(b"MPF\0") => {}
             // Adobe's colour transform: how the pixels were coded.
             0xEE if payload.starts_with(b"Adobe") => {}
-            0xED => return Err(refused("it holds an IPTC or Photoshop block")),
+            // Extended XMP, IPTC and Photoshop's resources, and any maker's
+            // segment: copied as they are into a new JPEG.
+            0xE1..=0xEF if encoding == Encoding::Jpeg => {
+                segments.push((marker - 0xE0, payload.to_vec()));
+            }
             0xE0..=0xEF => {
                 return Err(refused(format!(
-                    "it holds an APP{} segment Glister cannot carry",
+                    "it holds an APP{} segment JPEG XL cannot carry; shrink it to JPEG instead",
                     marker - 0xE0
                 )));
             }
@@ -580,6 +585,7 @@ fn inspect_jpeg(bytes: &[u8], encoding: Encoding) -> Result<Carried, Kept> {
     let mut carried = Carried {
         xmp: found.xmp,
         icc: found.icc,
+        segments,
         ..Carried::default()
     };
     let states_resolution = match &found.exif {

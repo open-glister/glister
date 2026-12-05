@@ -24,9 +24,10 @@
 //!      interoperability tags kamadak-exif knows) or a structural one the
 //!      new file states itself.
 //!    - JPEG: 8-bit, greyscale or YCbCr/RGB, baseline, extended or
-//!      progressive; segments JFIF, EXIF, standard XMP, ICC and Adobe
-//!      only (no comment, MPF, extended XMP, IPTC); nothing after the end
-//!      of the image but padding (no Motion Photo video, no gain map). A
+//!      progressive; no comment. Other APP segments (extended XMP, IPTC,
+//!      makers') are copied as they are into a JPEG and refuse a JPEG XL.
+//!      Pictures appended after the image, and their MPF index, are left
+//!      behind; a Motion Photo video is refused. A
 //!      JFIF physical density goes to a JPEG, and refuses a JPEG XL, which
 //!      has no field for it.
 //!    - BMP: no embedded, linked or calibrated colour space.
@@ -563,6 +564,11 @@ fn encode_jpeg(
     if let Some(xmp) = &carried.xmp {
         let segment = [inspect::JPEG_XMP_SIGNATURE, xmp].concat();
         encoder.add_app_segment(1, segment).map_err(encoding)?;
+    }
+    for (number, payload) in &carried.segments {
+        encoder
+            .add_app_segment(*number, payload.clone())
+            .map_err(encoding)?;
     }
     let color = if image.channels == 1 {
         ColorType::Luma
