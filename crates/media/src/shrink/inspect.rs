@@ -206,8 +206,23 @@ fn inspect_tiff(bytes: &[u8]) -> Result<Carried, Kept> {
     let mut kept: Vec<Field> = Vec::new();
     let mut photometric = None;
     let mut samples_per_pixel = 1;
+    // A later page that is a reduced copy of the first (`NewSubfileType`
+    // bit 0), as scanning programs add for previews, is left behind: any
+    // viewer makes its own.
+    let reduced: Vec<In> = parsed
+        .fields()
+        .filter(|field| {
+            field.ifd_num != In::PRIMARY
+                && field.tag == Tag(Context::Tiff, 254)
+                && uints(field).is_some_and(|values| values.first().is_some_and(|v| v & 1 == 1))
+        })
+        .map(|field| field.ifd_num)
+        .collect();
     for field in parsed.fields() {
         if field.ifd_num != In::PRIMARY {
+            if reduced.contains(&field.ifd_num) {
+                continue;
+            }
             return Err(refused("it holds more than one page"));
         }
         if matches!(field.value, Value::Unknown(..)) {
@@ -246,12 +261,10 @@ fn inspect_tiff(bytes: &[u8]) -> Result<Carried, Kept> {
                 330 => return Err(refused("it holds sub-images")),
                 338 => return Err(refused("it has an alpha or extra channel")),
                 339 => only(field, &[1], "its samples are not unsigned integers")?,
-                33723 => return Err(refused("it holds an IPTC block, which cannot be carried")),
-                34377 => {
-                    return Err(refused(
-                        "it holds a Photoshop block, which cannot be carried",
-                    ));
-                }
+                // IPTC and Photoshop's resources (captions, keywords, print
+                // settings): IFD0 tags, which the result's EXIF carries as
+                // they are.
+                33723 | 34377 => kept.push(field.clone()),
                 37724 => return Err(refused("it holds Photoshop layers")),
                 TIFF_XMP => carried.xmp = Some(bytes_of(field)?),
                 TIFF_ICC => carried.icc = Some(bytes_of(field)?),

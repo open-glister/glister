@@ -13,10 +13,12 @@
 //!    glycin silently decodes the first page of a multi-page TIFF and
 //!    converts CMYK to RGB, so a pixel comparison alone would approve a
 //!    file that lost data (`docs/research/heavy-pictures.md`, §2.1).
-//!    - TIFF: one page (no second directory, no `SubIFDs`), greyscale or
+//!    - TIFF: one page (no `SubIFDs`, and no second directory but a
+//!      reduced copy of the first, which is left behind), greyscale or
 //!      RGB, 1 or 3 samples of 8 or 16 bits, unsigned, chunky, no alpha,
-//!      no colour map, uncompressed, LZW, Deflate or PackBits; no IPTC,
-//!      Photoshop, layer or maker-note block. Every other tag must be one
+//!      no colour map, uncompressed, LZW, Deflate or PackBits; no
+//!      Photoshop layers or maker note. An IPTC block and Photoshop's
+//!      resources go along in the rebuilt EXIF. Every other tag must be one
 //!      the rebuilt EXIF carries (`TIFF_DESCRIPTIVE`, and EXIF, GPS and
 //!      interoperability tags kamadak-exif knows) or a structural one the
 //!      new file states itself.
@@ -29,9 +31,7 @@
 //!    - BMP: no embedded, linked or calibrated colour space.
 //! 2. **Decode** in a glycin sandbox, as stored (no orientation, no colour
 //!    conversion): 8 or 16-bit greyscale or RGB only, which refuses alpha
-//!    and floating point. Lossless refuses a picture stored turned (an
-//!    orientation other than 1): its result decodes upright, so the
-//!    bit-exact gate could not compare it.
+//!    and floating point.
 //! 3. **Resample** to the long edge with Lanczos 3 at the stored depth, in
 //!    the downscaling modes, never up.
 //! 4. **Encode**: JPEG at quality [`JPEG_QUALITY`], 4:4:4 (16-bit samples
@@ -45,7 +45,10 @@
 //!    - the EXIF, XMP and (JPEG) ICC read back from the result are the
 //!      bytes given;
 //!    - lossless: the result decodes to the very same pixels, format,
-//!      size, orientation and ICC profile as the original;
+//!      size, orientation and ICC profile as the original. A picture
+//!      stored turned decodes upright from JPEG XL, whose decoders apply
+//!      the codestream orientation: its pixels are then compared with
+//!      the original's turned the same way;
 //!    - lossy: its lowest SSIMULACRA 2 score over tiles of [`TILE`]
 //!      pixels, against the original decoded and resampled the way an
 //!      exported copy is (oriented, sRGB, Lanczos 3), is at least
@@ -217,15 +220,7 @@ pub fn shrink(request: &Request) -> Result<Shrunk, Kept> {
     drop(bytes);
     checkpoint(request)?;
 
-    let (stored, stated) = decode_native(request.source)?;
-    // A JPEG XL decoder applies the codestream orientation, so a turned
-    // picture's lossless copy cannot be compared pixel for pixel.
-    if !request.encoding.downscales() && stated.orientation != 1 {
-        return Err(Kept::Refused(format!(
-            "it is stored turned (orientation {}), which the lossless check cannot verify",
-            stated.orientation
-        )));
-    }
+    let (stored, _) = decode_native(request.source)?;
     let (width, height) = if request.encoding.downscales() {
         fit_long_edge(stored.width, stored.height, request.long_edge)
     } else {
@@ -365,6 +360,59 @@ fn decode_native(path: &Path) -> Result<(Native, Stated), Kept> {
 }
 
 impl Native {
+    /// The pixels as EXIF `orientation` (1 to 8) shows them: upright.
+    /// Unchanged for 1 and for a value outside that range.
+    fn turned(self, orientation: u16) -> Self {
+        if !(2..=8).contains(&orientation) {
+            return self;
+        }
+        let (width, height) = (self.width as usize, self.height as usize);
+        let channels = usize::from(self.channels);
+        let swapped = orientation >= 5;
+        let (new_width, new_height) = if swapped {
+            (height, width)
+        } else {
+            (width, height)
+        };
+        // Where the upright pixel (x, y) is stored.
+        let stored = |x: usize, y: usize| match orientation {
+            2 => (width - 1 - x, y),
+            3 => (width - 1 - x, height - 1 - y),
+            4 => (x, height - 1 - y),
+            5 => (y, x),
+            6 => (y, height - 1 - x),
+            7 => (width - 1 - y, height - 1 - x),
+            _ => (width - 1 - y, x),
+        };
+        fn turn<T: Copy>(
+            samples: &[T],
+            (width, channels): (usize, usize),
+            (new_width, new_height): (usize, usize),
+            stored: impl Fn(usize, usize) -> (usize, usize),
+        ) -> Vec<T> {
+            let mut turned = Vec::with_capacity(samples.len());
+            for y in 0..new_height {
+                for x in 0..new_width {
+                    let (from_x, from_y) = stored(x, y);
+                    let start = (from_y * width + from_x) * channels;
+                    turned.extend_from_slice(&samples[start..start + channels]);
+                }
+            }
+            turned
+        }
+        let sizes = ((width, channels), (new_width, new_height));
+        let samples = match &self.samples {
+            Samples::Eight(samples) => Samples::Eight(turn(samples, sizes.0, sizes.1, stored)),
+            Samples::Sixteen(samples) => Samples::Sixteen(turn(samples, sizes.0, sizes.1, stored)),
+        };
+        Self {
+            width: new_width as u32,
+            height: new_height as u32,
+            channels: self.channels,
+            samples,
+        }
+    }
+
     /// Resampled to `width × height` with Lanczos 3; itself when the size
     /// is unchanged.
     fn resampled(self, width: u32, height: u32) -> Self {
@@ -662,6 +710,14 @@ fn check_lossless(source: &Path, result: &Path) -> Result<(), Kept> {
     let (original, stated) = decode_native(source)?;
     let (made, made_stated) = decode_native(result)
         .map_err(|kept| Kept::Failed(format!("the result does not decode: {kept}")))?;
+    // Stored the same way, or upright where the original is turned.
+    let original = if made_stated.orientation == stated.orientation {
+        original
+    } else if made_stated.orientation == 1 {
+        original.turned(stated.orientation)
+    } else {
+        return Err(Kept::Failed("the result's orientation differs".into()));
+    };
     if (made.width, made.height, made.channels)
         != (original.width, original.height, original.channels)
         || std::mem::discriminant(&made.samples) != std::mem::discriminant(&original.samples)
@@ -672,9 +728,6 @@ fn check_lossless(source: &Path, result: &Path) -> Result<(), Kept> {
     }
     if made != original {
         return Err(Kept::Failed("the result's pixels differ".into()));
-    }
-    if made_stated.orientation != stated.orientation {
-        return Err(Kept::Failed("the result's orientation differs".into()));
     }
     if stated.icc.is_some() && made_stated.icc != stated.icc {
         return Err(Kept::Failed("the result's ICC profile differs".into()));

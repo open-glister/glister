@@ -311,7 +311,7 @@ fn lossless_is_bit_exact_and_carries_every_tag() {
 }
 
 #[test]
-fn a_turned_scan_is_refused_in_lossless_and_shrunk_upright_when_downscaled() {
+fn a_turned_scan_is_shrunk_lossless_and_downscaled_with_its_turn() {
     let space = workspace();
     let (width, height) = (320, 240);
     let mut fields = structure(width, height, 2, 3, 8);
@@ -322,15 +322,26 @@ fn a_turned_scan_is_refused_in_lossless_and_shrunk_upright_when_downscaled() {
     let (_, stated) = decode_native(&source).expect("test data");
     assert_eq!(stated.orientation, 6);
 
-    // Lossless cannot check a turned picture bit for bit: refused.
-    let kept = space
-        .shrink(&source, Encoding::JpegXlLossless, 2048)
-        .expect_err("kept");
-    assert!(
-        matches!(&kept, Kept::Refused(reason) if reason.contains("orientation 6")),
-        "{kept:?}"
-    );
-    space.assert_clean(None);
+    // Lossless: the result decodes upright, and the gate compares it
+    // with the original turned the same way, for every orientation.
+    for orientation in 2..=8u16 {
+        let mut fields = structure(width, height, 2, 3, 8);
+        fields.extend(scan_metadata(width, height, true));
+        fields.push(field(Tag::Orientation, Value::Short(vec![orientation])));
+        let pixels = bytes(&samples(width, height, 3, 2), 8);
+        let turned = space.write("each.tif", &tiff(&[(fields, pixels)]));
+        let shrunk = space.shrink(&turned, Encoding::JpegXlLossless, 2048);
+        assert!(shrunk.is_ok(), "orientation {orientation}: {shrunk:?}");
+        let shrunk = shrunk.expect("checked");
+        let upright =
+            decode_in_sandbox(&shrunk.file, &gio::Cancellable::new(), None).expect("test data");
+        let expected = if orientation >= 5 {
+            (240, 320)
+        } else {
+            (320, 240)
+        };
+        assert_eq!((upright.width, upright.height), expected);
+    }
 
     // Downscaled, the quarter turn goes along, and the gate checks it
     // upright.
@@ -347,6 +358,56 @@ fn a_turned_scan_is_refused_in_lossless_and_shrunk_upright_when_downscaled() {
     let upright =
         decode_in_sandbox(&shrunk.file, &gio::Cancellable::new(), None).expect("test data");
     assert_eq!((upright.width, upright.height), (120, 160));
+}
+
+#[test]
+fn iptc_and_photoshop_blocks_go_along_in_the_exif() {
+    let space = workspace();
+    let (width, height) = (320, 240);
+    // As writers store them: IPTC as longs, Photoshop's resources as bytes.
+    let iptc = Value::Long(vec![0x1C02_0500, 0x0454_6573, 0x7400_0000]);
+    let photoshop = Value::Byte(b"8BIM\x04\x04\0\0\0\0\0\0".to_vec());
+    let mut fields = structure(width, height, 2, 3, 8);
+    fields.extend(scan_metadata(width, height, true));
+    fields.push(field(Tag(Context::Tiff, 33723), iptc.clone()));
+    fields.push(field(Tag(Context::Tiff, 34377), photoshop.clone()));
+    let pixels = bytes(&samples(width, height, 3, 2), 8);
+    let source = space.write("blocks.tif", &tiff(&[(fields, pixels)]));
+    for (encoding, long_edge) in [(Encoding::JpegXlLossless, 2048), (Encoding::JpegXl, 160)] {
+        let shrunk = space.shrink(&source, encoding, long_edge).expect("shrunk");
+        let exif = exif::Reader::new()
+            .read_raw(jxl_boxes(&shrunk.file).exif.expect("test data"))
+            .expect("test data");
+        let longs = exif
+            .get_field(Tag(Context::Tiff, 33723), In::PRIMARY)
+            .expect("the IPTC block");
+        assert!(matches!((&longs.value, &iptc), (Value::Long(a), Value::Long(b)) if a == b));
+        let block = exif
+            .get_field(Tag(Context::Tiff, 34377), In::PRIMARY)
+            .expect("the Photoshop block");
+        assert!(matches!((&block.value, &photoshop), (Value::Byte(a), Value::Byte(b)) if a == b));
+    }
+}
+
+#[test]
+fn a_reduced_copy_on_a_second_page_is_left_behind() {
+    let space = workspace();
+    let (width, height) = (320, 240);
+    let mut first = structure(width, height, 2, 3, 8);
+    first.extend(scan_metadata(width, height, true));
+    let mut preview = structure(32, 24, 2, 3, 8);
+    preview.push(field(Tag(Context::Tiff, 254), Value::Long(vec![1])));
+    let source = space.write(
+        "preview.tif",
+        &tiff(&[
+            (first, bytes(&samples(width, height, 3, 2), 8)),
+            (preview, bytes(&samples(32, 24, 3, 2), 8)),
+        ]),
+    );
+    let shrunk = space
+        .shrink(&source, Encoding::JpegXlLossless, 2048)
+        .expect("shrunk");
+    assert_eq!((shrunk.width, shrunk.height), (320, 240));
 }
 
 #[test]
@@ -496,12 +557,12 @@ fn what_cannot_be_carried_is_refused() {
         ("cmyk.tif", cmyk, "not greyscale or RGB"),
         ("alpha.tif", alpha, "alpha"),
         (
-            "iptc.tif",
+            "layers.tif",
             with(field(
-                Tag(Context::Tiff, 33723),
+                Tag(Context::Tiff, 37724),
                 Value::Undefined(vec![0x1C; 8], 0),
             )),
-            "IPTC",
+            "Photoshop layers",
         ),
         (
             "private.tif",
