@@ -18,6 +18,38 @@ path = "src/lib.rs"
 name = "glister"
 path = "src/main.rs"
 
+# `tools/build-deb` builds the package (`docs/packaging.md`).
+[package.metadata.deb]
+name = "glister"
+maintainer = "Glister contributors <https://github.com/open-glister/glister>"
+section = "graphics"
+priority = "optional"
+# `$auto` cannot see what is loaded or started at run time: the ONNX runtime
+# People `dlopen`s, glycin's image loaders, and the GStreamer plugins that
+# play videos and make their thumbnails.
+depends = "$auto, libonnxruntime1.23, glycin-loaders, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-gtk4, gstreamer1.0-libav"
+# Shrinking pictures needs `cjxl`, re-encoding videos `ffmpeg`; HEIC
+# pictures need a libheif decoder.
+recommends = "ffmpeg, libjxl-tools, libheif-plugin-libde265, gstreamer1.0-plugins-bad"
+extended-description = """
+Glister is a photo and video library for the Linux desktop: a fast
+timeline over your own folders, with events, albums, tags, people,
+places, duplicates and search. Everything stays on your computer.
+
+Built in Rust against GTK4 and GStreamer."""
+assets = [
+    ["target/release/glister", "usr/bin/", "755"],
+    # The face scanner starts the worker found beside `glister`.
+    ["target/release/glister-faces-worker", "usr/bin/", "755"],
+    ["../../data/io.github.open_glister.glister.desktop", "usr/share/applications/", "644"],
+    ["../../data/icons/hicolor/scalable/apps/io.github.open_glister.glister.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    # Fetched, not committed: `cargo xtask fetch-models` and
+    # `cargo xtask fetch-places` (`docs/models.md`, `docs/places.md`).
+    ["../../models/*.onnx", "usr/share/glister/models/", "644"],
+    ["../../places/places.bin", "usr/share/glister/", "644"],
+    ["../../data/NOTICE", "usr/share/doc/glister/NOTICE", "644"],
+]
+
 [dependencies]
 async-channel = "2"
 fast_image_resize = "6.2"

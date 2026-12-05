@@ -1,0 +1,17 @@
+Glister installs two kinds of data that are not its own work.
+
+Place names (/usr/share/glister/places.bin)
+
+    Place names: GeoNames, licensed under CC BY 4.0. Reduced to names,
+    regions and countries and converted to Glister's index.
+    https://www.geonames.org/
+    https://creativecommons.org/licenses/by/4.0/
+
+Face models (/usr/share/glister/models/)
+
+    From OpenCV Zoo (https://github.com/opencv/opencv_zoo), unmodified.
+    face_detection_yunet_2026may.onnx: YuNet, MIT licence,
+    Copyright (c) 2020 Shiqi Yu.
+    face_recognition_sface_2021dec.onnx: SFace by Yaoyao Zhong, converted
+    to ONNX by Chengrui Wang, Apache License 2.0
+    (/usr/share/common-licenses/Apache-2.0).

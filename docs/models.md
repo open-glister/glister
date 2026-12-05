@@ -58,17 +58,11 @@ A pure-Rust `tract` backend (`ort-tract`) is not wired in: `ort`'s `alternative-
 excludes `load-dynamic`, so it would need a second, exclusive feature set, and it adds a
 large dependency tree to the lock file. Revisit if the system library becomes a problem.
 
-## Packaging (to decide)
+## Packaging
 
-Options for the `.deb`, not decided here:
-
-1. Ship both files in the `glister` package under `/usr/share/glister/models/` and depend
-   on `libonnxruntime1.23` explicitly (`dh_shlibdeps` cannot see a `dlopen`).
-2. Ship them in a separate `glister-face-models` package, so the main package stays small
-   and a future Debian upload can put the models in `non-free` if needed.
-
-Either way the build must not fetch them from the network: the packaging step would take
-them from a pinned source tarball with the hashes above.
+The `.deb` ships both files in the `glister` package under `/usr/share/glister/models/`
+and depends on `libonnxruntime1.23` explicitly, since nothing can see a `dlopen`
+(`docs/packaging.md`). The build does not fetch them from the network.
 
 ## Test photos
 

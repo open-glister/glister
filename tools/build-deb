@@ -1,0 +1,31 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Builds the Debian package into target/debian/ (`docs/packaging.md`).
+# Downloads nothing: the face models and the place index must be there
+# already (`cargo xtask fetch-models`, `cargo xtask fetch-places`).
+#
+#   tools/build-deb
+#   pkexec apt install ./target/debian/glister_*.deb
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+for needed in models/face_detection_yunet_2026may.onnx \
+    models/face_recognition_sface_2021dec.onnx places/places.bin; do
+    [ -f "$needed" ] || {
+        echo "build-deb: $needed is missing; run cargo xtask fetch-models and fetch-places" >&2
+        exit 1
+    }
+done
+
+cargo build --release --locked -p glister-app -p glister-faces --bins
+
+# A development build says which commit it is, and installs over the last.
+version=$(cargo metadata --no-deps --format-version 1 --locked |
+    sed -n 's/.*"name":"glister-app","version":"\([^"]*\)".*/\1/p')
+version=${version/-/\~}
+if commit=$(git rev-parse --short HEAD 2>/dev/null); then
+    version+="+$(git log -1 --format=%cd --date=format:%Y%m%d%H%M).$commit"
+fi
+
+cargo deb --no-build --locked -p glister-app --deb-version "$version"

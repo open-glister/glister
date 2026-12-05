@@ -144,7 +144,7 @@ of their own so that GTK links them without the punctuation:
 > https://creativecommons.org/licenses/by/4.0/
 
 The second sentence is the indication of changes CC BY 4.0 requires. The same notice
-belongs in the Debian package's `debian/copyright` for the index file (no packaging yet).
+is installed with the Debian package (`data/NOTICE`).
 
 ## Known limits
 
@@ -157,8 +157,8 @@ belongs in the Debian package's `debian/copyright` for the index file (no packag
 - Beyond 100 km nothing is named, not even the country.
 - `glister --demo` shows made-up places on its cards; its search does not match them.
 
-## Packaging (to decide)
+## Packaging
 
-As for the face models (`docs/models.md`), the `.deb` build must not download: it would
-build `places.bin` from the pinned files in the source tarball and install it, for
-example under `/usr/share/glister/`.
+The `.deb` installs `places/places.bin` as `/usr/share/glister/places.bin`, with the
+notice above in `/usr/share/doc/glister/NOTICE` (`docs/packaging.md`). The build does not
+download: `cargo xtask fetch-places` runs beforehand.
