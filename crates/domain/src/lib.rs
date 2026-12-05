@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+mod background;
 mod formats;
 mod id;
 mod item;
@@ -16,6 +17,7 @@ mod rescaling;
 mod time;
 mod video_rescaling;
 
+pub use background::{BackgroundUsage, processors_here};
 pub use formats::media_format;
 pub use id::{AlbumId, EventId, MediaItemId, TagId};
 pub use item::{

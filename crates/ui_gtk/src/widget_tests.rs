@@ -95,6 +95,7 @@ struct SmallLibrary {
     blurred_fill: Cell<bool>,
     export_tags: Cell<bool>,
     play_videos_on_hover: Cell<bool>,
+    background_usage: Cell<crate::source::BackgroundUsage>,
     person_page_faces: Cell<bool>,
     shotwell: Option<ShotwellLibrary>,
     shotwell_items: Vec<TimelineItem>,
@@ -200,6 +201,7 @@ impl SmallLibrary {
             blurred_fill: Cell::new(true),
             export_tags: Cell::new(false),
             play_videos_on_hover: Cell::new(true),
+            background_usage: Cell::default(),
             person_page_faces: Cell::new(false),
             shotwell: None,
             shotwell_items: Vec::new(),
@@ -412,6 +414,29 @@ impl LibrarySource for SmallLibrary {
 
     fn play_videos_on_hover(&self) -> LocalFuture<Result<bool, String>> {
         Box::pin(std::future::ready(Ok(self.play_videos_on_hover.get())))
+    }
+
+    fn background_usage(&self) -> LocalFuture<Result<crate::source::BackgroundUsage, String>> {
+        Box::pin(std::future::ready(Ok(self.background_usage.get())))
+    }
+
+    fn set_background_usage(
+        &self,
+        usage: crate::source::BackgroundUsage,
+    ) -> LocalFuture<Result<(), String>> {
+        self.background_usage.set(usage);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    /// As on a 16-thread machine.
+    fn background_threads(&self, usage: crate::source::BackgroundUsage) -> (usize, usize) {
+        use crate::source::BackgroundUsage::{Aggressive, Balanced, Innocuous};
+        let threads = match usage {
+            Innocuous => 1,
+            Balanced => 6,
+            Aggressive => 14,
+        };
+        (threads, 16)
     }
 
     fn set_play_videos_on_hover(&self, on: bool) -> LocalFuture<Result<(), String>> {
@@ -6275,6 +6300,48 @@ fn a_narrow_header_opens_the_search_field_under_its_button_or_shows_nothing() {
     run_for(Duration::from_millis(300));
     assert!(field.is_drawable() && button.is_drawable());
     assert!(field.ancestor(gtk::Popover::static_type()).is_none());
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn background_work_takes_three_stops_and_says_what_each_means() {
+    use crate::source::BackgroundUsage;
+    let library = Rc::new(SmallLibrary::new(generate_items(4, 7)));
+    let (window, root) = small_window(Rc::clone(&library));
+    WidgetExt::activate_action(&window, "win.settings", None).expect("settings");
+    run_for(Duration::from_millis(100));
+    let scale = descendants::<gtk::Scale>(&root)
+        .into_iter()
+        .find(|scale| {
+            scale.is_drawable()
+                && scale
+                    .parent()
+                    .is_some_and(|card| label_shown(&card, "Background resource usage"))
+        })
+        .expect("the slider");
+    assert_eq!(scale.value(), 1.0, "Balanced by default");
+    assert!(label_shown(
+        &root,
+        "Uses 6 of 16 processors, only while they have nothing else to do."
+    ));
+
+    scale.set_value(1.8);
+    run_for(Duration::from_millis(50));
+    assert_eq!(scale.value(), 2.0, "between stops, the nearest");
+    assert_eq!(library.background_usage.get(), BackgroundUsage::Aggressive);
+    assert!(label_shown(
+        &root,
+        "Uses 14 of 16 processors, only while they have nothing else to do."
+    ));
+
+    scale.set_value(0.0);
+    run_for(Duration::from_millis(50));
+    assert_eq!(library.background_usage.get(), BackgroundUsage::Innocuous);
+    assert!(label_shown(
+        &root,
+        "Uses 1 of 16 processors, only while they have nothing else to do."
+    ));
     window.close();
     run_for(Duration::from_millis(50));
 }

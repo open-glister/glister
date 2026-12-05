@@ -22,7 +22,7 @@
 //! the item as it is; those replaced before stay replaced.
 //!
 //! The caller runs this off the main loop at idle priority; `ffmpeg`
-//! inherits it and its decoders use half the processors.
+//! inherits it and its decoders use the threads "Settings → Background work" gives.
 
 use std::{path::Path, sync::atomic::AtomicBool};
 
@@ -36,7 +36,7 @@ use glister_media::{
 use crate::{
     folder_import::Storage,
     heavy::{
-        Each, Made, NO_LONGER_HEAVY, Outcome, Progress, Report, half_the_processors, identity,
+        Each, Made, NO_LONGER_HEAVY, Outcome, Progress, Report, background_threads, identity,
         put_in_place, room,
     },
     library::Library,
@@ -78,7 +78,7 @@ pub fn shrink(
     cancel: &AtomicBool,
     progress: &dyn Fn(Progress),
 ) -> Result<Report, String> {
-    let threads = half_the_processors();
+    let threads = background_threads(library);
     let each = Each {
         library,
         work_dir,

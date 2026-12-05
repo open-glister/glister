@@ -347,6 +347,36 @@ impl LibraryStore {
         Ok(())
     }
 
+    /// How much of the machine background work may use.
+    pub fn background_usage(&self) -> StoreResult<glister_domain::BackgroundUsage> {
+        let stored: i64 =
+            self.connection
+                .query_row("SELECT background_usage FROM preferences", [], |row| {
+                    row.get(0)
+                })?;
+        use glister_domain::BackgroundUsage;
+        Ok(match stored {
+            0 => BackgroundUsage::Innocuous,
+            2 => BackgroundUsage::Aggressive,
+            _ => BackgroundUsage::Balanced,
+        })
+    }
+
+    pub fn set_background_usage(
+        &mut self,
+        usage: glister_domain::BackgroundUsage,
+    ) -> StoreResult<()> {
+        use glister_domain::BackgroundUsage;
+        let stored = match usage {
+            BackgroundUsage::Innocuous => 0,
+            BackgroundUsage::Balanced => 1,
+            BackgroundUsage::Aggressive => 2,
+        };
+        self.connection
+            .execute("UPDATE preferences SET background_usage = ?1", [stored])?;
+        Ok(())
+    }
+
     /// Whether a person's page opens on their faces rather than their
     /// photos, as last chosen. Off in a new library.
     pub fn person_page_faces(&self) -> StoreResult<bool> {

@@ -176,8 +176,9 @@ fn send(output: &mut impl Write, response: &Response) -> Result<(), String> {
 
 fn parse_arguments(mut arguments: impl Iterator<Item = String>) -> Result<(Models, usize), String> {
     let mut models = None;
-    // One thread per 8 logical CPUs (4 on a 16-core, 32-thread laptop).
-    let mut threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 8).max(1));
+    // One unless told: the scanner passes what "Settings → Background
+    // work" gives.
+    let mut threads = 1;
     while let Some(argument) = arguments.next() {
         let mut value = || {
             arguments

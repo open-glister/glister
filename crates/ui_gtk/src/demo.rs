@@ -483,6 +483,7 @@ pub struct DemoSource {
     export_tags: Cell<bool>,
     /// Whether videos play on hover, for this run only.
     play_videos_on_hover: Cell<bool>,
+    background_usage: Cell<crate::source::BackgroundUsage>,
     /// Made from the items' gaps once they are generated.
     events: std::cell::OnceCell<MemoryEvents>,
     /// Whether a person's page opens on their faces, for this run only.
@@ -736,6 +737,7 @@ impl DemoSource {
             blurred_fill: Cell::new(true),
             export_tags: Cell::new(false),
             play_videos_on_hover: Cell::new(true),
+            background_usage: Cell::default(),
             events: std::cell::OnceCell::new(),
             person_page_faces: Cell::new(false),
             photo_rescaling: Cell::default(),
@@ -886,6 +888,29 @@ impl LibrarySource for DemoSource {
 
     fn play_videos_on_hover(&self) -> LocalFuture<Result<bool, String>> {
         Box::pin(std::future::ready(Ok(self.play_videos_on_hover.get())))
+    }
+
+    fn background_usage(&self) -> LocalFuture<Result<crate::source::BackgroundUsage, String>> {
+        Box::pin(std::future::ready(Ok(self.background_usage.get())))
+    }
+
+    fn set_background_usage(
+        &self,
+        usage: crate::source::BackgroundUsage,
+    ) -> LocalFuture<Result<(), String>> {
+        self.background_usage.set(usage);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    /// As on a 16-thread machine.
+    fn background_threads(&self, usage: crate::source::BackgroundUsage) -> (usize, usize) {
+        use crate::source::BackgroundUsage::{Aggressive, Balanced, Innocuous};
+        let threads = match usage {
+            Innocuous => 1,
+            Balanced => 6,
+            Aggressive => 14,
+        };
+        (threads, 16)
     }
 
     fn set_play_videos_on_hover(&self, on: bool) -> LocalFuture<Result<(), String>> {

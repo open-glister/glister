@@ -1003,6 +1003,32 @@ fn replaced(
     }
 }
 
+/// The interface's view of "Settings → Background work".
+fn ui_background_usage(
+    usage: glister_domain::BackgroundUsage,
+) -> glister_ui_gtk::source::BackgroundUsage {
+    use glister_domain::BackgroundUsage as Stored;
+    use glister_ui_gtk::source::BackgroundUsage as Shown;
+    match usage {
+        Stored::Innocuous => Shown::Innocuous,
+        Stored::Balanced => Shown::Balanced,
+        Stored::Aggressive => Shown::Aggressive,
+    }
+}
+
+/// The library's "Settings → Background work".
+fn stored_background_usage(
+    usage: glister_ui_gtk::source::BackgroundUsage,
+) -> glister_domain::BackgroundUsage {
+    use glister_domain::BackgroundUsage as Stored;
+    use glister_ui_gtk::source::BackgroundUsage as Shown;
+    match usage {
+        Shown::Innocuous => Stored::Innocuous,
+        Shown::Balanced => Stored::Balanced,
+        Shown::Aggressive => Stored::Aggressive,
+    }
+}
+
 /// The interface's view of how heavy pictures are shrunk.
 fn photo_rescaling(rescaling: glister_domain::PhotoRescaling) -> PhotoRescaling {
     use glister_domain::PhotoEncoding as Stored;
@@ -1378,6 +1404,43 @@ impl LibrarySource for StoreSource {
                 .map_err(|_| "The library is not open.".to_owned())?
                 .map_err(|error| format!("Cannot read the settings: {error}"))
         })
+    }
+
+    fn background_usage(
+        &self,
+    ) -> LocalFuture<Result<glister_ui_gtk::source::BackgroundUsage, String>> {
+        let read = self.library.run(|opened| opened.store.background_usage());
+        Box::pin(async move {
+            read.recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map(ui_background_usage)
+                .map_err(|error| format!("Cannot read the settings: {error}"))
+        })
+    }
+
+    fn set_background_usage(
+        &self,
+        usage: glister_ui_gtk::source::BackgroundUsage,
+    ) -> LocalFuture<Result<(), String>> {
+        let usage = stored_background_usage(usage);
+        let write = self
+            .library
+            .run(move |opened| opened.store.set_background_usage(usage));
+        Box::pin(async move {
+            write
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot store the setting: {error}"))
+        })
+    }
+
+    fn background_threads(&self, usage: glister_ui_gtk::source::BackgroundUsage) -> (usize, usize) {
+        (
+            stored_background_usage(usage).threads_here(),
+            glister_domain::processors_here(),
+        )
     }
 
     fn set_play_videos_on_hover(&self, on: bool) -> LocalFuture<Result<(), String>> {

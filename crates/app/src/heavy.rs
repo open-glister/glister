@@ -21,7 +21,7 @@
 //! consistent after each, as the replacement step guarantees.
 //!
 //! The caller runs this off the main loop at idle priority; `cjxl`
-//! inherits it and uses half the processors.
+//! inherits it and uses the threads "Settings → Background work" gives.
 //!
 //! Heavy videos ([`crate::heavy_videos`]) share the loop over the items
 //! (`Each`), the free-space check and the last step (`put_in_place`).
@@ -106,7 +106,7 @@ pub fn shrink(
     cancel: &AtomicBool,
     progress: &dyn Fn(Progress),
 ) -> Result<Report, String> {
-    let threads = half_the_processors();
+    let threads = background_threads(library);
     let each = Each {
         library,
         work_dir,
@@ -137,9 +137,16 @@ pub fn shrink(
     })
 }
 
-/// Half the processors, at least one: the machine stays the user's.
-pub(crate) fn half_the_processors() -> usize {
-    std::thread::available_parallelism().map_or(1, |cores| (cores.get() / 2).max(1))
+/// The threads "Settings → Background work" gives a job on this machine;
+/// Balanced's if the library cannot say.
+pub(crate) fn background_threads(library: &Library) -> usize {
+    library
+        .run(|opened| opened.store.background_usage())
+        .recv_blocking()
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default()
+        .threads_here()
 }
 
 /// What [`Each::run`] does to one item, given the library folder, the

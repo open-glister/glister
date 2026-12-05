@@ -825,3 +825,10 @@ ALTER TABLE media_items ADD COLUMN sidecar_orientation INTEGER
 -- every item. A query uses it only by repeating this condition exactly.
 CREATE INDEX media_items_turned ON media_items (id) WHERE edited & 32 <> 0;
 "#;
+
+/// Migration 31: how much of the machine background work may use.
+pub(crate) const SCHEMA_V31_SQL: &str = r#"
+-- glister_domain::BackgroundUsage: 0 Innocuous, 1 Balanced, 2 Aggressive.
+ALTER TABLE preferences ADD COLUMN background_usage INTEGER NOT NULL DEFAULT 1
+    CHECK (background_usage IN (0, 1, 2));
+"#;

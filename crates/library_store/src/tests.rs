@@ -98,6 +98,18 @@ fn videos_play_on_hover_until_turned_off() {
     assert_eq!(store.play_videos_on_hover(), Ok(true));
     store.set_play_videos_on_hover(false).expect("stored");
     assert_eq!(store.play_videos_on_hover(), Ok(false));
+
+    assert_eq!(
+        store.background_usage(),
+        Ok(glister_domain::BackgroundUsage::Balanced)
+    );
+    store
+        .set_background_usage(glister_domain::BackgroundUsage::Aggressive)
+        .expect("stored");
+    assert_eq!(
+        store.background_usage(),
+        Ok(glister_domain::BackgroundUsage::Aggressive)
+    );
 }
 
 #[test]

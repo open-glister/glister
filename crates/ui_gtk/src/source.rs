@@ -763,6 +763,18 @@ pub struct ExportReport {
     pub elapsed: Duration,
 }
 
+/// How much of the machine background work may use, as "Settings →
+/// Background work" says: the library's `glister_domain::BackgroundUsage`.
+/// Only the number of threads changes; the work always runs at idle
+/// priority.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BackgroundUsage {
+    Innocuous,
+    #[default]
+    Balanced,
+    Aggressive,
+}
+
 /// What heavy pictures become, as "Settings → Rescaling → Photos" says:
 /// the library's `glister_domain::PhotoEncoding`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -946,6 +958,14 @@ pub trait LibrarySource {
     fn play_videos_on_hover(&self) -> LocalFuture<Result<bool, String>>;
 
     fn set_play_videos_on_hover(&self, on: bool) -> LocalFuture<Result<(), String>>;
+
+    fn background_usage(&self) -> LocalFuture<Result<BackgroundUsage, String>>;
+
+    fn set_background_usage(&self, usage: BackgroundUsage) -> LocalFuture<Result<(), String>>;
+
+    /// The threads `usage` gives background work on this machine, and the
+    /// machine's logical processors.
+    fn background_threads(&self, usage: BackgroundUsage) -> (usize, usize);
 
     /// Whether a person's page opens on their faces rather than their
     /// photos, as last chosen.

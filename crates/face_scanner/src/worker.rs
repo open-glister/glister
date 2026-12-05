@@ -40,14 +40,13 @@ impl Worker {
     /// CPU and I/O priority to idle before loading the models.
     pub(crate) fn spawn(
         config: &ScanConfig,
+        threads: usize,
         generation: u32,
         events: Sender<Event>,
     ) -> std::io::Result<Worker> {
         let mut command = Command::new(&config.worker);
         command.arg("--models").arg(&config.models);
-        if let Some(threads) = config.threads {
-            command.arg("--threads").arg(threads.to_string());
-        }
+        command.arg("--threads").arg(threads.to_string());
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

@@ -136,6 +136,56 @@ fn nothing_is_analysed_on_battery() {
 }
 
 #[test]
+fn the_worker_follows_the_background_setting_while_it_scans() {
+    use glister_domain::BackgroundUsage;
+    let folder = tempfile::tempdir().expect("folder");
+    let files: Vec<String> = (0..16).map(|index| format!("{index}.jpg")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let database = library(folder.path(), folder.path(), &files, true);
+    LibraryStore::open(&database)
+        .and_then(|mut store| store.set_background_usage(BackgroundUsage::Innocuous))
+        .expect("setting");
+    // Logs its arguments, then answers each photo half a second later.
+    let log = folder.path().join("arguments");
+    let worker = fake_worker(
+        folder.path(),
+        &format!("echo \"$@\" >> '{}'", log.display()),
+    );
+    let slow = std::fs::read_to_string(&worker).expect("script").replace(
+        "        *'\"analyze\"'*)\n",
+        "        *'\"analyze\"'*)\n            sleep 0.5\n",
+    );
+    std::fs::write(&worker, slow).expect("script");
+
+    let scanning = {
+        let config = config(database.clone(), worker);
+        std::thread::spawn(move || scan(&config, |_| {}).expect("scan"))
+    };
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    LibraryStore::open(&database)
+        .and_then(|mut store| store.set_background_usage(BackgroundUsage::Aggressive))
+        .expect("setting");
+    let report = scanning.join().expect("scan thread");
+
+    assert_eq!(report.outcome, Outcome::Finished);
+    assert_eq!(report.progress.scanned, 16);
+    let started: Vec<String> = std::fs::read_to_string(&log)
+        .expect("log")
+        .lines()
+        .map(|line| line.split("--threads ").nth(1).unwrap_or("").to_owned())
+        .collect();
+    let (innocuous, aggressive) = (
+        BackgroundUsage::Innocuous.threads_here(),
+        BackgroundUsage::Aggressive.threads_here(),
+    );
+    if innocuous == aggressive {
+        assert_eq!(started, [innocuous.to_string()]);
+    } else {
+        assert_eq!(started, [innocuous.to_string(), aggressive.to_string()]);
+    }
+}
+
+#[test]
 fn a_worker_that_dies_once_is_replaced() {
     let folder = tempfile::tempdir().expect("folder");
     let database = library(folder.path(), folder.path(), &FILES, true);

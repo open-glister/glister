@@ -74,8 +74,8 @@ pub struct ScanConfig {
     pub worker: PathBuf,
     /// The folder holding the face models (`docs/models.md`).
     pub models: PathBuf,
-    /// Worker threads; `None` lets the worker choose (one per eight
-    /// logical CPUs).
+    /// Worker threads; `None` follows "Settings → Background work", read
+    /// from the library at each start of the worker and while it scans.
     pub threads: Option<usize>,
     /// Whether to pause now: [`power::on_battery`], or a fixed answer in
     /// tests.
@@ -271,11 +271,17 @@ fn run(
 ) -> Result<ScanReport, ScanError> {
     let started = Instant::now();
     let mut store = LibraryStore::open(&config.database)?;
+    let threads = match config.threads {
+        Some(threads) => threads,
+        None => store.background_usage()?.threads_here(),
+    };
     let mut session = Session {
         config,
         sender,
         events,
         worker: None,
+        threads,
+        resize_to: None,
         generation: 0,
         next_request: 1,
         in_flight: BTreeMap::new(),
@@ -340,6 +346,11 @@ struct Session<'a> {
     sender: &'a Sender<Event>,
     events: &'a Receiver<Event>,
     worker: Option<Worker>,
+    /// The threads the worker was started with.
+    threads: usize,
+    /// "Settings → Background work" asks for this many threads: no job is
+    /// sent until the worker's are answered, then it is started again.
+    resize_to: Option<usize>,
     generation: u32,
     next_request: u64,
     /// Jobs sent to the worker and not answered yet, by request id.
@@ -379,7 +390,7 @@ impl Session<'_> {
             .ok_or_else(|| ScanError::UnknownEmbedder(ready.embedder.clone()))?;
         let embedder = ready.embedder;
         // Enough requests to keep every worker thread busy.
-        let window = 2 * ready.threads.max(1);
+        let mut window = 2 * ready.threads.max(1);
         let mut queue: VecDeque<Job> = store
             .unscanned_photos(&embedder)?
             .into_iter()
@@ -412,9 +423,21 @@ impl Session<'_> {
                     break;
                 }
             }
+            if let Some(threads) = self.resize_to
+                && self.in_flight.is_empty()
+            {
+                if !self.store(store, &embedder, &thresholds)? {
+                    return Ok(Outcome::TurnedOff);
+                }
+                let Some(ready) = self.restart_worker(threads)? else {
+                    return Ok(Outcome::Stopped);
+                };
+                window = 2 * ready.threads.max(1);
+            }
             // Suspects go one at a time.
             let window = if self.suspects.is_empty() { window } else { 1 };
-            while !self.progress.paused && self.in_flight.len() < window {
+            while !self.progress.paused && self.resize_to.is_none() && self.in_flight.len() < window
+            {
                 let Some(job) = queue.pop_front() else {
                     break;
                 };
@@ -468,6 +491,10 @@ impl Session<'_> {
                 // rather than at the next batch, or when power returns.
                 if !store.people_enabled()? {
                     return Ok(Outcome::TurnedOff);
+                }
+                if self.config.threads.is_none() {
+                    let threads = store.background_usage()?.threads_here();
+                    self.resize_to = (threads != self.threads).then_some(threads);
                 }
                 let on_battery = (self.config.on_battery)();
                 if on_battery != self.progress.paused {
@@ -588,8 +615,13 @@ impl Session<'_> {
     /// Starts a worker and waits until it is ready; `None` if asked to
     /// stop meanwhile.
     fn start_worker(&mut self) -> Result<Option<Ready>, ScanError> {
-        let worker = Worker::spawn(self.config, self.generation, self.sender.clone())
-            .map_err(ScanError::Spawn)?;
+        let worker = Worker::spawn(
+            self.config,
+            self.threads,
+            self.generation,
+            self.sender.clone(),
+        )
+        .map_err(ScanError::Spawn)?;
         self.worker = Some(worker);
         loop {
             match self.events.recv() {
@@ -611,6 +643,22 @@ impl Session<'_> {
                 Ok(_) => {}
             }
         }
+    }
+
+    /// Stops the worker, idle, and starts one with `threads` threads;
+    /// `None` if asked to stop meanwhile.
+    fn restart_worker(&mut self, threads: usize) -> Result<Option<Ready>, ScanError> {
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.stop();
+        }
+        self.resize_to = None;
+        self.threads = threads;
+        self.generation += 1;
+        let Some(ready) = self.start_worker()? else {
+            return Ok(None);
+        };
+        self.set_paused(self.progress.paused);
+        Ok(Some(ready))
     }
 
     /// Replaces a worker that died and returns the jobs it held, to send

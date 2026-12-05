@@ -5,7 +5,8 @@
 //! (`library_settings`); whether videos play on hover; the viewer's
 //! blurred fill; whether exported copies list tags; how heavy pictures are
 //! shrunk (`rescaling_settings`) and heavy videos re-encoded
-//! (`video_rescaling_settings`); People on or off, the scan's progress,
+//! (`video_rescaling_settings`); how many processors background work
+//! uses (`background_settings`); People on or off, the scan's progress,
 //! and deleting every face data.
 
 use std::{cell::RefCell, rc::Rc};
@@ -13,6 +14,7 @@ use std::{cell::RefCell, rc::Rc};
 use gtk::{glib, prelude::*};
 
 use crate::{
+    background_settings::background_card,
     library_settings::LibrarySettings,
     notifications::Notifications,
     people_pages::{PeopleContext, scan_text},
@@ -260,6 +262,8 @@ impl SettingsPage {
         for card in &rescaling {
             content.append(&card.widget);
         }
+        content.append(&heading("Background work"));
+        content.append(&background_card(&source, notifications));
         if people.is_some() {
             content.append(&heading("People"));
             content.append(&card);
