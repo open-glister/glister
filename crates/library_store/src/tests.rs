@@ -1062,6 +1062,8 @@ fn read_facts() -> FileFacts {
         title: None,
         comment: None,
         sidecar_captured: None,
+        sidecar_title: None,
+        sidecar_comment: None,
     }
 }
 
@@ -2508,11 +2510,15 @@ fn a_smart_album_is_renamed_and_deleted_without_its_items_and_comes_back() {
 
 /// The capture time `due` is to write.
 fn to_write(due: &SidecarDue) -> CaptureTime {
-    match due.change {
-        SidecarChange::Write(captured) => Some(captured),
-        SidecarChange::Remove(_) => None,
+    due.wanted.captured.expect("a write, not a removal")
+}
+
+/// Sidecar values holding `captured` alone.
+fn dated(captured: CaptureTime) -> SidecarValues {
+    SidecarValues {
+        captured: Some(captured),
+        ..SidecarValues::default()
     }
-    .expect("a write, not a removal")
 }
 
 #[test]
@@ -2532,12 +2538,14 @@ fn edited_capture_times_are_due_in_sidecars_until_written() {
             SidecarDue {
                 id: ids[0],
                 path: RelativePath::new("tokyo.jpg").expect("path"),
-                change: SidecarChange::Write(captured_at(time, Some(9))),
+                wanted: dated(captured_at(time, Some(9))),
+                written: SidecarValues::default(),
             },
             SidecarDue {
                 id: ids[1],
                 path: RelativePath::new("scan.jpg").expect("path"),
-                change: SidecarChange::Write(captured_at(time, None)),
+                wanted: dated(captured_at(time, None)),
+                written: SidecarValues::default(),
             },
         ]
     );
@@ -2545,8 +2553,8 @@ fn edited_capture_times_are_due_in_sidecars_until_written() {
     // Written, then changed again before the second write is recorded.
     store
         .record_sidecars(&[
-            (ids[0], Some(to_write(&due[0]))),
-            (ids[1], Some(to_write(&due[1]))),
+            (ids[0], due[0].wanted.clone()),
+            (ids[1], due[1].wanted.clone()),
         ])
         .expect("record");
     assert_eq!(store.sidecars_due().expect("due"), []);
@@ -2560,7 +2568,7 @@ fn edited_capture_times_are_due_in_sidecars_until_written() {
         )
         .expect("change");
     store
-        .record_sidecars(&[(ids[1], Some(to_write(&due[1])))])
+        .record_sidecars(&[(ids[1], due[1].wanted.clone())])
         .expect("record the older write");
 
     let due = store.sidecars_due().expect("due");
@@ -2678,7 +2686,7 @@ fn a_sidecar_glister_wrote_never_overrides_a_newer_shotwell_correction() {
     // Glister mirrored Shotwell's correction to the sidecar.
     let mirrored = to_write(&store.sidecars_due().expect("due")[0]);
     store
-        .record_sidecars(&[(a, Some(mirrored))])
+        .record_sidecars(&[(a, dated(mirrored))])
         .expect("record the write");
 
     // The user corrects the time again in Shotwell, and imports it.
@@ -2849,7 +2857,7 @@ fn an_undone_capture_time_comes_back_out_of_its_sidecar() {
     // Only the first sidecar was written before the undo.
     let written = captured_at(time, Some(9));
     store
-        .record_sidecars(&[(ids[0], Some(written))])
+        .record_sidecars(&[(ids[0], dated(written))])
         .expect("record");
 
     store.restore_capture_times(&undo).expect("undo");
@@ -2861,10 +2869,13 @@ fn an_undone_capture_time_comes_back_out_of_its_sidecar() {
         [SidecarDue {
             id: ids[0],
             path: RelativePath::new("tokyo.jpg").expect("path"),
-            change: SidecarChange::Remove(written),
+            wanted: SidecarValues::default(),
+            written: dated(written),
         }]
     );
-    store.record_sidecars(&[(ids[0], None)]).expect("record");
+    store
+        .record_sidecars(&[(ids[0], SidecarValues::default())])
+        .expect("record");
     assert_eq!(store.sidecars_due().expect("due"), []);
 
     // Redone, both are due again.
@@ -2883,7 +2894,7 @@ fn a_sidecar_waits_for_its_file_to_be_read_before_losing_its_date() {
         .expect("change");
     let written = captured_at(time, Some(9));
     store
-        .record_sidecars(&[(ids[0], Some(written))])
+        .record_sidecars(&[(ids[0], dated(written))])
         .expect("record");
     store
         .restore_capture_times(&[changed[0].before()])
@@ -2898,7 +2909,8 @@ fn a_sidecar_waits_for_its_file_to_be_read_before_losing_its_date() {
         [SidecarDue {
             id: ids[0],
             path: RelativePath::new("tokyo.jpg").expect("path"),
-            change: SidecarChange::Remove(written),
+            wanted: SidecarValues::default(),
+            written: dated(written),
         }]
     );
 }
@@ -2912,7 +2924,7 @@ fn undoing_back_to_an_earlier_edit_rewrites_the_sidecar() {
         .change_capture_times(&ids[1..2], CaptureTimeChange::Set(first))
         .expect("first change");
     store
-        .record_sidecars(&[(ids[1], Some(captured_at(first, None)))])
+        .record_sidecars(&[(ids[1], dated(captured_at(first, None)))])
         .expect("record");
     let second = store
         .change_capture_times(
@@ -2922,7 +2934,7 @@ fn undoing_back_to_an_earlier_edit_rewrites_the_sidecar() {
         .expect("second change");
     let second_time = captured_at(wall_clock(1991, 1, 1, 0, 0), None);
     store
-        .record_sidecars(&[(ids[1], Some(second_time))])
+        .record_sidecars(&[(ids[1], dated(second_time))])
         .expect("record");
 
     store
@@ -2931,10 +2943,7 @@ fn undoing_back_to_an_earlier_edit_rewrites_the_sidecar() {
 
     let due = store.sidecars_due().expect("due");
     assert_eq!(due.len(), 1);
-    assert_eq!(
-        due[0].change,
-        SidecarChange::Write(captured_at(first, None))
-    );
+    assert_eq!(due[0].wanted, dated(captured_at(first, None)));
 }
 
 #[test]
@@ -2977,4 +2986,250 @@ fn a_deleted_album_comes_back_with_its_id_and_the_items_still_there() {
     assert_eq!(names, ["Other", "Trip"]);
     let new = store.create_album(&album("New"), &[]).expect("create");
     assert!(new.get() > other.get());
+}
+
+/// `count` photos with the title and comment a Shotwell import gave them,
+/// which their files lack: each is the user's edit, read and marked so.
+fn titled_photos(count: usize) -> (LibraryStore, Vec<MediaItemId>) {
+    let items: Vec<MediaItem> = (0..count)
+        .map(|index| {
+            let mut item = photo(&format!("{index}.jpg"), Some(NOV_28_2026));
+            item.title = Some(format!("Harbour {index}"));
+            item.comment = Some("Boats at dusk".to_owned());
+            item
+        })
+        .collect();
+    let (mut store, ids) = store_with(&items);
+    files_read(&mut store, &ids);
+    let edited = store.edited_facts(ids[0]).expect("edited");
+    assert!(edited.contains(EditedFacts::TITLE.union(EditedFacts::COMMENT)));
+    (store, ids)
+}
+
+fn untagged(name: &str) -> Tag {
+    Tag {
+        name: name.to_owned(),
+        parent: None,
+    }
+}
+
+#[test]
+fn titles_and_comments_are_due_only_once_the_user_changes_the_item() {
+    let (mut store, ids) = titled_photos(3);
+    // No backfill: edited titles and comments alone write nothing.
+    assert_eq!(store.sidecars_due(), Ok(Vec::new()));
+    assert_eq!(store.keywords_due(), Ok(Vec::new()));
+
+    // A date changed, a tag added: those items' sidecars carry all their
+    // mirrored values.
+    let time = wall_clock(1990, 7, 14, 10, 0);
+    store
+        .change_capture_times(&ids[..1], CaptureTimeChange::Set(time))
+        .expect("date");
+    store
+        .create_tag(&untagged("Trip"), &ids[1..2])
+        .expect("tag");
+
+    let due = store.sidecars_due().expect("due");
+    assert_eq!(
+        due,
+        [
+            SidecarDue {
+                id: ids[0],
+                path: RelativePath::new("0.jpg").expect("path"),
+                wanted: SidecarValues {
+                    captured: Some(captured_at(time, None)),
+                    title: Some("Harbour 0".to_owned()),
+                    comment: Some("Boats at dusk".to_owned()),
+                },
+                written: SidecarValues::default(),
+            },
+            SidecarDue {
+                id: ids[1],
+                path: RelativePath::new("1.jpg").expect("path"),
+                wanted: SidecarValues {
+                    captured: None,
+                    title: Some("Harbour 1".to_owned()),
+                    comment: Some("Boats at dusk".to_owned()),
+                },
+                written: SidecarValues::default(),
+            },
+        ]
+    );
+    let keywords: Vec<_> = store
+        .keywords_due()
+        .expect("keywords")
+        .into_iter()
+        .map(|due| (due.id, due.wanted.names))
+        .collect();
+    assert_eq!(keywords, [(ids[1], vec!["Trip".to_owned()])]);
+
+    let written: Vec<_> = due.iter().map(|due| (due.id, due.wanted.clone())).collect();
+    store.record_sidecars(&written).expect("recorded");
+    assert_eq!(store.sidecars_due(), Ok(Vec::new()));
+    // The untouched item never was.
+    assert!(
+        store
+            .sidecars_due()
+            .expect("due")
+            .iter()
+            .all(|due| due.id != ids[2])
+    );
+}
+
+#[test]
+fn a_title_or_comment_no_longer_edited_comes_back_out_of_the_sidecar() {
+    let (mut store, ids) = titled_photos(1);
+    store.create_tag(&untagged("Trip"), &ids).expect("tag");
+    let due = store.sidecars_due().expect("due");
+    store
+        .record_sidecars(&[(ids[0], due[0].wanted.clone())])
+        .expect("recorded");
+
+    // As a Shotwell import that cleared the title leaves it, and one that
+    // brought the file's comment back.
+    store
+        .connection
+        .execute(
+            "UPDATE media_items SET title = NULL, edited = edited & ~?2 WHERE id = ?1",
+            params![ids[0].get(), EditedFacts::COMMENT.bits()],
+        )
+        .expect("cleared");
+
+    assert_eq!(
+        store.sidecars_due().expect("due"),
+        [SidecarDue {
+            id: ids[0],
+            path: RelativePath::new("0.jpg").expect("path"),
+            wanted: SidecarValues::default(),
+            written: SidecarValues {
+                captured: None,
+                title: Some("Harbour 0".to_owned()),
+                comment: Some("Boats at dusk".to_owned()),
+            },
+        }]
+    );
+    store
+        .record_sidecars(&[(ids[0], SidecarValues::default())])
+        .expect("recorded");
+    assert_eq!(store.sidecars_due(), Ok(Vec::new()));
+}
+
+#[test]
+fn a_title_and_comment_from_the_sidecar_survive_a_lost_database() {
+    // A new library: the item's file has no title, its sidecar has the
+    // one the user set before the database was lost.
+    let (mut store, ids) = store_with(&[
+        photo("a.jpg", Some(NOV_28_2026)),
+        photo("b.jpg", Some(NOV_28_2026)),
+        photo("c.jpg", Some(NOV_28_2026)),
+    ]);
+    let title = "<b> & \"quoted\" \u{1F305}\nsecond line".to_owned();
+    // The files' dates agree with the library's.
+    let captured = Some(captured_at(LocalDateTime::from_seconds(NOV_28_2026), None));
+    let from_sidecar = FileFacts {
+        captured,
+        sidecar_title: Some(title.clone()),
+        sidecar_comment: Some("Boats".to_owned()),
+        ..FileFacts::default()
+    };
+    // The file says the same: no edit.
+    let same_as_file = FileFacts {
+        captured,
+        title: Some("Harbour".to_owned()),
+        sidecar_title: Some(" Harbour".to_owned()),
+        ..FileFacts::default()
+    };
+    store
+        .record_file_facts(
+            &[(ids[0], from_sidecar.clone()), (ids[1], same_as_file)],
+            &TimeZone::UTC,
+        )
+        .expect("read");
+
+    let item = item_of(&store, ids[0]);
+    assert_eq!(
+        (item.title.as_deref(), item.comment.as_deref()),
+        (Some(title.as_str()), Some("Boats"))
+    );
+    assert!(
+        store
+            .edited_facts(ids[0])
+            .expect("edited")
+            .contains(EditedFacts::TITLE.union(EditedFacts::COMMENT))
+    );
+    assert_eq!(item_of(&store, ids[1]).title.as_deref(), Some("Harbour"));
+    assert!(
+        !store
+            .edited_facts(ids[1])
+            .expect("edited")
+            .contains(EditedFacts::TITLE)
+    );
+    // Read, it writes nothing until the user changes the item.
+    assert_eq!(store.sidecars_due(), Ok(Vec::new()));
+
+    // An edit the library holds stays.
+    store
+        .connection
+        .execute(
+            "UPDATE media_items SET title = 'Kept', edited = edited | ?2 WHERE id = ?1",
+            params![ids[2].get(), EditedFacts::TITLE.bits()],
+        )
+        .expect("edited");
+    store
+        .record_file_facts(&[(ids[2], from_sidecar)], &TimeZone::UTC)
+        .expect("read");
+    assert_eq!(item_of(&store, ids[2]).title.as_deref(), Some("Kept"));
+
+    // Changed, the item's sidecar is to hold what it already does.
+    store.create_tag(&untagged("Trip"), &ids[..1]).expect("tag");
+    let due = store.sidecars_due().expect("due");
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].wanted.title, Some(title));
+    assert_eq!(due[0].wanted.comment.as_deref(), Some("Boats"));
+}
+
+#[test]
+fn a_title_glister_wrote_is_no_newer_value_when_read_back() {
+    let (mut store, ids) = titled_photos(1);
+    store.create_tag(&untagged("Trip"), &ids).expect("tag");
+    let written = store.sidecars_due().expect("due")[0].wanted.clone();
+    store
+        .record_sidecars(&[(ids[0], written.clone())])
+        .expect("recorded");
+    // The title is no longer an edit: the file now says another one.
+    store
+        .connection
+        .execute(
+            "UPDATE media_items SET title = 'Quay', edited = edited & ~?2 WHERE id = ?1",
+            params![ids[0].get(), EditedFacts::TITLE.bits()],
+        )
+        .expect("not edited");
+
+    let stale = FileFacts {
+        title: Some("Quay".to_owned()),
+        sidecar_title: written.title,
+        ..FileFacts::default()
+    };
+    store
+        .record_file_facts(&[(ids[0], stale)], &TimeZone::UTC)
+        .expect("read again");
+
+    assert_eq!(item_of(&store, ids[0]).title.as_deref(), Some("Quay"));
+    let due = store.sidecars_due().expect("due");
+    assert_eq!(due[0].wanted.title, None, "Glister's title comes out");
+}
+
+#[test]
+fn tagging_thousands_of_items_marks_them_in_one_quick_change() {
+    let (mut store, ids) = titled_photos(5000);
+
+    let started = std::time::Instant::now();
+    store.create_tag(&untagged("Trip"), &ids).expect("tag");
+    let elapsed = started.elapsed();
+
+    assert_eq!(store.sidecars_due().map(|due| due.len()), Ok(5000));
+    assert_eq!(store.keywords_due().map(|due| due.len()), Ok(5000));
+    // Generous for a debug build on a loaded machine.
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
 }

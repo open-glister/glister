@@ -61,6 +61,7 @@ pub fn read_file_and_sidecar(
     zone: &TimeZone,
 ) -> Option<FileFacts> {
     let file = fs::metadata(path).ok()?;
+    let sidecar = sidecar.and_then(metadata::read_sidecar);
     let facts = match kind {
         MediaKind::Photo => match metadata::read_photo_metadata(path) {
             Ok(metadata) => photo_facts(path, name, &metadata),
@@ -85,8 +86,11 @@ pub fn read_file_and_sidecar(
         file_size: Some(file.len()),
         modified_unix: file.modified().ok().map(crate::folder_import::unix_seconds),
         sidecar_captured: sidecar
-            .and_then(metadata::read_sidecar_capture_time)
+            .as_ref()
+            .and_then(|sidecar| sidecar.captured)
             .and_then(capture_time),
+        sidecar_title: sidecar.as_ref().and_then(|sidecar| sidecar.title.clone()),
+        sidecar_comment: sidecar.and_then(|sidecar| sidecar.description),
         ..facts
     })
 }
@@ -122,6 +126,8 @@ fn photo_facts(path: &Path, name: &OsStr, metadata: &PhotoMetadata) -> FileFacts
         title: metadata.title.clone(),
         comment: metadata.comment.clone(),
         sidecar_captured: None,
+        sidecar_title: None,
+        sidecar_comment: None,
         capture: Some(CaptureFacts {
             camera_make: metadata.camera_make.clone(),
             camera_model: metadata.camera_model.clone(),

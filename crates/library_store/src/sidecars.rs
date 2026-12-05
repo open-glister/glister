@@ -6,43 +6,48 @@
 //! The library database stays the source of truth. Each edited value is
 //! mirrored to the item's sidecar, written after the change is committed,
 //! off the user interface's thread. An item records what its sidecar was
-//! last written with: an item whose edited capture time differs is due.
-//! So nothing has to remember to ask for a write, and a change Glister
-//! had no time to write (it stopped, or the write failed) is written at
-//! the next start.
+//! last written with: an item whose values differ is due. So nothing has
+//! to remember to ask for a write, and a change Glister had no time to
+//! write (it stopped, or the write failed) is written at the next start.
 //!
 //! Only edited values go there: a value still equal to the file's own
 //! needs no sidecar. Favourites, albums and People are never written.
 //!
-//! Tags go there as keywords ([`LibraryStore::keywords_due`]) once an
-//! item's tags were edited: once their paths differ from those Shotwell
-//! gave it (a tag renamed or deleted in Glister counts), or it had none
-//! from Shotwell and has some now. Its sidecar then
-//! mirrors all of them, and is due whenever they differ from the keywords
-//! last written there. Tags no item had edited are never written, and an
-//! undone change makes the item's tags Shotwell's again: what Glister
-//! wrote comes back out.
+//! An edited capture time is always mirrored. The other values are
+//! mirrored once the user changed the item in Glister: its date or its
+//! tags (`media_items.sidecar_mirror`, set by those changes and never
+//! cleared). Its sidecar then holds its edited title (`dc:title`) and
+//! comment (`dc:description`) too, and the keywords of all its tags. An
+//! item the user did not change since this was introduced gets nothing
+//! more: no sidecar is written for the many values Shotwell imported.
 //!
-//! An item whose capture time is no longer an edit (its change was
-//! undone) while its sidecar holds the one Glister wrote is due too: that
-//! date comes back out of the sidecar.
+//! Tags go there as keywords ([`LibraryStore::keywords_due`]) for those
+//! items, and for those whose tags were edited before then: whose tag
+//! paths differ from those Shotwell gave it (a tag renamed or deleted in
+//! Glister counts), or that had none from Shotwell and have some now. Its
+//! sidecar mirrors all of them, and is due whenever they differ from the
+//! keywords last written there.
+//!
+//! A value no longer to mirror (its change was undone, or a Shotwell
+//! import cleared it) while the sidecar holds the one Glister wrote is due
+//! too: that value comes back out of the sidecar.
 
 use glister_domain::{CaptureTime, MediaItemId, RelativePath};
-use rusqlite::{params, types::Type};
+use rusqlite::{Connection, params};
 
 use crate::{
     EditedFacts, LibraryStore, StoreResult,
     codec::{captured_from_db, id_from_db, path_from_db},
+    items::id_array,
 };
 
-/// What an item's sidecar is due.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum SidecarChange {
-    /// Writing the item's edited capture time.
-    Write(CaptureTime),
-    /// Taking out the capture time Glister wrote there: the item no
-    /// longer has an edited one.
-    Remove(CaptureTime),
+/// The values of an item its sidecar mirrors besides its keywords, each
+/// `None` where there is none to hold.
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+pub struct SidecarValues {
+    pub captured: Option<CaptureTime>,
+    pub title: Option<String>,
+    pub comment: Option<String>,
 }
 
 /// An item whose sidecar does not hold what the library says yet.
@@ -50,7 +55,11 @@ pub enum SidecarChange {
 pub struct SidecarDue {
     pub id: MediaItemId,
     pub path: RelativePath,
-    pub change: SidecarChange,
+    /// What its sidecar is to hold of Glister's.
+    pub wanted: SidecarValues,
+    /// What Glister last wrote there, to take back out where no longer
+    /// wanted.
+    pub written: SidecarValues,
 }
 
 /// Keywords for a sidecar: the names of an item's tags (`dc:subject`) and
@@ -90,71 +99,91 @@ const KEYWORD_NAME: i64 = 0;
 /// ...and of its path (`lr:hierarchicalSubject`).
 const KEYWORD_PATH: i64 = 1;
 
-/// The capture time at `index` and the UTC offset after it, which must
-/// not be NULL.
-fn capture_time(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<CaptureTime> {
-    captured_from_db(row, index)?.ok_or_else(|| {
-        rusqlite::Error::InvalidColumnType(index, "a capture time".to_owned(), Type::Null)
-    })
-}
-
 impl LibraryStore {
     /// Every item whose sidecar is due a change, in one query: those with
-    /// an edited capture time it does not hold yet, and those without one
-    /// whose sidecar holds a capture time Glister wrote. An item waiting to
-    /// be read again (after a Shotwell import) waits for it: reading it may
-    /// bring an edit back.
+    /// an edited value to mirror that it does not hold yet, and those
+    /// whose sidecar holds a value Glister wrote that is no longer to
+    /// mirror. A value no longer to mirror on an item waiting to be read
+    /// again (after a Shotwell import) waits for it: reading it may bring
+    /// an edit back.
     pub fn sidecars_due(&self) -> StoreResult<Vec<SidecarDue>> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT id, relative_path, \
-                    edited & ?1 <> 0 AND captured_local IS NOT NULL AS has_edit, \
-                    captured_local, captured_utc_offset, \
-                    sidecar_captured_local, sidecar_captured_utc_offset \
-             FROM media_items \
-             WHERE CASE WHEN edited & ?1 <> 0 AND captured_local IS NOT NULL \
-                        THEN sidecar_captured_local IS NOT captured_local \
-                             OR sidecar_captured_utc_offset IS NOT captured_utc_offset \
-                        ELSE sidecar_captured_local IS NOT NULL AND file_facts_read = 1 END \
+            "WITH mirror AS ( \
+                 SELECT id, relative_path, \
+                     CASE WHEN edited & ?1 <> 0 AND captured_local IS NOT NULL \
+                          THEN captured_local \
+                          WHEN file_facts_read = 0 THEN sidecar_captured_local END \
+                         AS wanted_local, \
+                     CASE WHEN edited & ?1 <> 0 AND captured_local IS NOT NULL \
+                          THEN captured_utc_offset \
+                          WHEN file_facts_read = 0 THEN sidecar_captured_utc_offset END \
+                         AS wanted_offset, \
+                     CASE WHEN sidecar_mirror = 1 AND edited & ?2 <> 0 THEN NULLIF(title, '') \
+                          WHEN file_facts_read = 0 THEN sidecar_title END AS wanted_title, \
+                     CASE WHEN sidecar_mirror = 1 AND edited & ?3 <> 0 THEN NULLIF(comment, '') \
+                          WHEN file_facts_read = 0 THEN sidecar_comment END AS wanted_comment, \
+                     sidecar_captured_local, sidecar_captured_utc_offset, \
+                     sidecar_title, sidecar_comment \
+                 FROM media_items) \
+             SELECT id, relative_path, wanted_local, wanted_offset, wanted_title, \
+                    wanted_comment, sidecar_captured_local, sidecar_captured_utc_offset, \
+                    sidecar_title, sidecar_comment \
+             FROM mirror \
+             WHERE wanted_local IS NOT sidecar_captured_local \
+                OR wanted_offset IS NOT sidecar_captured_utc_offset \
+                OR wanted_title IS NOT sidecar_title \
+                OR wanted_comment IS NOT sidecar_comment \
              ORDER BY id",
         )?;
         let due = statement
-            .query_map([EditedFacts::CAPTURE_TIME.bits()], |row| {
-                let has_edit: bool = row.get(2)?;
-                Ok(SidecarDue {
-                    id: id_from_db(row, 0, MediaItemId::new)?,
-                    path: path_from_db(row, 1)?,
-                    change: if has_edit {
-                        SidecarChange::Write(capture_time(row, 3)?)
-                    } else {
-                        SidecarChange::Remove(capture_time(row, 5)?)
-                    },
-                })
-            })?
+            .query_map(
+                [
+                    EditedFacts::CAPTURE_TIME.bits(),
+                    EditedFacts::TITLE.bits(),
+                    EditedFacts::COMMENT.bits(),
+                ],
+                |row| {
+                    let values = |first: usize| -> rusqlite::Result<SidecarValues> {
+                        Ok(SidecarValues {
+                            captured: captured_from_db(row, first)?,
+                            title: row.get(first + 2)?,
+                            comment: row.get(first + 3)?,
+                        })
+                    };
+                    Ok(SidecarDue {
+                        id: id_from_db(row, 0, MediaItemId::new)?,
+                        path: path_from_db(row, 1)?,
+                        wanted: values(2)?,
+                        written: values(6)?,
+                    })
+                },
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(due)
     }
 
-    /// Records that the sidecars of `written` hold these capture times
-    /// (`None`: none Glister wrote), in one transaction. An item changed
-    /// again meanwhile stays due.
-    pub fn record_sidecars(
-        &mut self,
-        written: &[(MediaItemId, Option<CaptureTime>)],
-    ) -> StoreResult<()> {
+    /// Records that the sidecars of `written` hold these values of
+    /// Glister's, in one transaction. An item changed again meanwhile
+    /// stays due.
+    pub fn record_sidecars(&mut self, written: &[(MediaItemId, SidecarValues)]) -> StoreResult<()> {
         let transaction = self.connection.transaction()?;
         {
             let mut record = transaction.prepare_cached(
                 "UPDATE media_items \
-                 SET sidecar_captured_local = ?2, sidecar_captured_utc_offset = ?3 \
+                 SET sidecar_captured_local = ?2, sidecar_captured_utc_offset = ?3, \
+                     sidecar_title = ?4, sidecar_comment = ?5 \
                  WHERE id = ?1",
             )?;
-            for (id, captured) in written {
+            for (id, values) in written {
                 record.execute(params![
                     id.get(),
-                    captured.map(|captured| captured.local.seconds()),
-                    captured
+                    values.captured.map(|captured| captured.local.seconds()),
+                    values
+                        .captured
                         .and_then(|captured| captured.utc_offset)
                         .map(|offset| offset.seconds()),
+                    values.title,
+                    values.comment,
                 ])?;
             }
         }
@@ -163,10 +192,11 @@ impl LibraryStore {
     }
 
     /// Every item whose sidecar is due its keywords, with them, in one
-    /// query: those whose tags were edited and differ from the keywords
-    /// last written, those whose sidecar holds keywords Glister wrote
-    /// while their tags are no longer edited, and those claimed for a
-    /// write never recorded, which may have replaced the sidecar.
+    /// query: those the user changed in Glister or whose tags were edited,
+    /// with tags that differ from the keywords last written, those whose
+    /// sidecar holds keywords Glister wrote while neither is true any more,
+    /// and those claimed for a write never recorded, which may have
+    /// replaced the sidecar.
     pub fn keywords_due(&self) -> StoreResult<Vec<KeywordsDue>> {
         let mut statement = self.connection.prepare_cached(
             "WITH RECURSIVE \
@@ -186,7 +216,9 @@ impl LibraryStore {
                                       EXCEPT SELECT item_id, path FROM from_shotwell) \
                  UNION \
                  SELECT item_id FROM (SELECT item_id, path FROM from_shotwell \
-                                      EXCEPT SELECT item_id, path FROM tagged)), \
+                                      EXCEPT SELECT item_id, path FROM tagged) \
+                 UNION \
+                 SELECT id FROM media_items WHERE sidecar_mirror = 1), \
              wanted (item_id, property, value) AS MATERIALIZED ( \
                  SELECT item_tags.item_id, ?1, tags.name \
                  FROM edited JOIN item_tags USING (item_id) \
@@ -306,4 +338,17 @@ impl LibraryStore {
         transaction.commit()?;
         Ok(())
     }
+}
+
+/// Marks `items` as changed by the user in Glister: from now on their
+/// sidecars mirror all their edited values and tags. One statement,
+/// however many items.
+pub(crate) fn mirror(connection: &Connection, items: &[MediaItemId]) -> rusqlite::Result<()> {
+    connection
+        .prepare_cached(
+            "UPDATE media_items SET sidecar_mirror = 1 \
+             WHERE id IN rarray(?1) AND sidecar_mirror = 0",
+        )?
+        .execute([id_array(items)])?;
+    Ok(())
 }

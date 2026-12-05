@@ -1149,6 +1149,25 @@
   3–4): +1.5–3 ms per search for words naming no place, +3–5 ms otherwise, all under 33 ms;
   lookups at search time cost +47–63 ms and were rejected (`docs/places.md`). The demo shows
   made-up places on its cards but its search ignores them.
+- 2026-12-05: sidecars carry titles and comments (#27, branch `sidecar-titles`), schema v29.
+  The same writer and queue as the dates: `write_values` writes the capture time, the title as
+  `dc:title` and the comment as `dc:description` (each an `rdf:Alt`, `x-default` only) in one
+  replace per item, and takes back out a value Glister wrote that is no longer an edit, only
+  where the sidecar still holds it. Tags stay `dc:subject` and `lr:hierarchicalSubject`.
+  No backfill: `media_items.sidecar_mirror` is set by a date or tag change made in Glister
+  (and by merging duplicates' tags), never by an import, and never cleared. Only such items
+  get their edited title and comment and all their tags (Shotwell's included) mirrored;
+  an edited date is still written as before. A v28 library upgrades with nothing due.
+  An undo takes its own change back out but leaves the item's other values mirrored. A
+  language alternative holding other languages, or another form, is refused, the sidecar left
+  as is. Carriage returns are written `&#xD;`. A rebuild reads `dc:title` and `dc:description`
+  back with the dates' rule (differs from the file's and from what Glister wrote, no edit held),
+  without marking the item or recording a write. Tests: Alt editing (new, changed, removed,
+  escaping, refusals), darktable, digiKam and a hand-made Lightroom sample kept byte for byte,
+  a sidecar changed meanwhile, no sidecar for untouched items, crash between write and record,
+  a rebuilt database reading the fields back, 5,000 items tagged in one call. Not measured on
+  a release build. Not done: tags read back from sidecars (darktable writes its own
+  `darktable|…` keywords to every sidecar; reading keywords into tags needs a decision).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

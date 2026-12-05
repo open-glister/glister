@@ -582,6 +582,8 @@ impl LibraryStore {
             removed.moved.extend(moved);
             removed.favourites.extend(favourite);
             if !tags.is_empty() {
+                // Its tags changed: its sidecar mirrors them.
+                crate::sidecars::mirror(&transaction, &[removal.keep])?;
                 removed.tagged.push(removal.keep);
             }
             if !albums.is_empty() {

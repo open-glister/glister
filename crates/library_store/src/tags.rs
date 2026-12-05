@@ -5,10 +5,10 @@
 //! or under another tag, and its name is unique among the tags beside it.
 //! Deleting a tag never deletes its items.
 //!
-//! An item's tags, once their paths differ from those Shotwell gave it
-//! (renamed or deleted tags included), are the user's edit, which its XMP
-//! sidecar mirrors (see [`crate::sidecars`]): that needs no mark, so
-//! undoing a change puts the sidecar back too.
+//! A change to an item's tags marks it changed by the user: its XMP
+//! sidecar mirrors all its tags from then on, and its other edited values
+//! (see [`crate::sidecars`]). Undoing the change takes what it added back
+//! out of the sidecar; the item's other tags stay there.
 //!
 //! Each change is one call over a set of items, in one transaction, and
 //! returns what it changed, so that it can be undone exactly. A deleted
@@ -28,6 +28,7 @@ use crate::{
     LibraryStore, SidecarKeywords, StoreError, StoreResult,
     codec::{id_from_db, optional_id_from_db},
     items::id_array,
+    sidecars::mirror,
 };
 
 /// A tag as the sidebar lists it, with the number of items not in the
@@ -94,7 +95,7 @@ fn check_name(
 }
 
 /// Puts `tag` on those of `items` still in the library that do not carry
-/// it yet. Returns those.
+/// it yet, whose sidecars then mirror their tags. Returns those.
 fn add_items(
     transaction: &Transaction<'_>,
     tag: TagId,
@@ -111,6 +112,7 @@ fn add_items(
             id_from_db(row, 0, MediaItemId::new)
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    mirror(transaction, &added)?;
     Ok(added)
 }
 
@@ -133,7 +135,8 @@ impl LibraryStore {
         Ok(id)
     }
 
-    /// Renames `tag`; it stays where it is, with its items.
+    /// Renames `tag`; it stays where it is, with its items, whose sidecars
+    /// then mirror their tags.
     pub fn rename_tag(&mut self, tag: TagId, name: &str) -> StoreResult<()> {
         let transaction = self.connection.transaction()?;
         let parent: Option<Option<i64>> = transaction
@@ -151,13 +154,25 @@ impl LibraryStore {
             "UPDATE tags SET name = ?2 WHERE id = ?1",
             params![tag.get(), name],
         )?;
+        // The paths of its items' tags change, and those of the items of
+        // the tags under it.
+        transaction.execute(
+            "WITH RECURSIVE below (id) AS ( \
+                 SELECT ?1 \
+                 UNION ALL \
+                 SELECT t.id FROM tags AS t JOIN below AS b ON t.parent_id = b.id) \
+             UPDATE media_items SET sidecar_mirror = 1 \
+             WHERE sidecar_mirror = 0 \
+               AND id IN (SELECT item_id FROM item_tags WHERE tag_id IN below)",
+            [tag.get()],
+        )?;
         transaction.commit()?;
         Ok(())
     }
 
     /// Deletes `tag` and the tags under it. Their items stay in the
-    /// library. Returns them all as they were, each tag after the one it
-    /// sits under.
+    /// library, and their sidecars mirror their tags. Returns them all as
+    /// they were, each tag after the one it sits under.
     pub fn delete_tag(&mut self, tag: TagId) -> StoreResult<Vec<DeletedTag>> {
         let transaction = self.connection.transaction()?;
         check_tag(&transaction, tag)?;
@@ -217,6 +232,9 @@ impl LibraryStore {
                 deleted[index[&id]].shotwell_names.push(row.get(1)?);
             }
         }
+        for deleted in &deleted {
+            mirror(&transaction, &deleted.items)?;
+        }
         // The tags under it, and every membership, go with it; the
         // Shotwell names that mapped to them map to nothing.
         transaction.execute("DELETE FROM tags WHERE id = ?1", [tag.get()])?;
@@ -273,7 +291,8 @@ impl LibraryStore {
     }
 
     /// Takes `tag` off `items`; they stay in the library, and keep the
-    /// tags under it. Returns those that carried it.
+    /// tags under it. Returns those that carried it, whose sidecars then
+    /// mirror their tags.
     pub fn remove_tag(
         &mut self,
         tag: TagId,
@@ -292,6 +311,7 @@ impl LibraryStore {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
+        mirror(&transaction, &removed)?;
         transaction.commit()?;
         Ok(removed)
     }

@@ -7,14 +7,15 @@
 //! (Lightroom's name) would describe both.
 //!
 //! Glister writes only standard properties there, and never the picture
-//! itself. An existing sidecar is edited as text ([`crate::xmp_text`]):
-//! every byte other programs wrote stays. A sidecar that cannot be edited
-//! safely is left as it is, and the write refused.
+//! itself: the capture time, title and comment ([`write_values`]) and the
+//! keywords ([`write_keywords`]). An existing sidecar is edited as text
+//! ([`crate::xmp_text`]): every byte other programs wrote stays. A sidecar
+//! that cannot be edited safely is left as it is, and the write refused.
 //!
-//! When an item's capture time is no longer an edit (its change was
-//! undone), Glister takes the date it wrote back out of the sidecar
-//! ([`remove_capture_time`]). A sidecar left exactly as Glister creates
-//! one, holding nothing, is deleted; any other keeps everything else.
+//! When an item no longer has a value Glister wrote (its change was
+//! undone, or its title removed), Glister takes that value back out of
+//! the sidecar. A sidecar left exactly as Glister creates one, holding
+//! nothing, is deleted; any other keeps everything else.
 //!
 //! A write never leaves a half-written sidecar:
 //!
@@ -55,8 +56,8 @@ use jiff::{SignedDuration, civil};
 use tempfile::TempPath;
 
 use crate::xmp_text::{
-    self, DATE_CREATED, DATE_TIME_ORIGINAL, HIERARCHICAL_SUBJECT, MAX_DOCUMENT_BYTES, SUBJECT,
-    Unsupported,
+    self, DATE_CREATED, DATE_TIME_ORIGINAL, DESCRIPTION, HIERARCHICAL_SUBJECT, MAX_DOCUMENT_BYTES,
+    SUBJECT, TITLE, Unsupported,
 };
 
 /// The sidecar of the file at `file`: the same path with `.xmp` added.
@@ -158,65 +159,92 @@ impl From<Unsupported> for SidecarError {
     }
 }
 
-/// Writes `captured` to the sidecar of the library file `file`, under the
-/// library folder `root`, as `exif:DateTimeOriginal` and
-/// `photoshop:DateCreated`: the original date in XMP, as darktable,
-/// digiKam, Immich and GNOME's file indexer read it, and its form in the
-/// Metadata Working Group's guidelines, which require both to agree. Each
-/// holds the wall-clock time, with its UTC offset when known.
-pub fn write_capture_time(
+/// The values Glister mirrors to a sidecar besides the keywords, each as
+/// the library holds it, `None` where it holds none to write there.
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+pub struct Values {
+    /// The capture time, as `exif:DateTimeOriginal` and
+    /// `photoshop:DateCreated`: the original date in XMP, as darktable,
+    /// digiKam, Immich and GNOME's file indexer read it, and its form in
+    /// the Metadata Working Group's guidelines, which require both to
+    /// agree. Each holds the wall-clock time, with its UTC offset when
+    /// known.
+    pub captured: Option<CaptureTime>,
+    /// The title, as `dc:title` in the default language.
+    pub title: Option<String>,
+    /// The comment, as `dc:description` in the default language: the
+    /// Metadata Working Group's description.
+    pub description: Option<String>,
+}
+
+impl Values {
+    pub fn is_empty(&self) -> bool {
+        self.captured.is_none() && self.title.is_none() && self.description.is_none()
+    }
+}
+
+/// Writes the values Glister `wanted` to the sidecar of the library file
+/// `file`, under the library folder `root`, where Glister `written` others
+/// before:
+///
+/// - each value wanted is written, replacing what the sidecar held there;
+/// - a value written before and no longer wanted is taken back out, only
+///   if the sidecar still holds it: a value another program wrote since
+///   stays, as does everything else in the sidecar.
+///
+/// Nothing wanted and no sidecar: none is created. A sidecar then left
+/// exactly as Glister creates one, holding nothing, is deleted. A sidecar
+/// missing or holding none of the values to take out is left as it is.
+pub fn write_values(
     root: &Path,
     file: &RelativePath,
-    captured: CaptureTime,
+    wanted: &Values,
+    written: &Values,
 ) -> Result<Written, SidecarError> {
-    let value = xmp_date(captured).ok_or(SidecarError::Refused(Refusal::DateOutOfRange))?;
+    let date = |time: Option<CaptureTime>| {
+        time.map(|time| xmp_date(time).ok_or(SidecarError::Refused(Refusal::DateOutOfRange)))
+            .transpose()
+    };
+    let (wanted_date, written_date) = (date(wanted.captured)?, date(written.captured)?);
     let (folder, name) = sidecar_location(root, file)?;
     update(&folder, &name, |current| {
+        if current.is_none() && wanted.is_empty() {
+            return Ok(Edit::Keep);
+        }
         let mut text = current.unwrap_or(xmp_text::NEW_SIDECAR).to_owned();
         let mut changed = current.is_none();
         for property in [DATE_TIME_ORIGINAL, DATE_CREATED] {
-            if let Some(edited) = xmp_text::set_property(&text, property, &value)? {
+            let edited = match (&wanted_date, &written_date) {
+                (Some(value), _) => xmp_text::set_property(&text, property, value)?,
+                (None, Some(value)) => xmp_text::remove_property(&text, property, value)?,
+                (None, None) => None,
+            };
+            if let Some(edited) = edited {
                 text = edited;
                 changed = true;
             }
         }
-        Ok(if changed {
-            Edit::Replace(text)
-        } else {
-            Edit::Keep
-        })
-    })
-}
-
-/// Takes the capture time Glister `written` to the sidecar of the library
-/// file `file`, under `root`, back out of it: each of
-/// `exif:DateTimeOriginal` and `photoshop:DateCreated` that still holds
-/// that value goes. A value another program wrote since stays, as does
-/// everything else in the sidecar. A sidecar then left exactly as Glister
-/// creates one, before it adds a date, held nothing but Glister's date:
-/// it is deleted. A sidecar that is missing, or holds neither value, is
-/// left as it is.
-pub fn remove_capture_time(
-    root: &Path,
-    file: &RelativePath,
-    written: CaptureTime,
-) -> Result<Written, SidecarError> {
-    let value = xmp_date(written).ok_or(SidecarError::Refused(Refusal::DateOutOfRange))?;
-    let (folder, name) = sidecar_location(root, file)?;
-    update(&folder, &name, |current| {
-        let Some(mut text) = current.map(str::to_owned) else {
-            return Ok(Edit::Keep);
-        };
-        let mut changed = false;
-        for property in [DATE_TIME_ORIGINAL, DATE_CREATED] {
-            if let Some(edited) = xmp_text::remove_property(&text, property, &value)? {
+        for (property, wanted, written) in [
+            (TITLE, &wanted.title, &written.title),
+            (DESCRIPTION, &wanted.description, &written.description),
+        ] {
+            let edited = match (wanted, written) {
+                (Some(value), _) => xmp_text::set_alt_default(&text, property, Some(value))?,
+                (None, Some(value))
+                    if xmp_text::alt_default(&text, property)?.as_ref() == Some(value) =>
+                {
+                    xmp_text::set_alt_default(&text, property, None)?
+                }
+                (None, _) => None,
+            };
+            if let Some(edited) = edited {
                 text = edited;
                 changed = true;
             }
         }
         Ok(if !changed {
             Edit::Keep
-        } else if text == xmp_text::NEW_SIDECAR {
+        } else if current.is_some() && text == xmp_text::NEW_SIDECAR {
             Edit::Delete
         } else {
             Edit::Replace(text)

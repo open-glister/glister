@@ -13,9 +13,9 @@
 //!
 //! An edited value is never replaced by reading the file. It is written to
 //! the file's XMP sidecar (see [`crate::sidecars`]); the original is never
-//! written. A capture time read from that sidecar, where it differs from
-//! the file's, is the user's too ([`sidecar_time`]): so a library whose
-//! database was lost gets its dates back.
+//! written. A capture time, title or comment read from that sidecar, where
+//! it differs from the file's, is the user's too ([`sidecar_time`]): so a
+//! library whose database was lost gets them back.
 //!
 //! A later Shotwell import changes a value only where Shotwell's changed
 //! since the import before, comparing what Shotwell stores (its capture
@@ -181,10 +181,67 @@ pub(crate) fn sidecar_time(
         a.local == b.local
             && (a.utc_offset == b.utc_offset || a.utc_offset.is_none() || b.utc_offset.is_none())
     };
-    sidecar.filter(|time| {
-        !edited.contains(EditedFacts::CAPTURE_TIME)
-            && !file.is_some_and(|file| same(file, *time))
-            && !written.is_some_and(|written| same(written, *time))
+    from_sidecar(
+        edited.contains(EditedFacts::CAPTURE_TIME),
+        file.as_ref(),
+        sidecar,
+        written.as_ref(),
+        |a, b| same(*a, *b),
+    )
+}
+
+/// The title an item takes from its file's XMP sidecar, by the rule of
+/// [`sidecar_time`]: one that differs from the file's own and from what
+/// Glister last `written` there fills in a title the library holds no edit
+/// for. A blank one is no title.
+pub(crate) fn sidecar_title(
+    edited: EditedFacts,
+    file: Option<&str>,
+    sidecar: Option<String>,
+    written: Option<&str>,
+) -> Option<String> {
+    from_sidecar(
+        edited.contains(EditedFacts::TITLE),
+        file,
+        sidecar.filter(|title| !title.trim().is_empty()),
+        written,
+        same_text,
+    )
+}
+
+/// The comment an item takes from its file's XMP sidecar, by the rule of
+/// [`sidecar_time`]. A blank one is no comment.
+pub(crate) fn sidecar_comment(
+    edited: EditedFacts,
+    file: Option<&str>,
+    sidecar: Option<String>,
+    written: Option<&str>,
+) -> Option<String> {
+    from_sidecar(
+        edited.contains(EditedFacts::COMMENT),
+        file,
+        sidecar.filter(|comment| !comment.trim().is_empty()),
+        written,
+        same_comment,
+    )
+}
+
+/// The value of a fact a sidecar states, unless the fact is `edited` or
+/// the value is the `same` as the file's or as the one Glister `written`.
+fn from_sidecar<T, F: ?Sized>(
+    edited: bool,
+    file: Option<&F>,
+    sidecar: Option<T>,
+    written: Option<&F>,
+    same: impl Fn(&F, &F) -> bool,
+) -> Option<T>
+where
+    T: std::borrow::Borrow<F>,
+{
+    sidecar.filter(|value| {
+        !edited
+            && !file.is_some_and(|file| same(file, value.borrow()))
+            && !written.is_some_and(|written| same(written, value.borrow()))
     })
 }
 

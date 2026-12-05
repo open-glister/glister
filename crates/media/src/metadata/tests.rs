@@ -471,6 +471,8 @@ fn a_sidecar_states_its_original_date_but_not_the_digitised_one() {
         write_fixture(&dir, name, text.as_bytes())
     };
     let date = |text| xmp::parse_date_time(text).expect("date");
+    let read_sidecar_capture_time =
+        |path: &Path| read_sidecar(path).and_then(|sidecar| sidecar.captured);
 
     let both = sidecar(
         "both.jpg.xmp",
@@ -501,6 +503,52 @@ fn a_sidecar_states_its_original_date_but_not_the_digitised_one() {
     );
     let malformed = write_fixture(&dir, "malformed.jpg.xmp", b"<x:xmpmeta");
     assert_eq!(read_sidecar_capture_time(&malformed), None);
+}
+
+#[test]
+fn a_sidecar_states_its_title_and_description_as_written() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let title = "<b> & \"quoted\" 'too' \u{1F305}\nsecond line\r\nthird ";
+    let sidecar = write_fixture(
+        &dir,
+        "photo.jpg.xmp",
+        format!(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF \
+             xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+             <rdf:Description rdf:about=\"\" xmlns:dc=\"{NS_DC}\">\
+             <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">&lt;b&gt; &amp; &quot;quoted&quot; \
+             &apos;too&apos; \u{1F305}\nsecond line&#xD;\nthird </rdf:li></rdf:Alt></dc:title>\
+             <dc:description><rdf:Alt><rdf:li xml:lang=\"fr-FR\">Plage</rdf:li>\
+             <rdf:li xml:lang=\"x-default\">Beach</rdf:li></rdf:Alt></dc:description>\
+             </rdf:Description></rdf:RDF></x:xmpmeta>",
+            NS_DC = xmp::NS_DC,
+        )
+        .as_bytes(),
+    );
+
+    assert_eq!(
+        read_sidecar(&sidecar),
+        Some(SidecarMetadata {
+            captured: None,
+            title: Some(title.to_owned()),
+            description: Some("Beach".to_owned()),
+        })
+    );
+
+    let blank = write_fixture(
+        &dir,
+        "blank.jpg.xmp",
+        format!(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF \
+             xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+             <rdf:Description rdf:about=\"\" xmlns:dc=\"{NS_DC}\">\
+             <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\"> </rdf:li></rdf:Alt></dc:title>\
+             </rdf:Description></rdf:RDF></x:xmpmeta>",
+            NS_DC = xmp::NS_DC,
+        )
+        .as_bytes(),
+    );
+    assert_eq!(read_sidecar(&blank), Some(SidecarMetadata::default()));
 }
 
 /// A WebP file of `chunks` (four-character code, payload), each padded to

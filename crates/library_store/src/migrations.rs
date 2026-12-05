@@ -17,7 +17,7 @@ use crate::{
         SCHEMA_V12_SQL, SCHEMA_V13_SQL, SCHEMA_V14_SQL, SCHEMA_V15_SQL, SCHEMA_V16_SQL,
         SCHEMA_V17_SQL, SCHEMA_V18_SQL, SCHEMA_V19_SQL, SCHEMA_V20_SQL, SCHEMA_V21_SQL,
         SCHEMA_V22_SQL, SCHEMA_V23_SQL, SCHEMA_V24_SQL, SCHEMA_V25_SQL, SCHEMA_V26_SQL,
-        SCHEMA_V27_SQL, SCHEMA_V28_SQL,
+        SCHEMA_V27_SQL, SCHEMA_V28_SQL, SCHEMA_V29_SQL,
     },
     shotwell::shotwell_levels,
 };
@@ -200,9 +200,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V28_SQL,
         then: None,
     },
+    Migration {
+        version: 29,
+        description: "sidecars mirroring titles and comments of the items changed from now on",
+        sql: SCHEMA_V29_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 28;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 29;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -1341,6 +1347,27 @@ mod tests {
     #[test]
     fn a_version_9_library_has_its_edited_capture_times_due_in_sidecars() {
         sidecars_due_after_upgrade_from(9);
+    }
+
+    #[test]
+    fn a_version_28_library_writes_no_title_until_the_user_changes_an_item() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 28).expect("version 28");
+        // An edited title and comment, read, on an item whose tags or date
+        // the user may have changed before.
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
+                    imported_at_unix, title, comment, edited, file_facts_read) \
+                    VALUES (1, 0, X'61', 10, 'image/jpeg', 0, 'Harbour', 'Boats', 12, 1);",
+            )
+            .expect("insert");
+
+        let store = crate::LibraryStore::from_connection(connection, None).expect("upgrade");
+
+        assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
+        assert_eq!(store.sidecars_due(), Ok(Vec::new()));
+        assert_eq!(store.keywords_due(), Ok(Vec::new()));
     }
 
     #[test]

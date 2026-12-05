@@ -25,12 +25,12 @@ use jiff::tz::TimeZone;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::{
-    EditedFacts, LibraryStore, StoreError, StoreResult,
+    EditedFacts, LibraryStore, SidecarValues, StoreError, StoreResult,
     codec::{
         captured_from_db, described_columns, described_from_row, id_from_db, kind_from_db,
         path_from_db, write_described,
     },
-    edits::{Described, Incoming, reconcile, sidecar_time},
+    edits::{Described, Incoming, reconcile, sidecar_comment, sidecar_time, sidecar_title},
 };
 
 /// An item whose file has not been read yet.
@@ -65,6 +65,11 @@ pub struct FileFacts {
     pub comment: Option<String>,
     /// The capture time the file's XMP sidecar states, if any.
     pub sidecar_captured: Option<CaptureTime>,
+    /// The title the file's XMP sidecar states (`dc:title`), if any.
+    pub sidecar_title: Option<String>,
+    /// The comment the file's XMP sidecar states (`dc:description`), if
+    /// any.
+    pub sidecar_comment: Option<String>,
 }
 
 /// The timeline columns of one item, compared before and after an update.
@@ -125,8 +130,8 @@ impl LibraryStore {
     /// or comment that the file contradicts or lacks is kept as the user's
     /// edit; a capture time without an offset is compared as a time on a
     /// clock in `zone`, this computer's. An edited value is never replaced.
-    /// A capture time the file's XMP sidecar states fills in one the library
-    /// holds no edit for (see `edits::sidecar_time`).
+    /// A capture time, title or comment the file's XMP sidecar states fills
+    /// in one the library holds no edit for (see `edits::sidecar_time`).
     pub fn record_file_facts(
         &mut self,
         facts: &[(MediaItemId, FileFacts)],
@@ -186,7 +191,8 @@ pub(crate) fn record_facts(
         let mut stored = transaction.prepare_cached(concat!(
             "SELECT file_facts_read, ",
             described_columns!(),
-            ", sidecar_captured_local, sidecar_captured_utc_offset \
+            ", sidecar_captured_local, sidecar_captured_utc_offset, \
+                sidecar_title, sidecar_comment \
              FROM media_items WHERE id = ?1"
         ))?;
         let mut update = transaction.prepare_cached(
@@ -235,12 +241,13 @@ pub(crate) fn record_facts(
             let Some((already_read, described, edited, written)) = stored
                 .query_row([id.get()], |row| {
                     let (described, edited) = described_from_row(row, 1)?;
-                    Ok((
-                        row.get::<_, bool>(0)?,
-                        described,
-                        edited,
-                        captured_from_db(row, 8)?,
-                    ))
+                    // What Glister last wrote to the sidecar.
+                    let written = SidecarValues {
+                        captured: captured_from_db(row, 8)?,
+                        title: row.get(10)?,
+                        comment: row.get(11)?,
+                    };
+                    Ok((row.get::<_, bool>(0)?, described, edited, written))
                 })
                 .optional()?
             else {
@@ -259,9 +266,36 @@ pub(crate) fn record_facts(
             } else {
                 Incoming::FirstRead
             };
-            let from_sidecar =
-                sidecar_time(edited, facts.captured, facts.sidecar_captured, written);
+            let from_sidecar = sidecar_time(
+                edited,
+                facts.captured,
+                facts.sidecar_captured,
+                written.captured,
+            );
+            let title_from_sidecar = sidecar_title(
+                edited,
+                facts.title.as_deref(),
+                facts.sidecar_title.clone(),
+                written.title.as_deref(),
+            );
+            let comment_from_sidecar = sidecar_comment(
+                edited,
+                facts.comment.as_deref(),
+                facts.sidecar_comment.clone(),
+                written.comment.as_deref(),
+            );
             let (mut described, mut edited) = reconcile(described, edited, from_file, source, zone);
+            // Not recorded as written: unless the user changes the item,
+            // nothing is mirrored for it, and its sidecar keeps them as
+            // they are.
+            if let Some(title) = title_from_sidecar {
+                described.title = Some(title);
+                edited = edited.union(EditedFacts::TITLE);
+            }
+            if let Some(comment) = comment_from_sidecar {
+                described.comment = Some(comment);
+                edited = edited.union(EditedFacts::COMMENT);
+            }
             if let Some(time) = from_sidecar {
                 described.captured = Some(time);
                 edited = edited

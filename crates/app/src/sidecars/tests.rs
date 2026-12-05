@@ -58,11 +58,28 @@ struct Library {
 
 impl Library {
     fn new(count: usize) -> Self {
+        let library = Self::untouched(count, None);
+        let changed = library
+            .store()
+            .change_capture_times(&library.ids, CaptureTimeChange::Year(1990))
+            .expect("change");
+        let undo = changed.iter().map(CaptureTimeChanged::before).collect();
+        Self { undo, ..library }
+    }
+
+    /// A library of `count` pictures, each with `described` (a title and
+    /// a comment) as a Shotwell import gives them, read: the user's edits,
+    /// which their files lack. Nothing was changed in Glister.
+    fn untouched(count: usize, described: Option<(&str, &str)>) -> Self {
         let folder = tempfile::tempdir().expect("temporary folder");
         let root = folder.path().join("library");
         fs::create_dir_all(root.join("album")).expect("album");
         let items: Vec<_> = (0..count)
-            .map(|index| photo(&format!("album/{index}.jpg")))
+            .map(|index| MediaItem {
+                title: described.map(|(title, _)| title.to_owned()),
+                comment: described.map(|(_, comment)| comment.to_owned()),
+                ..photo(&format!("album/{index}.jpg"))
+            })
             .collect();
         let paths: Vec<_> = items.iter().map(|item| item.path.resolve(&root)).collect();
         for path in &paths {
@@ -86,16 +103,24 @@ impl Library {
         store
             .record_file_facts(&read, &jiff::tz::TimeZone::UTC)
             .expect("read");
-        let changed = store
-            .change_capture_times(&ids, CaptureTimeChange::Year(1990))
-            .expect("change");
-        let undo = changed.iter().map(CaptureTimeChanged::before).collect();
         Self {
             folder,
             paths,
             ids,
-            undo,
+            undo: Vec::new(),
         }
+    }
+
+    fn root(&self) -> PathBuf {
+        self.folder.path().join("library")
+    }
+
+    /// One pass of the writer, as `SidecarWriter::request` runs it.
+    fn write_all(&self, opened: &crate::library::Library) -> (SidecarCounts, SidecarCounts) {
+        (
+            write_due(opened, &mut HashSet::new()),
+            write_keywords_due(opened, &mut HashSet::new()),
+        )
     }
 
     fn album(&self) -> PathBuf {
@@ -321,4 +346,165 @@ fn tag(name: &str, parent: Option<glister_domain::TagId>) -> glister_domain::Tag
         name: name.to_owned(),
         parent,
     }
+}
+
+/// A title XML must escape, with an emoji and line breaks.
+const TITLE: &str = "<Harbour> & \"quay\" 'at' dusk \u{1F305}\nsecond line\r\nthird";
+
+const COMMENT: &str = "Boats & nets";
+
+#[test]
+fn no_sidecar_is_written_for_items_the_user_did_not_change() {
+    let library = Library::untouched(3, Some((TITLE, COMMENT)));
+    let opened = library.open();
+
+    let (values, keywords) = library.write_all(&opened);
+
+    assert_eq!(values, SidecarCounts::default());
+    assert_eq!(keywords, SidecarCounts::default());
+    assert!(library.paths.iter().all(|path| sidecar(path).is_none()));
+}
+
+#[test]
+fn a_changed_item_mirrors_its_title_comment_date_and_tags_and_loses_what_is_removed() {
+    let library = Library::untouched(2, Some((TITLE, COMMENT)));
+    let opened = library.open();
+    let mut store = library.store();
+    let places = store.create_tag(&tag("Places", None), &[]).expect("Places");
+    let france = store
+        .create_tag(&tag("France", Some(places)), &[])
+        .expect("France");
+    store
+        .create_tag(&tag("Paris", Some(france)), &library.ids[..1])
+        .expect("Paris");
+
+    let (values, keywords) = library.write_all(&opened);
+
+    assert_eq!((values.written, keywords.written), (1, 1));
+    let text = sidecar(&library.paths[0]).expect("sidecar");
+    assert!(
+        text.contains(
+            "<rdf:li xml:lang=\"x-default\">&lt;Harbour&gt; &amp; &quot;quay&quot; &apos;at&apos; \
+             dusk \u{1F305}\nsecond line&#xD;\nthird</rdf:li>"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("<rdf:li xml:lang=\"x-default\">Boats &amp; nets</rdf:li>"),
+        "{text}"
+    );
+    assert!(text.contains("<rdf:li>Paris</rdf:li>"), "{text}");
+    assert!(
+        text.contains("<rdf:li>Places|France|Paris</rdf:li>"),
+        "{text}"
+    );
+    // Its date is the file's own: not written.
+    assert!(!text.contains("Date"), "{text}");
+    assert_eq!(sidecar(&library.paths[1]), None, "the other is untouched");
+    assert_eq!(store.sidecars_due(), Ok(Vec::new()));
+
+    // Its date changed: it joins them.
+    store
+        .change_capture_times(&library.ids[..1], CaptureTimeChange::Year(1990))
+        .expect("date");
+    library.write_all(&opened);
+    let dated = sidecar(&library.paths[0]).expect("sidecar");
+    assert_eq!(
+        dated.replace(
+            "\n    exif:DateTimeOriginal=\"1990-03-12T12:00:00\"\n    \
+             photoshop:DateCreated=\"1990-03-12T12:00:00\"",
+            ""
+        ),
+        text
+    );
+
+    // The title is no longer an edit (as a Shotwell import clearing it
+    // leaves it): it alone comes back out.
+    rusqlite::Connection::open(library.folder.path().join("library.db"))
+        .expect("database")
+        .execute(
+            "UPDATE media_items SET title = NULL WHERE id = ?1",
+            [library.ids[0].get()],
+        )
+        .expect("cleared");
+    let (values, _) = library.write_all(&opened);
+
+    assert_eq!(values.written, 1, "{values:?}");
+    let untitled = sidecar(&library.paths[0]).expect("sidecar");
+    assert!(!untitled.contains("dc:title"), "{untitled}");
+    assert!(untitled.contains("Boats &amp; nets") && untitled.contains("1990-03-12"));
+    assert!(untitled.contains("Places|France|Paris"), "{untitled}");
+    library.assert_pictures_untouched();
+}
+
+#[test]
+fn a_change_committed_before_glister_stopped_is_written_at_the_next_start() {
+    let library = Library::untouched(1, Some((TITLE, COMMENT)));
+    library
+        .store()
+        .create_tag(&tag("Trip", None), &library.ids)
+        .expect("tag");
+    let due = library.store().sidecars_due().expect("due");
+
+    // Glister wrote the sidecar, then stopped before it recorded it.
+    let root = library.root();
+    write_values(
+        &root,
+        &due[0].path,
+        &values(&due[0].wanted),
+        &values(&due[0].written),
+    )
+    .expect("written");
+    let written = sidecar(&library.paths[0]).expect("sidecar");
+
+    // The next start finds it due, and its sidecar holding it already.
+    let (counts, keywords) = library.write_all(&library.open());
+
+    assert_eq!(counts.unchanged, 1, "{counts:?}");
+    assert_eq!(keywords.written, 1, "{keywords:?}");
+    assert_eq!(library.store().sidecars_due(), Ok(Vec::new()));
+    // Written once: the keywords join what was there.
+    let text = sidecar(&library.paths[0]).expect("sidecar");
+    assert_eq!(text.matches("<dc:title").count(), 1, "{text}");
+    assert_eq!(text.matches("<dc:description").count(), 1, "{text}");
+    assert!(written.contains("<dc:description"), "{written}");
+    assert!(text.contains("<rdf:li>Trip</rdf:li>"), "{text}");
+    library.assert_pictures_untouched();
+}
+
+#[test]
+fn a_rebuilt_library_reads_the_title_and_comment_back_from_the_sidecar() {
+    let library = Library::untouched(1, Some((TITLE, COMMENT)));
+    library
+        .store()
+        .change_capture_times(&library.ids, CaptureTimeChange::Year(1990))
+        .expect("date");
+    library.write_all(&library.open());
+    assert!(sidecar(&library.paths[0]).is_some_and(|text| text.contains("dc:title")));
+
+    // The database is lost: a new one, over the same files, whose import
+    // knew nothing of the title, comment or date.
+    let rebuilt = tempfile::tempdir().expect("temporary folder");
+    let mut store = LibraryStore::open(rebuilt.path().join("library.db")).expect("store");
+    store.set_library_root(&library.root()).expect("root");
+    let ids = store.insert_items(&[photo("album/0.jpg")]).expect("items");
+    let facts = crate::facts::read_file(
+        &library.paths[0],
+        glister_domain::MediaKind::Photo,
+        &jiff::tz::TimeZone::UTC,
+    )
+    .expect("facts");
+    store
+        .record_file_facts(&[(ids[0], facts)], &jiff::tz::TimeZone::UTC)
+        .expect("read");
+
+    let item = store.item(ids[0]).expect("item").expect("the item");
+    assert_eq!(item.title.as_deref(), Some(TITLE));
+    assert_eq!(item.comment.as_deref(), Some(COMMENT));
+    assert_eq!(
+        item.captured.map(|time| time.local),
+        Some(LocalDateTime::from_seconds(637_243_200)),
+        "1990-03-12 12:00:00"
+    );
+    library.assert_pictures_untouched();
 }

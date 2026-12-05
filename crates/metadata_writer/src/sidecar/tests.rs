@@ -6,7 +6,7 @@ use std::os::unix::fs::symlink;
 use glister_domain::{LocalDateTime, UtcOffset};
 
 use super::*;
-use crate::fixtures::{DARKTABLE, DIGIKAM};
+use crate::fixtures::{DARKTABLE, DIGIKAM, LIGHTROOM};
 
 /// Stands for a picture: the writer never reads it.
 const PHOTO: &[u8] = b"\xFF\xD8\xFF\xE0 not really a picture \xFF\xD9";
@@ -20,6 +20,14 @@ fn date() -> CaptureTime {
 }
 
 const DATE: &str = "1990-06-15T12:00:00+02:00";
+
+/// The values holding [`date`] alone.
+fn dated() -> Values {
+    Values {
+        captured: Some(date()),
+        ..Values::default()
+    }
+}
 
 /// A library folder holding `album/photo.jpg`.
 struct Library {
@@ -52,13 +60,18 @@ impl Library {
         self.folder().join("photo.jpg.xmp")
     }
 
+    /// Writes the date alone.
     fn write(&self) -> Result<Written, SidecarError> {
-        write_capture_time(self.root.path(), &self.photo, date())
+        self.write_values(&dated(), &Values::default())
     }
 
     /// Takes the date [`Library::write`] writes back out.
     fn remove(&self) -> Result<Written, SidecarError> {
-        remove_capture_time(self.root.path(), &self.photo, date())
+        self.write_values(&Values::default(), &dated())
+    }
+
+    fn write_values(&self, wanted: &Values, written: &Values) -> Result<Written, SidecarError> {
+        write_values(self.root.path(), &self.photo, wanted, written)
     }
 
     /// The picture is as it was, byte for byte and on disk, and no
@@ -200,7 +213,7 @@ fn a_folder_leading_outside_the_library_is_refused() {
     symlink(outside.path(), library.root.path().join("linked")).expect("link");
     let photo = RelativePath::new("linked/photo.jpg").expect("path");
 
-    let result = write_capture_time(library.root.path(), &photo, date());
+    let result = write_values(library.root.path(), &photo, &dated(), &Values::default());
 
     assert!(
         matches!(result, Err(SidecarError::Refused(Refusal::OutsideLibrary))),
@@ -229,7 +242,7 @@ fn a_missing_picture_gets_no_sidecar() {
     let library = Library::new();
     let gone = RelativePath::new("album/gone.jpg").expect("path");
 
-    let result = write_capture_time(library.root.path(), &gone, date());
+    let result = write_values(library.root.path(), &gone, &dated(), &Values::default());
 
     assert!(
         matches!(&result, Err(SidecarError::Io(error)) if error.kind() == io::ErrorKind::NotFound),
@@ -708,5 +721,223 @@ fn keywords_are_claimed_before_the_sidecar_changes_and_a_failed_claim_writes_not
 
     assert!(matches!(result, Err(SidecarError::Io(_))), "{result:?}");
     assert_eq!(read(&library.sidecar()), written);
+    library.assert_untouched();
+}
+
+/// The values holding [`date`], a title and a comment.
+fn described(title: &str, comment: &str) -> Values {
+    Values {
+        captured: Some(date()),
+        title: Some(title.to_owned()),
+        description: Some(comment.to_owned()),
+    }
+}
+
+#[test]
+fn a_title_and_a_comment_are_written_changed_and_removed_beside_the_date() {
+    let library = Library::new();
+    let first = described("Harbour", "Boats at dusk");
+
+    assert_eq!(
+        library
+            .write_values(&first, &Values::default())
+            .expect("written"),
+        Written::Created
+    );
+    let created = read(&library.sidecar());
+    assert_eq!(
+        created,
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n \
+             <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n  \
+             <rdf:Description rdf:about=\"\"\n    \
+             xmlns:exif=\"http://ns.adobe.com/exif/1.0/\"\n    \
+             xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\"\n    \
+             exif:DateTimeOriginal=\"{DATE}\"\n    \
+             photoshop:DateCreated=\"{DATE}\">\n   \
+             <dc:title xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n    <rdf:Alt>\n     \
+             <rdf:li xml:lang=\"x-default\">Harbour</rdf:li>\n    </rdf:Alt>\n   </dc:title>\n   \
+             <dc:description xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n    <rdf:Alt>\n     \
+             <rdf:li xml:lang=\"x-default\">Boats at dusk</rdf:li>\n    </rdf:Alt>\n   \
+             </dc:description>\n  </rdf:Description>\n </rdf:RDF>\n</x:xmpmeta>\n"
+        )
+    );
+    assert_eq!(
+        library.write_values(&first, &first).expect("unchanged"),
+        Written::Unchanged
+    );
+
+    // Changed: only its text.
+    let second = described("Port", "Boats at dusk");
+    assert_eq!(
+        library.write_values(&second, &first).expect("changed"),
+        Written::Updated
+    );
+    assert_eq!(
+        read(&library.sidecar()),
+        created.replace(">Harbour<", ">Port<")
+    );
+
+    // Removed, one after the other: the others stay.
+    let untitled = Values {
+        title: None,
+        ..second.clone()
+    };
+    library.write_values(&untitled, &second).expect("removed");
+    let text = read(&library.sidecar());
+    assert!(!text.contains("dc:title"), "{text}");
+    assert!(
+        text.contains("Boats at dusk") && text.contains(DATE),
+        "{text}"
+    );
+    let undescribed = Values {
+        description: None,
+        ..untitled.clone()
+    };
+    library
+        .write_values(&undescribed, &untitled)
+        .expect("removed");
+    assert_eq!(
+        library
+            .write_values(&Values::default(), &undescribed)
+            .expect("removed"),
+        Written::Deleted
+    );
+    assert!(!library.sidecar().exists());
+    library.assert_untouched();
+}
+
+#[test]
+fn nothing_to_write_creates_no_sidecar() {
+    let library = Library::new();
+
+    let written = library.write_values(&Values::default(), &described("Harbour", "Boats"));
+
+    assert_eq!(written.expect("nothing"), Written::Unchanged);
+    assert!(!library.sidecar().exists());
+}
+
+#[test]
+fn other_programs_sidecars_keep_every_byte_outside_the_title_and_comment() {
+    // Lightroom's own title is replaced, then goes with Glister's.
+    let lightroom_untitled = LIGHTROOM.replace(
+        "\n   <dc:title>\n    <rdf:Alt>\n     <rdf:li xml:lang=\"x-default\">Harbour</rdf:li>\
+         \n    </rdf:Alt>\n   </dc:title>",
+        "",
+    );
+    for (fixture, emptied) in [
+        (DARKTABLE, DARKTABLE.to_owned()),
+        (DIGIKAM, DIGIKAM.to_owned()),
+        (LIGHTROOM, lightroom_untitled),
+    ] {
+        let library = Library::new();
+        fs::write(library.sidecar(), fixture).expect("sidecar");
+        fs::set_permissions(library.sidecar(), Permissions::from_mode(0o640)).expect("mode");
+        let titled = Values {
+            title: Some("Port".to_owned()),
+            ..Values::default()
+        };
+
+        assert_eq!(
+            library
+                .write_values(&titled, &Values::default())
+                .expect("titled"),
+            Written::Updated
+        );
+        let title = read(&library.sidecar());
+        if fixture == LIGHTROOM {
+            assert_eq!(title, LIGHTROOM.replace(">Harbour<", ">Port<"));
+        }
+        let both = Values {
+            description: Some("Boats".to_owned()),
+            ..titled.clone()
+        };
+        library.write_values(&both, &titled).expect("described");
+        // The comment comes back out byte for byte...
+        library.write_values(&titled, &both).expect("undescribed");
+        assert_eq!(read(&library.sidecar()), title);
+        // ...and so does the title.
+        assert_eq!(
+            library
+                .write_values(&Values::default(), &titled)
+                .expect("untitled"),
+            Written::Updated
+        );
+        assert_eq!(read(&library.sidecar()), emptied);
+        let mode = fs::metadata(library.sidecar()).expect("sidecar").mode() & 0o7777;
+        assert_eq!(mode, 0o640);
+        library.assert_untouched();
+    }
+}
+
+#[test]
+fn a_title_another_program_wrote_since_stays() {
+    let library = Library::new();
+    let titled = described("Harbour", "Boats");
+    library
+        .write_values(&titled, &Values::default())
+        .expect("written");
+    let changed = read(&library.sidecar()).replace(">Harbour<", ">Quay<");
+    fs::write(library.sidecar(), &changed).expect("change");
+
+    library
+        .write_values(&dated(), &titled)
+        .expect("comment removed");
+
+    let text = read(&library.sidecar());
+    assert!(text.contains(">Quay<"), "{text}");
+    assert!(!text.contains("Boats"), "{text}");
+    library.assert_untouched();
+}
+
+#[test]
+fn a_title_in_several_languages_is_refused_and_nothing_written() {
+    let library = Library::new();
+    let languages = DIGIKAM.replace(
+        "   <digiKam:TagsList>",
+        "   <dc:title>\n    <rdf:Alt>\n     <rdf:li xml:lang=\"x-default\">Plage</rdf:li>\n     \
+         <rdf:li xml:lang=\"fr-FR\">Plage</rdf:li>\n    </rdf:Alt>\n   </dc:title>\n   <digiKam:TagsList>",
+    );
+    fs::write(library.sidecar(), &languages).expect("sidecar");
+
+    let result = library.write_values(&described("Beach", "Sand"), &Values::default());
+
+    assert!(
+        matches!(
+            result,
+            Err(SidecarError::Refused(Refusal::Unsupported(
+                Unsupported::PropertyForm
+            )))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(read(&library.sidecar()), languages);
+    library.assert_untouched();
+}
+
+#[test]
+fn a_sidecar_changed_during_a_title_edit_is_read_again() {
+    let library = Library::new();
+    fs::write(library.sidecar(), LIGHTROOM).expect("sidecar");
+    let changed = LIGHTROOM.replace("xmp:Rating=\"2\"", "xmp:Rating=\"5\"");
+    let mut calls = 0;
+
+    // The other program writes once, while Glister edits the first time.
+    let result = update(&library.folder(), OsStr::new("photo.jpg.xmp"), |current| {
+        calls += 1;
+        if calls == 1 {
+            fs::write(library.sidecar(), &changed).expect("change");
+        }
+        let edited = xmp_text::set_alt_default(current.expect("existing"), TITLE, Some("Port"))?;
+        Ok(edited.map_or(Edit::Keep, Edit::Replace))
+    });
+
+    assert_eq!(result.expect("written"), Written::Updated);
+    assert_eq!(calls, 2);
+    assert_eq!(
+        read(&library.sidecar()),
+        changed.replace(">Harbour<", ">Port<")
+    );
     library.assert_untouched();
 }

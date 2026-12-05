@@ -16,8 +16,8 @@
 //! it. Anything else (a property given twice, in another form, a document
 //! that is not XMP) is refused: never guessed at.
 //!
-//! Unordered lists, such as the keywords of `dc:subject`, are edited by
-//! [`bag`].
+//! Arrays, the keywords of `dc:subject` and the language alternatives of
+//! `dc:title` and `dc:description`, are edited by [`bag`].
 
 use std::ops::Range;
 
@@ -29,6 +29,8 @@ const NS_EXIF: &str = "http://ns.adobe.com/exif/1.0/";
 const NS_PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
 const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
 const NS_LIGHTROOM: &str = "http://ns.adobe.com/lightroom/1.0/";
+/// The namespace of `xml:lang`, which every XML document declares.
+const NS_XML: &str = "http://www.w3.org/XML/1998/namespace";
 
 /// Larger documents are refused, as the reader refuses them.
 pub(crate) const MAX_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
@@ -56,6 +58,23 @@ pub(crate) const DATE_CREATED: Property = Property {
     namespace: NS_PHOTOSHOP,
     prefix: "photoshop",
     name: "DateCreated",
+};
+
+/// The picture's title, a language alternative (`rdf:Alt`) as the Dublin
+/// Core schema states it: the Metadata Working Group's title, which
+/// darktable, digiKam, Lightroom and Immich read.
+pub(crate) const TITLE: Property = Property {
+    namespace: NS_DC,
+    prefix: "dc",
+    name: "title",
+};
+
+/// The picture's description, a language alternative: the Metadata
+/// Working Group's form of a caption, where Glister writes the comment.
+pub(crate) const DESCRIPTION: Property = Property {
+    namespace: NS_DC,
+    prefix: "dc",
+    name: "description",
 };
 
 /// The keywords: the names of the picture's tags, an unordered list
@@ -99,7 +118,9 @@ pub enum Unsupported {
     NotXmp,
     /// A property Glister writes is given more than once, or in a form
     /// other than an attribute or an element holding only text, or, for a
-    /// list, an element holding one `rdf:Bag` of items holding only text.
+    /// list, an element holding one `rdf:Bag` of items holding only text,
+    /// or, for a title or description, an element holding one `rdf:Alt`
+    /// of at most one item, in the default language, holding only text.
     PropertyForm,
     /// The prefix Glister would declare already names another namespace.
     PrefixTaken,
@@ -113,7 +134,9 @@ impl std::fmt::Display for Unsupported {
         f.write_str(match self {
             Self::NotXml => "not well-formed XML",
             Self::NotXmp => "not an XMP document",
-            Self::PropertyForm => "a date or keyword property in a form Glister does not edit",
+            Self::PropertyForm => {
+                "a date, title, description or keyword property in a form Glister does not edit"
+            }
             Self::PrefixTaken => "a namespace prefix used for another namespace",
             Self::NotVerified => "the edit did not read back as intended",
         })
@@ -384,11 +407,14 @@ fn splice(text: &str, range: Range<usize>, replacement: &str) -> String {
     edited
 }
 
-/// `value` as attribute or element text, whichever quote surrounds it.
+/// `value` as attribute or element text, whichever quote surrounds it. A
+/// carriage return is written as a reference: XML reads a literal one as
+/// a line feed.
 fn escape(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for character in value.chars() {
         match character {
+            '\r' => escaped.push_str("&#xD;"),
             '&' => escaped.push_str("&amp;"),
             '<' => escaped.push_str("&lt;"),
             '>' => escaped.push_str("&gt;"),
@@ -402,7 +428,7 @@ fn escape(value: &str) -> String {
 
 mod bag;
 
-pub(crate) use bag::{bag_items, set_bag};
+pub(crate) use bag::{alt_default, bag_items, set_alt_default, set_bag};
 
 #[cfg(test)]
 mod tests;

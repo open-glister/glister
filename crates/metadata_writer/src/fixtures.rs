@@ -72,3 +72,47 @@ pub(crate) const DIGIKAM: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHz
 </x:xmpmeta>
 
 <?xpacket end=\"w\"?>";
+
+/// A sidecar laid out as Lightroom Classic writes one (Adobe XMP Core,
+/// one space per level), holding a title in the default language, its
+/// keywords alone and with their place among the keywords, and Camera Raw
+/// settings, one of them a list.
+pub(crate) const LIGHTROOM: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Adobe XMP Core 7.0-c000 1.000000, 0000/00/00-00:00:00        ">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:lr="http://ns.adobe.com/lightroom/1.0/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   xmp:ModifyDate="2021-04-02T10:11:12+02:00"
+   xmp:Rating="2"
+   photoshop:DateCreated="2021-04-01T09:30:00"
+   crs:Version="13.2"
+   crs:Exposure2012="+0.35"
+   crs:HasSettings="True">
+   <dc:title>
+    <rdf:Alt>
+     <rdf:li xml:lang="x-default">Harbour</rdf:li>
+    </rdf:Alt>
+   </dc:title>
+   <dc:subject>
+    <rdf:Bag>
+     <rdf:li>Boats</rdf:li>
+    </rdf:Bag>
+   </dc:subject>
+   <lr:hierarchicalSubject>
+    <rdf:Bag>
+     <rdf:li>Places|Harbour|Boats</rdf:li>
+    </rdf:Bag>
+   </lr:hierarchicalSubject>
+   <crs:ToneCurvePV2012>
+    <rdf:Seq>
+     <rdf:li>0, 0</rdf:li>
+     <rdf:li>255, 255</rdf:li>
+    </rdf:Seq>
+   </crs:ToneCurvePV2012>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+"#;

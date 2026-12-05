@@ -298,12 +298,23 @@ impl From<io::Error> for MetadataError {
 /// anywhere in the file, so it is read entirely.
 const MAX_TIFF_BYTES: u64 = 512 * 1024 * 1024;
 
-/// The capture time stated by the XMP sidecar at `sidecar` (see
-/// `glister_metadata_writer::sidecar_path`), if it is a regular file (a
-/// symbolic link is not followed) holding an XMP date with its time.
-/// Darktable's own form of `exif:DateTimeOriginal` (`2019:08:01 18:28:42`)
-/// is not an XMP date: it is not read.
-pub fn read_sidecar_capture_time(sidecar: &Path) -> Option<CaptureTime> {
+/// What an XMP sidecar states of the values Glister mirrors there.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SidecarMetadata {
+    /// An XMP date with its time. Darktable's own form of
+    /// `exif:DateTimeOriginal` (`2019:08:01 18:28:42`) is not an XMP date:
+    /// it is not read.
+    pub captured: Option<CaptureTime>,
+    /// `dc:title`, in its default language (else its first).
+    pub title: Option<String>,
+    /// `dc:description`, in its default language (else its first).
+    pub description: Option<String>,
+}
+
+/// What the XMP sidecar at `sidecar` (see
+/// `glister_metadata_writer::sidecar_path`) states, if it is a regular
+/// file (a symbolic link is not followed) holding an XMP packet.
+pub fn read_sidecar(sidecar: &Path) -> Option<SidecarMetadata> {
     let metadata = std::fs::symlink_metadata(sidecar).ok()?;
     if !metadata.is_file() {
         return None;
@@ -314,7 +325,12 @@ pub fn read_sidecar_capture_time(sidecar: &Path) -> Option<CaptureTime> {
         .take(xmp::MAX_PACKET_BYTES as u64 + 1)
         .read_to_end(&mut packet)
         .ok()?;
-    Xmp::parse(&packet)?.sidecar_capture_time()
+    let xmp = Xmp::parse(&packet)?;
+    Some(SidecarMetadata {
+        captured: xmp.sidecar_capture_time(),
+        title: xmp.sidecar_title().map(str::to_owned),
+        description: xmp.sidecar_description().map(str::to_owned),
+    })
 }
 
 /// Reads the metadata of one photo. A missing or corrupt EXIF/XMP block is

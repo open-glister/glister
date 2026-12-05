@@ -48,6 +48,8 @@ pub(crate) struct Xmp {
     items: Vec<ContainerItem>,
     /// `dc:title`, a language alternative.
     title: Option<String>,
+    /// `dc:description`, a language alternative.
+    description: Option<String>,
 }
 
 impl Xmp {
@@ -113,6 +115,12 @@ impl Xmp {
             }
             if name.namespace() == Some(NS_DC) && name.name() == "title" && xmp.title.is_none() {
                 xmp.title = language_alternative(node);
+            }
+            if name.namespace() == Some(NS_DC)
+                && name.name() == "description"
+                && xmp.description.is_none()
+            {
+                xmp.description = language_alternative(node);
             }
         }
         Some(xmp)
@@ -216,6 +224,23 @@ impl Xmp {
         [(NS_EXIF, "DateTimeOriginal"), (NS_PHOTOSHOP, "DateCreated")]
             .into_iter()
             .find_map(|(namespace, name)| parse_date_time(self.property(namespace, name)?))
+    }
+
+    /// The title an XMP sidecar states: `dc:title`, the one Glister writes
+    /// there, as written: on several lines, or with surrounding white
+    /// space, if so. A blank one is none.
+    pub(crate) fn sidecar_title(&self) -> Option<&str> {
+        self.title
+            .as_deref()
+            .filter(|title| !title.trim().is_empty())
+    }
+
+    /// The description an XMP sidecar states, `dc:description`, where
+    /// Glister writes the comment, as written. A blank one is none.
+    pub(crate) fn sidecar_description(&self) -> Option<&str> {
+        self.description
+            .as_deref()
+            .filter(|description| !description.trim().is_empty())
     }
 }
 

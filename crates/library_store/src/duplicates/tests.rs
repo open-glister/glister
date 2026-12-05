@@ -361,10 +361,25 @@ fn removing_merges_albums_tags_and_the_favourite_into_the_kept_item() {
     let groups = store
         .duplicate_groups(MAX_CELL, &HashSet::new())
         .expect("groups");
+    // As imported: no item changed in Glister yet.
+    store
+        .connection
+        .execute("UPDATE media_items SET sidecar_mirror = 0", [])
+        .expect("untouched");
     let mut removed = store
         .remove_duplicates(&marked(&groups), NOW)
         .expect("remove");
     removed.moved.sort_unstable();
+    // The kept item's tags changed: its sidecar mirrors them.
+    let mirrored: Vec<(i64, bool)> = store
+        .connection
+        .prepare("SELECT id, sidecar_mirror FROM media_items ORDER BY id")
+        .expect("prepare")
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("query")
+        .collect::<rusqlite::Result<_>>()
+        .expect("rows");
+    assert_eq!(mirrored, [(1, true), (2, false), (3, false)]);
 
     assert_eq!(
         removed,

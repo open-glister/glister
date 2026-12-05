@@ -2,8 +2,10 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 use super::*;
-use crate::fixtures::{DARKTABLE, DIGIKAM};
-use crate::xmp_text::{DATE_CREATED, HIERARCHICAL_SUBJECT, NEW_SIDECAR, SUBJECT, set_property};
+use crate::fixtures::{DARKTABLE, DIGIKAM, LIGHTROOM};
+use crate::xmp_text::{
+    DATE_CREATED, DESCRIPTION, HIERARCHICAL_SUBJECT, NEW_SIDECAR, SUBJECT, TITLE, set_property,
+};
 
 const RDF: &str = "xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'";
 const DC: &str = "xmlns:dc='http://purl.org/dc/elements/1.1/'";
@@ -287,6 +289,182 @@ fn a_prefix_naming_another_namespace_is_not_reused() {
 fn a_keyword_xml_cannot_hold_is_caught_before_anything_is_written() {
     assert_eq!(
         set_bag(NEW_SIDECAR, SUBJECT, &strings(&["a\u{1}"])),
+        Err(Unsupported::NotVerified)
+    );
+}
+
+fn set_alt(text: &str, property: Property, value: Option<&str>) -> String {
+    set_alt_default(text, property, value)
+        .expect("editable")
+        .expect("changed")
+}
+
+#[test]
+fn a_new_sidecar_gets_a_title_and_a_description_then_is_as_before_without_them() {
+    let text = set_alt(NEW_SIDECAR, TITLE, Some("Harbour"));
+    let text = set_alt(&text, DESCRIPTION, Some("Boats at dusk"));
+
+    assert_eq!(
+        text,
+        concat!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n",
+            " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n",
+            "  <rdf:Description rdf:about=\"\"\n",
+            "    xmlns:exif=\"http://ns.adobe.com/exif/1.0/\"\n",
+            "    xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\">\n",
+            "   <dc:title xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n",
+            "    <rdf:Alt>\n",
+            "     <rdf:li xml:lang=\"x-default\">Harbour</rdf:li>\n",
+            "    </rdf:Alt>\n",
+            "   </dc:title>\n",
+            "   <dc:description xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n",
+            "    <rdf:Alt>\n",
+            "     <rdf:li xml:lang=\"x-default\">Boats at dusk</rdf:li>\n",
+            "    </rdf:Alt>\n",
+            "   </dc:description>\n",
+            "  </rdf:Description>\n",
+            " </rdf:RDF>\n",
+            "</x:xmpmeta>\n",
+        )
+    );
+    assert_eq!(alt_default(&text, TITLE), Ok(Some("Harbour".to_owned())));
+    assert_eq!(
+        alt_default(&text, DESCRIPTION),
+        Ok(Some("Boats at dusk".to_owned()))
+    );
+    // Already there: nothing to write.
+    assert_eq!(set_alt_default(&text, TITLE, Some("Harbour")), Ok(None));
+
+    let changed = set_alt(&text, TITLE, Some("Port"));
+    assert_eq!(changed, text.replace(">Harbour<", ">Port<"));
+
+    let text = set_alt(&changed, TITLE, None);
+    let text = set_alt(&text, DESCRIPTION, None);
+
+    assert_eq!(text, NEW_SIDECAR);
+    assert_eq!(set_alt_default(&text, TITLE, None), Ok(None));
+}
+
+#[test]
+fn a_title_with_markup_quotes_emoji_and_line_breaks_reads_back_as_written() {
+    let title = "<b> & \"quoted\" 'too' \u{1F305}\nsecond line\r\nthird\ttabbed ";
+
+    let text = set_alt(NEW_SIDECAR, TITLE, Some(title));
+
+    assert!(
+        text.contains(
+            "<rdf:li xml:lang=\"x-default\">&lt;b&gt; &amp; &quot;quoted&quot; &apos;too&apos; \
+             \u{1F305}\nsecond line&#xD;\nthird\ttabbed </rdf:li>"
+        ),
+        "{text}"
+    );
+    assert_eq!(alt_default(&text, TITLE), Ok(Some(title.to_owned())));
+    // Written again, it is already there.
+    assert_eq!(set_alt_default(&text, TITLE, Some(title)), Ok(None));
+}
+
+#[test]
+fn a_lightroom_title_changes_only_at_its_text_and_goes_with_its_lines() {
+    assert_eq!(
+        alt_default(LIGHTROOM, TITLE),
+        Ok(Some("Harbour".to_owned()))
+    );
+
+    let changed = set_alt(LIGHTROOM, TITLE, Some("Port & quay"));
+    assert_eq!(changed, LIGHTROOM.replace(">Harbour<", ">Port &amp; quay<"));
+
+    let removed = set_alt(&changed, TITLE, None);
+    assert_eq!(
+        removed,
+        LIGHTROOM.replace(
+            "\n   <dc:title>\n    <rdf:Alt>\n     <rdf:li xml:lang=\"x-default\">Harbour</rdf:li>\n    \
+             </rdf:Alt>\n   </dc:title>",
+            ""
+        )
+    );
+}
+
+#[test]
+fn a_description_goes_after_the_last_element_and_comes_back_out_byte_for_byte() {
+    for fixture in [DARKTABLE, DIGIKAM, LIGHTROOM] {
+        let text = set_alt(fixture, DESCRIPTION, Some("Boats"));
+
+        assert_eq!(
+            alt_default(&text, DESCRIPTION),
+            Ok(Some("Boats".to_owned()))
+        );
+        assert_eq!(set_alt(&text, DESCRIPTION, None), fixture);
+    }
+}
+
+#[test]
+fn language_alternatives_glister_cannot_edit_safely_are_refused() {
+    let document = |content: &str| {
+        format!("<rdf:RDF {RDF} {DC}><rdf:Description>{content}</rdf:Description></rdf:RDF>")
+    };
+    let cases = [
+        // Other languages, which would keep saying the old title.
+        document(
+            "<dc:title><rdf:Alt><rdf:li xml:lang='x-default'>a</rdf:li>\
+             <rdf:li xml:lang='fr-FR'>a</rdf:li></rdf:Alt></dc:title>",
+        ),
+        document("<dc:title><rdf:Alt><rdf:li xml:lang='fr-FR'>a</rdf:li></rdf:Alt></dc:title>"),
+        document("<dc:title><rdf:Alt><rdf:li>a</rdf:li></rdf:Alt></dc:title>"),
+        document(
+            "<dc:title><rdf:Alt><rdf:li xml:lang='x-default' rdf:ID='b'>a</rdf:li>\
+             </rdf:Alt></dc:title>",
+        ),
+        document("<dc:title><rdf:Bag><rdf:li>a</rdf:li></rdf:Bag></dc:title>"),
+        document("<dc:title>a</dc:title>"),
+        document(
+            "<dc:title xml:lang='x-default'><rdf:Alt><rdf:li xml:lang='x-default'>a</rdf:li>\
+             </rdf:Alt></dc:title>",
+        ),
+        format!("<rdf:RDF {RDF} {DC}><rdf:Description dc:title='a'/></rdf:RDF>"),
+    ];
+    for text in cases {
+        assert_eq!(
+            alt_default(&text, TITLE),
+            Err(Unsupported::PropertyForm),
+            "{text}"
+        );
+        assert_eq!(
+            set_alt_default(&text, TITLE, Some("b")),
+            Err(Unsupported::PropertyForm),
+            "{text}"
+        );
+        assert_eq!(
+            set_alt_default(&text, TITLE, None),
+            Err(Unsupported::PropertyForm),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_language_alternative_gets_its_default() {
+    let original = format!(
+        "<rdf:RDF {RDF} {DC}><rdf:Description><dc:title><rdf:Alt/></dc:title>\
+         </rdf:Description></rdf:RDF>"
+    );
+    assert_eq!(alt_default(&original, TITLE), Ok(None));
+
+    let text = set_alt(&original, TITLE, Some("a"));
+
+    assert_eq!(
+        text,
+        original.replace(
+            "<dc:title><rdf:Alt/></dc:title>",
+            "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">a</rdf:li></rdf:Alt></dc:title>"
+        )
+    );
+}
+
+#[test]
+fn a_title_xml_cannot_hold_is_caught_before_anything_is_written() {
+    assert_eq!(
+        set_alt_default(NEW_SIDECAR, TITLE, Some("a\u{1}")),
         Err(Unsupported::NotVerified)
     );
 }

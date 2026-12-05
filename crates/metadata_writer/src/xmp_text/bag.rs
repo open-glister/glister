@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Editing an unordered list property (`dc:subject`) as text, in its one
-//! plain form: an element holding one `rdf:Bag` of `rdf:li` items, each
-//! holding only text, with nothing but white space between them:
+//! Editing an array property as text, in its one plain form: an element
+//! holding one array of `rdf:li` items, each holding only text, with
+//! nothing but white space between them. Two arrays are edited:
+//!
+//! - an unordered list (`rdf:Bag`), as the keywords of `dc:subject`, its
+//!   items without attributes;
+//! - a language alternative (`rdf:Alt`), as the title of `dc:title`, in
+//!   its default language only: at most one item, `xml:lang="x-default"`.
+//!   One holding other languages is refused: changing its default alone
+//!   would leave the others saying something else.
 //!
 //! ```xml
 //! <dc:subject>
@@ -11,31 +18,81 @@
 //!   <rdf:li>Paris</rdf:li>
 //!  </rdf:Bag>
 //! </dc:subject>
+//! <dc:title>
+//!  <rdf:Alt>
+//!   <rdf:li xml:lang="x-default">Paris at night</rdf:li>
+//!  </rdf:Alt>
+//! </dc:title>
 //! ```
 //!
-//! The bag's items are replaced as a whole, laid out as its first one;
+//! The array's items are replaced as a whole, laid out as its first one;
 //! every byte outside them stays. A missing property is added as the last
 //! child of the first `rdf:Description`, declaring its namespace on itself
-//! when the document does not declare it yet; a bag left empty goes with
+//! when the document does not declare it yet; an array left empty goes with
 //! the white space before it. Adding then removing a property gives back
 //! the same bytes: a `rdf:Description` written `<…/>` before the addition
 //! is written so again. Any other form (attributes, comments, another
-//! container, a property given twice) is refused.
+//! array, a property given twice) is refused.
 
 use roxmltree::Node;
 
 use super::{
-    NS_RDF, Property, Unsupported, escape, is, newline, parse, prefix_for, splice, start_tag_end,
-    top_level_descriptions,
+    NS_RDF, NS_XML, Property, Unsupported, escape, is, newline, parse, prefix_for, splice,
+    start_tag_end, top_level_descriptions,
 };
+
+/// The arrays Glister edits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Array {
+    /// An unordered list, its items without attributes.
+    Bag,
+    /// A language alternative, in its default language only.
+    Alt,
+}
+
+impl Array {
+    /// The local name of its element in the RDF namespace.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Bag => "Bag",
+            Self::Alt => "Alt",
+        }
+    }
+
+    /// What follows `rdf:li` in the start tag of an item Glister writes.
+    fn item_attributes(self) -> &'static str {
+        match self {
+            Self::Bag => "",
+            Self::Alt => " xml:lang=\"x-default\"",
+        }
+    }
+
+    /// Whether `item`'s attributes are those of [`Self::item_attributes`].
+    fn takes_attributes_of(self, item: Node<'_, '_>) -> bool {
+        let mut attributes = item.attributes();
+        match (self, attributes.next(), attributes.next()) {
+            (Self::Bag, None, _) => true,
+            (Self::Alt, Some(lang), None) => {
+                lang.namespace() == Some(NS_XML)
+                    && lang.name() == "lang"
+                    && lang.value() == "x-default"
+            }
+            _ => false,
+        }
+    }
+
+    /// How many items it may hold.
+    fn holds_at_most(self) -> usize {
+        match self {
+            Self::Bag => usize::MAX,
+            Self::Alt => 1,
+        }
+    }
+}
 
 /// The items of the bag `property` in `text`, empty when it is missing.
 pub(crate) fn bag_items(text: &str, property: Property) -> Result<Vec<String>, Unsupported> {
-    let document = parse(text)?;
-    let descriptions = top_level_descriptions(&document)?;
-    Ok(find_bag(&descriptions, property)?
-        .map(|found| found.items)
-        .unwrap_or_default())
+    items(text, property, Array::Bag)
 }
 
 /// `text` with the bag `property` holding exactly `items`, in that order,
@@ -45,39 +102,78 @@ pub(crate) fn set_bag(
     property: Property,
     items: &[String],
 ) -> Result<Option<String>, Unsupported> {
+    set_items(text, property, Array::Bag, items)
+}
+
+/// The value of the language alternative `property` in `text`, in its
+/// default language, `None` when it is missing or empty.
+pub(crate) fn alt_default(text: &str, property: Property) -> Result<Option<String>, Unsupported> {
+    Ok(items(text, property, Array::Alt)?.pop())
+}
+
+/// `text` with the language alternative `property` holding `value` in its
+/// default language, or `None` when it does already. No value removes the
+/// property.
+pub(crate) fn set_alt_default(
+    text: &str,
+    property: Property,
+    value: Option<&str>,
+) -> Result<Option<String>, Unsupported> {
+    let items: Vec<String> = value.into_iter().map(str::to_owned).collect();
+    set_items(text, property, Array::Alt, &items)
+}
+
+/// The items of the `array` property in `text`, empty when it is missing.
+fn items(text: &str, property: Property, array: Array) -> Result<Vec<String>, Unsupported> {
     let document = parse(text)?;
     let descriptions = top_level_descriptions(&document)?;
-    let edited = match find_bag(&descriptions, property)? {
+    Ok(find_array(&descriptions, property, array)?
+        .map(|found| found.items)
+        .unwrap_or_default())
+}
+
+/// `text` with the `array` property holding exactly `items`, in that
+/// order, or `None` when it does already. No items removes the property.
+fn set_items(
+    text: &str,
+    property: Property,
+    array: Array,
+    items: &[String],
+) -> Result<Option<String>, Unsupported> {
+    let document = parse(text)?;
+    let descriptions = top_level_descriptions(&document)?;
+    let edited = match find_array(&descriptions, property, array)? {
         Some(found) if found.items == items => return Ok(None),
         None if items.is_empty() => return Ok(None),
-        None => add_element(text, descriptions[0], property, items)?,
+        None => add_element(text, descriptions[0], property, array, items)?,
         Some(found) if items.is_empty() => remove_element(text, found.element),
-        Some(found) => replace_items(text, &found, property, items)?,
+        Some(found) => replace_items(text, &found, property, array, items)?,
     };
     // Read the result back: it must parse, still be XMP, and hold the
     // items asked for.
-    match bag_items(&edited, property) {
+    match self::items(&edited, property, array) {
         Ok(written) if written == items => Ok(Some(edited)),
         _ => Err(Unsupported::NotVerified),
     }
 }
 
-/// A bag property as found: its element, its `rdf:Bag` and its items.
-struct Bag<'a, 'input> {
+/// An array property as found: its element, its array and its items.
+struct Found<'a, 'input> {
     element: Node<'a, 'input>,
-    bag: Node<'a, 'input>,
+    array: Node<'a, 'input>,
     items: Vec<String>,
 }
 
-/// The one occurrence of the bag `property` among the top-level
+/// The one occurrence of the `array` property among the top-level
 /// descriptions.
-fn find_bag<'a, 'input>(
+fn find_array<'a, 'input>(
     descriptions: &[Node<'a, 'input>],
     property: Property,
-) -> Result<Option<Bag<'a, 'input>>, Unsupported> {
+    array: Array,
+) -> Result<Option<Found<'a, 'input>>, Unsupported> {
     let mut found = None;
     for description in descriptions {
-        // A bag cannot be an attribute: a document saying so is wrong.
+        // An array cannot be an attribute: a document saying so is wrong.
         if description.attributes().any(|attribute| {
             attribute.namespace() == Some(property.namespace) && attribute.name() == property.name
         }) {
@@ -90,25 +186,31 @@ fn find_bag<'a, 'input>(
             if found.is_some() {
                 return Err(Unsupported::PropertyForm);
             }
-            found = Some(read_bag(element)?);
+            found = Some(read_array(element, array)?);
         }
     }
     Ok(found)
 }
 
 /// The property `element` in its plain form, with its items.
-fn read_bag<'a, 'input>(element: Node<'a, 'input>) -> Result<Bag<'a, 'input>, Unsupported> {
+fn read_array<'a, 'input>(
+    element: Node<'a, 'input>,
+    array: Array,
+) -> Result<Found<'a, 'input>, Unsupported> {
     let mut elements = element.children().filter(|child| !is_blank(*child));
-    let bag = match (elements.next(), elements.next()) {
-        (Some(bag), None) if is(bag, NS_RDF, "Bag") => bag,
+    let container = match (elements.next(), elements.next()) {
+        (Some(container), None) if is(container, NS_RDF, array.name()) => container,
         _ => return Err(Unsupported::PropertyForm),
     };
-    if element.attributes().len() != 0 || bag.attributes().len() != 0 {
+    if element.attributes().len() != 0 || container.attributes().len() != 0 {
         return Err(Unsupported::PropertyForm);
     }
     let mut items = Vec::new();
-    for item in bag.children().filter(|child| !is_blank(*child)) {
-        if !is(item, NS_RDF, "li") || item.attributes().len() != 0 {
+    for item in container.children().filter(|child| !is_blank(*child)) {
+        if !is(item, NS_RDF, "li")
+            || !array.takes_attributes_of(item)
+            || items.len() == array.holds_at_most()
+        {
             return Err(Unsupported::PropertyForm);
         }
         let mut texts = item.children();
@@ -119,9 +221,9 @@ fn read_bag<'a, 'input>(element: Node<'a, 'input>) -> Result<Bag<'a, 'input>, Un
         };
         items.push(value.to_owned());
     }
-    Ok(Bag {
+    Ok(Found {
         element,
-        bag,
+        array: container,
         items,
     })
 }
@@ -135,21 +237,22 @@ fn is_blank(node: Node<'_, '_>) -> bool {
             .is_some_and(|text| text.trim_matches([' ', '\t', '\r', '\n']).is_empty())
 }
 
-/// Replaces the items of the bag `found` with `items`. Each goes where the
-/// first one was, after the same white space; the white space after the
-/// last one stays. An empty bag has no layout to follow: the whole
+/// Replaces the items of the array `found` with `items`. Each goes where
+/// the first one was, after the same white space; the white space after
+/// the last one stays. An empty array has no layout to follow: the whole
 /// property is written anew, where it was.
 fn replace_items(
     text: &str,
-    found: &Bag<'_, '_>,
+    found: &Found<'_, '_>,
     property: Property,
+    array: Array,
     items: &[String],
 ) -> Result<String, Unsupported> {
-    let children: Vec<_> = found.bag.children().collect();
+    let children: Vec<_> = found.array.children().collect();
     let Some(first) = children.iter().position(|child| !is_blank(*child)) else {
         let description = found.element.parent().ok_or(Unsupported::NotXmp)?;
         let layout = Layout::of(text, found.element.range().start);
-        let element = new_element(text, description, property, items, &layout)?;
+        let element = new_element(text, description, property, array, items, &layout)?;
         return Ok(splice(text, found.element.range(), &element));
     };
     // White space before the first item, which goes before each.
@@ -161,10 +264,14 @@ fn replace_items(
     } else {
         last.range().end
     };
-    let li = format!("{}li", prefix_of(text, found.bag, "Bag")?);
+    let li = format!("{}li", prefix_of(text, found.array, array.name())?);
+    let attributes = array.item_attributes();
     let mut content = String::new();
     for item in items {
-        content.push_str(&format!("{before}<{li}>{}</{li}>", escape(item)));
+        content.push_str(&format!(
+            "{before}<{li}{attributes}>{}</{li}>",
+            escape(item)
+        ));
     }
     Ok(splice(text, children[0].range().start..end, &content))
 }
@@ -208,12 +315,13 @@ impl Layout {
     }
 }
 
-/// The bag `property` holding `items`, as a child of `description`,
+/// The `array` property holding `items`, as a child of `description`,
 /// starting where the indentation of `layout` ends.
 fn new_element(
     text: &str,
     description: Node<'_, '_>,
     property: Property,
+    array: Array,
     items: &[String],
     layout: &Layout,
 ) -> Result<String, Unsupported> {
@@ -230,25 +338,28 @@ fn new_element(
         indentation,
         step,
     } = layout;
-    let mut element = format!("<{name}{declaration}>{newline}{indentation}{step}<{rdf}Bag>");
+    let (container, attributes) = (array.name(), array.item_attributes());
+    let mut element =
+        format!("<{name}{declaration}>{newline}{indentation}{step}<{rdf}{container}>");
     for item in items {
         element.push_str(&format!(
-            "{newline}{indentation}{step}{step}<{rdf}li>{}</{rdf}li>",
+            "{newline}{indentation}{step}{step}<{rdf}li{attributes}>{}</{rdf}li>",
             escape(item)
         ));
     }
     element.push_str(&format!(
-        "{newline}{indentation}{step}</{rdf}Bag>{newline}{indentation}</{name}>"
+        "{newline}{indentation}{step}</{rdf}{container}>{newline}{indentation}</{name}>"
     ));
     Ok(element)
 }
 
-/// Adds the bag `property` holding `items` as the last child of
+/// Adds the `array` property holding `items` as the last child of
 /// `description`, on a line of its own when its children are laid out so.
 fn add_element(
     text: &str,
     description: Node<'_, '_>,
     property: Property,
+    array: Array,
     items: &[String],
 ) -> Result<String, Unsupported> {
     let range = description.range();
@@ -256,7 +367,7 @@ fn add_element(
     // `<rdf:Description …/>`: it gets content and an end tag.
     if !description.has_children() && text[range.clone()].ends_with("/>") {
         let layout = parent.child();
-        let element = new_element(text, description, property, items, &layout)?;
+        let element = new_element(text, description, property, array, items, &layout)?;
         let end_tag = format!("</{}>", qualified_name(text, description));
         let Layout {
             newline,
@@ -274,7 +385,7 @@ fn add_element(
         || parent.child(),
         |last| Layout::of(text, last.range().start),
     );
-    let element = new_element(text, description, property, items, &layout)?;
+    let element = new_element(text, description, property, array, items, &layout)?;
     let addition = format!("{}{}{element}", layout.newline, layout.indentation);
     // Before the white space ending the content, which then ends it still.
     match description.last_child() {

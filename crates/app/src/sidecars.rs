@@ -6,19 +6,20 @@
 //!
 //! The database says which sidecars are due (see
 //! `glister_library_store::SidecarDue`): a pass lists them in one query
-//! on the library thread, writes them here with
-//! [`glister_metadata_writer::write_capture_time`], or takes an undone
-//! date back out with [`glister_metadata_writer::remove_capture_time`],
-//! and records each batch written. So a date change on thousands of items costs the user
-//! interface nothing, and a change not yet written when Glister stops is
-//! written at the next start.
+//! on the library thread, writes their capture time, title and comment
+//! here with [`glister_metadata_writer::write_values`], which also takes
+//! an undone value back out, and records each batch written. So a change
+//! on thousands of items costs the user interface nothing, and a change
+//! not yet written when Glister stops is written at the next start.
 //!
-//! The keywords of edited tags follow the same way, after the dates
-//! (`glister_library_store::KeywordsDue`), merged into each sidecar with
-//! [`glister_metadata_writer::write_keywords`], one item at a time: the
-//! keywords Glister adds are claimed in the database before the write and
-//! recorded after it, so a stop in between never makes them look like
-//! another program's, which Glister would keep for good.
+//! An item's title, comment and tags are mirrored only once the user
+//! changed it in Glister (its date or its tags): nothing is written for
+//! an item left as imported. Its keywords follow the same way, after the
+//! other values (`glister_library_store::KeywordsDue`), merged into each
+//! sidecar with [`glister_metadata_writer::write_keywords`], one item at a
+//! time: the keywords Glister adds are claimed in the database before the
+//! write and recorded after it, so a stop in between never makes them look
+//! like another program's, which Glister would keep for good.
 //!
 //! A write that fails or is refused (a read-only folder, a sidecar another
 //! program wrote in a form Glister does not edit) leaves the database as
@@ -37,9 +38,9 @@ use std::{
 };
 
 use glister_domain::MediaItemId;
-use glister_library_store::{KeywordsDue, KeywordsWritten, SidecarChange, SidecarKeywords};
+use glister_library_store::{KeywordsDue, KeywordsWritten, SidecarKeywords, SidecarValues};
 use glister_metadata_writer::{
-    Keywords, SidecarError, Written, remove_capture_time, write_capture_time, write_keywords,
+    Keywords, SidecarError, Values, Written, write_keywords, write_values,
 };
 
 use crate::library::{Library, Rerun};
@@ -51,9 +52,9 @@ const BATCH: usize = 256;
 #[derive(Clone, Default)]
 pub struct SidecarWriter {
     rerun: Rerun,
-    /// The writes that failed this session, each with the change it was
-    /// to make.
-    given_up: Arc<Mutex<HashSet<(MediaItemId, SidecarChange)>>>,
+    /// The writes that failed this session, each with the values it was
+    /// to write.
+    given_up: Arc<Mutex<HashSet<(MediaItemId, SidecarValues)>>>,
     /// The keyword writes that failed this session, each with the
     /// keywords it was to write.
     keywords_given_up: Arc<Mutex<HashSet<(MediaItemId, SidecarKeywords)>>>,
@@ -97,7 +98,7 @@ pub(crate) struct SidecarCounts {
 /// writes that fail.
 pub(crate) fn write_due(
     library: &Library,
-    given_up: &mut HashSet<(MediaItemId, SidecarChange)>,
+    given_up: &mut HashSet<(MediaItemId, SidecarValues)>,
 ) -> SidecarCounts {
     let mut counts = SidecarCounts::default();
     let due = library.run(|opened| {
@@ -115,7 +116,7 @@ pub(crate) fn write_due(
             return counts;
         }
     };
-    due.retain(|item| !given_up.contains(&(item.id, item.change)));
+    due.retain(|item| !given_up.contains(&(item.id, item.wanted.clone())));
     if due.is_empty() {
         return counts;
     }
@@ -130,27 +131,23 @@ pub(crate) fn write_due(
     for (index, batch) in due.chunks(BATCH).enumerate() {
         let mut written = Vec::with_capacity(batch.len());
         for item in batch {
-            // What the sidecar holds once done: the date written, or none
-            // of Glister's.
-            let (result, holds) = match item.change {
-                SidecarChange::Write(captured) => (
-                    write_capture_time(&root, &item.path, captured),
-                    Some(captured),
-                ),
-                SidecarChange::Remove(written) => {
-                    (remove_capture_time(&root, &item.path, written), None)
-                }
-            };
-            match result {
+            match write_values(
+                &root,
+                &item.path,
+                &values(&item.wanted),
+                &values(&item.written),
+            ) {
                 Ok(Written::Unchanged) => counts.unchanged += 1,
                 Ok(Written::Created | Written::Updated | Written::Deleted) => counts.written += 1,
                 Err(error) => {
-                    given_up.insert((item.id, item.change));
+                    given_up.insert((item.id, item.wanted.clone()));
                     *counts.not_written.entry(error.to_string()).or_default() += 1;
                     continue;
                 }
             }
-            written.push((item.id, holds));
+            // The sidecar holds what was wanted, and nothing else of
+            // Glister's.
+            written.push((item.id, item.wanted.clone()));
         }
         let recorded = library.run(move |opened| opened.store.record_sidecars(&written));
         match recorded.recv_blocking() {
@@ -269,6 +266,14 @@ fn write_item_keywords(
         &keywords(&item.added),
         claim,
     )
+}
+
+fn values(values: &SidecarValues) -> Values {
+    Values {
+        captured: values.captured,
+        title: values.title.clone(),
+        description: values.comment.clone(),
+    }
 }
 
 fn keywords(keywords: &SidecarKeywords) -> Keywords {

@@ -795,3 +795,20 @@ END;
 -- before any: another index clears them all, to be named again from it.
 ALTER TABLE preferences ADD COLUMN place_index TEXT;
 "#;
+
+/// Migration 29: sidecars carry titles and comments, for the items the
+/// user changes from now on.
+pub(crate) const SCHEMA_V29_SQL: &str = r#"
+-- 1 once the user changed the item's date or tags in Glister, from this
+-- version on: its XMP sidecar then mirrors all its edited values, title
+-- and comment included, and all its tags. Never cleared, so an undo
+-- leaves the other values mirrored. Items changed before this version
+-- keep their sidecars as they were written until they are changed again:
+-- nothing is written for an item the user did not touch.
+ALTER TABLE media_items ADD COLUMN sidecar_mirror INTEGER NOT NULL DEFAULT 0;
+
+-- The title and comment last written to the item's sidecar (`dc:title`,
+-- `dc:description`), which Glister alone takes back out of it.
+ALTER TABLE media_items ADD COLUMN sidecar_title TEXT;
+ALTER TABLE media_items ADD COLUMN sidecar_comment TEXT;
+"#;

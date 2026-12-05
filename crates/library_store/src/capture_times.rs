@@ -138,9 +138,10 @@ fn new_time_sql(change: CaptureTimeChange) -> &'static str {
 impl LibraryStore {
     /// Changes the capture time of the items `ids` as `change` says, in
     /// one transaction, and marks it set in Glister: reading the file or
-    /// importing from Shotwell again never replaces it. Ids of items that
-    /// no longer exist are skipped, but a shift whose reference no longer
-    /// exists changes nothing. If any item would leave the years 1 to
+    /// importing from Shotwell again never replaces it. The items' sidecars
+    /// mirror all their edited values from then on (`crate::sidecars`).
+    /// Ids of items that no longer exist are skipped, but a shift whose
+    /// reference no longer exists changes nothing. If any item would leave the years 1 to
     /// 9999, nothing changes. Returns each item changed, in no particular
     /// order.
     pub fn change_capture_times(
@@ -188,7 +189,8 @@ impl LibraryStore {
         let mut changed = Vec::with_capacity(previous.len());
         {
             let mut update = transaction.prepare(&format!(
-                "UPDATE media_items SET captured_local = {}, edited = edited | ?3 \
+                "UPDATE media_items SET captured_local = {}, edited = edited | ?3, \
+                    sidecar_mirror = 1 \
                  WHERE id IN rarray(?1) \
                  RETURNING id, captured_local, captured_utc_offset",
                 new_time_sql(change)
@@ -221,7 +223,8 @@ impl LibraryStore {
     }
 
     /// Gives each item of `states` that still exists exactly that capture
-    /// time, UTC offset and capture-time marks; its other marks stay. Ids
+    /// time, UTC offset and capture-time marks; its other marks stay, and
+    /// its sidecar mirrors all its edited values from then on. Ids
     /// of items that no longer exist are skipped: nothing is recreated.
     /// One transaction, one statement, however many items. Returns each
     /// item restored with its time on the timeline, in no particular
@@ -239,7 +242,8 @@ impl LibraryStore {
                 "UPDATE media_items SET \
                     captured_local = state.value ->> 1, \
                     captured_utc_offset = state.value ->> 2, \
-                    edited = (edited & ~?2) | ((state.value ->> 3) & ?2) \
+                    edited = (edited & ~?2) | ((state.value ->> 3) & ?2), \
+                    sidecar_mirror = 1 \
                  FROM json_each(?1) AS state \
                  WHERE media_items.id = state.value ->> 0 \
                  RETURNING media_items.id, COALESCE(captured_local, imported_at_unix)",

@@ -69,7 +69,7 @@ pub use shotwell::{
     ShotwellBatch, ShotwellEvent, ShotwellItem, ShotwellMergeCounts, ShotwellSourceId, ShotwellTag,
 };
 pub use shotwell_edits::ShotwellEdits;
-pub use sidecars::{KeywordsDue, KeywordsWritten, SidecarChange, SidecarDue, SidecarKeywords};
+pub use sidecars::{KeywordsDue, KeywordsWritten, SidecarDue, SidecarKeywords, SidecarValues};
 pub use tags::{DeletedTag, TagSummary};
 
 pub type StoreResult<T> = Result<T, StoreError>;

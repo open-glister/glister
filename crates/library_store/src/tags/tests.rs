@@ -67,7 +67,7 @@ fn listed(store: &LibraryStore) -> Vec<(String, u32)> {
 }
 
 /// Shotwell gave `items` the tag it names `name`, which became `tag`, as
-/// an import records it.
+/// an import records it: the items are not marked changed in Glister.
 fn from_shotwell(store: &LibraryStore, tag: TagId, name: &str, items: &[MediaItemId]) {
     let path = crate::shotwell::shotwell_levels(name).join("|");
     store
@@ -86,6 +86,13 @@ fn from_shotwell(store: &LibraryStore, tag: TagId, name: &str, items: &[MediaIte
                 params![item.get(), name],
             )
             .expect("from Shotwell");
+        store
+            .connection
+            .execute(
+                "UPDATE media_items SET sidecar_mirror = 0 WHERE id = ?1",
+                [item.get()],
+            )
+            .expect("not changed in Glister");
     }
 }
 
@@ -366,14 +373,14 @@ fn write_keywords(store: &mut LibraryStore, there: &[&str]) {
 }
 
 #[test]
-fn tags_edited_in_glister_are_due_as_keywords_until_written() {
+fn tags_changed_in_glister_are_due_as_keywords_until_written() {
     let (mut store, ids) = library(3);
     let places = create(&mut store, "Places", None);
     let paris = store
-        .create_tag(&tag("Paris", Some(places)), &ids[..2])
+        .create_tag(&tag("Paris", Some(places)), &ids[..3])
         .expect("Paris");
     from_shotwell(&store, places, "/Places", &[]);
-    from_shotwell(&store, paris, "/Places/Paris", &ids[..2]);
+    from_shotwell(&store, paris, "/Places/Paris", &ids[..3]);
     // Tags as Shotwell gave them are not written.
     assert_eq!(keywords_due(&store), []);
 
@@ -381,7 +388,7 @@ fn tags_edited_in_glister_are_due_as_keywords_until_written() {
         .create_tag(&tag("Beach", None), &ids[..1])
         .expect("Beach");
 
-    // The edited item's sidecar mirrors all its tags.
+    // The changed item's sidecar mirrors all its tags.
     assert_eq!(
         keywords_due(&store),
         [(
@@ -394,99 +401,124 @@ fn tags_edited_in_glister_are_due_as_keywords_until_written() {
     write_keywords(&mut store, &["Paris"]);
     assert_eq!(keywords_due(&store), []);
 
-    // Removing a tag from Shotwell edits the item, but there is nothing
+    // Removing a tag from Shotwell changes the item, but there is nothing
     // of Glister's to take out of its sidecar.
     store.remove_tag(paris, &ids[1..2]).expect("removed");
     assert_eq!(keywords_due(&store), []);
 
-    // Undone: the item's tags are Shotwell's again, and what Glister
-    // added comes back out; what was there before stays.
+    // Undone: what Glister added for that tag comes back out, what was
+    // there before stays, and the item's other tags stay mirrored.
     store.remove_tag(beach, &ids[..1]).expect("removed");
     assert_eq!(
         keywords_due(&store),
         [(
             ids[0],
-            SidecarKeywords::default(),
+            keywords(&["Paris"], &["Places|Paris"]),
             keywords(&["Beach"], &["Beach", "Places|Paris"])
         )]
     );
-    write_keywords(&mut store, &[]);
+    write_keywords(&mut store, &["Paris"]);
     assert_eq!(keywords_due(&store), []);
+    // The item nobody changed never was.
+    assert!(
+        store
+            .keywords_due()
+            .expect("due")
+            .iter()
+            .all(|due| due.id != ids[2])
+    );
 }
 
 #[test]
-fn renaming_or_deleting_a_tag_from_shotwell_edits_its_items_until_undone() {
-    let (mut store, ids) = library(2);
+fn renaming_or_deleting_a_tag_from_shotwell_mirrors_its_items_tags_from_then_on() {
+    let (mut store, ids) = library(3);
     let places = create(&mut store, "Places", None);
     let paris = store
-        .create_tag(&tag("Paris", Some(places)), &ids)
+        .create_tag(&tag("Paris", Some(places)), &ids[..2])
         .expect("Paris");
     let beach = store
         .create_tag(&tag("Beach", None), &ids[..1])
         .expect("Beach");
+    let other = store
+        .create_tag(&tag("Other", None), &ids[2..])
+        .expect("Other");
     from_shotwell(&store, places, "/Places", &[]);
-    from_shotwell(&store, paris, "/Places/Paris", &ids);
+    from_shotwell(&store, paris, "/Places/Paris", &ids[..2]);
     from_shotwell(&store, beach, "Beach", &ids[..1]);
+    from_shotwell(&store, other, "Other", &ids[2..]);
     assert_eq!(keywords_due(&store), []);
 
-    // Renamed: the paths differ from Shotwell's, on every item.
+    // Renamed: the paths change on every item under it, not on the others.
     store.rename_tag(places, "Cities").expect("renamed");
-    assert_eq!(
-        keywords_due(&store),
-        [
-            (
-                ids[0],
-                keywords(&["Beach", "Paris"], &["Beach", "Cities|Paris"]),
-                SidecarKeywords::default()
-            ),
-            (
-                ids[1],
-                keywords(&["Paris"], &["Cities|Paris"]),
-                SidecarKeywords::default()
-            ),
-        ]
-    );
+    let cities = [
+        (
+            ids[0],
+            keywords(&["Beach", "Paris"], &["Beach", "Cities|Paris"]),
+            SidecarKeywords::default(),
+        ),
+        (
+            ids[1],
+            keywords(&["Paris"], &["Cities|Paris"]),
+            SidecarKeywords::default(),
+        ),
+    ];
+    assert_eq!(keywords_due(&store), cities);
     write_keywords(&mut store, &[]);
 
-    // Undone: what Glister wrote comes back out.
+    // Renamed back: the items keep mirroring their tags.
     store.rename_tag(places, "Places").expect("renamed back");
     assert_eq!(
         keywords_due(&store),
         [
             (
                 ids[0],
-                SidecarKeywords::default(),
+                keywords(&["Beach", "Paris"], &["Beach", "Places|Paris"]),
                 keywords(&["Beach", "Paris"], &["Beach", "Cities|Paris"])
             ),
             (
                 ids[1],
-                SidecarKeywords::default(),
+                keywords(&["Paris"], &["Places|Paris"]),
                 keywords(&["Paris"], &["Cities|Paris"])
             ),
         ]
     );
     write_keywords(&mut store, &[]);
 
-    // Deleted: the item keeping another tag now has only that one.
+    // Deleted: the item keeping another tag now has only that one; the
+    // other has none left.
     let deleted = store.delete_tag(places).expect("deleted");
     assert_eq!(
         keywords_due(&store),
-        [(
-            ids[0],
-            keywords(&["Beach"], &["Beach"]),
-            SidecarKeywords::default()
-        )]
+        [
+            (
+                ids[0],
+                keywords(&["Beach"], &["Beach"]),
+                keywords(&["Beach", "Paris"], &["Beach", "Places|Paris"])
+            ),
+            (
+                ids[1],
+                SidecarKeywords::default(),
+                keywords(&["Paris"], &["Places|Paris"])
+            ),
+        ]
     );
     write_keywords(&mut store, &[]);
 
     store.restore_tags(&deleted).expect("restored");
     assert_eq!(
         keywords_due(&store),
-        [(
-            ids[0],
-            SidecarKeywords::default(),
-            keywords(&["Beach"], &["Beach"])
-        )]
+        [
+            (
+                ids[0],
+                keywords(&["Beach", "Paris"], &["Beach", "Places|Paris"]),
+                keywords(&["Beach"], &["Beach"])
+            ),
+            (
+                ids[1],
+                keywords(&["Paris"], &["Places|Paris"]),
+                SidecarKeywords::default()
+            ),
+        ]
     );
     write_keywords(&mut store, &[]);
     assert_eq!(keywords_due(&store), []);
