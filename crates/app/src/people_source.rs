@@ -475,6 +475,9 @@ fn spawn_writer(
     notify: async_channel::Sender<()>,
 ) -> mpsc::Sender<WriteJob> {
     let recompute = spawn_recompute(database.clone(), notify.clone());
+    // Once at start: this build's rules may assign differently from the
+    // build that stored the last recompute.
+    let _ = recompute.send(());
     let (jobs, queue) = mpsc::channel::<WriteJob>();
     std::thread::Builder::new()
         .name("glister-people-changes".to_owned())

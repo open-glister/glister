@@ -151,10 +151,18 @@ impl StoredFace {
             .map(|analysis| &analysis.face)
     }
 
-    /// May drive automatic decisions: a face, embedded by the active
-    /// model, of good enough quality.
+    /// May serve as an exemplar or join an unnamed cluster: a face,
+    /// embedded by the active model, of good enough quality.
     pub fn is_clusterable(&self, embedder: &str) -> bool {
         self.status == Status::Face && self.analysis_by(embedder).is_some_and(Face::is_clusterable)
+    }
+
+    /// May be assigned automatically: a face embedded by the active model,
+    /// whatever its quality. Matching it against several of a person's
+    /// exemplars is the stronger test; side-on or soft faces of people
+    /// named often would otherwise never follow them.
+    fn is_matchable(&self, embedder: &str) -> bool {
+        self.status == Status::Face && self.analysis_by(embedder).is_some()
     }
 
     /// The person to show for this face: none while it is "not a face"
@@ -643,12 +651,12 @@ impl FaceSet {
         suggestions
     }
 
-    /// Embedding of a face clusterable by the active embedder.
+    /// Embedding of a face matchable by the active embedder.
     fn embedding(&self, face: FaceId) -> &Embedding {
         &self.faces[&face]
             .analysis
             .as_ref()
-            .expect("clusterable faces have an analysis")
+            .expect("matchable faces have an analysis")
             .face
             .embedding
     }
@@ -699,7 +707,7 @@ impl FaceSet {
         top.iter().sum::<f32>() / top.len() as f32
     }
 
-    /// Proposes at most one person per candidate face, then keeps, for each
+    /// Proposes at most one person per unassigned face, whatever its quality, then keeps, for each
     /// photo and person, only the best-scoring face.
     fn auto_assign(
         &self,
@@ -710,7 +718,11 @@ impl FaceSet {
     ) -> Vec<(FaceId, PersonId)> {
         // (photo, person) → (score, face): the best claimant wins.
         let mut best: BTreeMap<(PhotoId, PersonId), (f32, FaceId)> = BTreeMap::new();
-        for face in self.candidates(embedder) {
+        let unassigned = self
+            .faces
+            .values()
+            .filter(|face| face.assignment.is_none() && face.is_matchable(embedder));
+        for face in unassigned {
             let embedding = self.embedding(face.id);
             let mut scores: Vec<(f32, PersonId)> = exemplars
                 .iter()

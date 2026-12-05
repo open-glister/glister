@@ -3,9 +3,9 @@
 
 //! How much a face can be trusted for automatic decisions.
 //!
-//! Every detected face is kept and can be named by hand, but only
-//! *clusterable* faces serve as a person's exemplars, get assigned
-//! automatically, or form unnamed groups. The thresholds are starting
+//! Every detected face is kept, can be named by hand and assigned
+//! automatically, but only *clusterable* faces serve as a person's
+//! exemplars or form unnamed groups. The thresholds are starting
 //! values from the design study; calibrate them on aggregate statistics.
 
 use serde::{Deserialize, Serialize};

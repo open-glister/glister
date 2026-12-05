@@ -78,6 +78,42 @@ fn similar_faces_follow_confirmed_ones_and_rejections_stick() {
 }
 
 #[test]
+fn a_side_on_face_follows_its_person_but_joins_no_group() {
+    let alice = unit(&[1.0]);
+    let near = unit(&[1.0, 0.3]);
+    let bob = unit(&[0.0, 1.0]);
+    let mut set = library(&[(1, 0, &alice), (2, 0, &alice)]);
+    // Ids 3 to 5 look like Alice, 6 to 8 like nobody named.
+    for (photo, embedding) in [
+        (3, &near),
+        (4, &near),
+        (5, &near),
+        (6, &bob),
+        (7, &bob),
+        (8, &bob),
+    ] {
+        let mut face = detection(rect(0), embedding.clone());
+        face.quality.frontality = 0.1;
+        set.rescan(photo, MODEL, vec![face]);
+    }
+    assign(&mut set, 1, 7);
+    assign(&mut set, 2, 7);
+    set.recompute(MODEL, &Thresholds::SFACE);
+    for face in 3..=5 {
+        assert!(!stored(&set, face).is_clusterable(MODEL));
+        assert_eq!(stored(&set, face).assignment, auto(7));
+    }
+    for face in 6..=8 {
+        assert_eq!(stored(&set, face).assignment, None);
+        assert_eq!(
+            stored(&set, face).cluster,
+            None,
+            "side-on faces form no group"
+        );
+    }
+}
+
+#[test]
 fn one_wrong_exemplar_does_not_capture_faces() {
     let alice = unit(&[1.0]);
     let bob = unit(&[0.0, 1.0]);
