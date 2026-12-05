@@ -126,6 +126,17 @@ impl LibraryStore {
         Ok(entries)
     }
 
+    /// The bytes the files in the Trash take: what emptying it frees.
+    pub fn trash_size(&self) -> StoreResult<u64> {
+        let bytes: i64 = self.connection.query_row(
+            "SELECT COALESCE(SUM(file_size), 0) FROM media_items \
+             WHERE trashed_at_unix IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(u64::try_from(bytes).unwrap_or_default())
+    }
+
     /// Deletes for good those of `items` that are in the Trash. For each,
     /// `delete_file` gets the item and its path relative to the library
     /// root, as stored, and returns whether the file is gone (deleted, or

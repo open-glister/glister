@@ -1256,6 +1256,13 @@ impl LibrarySource for DemoSource {
         Box::pin(std::future::ready(Ok(self.trash.items(library))))
     }
 
+    /// A camera photo's size per item.
+    fn trash_size(&self) -> LocalFuture<Result<u64, String>> {
+        let library = self.items.get().map_or(&[][..], Vec::as_slice);
+        let count = self.trash.items(library).len() as u64;
+        Box::pin(std::future::ready(Ok(count * 4_200_000)))
+    }
+
     fn search(&self, query: String) -> LocalFuture<Result<Vec<ItemId>, String>> {
         let (items, events) = self.library();
         let no_events = MemoryEvents::default();

@@ -970,6 +970,11 @@ impl LibrarySource for SmallLibrary {
         ready(Ok(()))
     }
 
+    /// 1.5 MB per item.
+    fn trash_size(&self) -> LocalFuture<Result<u64, String>> {
+        ready(Ok(self.trash.items(&self.items).len() as u64 * 1_500_000))
+    }
+
     fn trash(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {
         let mut trash = self.trash.items(&self.items);
         // The file last replaced, as a copy of its item.
@@ -4143,7 +4148,9 @@ fn delete_moves_the_selection_to_the_trash_and_out_of_every_view() {
     choose_in_sidebar(&root, "Trash");
     let trash = shown_timeline(&root);
     assert_eq!(ids_of(&trash), ids[..2]);
-    assert!(header_button(&root, "Empty Trash…").is_some_and(|button| button.is_sensitive()));
+    // In the danger colour, with what emptying it frees.
+    let empty = header_button(&root, "Empty Trash (3.0\u{a0}MB)…").expect("Empty Trash");
+    assert!(empty.is_sensitive() && empty.has_css_class("destructive-action"));
 
     // Restored, one is back where it was, a favourite still.
     click(&trash, 0, NONE);
@@ -4224,7 +4231,7 @@ fn deleting_for_good_asks_with_a_count_and_keeps_what_it_cannot_delete() {
 
     // Emptying names the count; a file that cannot go stays.
     library.undeletable.borrow_mut().push(photos[2]);
-    header_button(&root, "Empty Trash…")
+    header_button(&root, "Empty Trash (3.0\u{a0}MB)…")
         .expect("Empty Trash")
         .emit_clicked();
     run_for(Duration::from_millis(100));
@@ -4243,7 +4250,7 @@ fn deleting_for_good_asks_with_a_count_and_keeps_what_it_cannot_delete() {
 
     // Once it can, the Trash is empty, and says what it is for.
     library.undeletable.borrow_mut().clear();
-    header_button(&root, "Empty Trash…")
+    header_button(&root, "Empty Trash (1.5\u{a0}MB)…")
         .expect("Empty Trash")
         .emit_clicked();
     run_for(Duration::from_millis(100));

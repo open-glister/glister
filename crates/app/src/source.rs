@@ -2866,6 +2866,10 @@ impl LibrarySource for StoreSource {
         })
     }
 
+    fn trash_size(&self) -> LocalFuture<Result<u64, String>> {
+        self.with_store("read the Trash", |store| store.trash_size())
+    }
+
     fn search(&self, query: String) -> LocalFuture<Result<Vec<ItemId>, String>> {
         self.with_store("search", move |store| {
             let started = Instant::now();

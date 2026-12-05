@@ -236,7 +236,11 @@ impl CollectionPage {
             delete_tag: gtk::Button::with_label("Delete tag…"),
             suggest: gtk::Button::with_label("Find suggestions"),
             accept_suggestions: gtk::Button::with_label("Add to tag"),
-            empty_trash: gtk::Button::with_label("Empty Trash…"),
+            empty_trash: {
+                let button = gtk::Button::with_label("Empty Trash…");
+                button.add_css_class("destructive-action");
+                button
+            },
             save_search: gtk::Button::with_label("Save as smart album…"),
             shrinking,
             shrink_progress,
@@ -356,6 +360,15 @@ impl CollectionPage {
             "pictures"
         });
         self.timeline.set_items(items);
+    }
+
+    /// Says on "Empty Trash…" how much emptying it frees: `bytes`.
+    pub fn set_trash_size(&self, bytes: u64) {
+        self.empty_trash.set_label(&if bytes == 0 {
+            "Empty Trash…".to_owned()
+        } else {
+            format!("Empty Trash ({})…", crate::format::file_size(bytes))
+        });
     }
 
     /// The page's actions, for the header: `selection`'s, then an event's,

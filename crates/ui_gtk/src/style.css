@@ -88,6 +88,18 @@ scrubber {
     background-color: @glister_accent_bg_color;
 }
 
+/* An action that deletes for good, in the theme's error colour. */
+.glass-header button.destructive-action,
+.small-dialog button.destructive-action {
+    background-color: alpha(@error_color, 0.82);
+    color: @theme_selected_fg_color;
+}
+
+.glass-header button.destructive-action:hover,
+.small-dialog button.destructive-action:hover {
+    background-color: @error_color;
+}
+
 /* The window buttons: the theme draws their round shape on the icon,
    inside a wider button, so the glass fill goes on the icon and the
    button itself stays bare. */

@@ -303,6 +303,9 @@ struct Navigation {
     items: Rc<RefCell<Vec<TimelineItem>>>,
     /// The items in the Trash, in the timeline's order.
     trash: RefCell<Vec<TimelineItem>>,
+    /// The latest reading of what emptying the Trash frees: an earlier one
+    /// answering late is dropped.
+    trash_size_reading: Cell<u64>,
     /// The items whose original was missing when last looked for.
     missing: RefCell<HashSet<ItemId>>,
     /// The photos and the videos worth shrinking, largest first, as last
@@ -1522,10 +1525,28 @@ impl Navigation {
         })
     }
 
-    /// The Trash holds `trash` now; the sidebar counts it.
-    fn set_trash(&self, trash: Vec<TimelineItem>) {
+    /// The Trash holds `trash` now; the sidebar counts it, and Empty Trash
+    /// says what emptying it frees, once read.
+    fn set_trash(self: &Rc<Self>, trash: Vec<TimelineItem>) {
         self.sidebar.set_trash_count(trash.len());
         self.trash.replace(trash);
+        let reading = self.trash_size_reading.get() + 1;
+        self.trash_size_reading.set(reading);
+        let size = self.source.trash_size();
+        let navigation = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let size = size.await;
+            let Some(navigation) = navigation.upgrade() else {
+                return;
+            };
+            if navigation.trash_size_reading.get() != reading {
+                return;
+            }
+            match size {
+                Ok(bytes) => navigation.collection.set_trash_size(bytes),
+                Err(error) => navigation.notifications.show(&error),
+            }
+        });
     }
 
     /// The timeline's items changed: Photos, its counts and the collection
@@ -3108,6 +3129,7 @@ pub fn build_with(
         photos: view.clone(),
         items: Rc::clone(&items),
         trash: RefCell::default(),
+        trash_size_reading: Cell::new(0),
         missing: RefCell::default(),
         heavy: RefCell::default(),
         shrinking: RefCell::default(),

@@ -1264,6 +1264,9 @@ pub trait LibrarySource {
     /// The items in the Trash, newest first, as the timeline orders them.
     fn trash(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>>;
 
+    /// The bytes the files in the Trash take: what emptying it frees.
+    fn trash_size(&self) -> LocalFuture<Result<u64, String>>;
+
     /// The items out of the Trash that match `query`, in no particular
     /// order. Each word must match, ignoring case and accents, the item's
     /// title, comment, camera, file name, kind or capture modes, the path
