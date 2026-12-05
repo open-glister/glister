@@ -1284,6 +1284,10 @@
   and rejections; the kept photo's own unnamed detection of the same face goes, one the user named
   there wins. The copy is scanned again if restored (not undone with the move, as merged tags are
   not).
+- 2026-12-05: every header action that deletes or takes items out is in the danger colour. The
+  timeline no longer aborts when the tile under the pointer is recycled (GTK's leave event came
+  while the layout held the state). Tagged photos are described first, so every tag can be
+  matched long before the whole library is.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
