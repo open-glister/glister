@@ -148,6 +148,8 @@ pub enum Page {
     /// An event's photos.
     Event(EventId),
     Favourites,
+    /// Every video, as the timeline.
+    Videos,
     /// The items captured on today's month and day in earlier years.
     OnThisDay,
     RecentlyImported,
@@ -184,6 +186,7 @@ impl Page {
             Page::Events => "events",
             Page::Event(_)
             | Page::Favourites
+            | Page::Videos
             | Page::OnThisDay
             | Page::RecentlyImported
             | Page::NoDate
@@ -223,6 +226,7 @@ impl Page {
         match self {
             Page::Event(event) => Some(Collection::Event(event)),
             Page::Favourites => Some(Collection::Favourites),
+            Page::Videos => Some(Collection::Videos),
             Page::OnThisDay => Some(Collection::OnThisDay),
             Page::RecentlyImported => Some(Collection::RecentlyImported),
             Page::NoDate => Some(Collection::NoDate),
@@ -244,6 +248,7 @@ impl Page {
             Page::Photos => Some(Destination::Photos),
             Page::Events | Page::Event(_) => Some(Destination::Events),
             Page::Favourites => Some(Destination::Favourites),
+            Page::Videos => Some(Destination::Videos),
             Page::OnThisDay => Some(Destination::OnThisDay),
             Page::RecentlyImported => Some(Destination::RecentlyImported),
             Page::NoDate => Some(Destination::NoDate),
@@ -451,6 +456,7 @@ impl Navigation {
             (
                 Page::Event(_)
                 | Page::Favourites
+                | Page::Videos
                 | Page::OnThisDay
                 | Page::RecentlyImported
                 | Page::NoDate
@@ -546,6 +552,7 @@ impl Navigation {
             Page::HeavyVideos => "Heavy videos".to_owned(),
             Page::Missing => "Missing files".to_owned(),
             Page::Hidden => "Hidden".to_owned(),
+            Page::Videos => "Videos".to_owned(),
             _ => "Favourites".to_owned(),
         }
     }
@@ -637,7 +644,11 @@ impl Navigation {
                     started.elapsed().as_secs_f64() * 1000.0
                 );
             }
-            Page::Favourites | Page::RecentlyImported | Page::NoDate | Page::Hidden => {
+            Page::Favourites
+            | Page::Videos
+            | Page::RecentlyImported
+            | Page::NoDate
+            | Page::Hidden => {
                 let Some(collection) = page.collection() else {
                     return;
                 };
@@ -3405,6 +3416,7 @@ pub fn build_with(
                 Destination::Photos => navigation.go_top(Page::Photos),
                 Destination::Events => navigation.go_top(Page::Events),
                 Destination::Favourites => navigation.go_top(Page::Favourites),
+                Destination::Videos => navigation.go_top(Page::Videos),
                 Destination::OnThisDay => navigation.go_top(Page::OnThisDay),
                 Destination::RecentlyImported => navigation.go_top(Page::RecentlyImported),
                 Destination::NoDate => navigation.go_top(Page::NoDate),

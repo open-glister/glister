@@ -3861,6 +3861,29 @@ fn the_heart_and_ctrl_d_mark_favourites_on_the_tiles_and_in_the_viewer() {
 }
 
 #[gtk::test]
+fn videos_lists_the_timeline_s_videos() {
+    let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(20, 7))));
+    let timeline = shown_timeline(&root);
+    let is_video =
+        |item: &TimelineItem| matches!(item.kind, crate::source::MediaKind::Video { .. });
+    let expected: Vec<_> = timeline
+        .items()
+        .iter()
+        .filter(|item| is_video(item))
+        .map(|item| item.id)
+        .collect();
+    assert!(!expected.is_empty());
+
+    choose_in_sidebar(&root, "Videos");
+    let videos = shown_timeline(&root);
+    assert_ne!(videos, timeline);
+    let shown: Vec<_> = videos.items().iter().map(|item| item.id).collect();
+    assert_eq!(shown, expected);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
 fn favourites_lists_the_favourites_and_lets_go_of_the_others() {
     let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
     let (window, root) = small_window(Rc::clone(&library));

@@ -91,6 +91,8 @@ pub enum Destination {
     /// Every event, and each event's photos.
     Events,
     Favourites,
+    /// Every video.
+    Videos,
     /// The items captured on today's month and day in earlier years.
     OnThisDay,
     RecentlyImported,
@@ -121,7 +123,7 @@ pub struct Sidebar {
     list: gtk::ListBox,
     photos: Row,
     events: Row,
-    videos: gtk::Label,
+    videos: Row,
     favourites: Row,
     on_this_day: Row,
     recently_imported: Row,
@@ -168,7 +170,7 @@ impl Sidebar {
             true,
         );
         on_this_day.row.set_visible(false);
-        let videos = row(&list, "camera-video-symbolic", "Videos", false);
+        let videos = row(&list, "camera-video-symbolic", "Videos", true);
         let heavy_pictures = row(&list, "drive-harddisk-symbolic", "Heavy pictures", true);
         heavy_pictures.row.set_visible(false);
         let heavy_videos = row(&list, "drive-harddisk-symbolic", "Heavy videos", true);
@@ -210,7 +212,7 @@ impl Sidebar {
             list,
             photos,
             events,
-            videos: videos.count,
+            videos,
             favourites,
             on_this_day,
             recently_imported,
@@ -330,7 +332,7 @@ impl Sidebar {
     /// Show how many photos and videos the library holds.
     pub fn set_counts(&self, photos: usize, videos: usize) {
         self.photos.count.set_label(&thousands(photos));
-        self.videos.set_label(&thousands(videos));
+        self.videos.count.set_label(&thousands(videos));
     }
 
     /// Shows how many events the library lists, if any.
@@ -442,6 +444,8 @@ impl Sidebar {
                 Destination::Events
             } else if *row == sidebar.favourites.row {
                 Destination::Favourites
+            } else if *row == sidebar.videos.row {
+                Destination::Videos
             } else if *row == sidebar.on_this_day.row {
                 Destination::OnThisDay
             } else if *row == sidebar.recently_imported.row {
@@ -483,6 +487,7 @@ impl Sidebar {
             Some(Destination::Photos) => Some(self.photos.row.clone()),
             Some(Destination::Events) => Some(self.events.row.clone()),
             Some(Destination::Favourites) => Some(self.favourites.row.clone()),
+            Some(Destination::Videos) => Some(self.videos.row.clone()),
             Some(Destination::OnThisDay) => Some(self.on_this_day.row.clone()),
             Some(Destination::RecentlyImported) => Some(self.recently_imported.row.clone()),
             Some(Destination::NoDate) => Some(self.no_date.row.clone()),

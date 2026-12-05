@@ -40,7 +40,7 @@ use gtk::prelude::*;
 use crate::{
     header_actions::HeaderItem,
     layout::Grouping,
-    source::{LibrarySource, TimelineItem},
+    source::{LibrarySource, MediaKind, TimelineItem},
     timeline_view::TimelineView,
 };
 
@@ -48,6 +48,8 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Collection {
     Favourites,
+    /// Every video, as the timeline.
+    Videos,
     /// The items deleted, until the Trash is emptied.
     Trash,
     /// The event's items the timeline shows.
@@ -82,6 +84,7 @@ impl Collection {
     pub fn name(self) -> &'static str {
         match self {
             Collection::Favourites => "favourites",
+            Collection::Videos => "videos",
             Collection::Trash => "trash",
             Collection::Event(_) => "event",
             Collection::Album(_) => "album",
@@ -103,6 +106,7 @@ impl Collection {
             Collection::NoDate | Collection::RecentlyImported => Grouping::Import,
             Collection::HeavyPictures | Collection::HeavyVideos => Grouping::Largest,
             Collection::Favourites
+            | Collection::Videos
             | Collection::Trash
             | Collection::Event(_)
             | Collection::Album(_)
@@ -116,7 +120,7 @@ impl Collection {
     }
 
     /// The collection's items, in its order, if it is made of the
-    /// timeline's `items`: Favourites, No date and Recently imported,
+    /// timeline's `items`: Favourites, Videos, No date and Recently imported,
     /// without the hidden items, as the timeline, and Hidden.
     pub fn items_among(self, items: &[TimelineItem]) -> Option<Vec<TimelineItem>> {
         let shown = || items.iter().filter(|item| !item.hidden);
@@ -124,6 +128,12 @@ impl Collection {
             Collection::Favourites => {
                 Some(shown().filter(|item| item.favourite).cloned().collect())
             }
+            Collection::Videos => Some(
+                shown()
+                    .filter(|item| matches!(item.kind, MediaKind::Video { .. }))
+                    .cloned()
+                    .collect(),
+            ),
             Collection::NoDate => Some(by_import(shown().filter(|item| !item.dated))),
             Collection::RecentlyImported => Some(by_import(shown())),
             Collection::Hidden => Some(items.iter().filter(|item| item.hidden).cloned().collect()),
@@ -290,6 +300,10 @@ impl CollectionPage {
                     "Photos and videos whose original was moved or deleted outside Glister \
                      wait here: double-click one to locate it, or select them and choose \
                      “Remove from library…”.",
+                ),
+                Some(Collection::Videos) => (
+                    "No videos yet",
+                    "Videos you import appear here, newest first.",
                 ),
                 Some(Collection::RecentlyImported) => (
                     "Nothing imported yet",
