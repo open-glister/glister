@@ -5876,9 +5876,15 @@ fn a_tag_is_given_listed_renamed_and_deleted_without_its_pictures() {
     let tagged = shown_timeline(&root);
     assert_eq!(ids_of(&tagged), ids);
     click(&tagged, 0, NONE);
-    header_button(&root, "Remove tag")
-        .expect("Remove tag")
-        .emit_clicked();
+    let remove = header_button(&root, "Remove tag").expect("Remove tag");
+    // In the danger colour, as every action that deletes or takes out.
+    assert!(remove.has_css_class("destructive-action"));
+    assert!(
+        !header_button(&root, "Rename…")
+            .expect("Rename")
+            .has_css_class("destructive-action")
+    );
+    remove.emit_clicked();
     run_for(Duration::from_millis(50));
     assert_eq!(ids_of(&tagged), ids[1..]);
     assert!(label_shown(&root, "Removed the tag “Trip” from 1 photo."));
@@ -5904,9 +5910,9 @@ fn a_tag_is_given_listed_renamed_and_deleted_without_its_pictures() {
     assert!(label_shown(&root, "Holiday"));
 
     // Deleting asks first, with how many pictures have it, which stay.
-    header_button(&root, "Delete tag…")
-        .expect("Delete tag")
-        .emit_clicked();
+    let delete_tag = header_button(&root, "Delete tag…").expect("Delete tag");
+    assert!(delete_tag.has_css_class("destructive-action"));
+    delete_tag.emit_clicked();
     run_for(Duration::from_millis(100));
     let (dialog, delete) = dialog_button("Delete the tag “Holiday”?", "Delete");
     assert!(label_shown(

@@ -269,6 +269,19 @@ impl Action {
         }
     }
 
+    /// Shown in the danger colour: it deletes, or takes the items out of
+    /// where the user put them. Moving to the Trash is not: the Trash
+    /// gives the items back, and its icon says what it does.
+    fn is_destructive(self) -> bool {
+        matches!(
+            self,
+            Action::RemoveFromAlbum
+                | Action::RemoveTag
+                | Action::DeleteForGood
+                | Action::RemoveFromLibrary
+        )
+    }
+
     /// The favourite's heart shows the state: outlined until every
     /// selected item is a favourite, then filled.
     fn in_header(self) -> InHeader {
@@ -482,7 +495,13 @@ impl SelectionActions {
                     buttons.push((action, add.clone()));
                     continue;
                 }
-                InHeader::Label => gtk::Button::with_label(action.label()),
+                InHeader::Label => {
+                    let button = gtk::Button::with_label(action.label());
+                    if action.is_destructive() {
+                        button.add_css_class("destructive-action");
+                    }
+                    button
+                }
                 InHeader::Icon(icon) => {
                     let button = gtk::Button::from_icon_name(icon);
                     crate::header::set_icon_label(&button, action.header_label());

@@ -232,15 +232,11 @@ impl CollectionPage {
             empty_title,
             empty_hint,
             rename: gtk::Button::with_label("Rename…"),
-            delete: gtk::Button::with_label("Delete album…"),
-            delete_tag: gtk::Button::with_label("Delete tag…"),
+            delete: destructive_button("Delete album…"),
+            delete_tag: destructive_button("Delete tag…"),
             suggest: gtk::Button::with_label("Find suggestions"),
             accept_suggestions: gtk::Button::with_label("Add to tag"),
-            empty_trash: {
-                let button = gtk::Button::with_label("Empty Trash…");
-                button.add_css_class("destructive-action");
-                button
-            },
+            empty_trash: destructive_button("Empty Trash…"),
             save_search: gtk::Button::with_label("Save as smart album…"),
             shrinking,
             shrink_progress,
@@ -401,4 +397,11 @@ impl CollectionPage {
         );
         items
     }
+}
+
+/// A button for what deletes, in the danger colour.
+fn destructive_button(label: &str) -> gtk::Button {
+    let button = gtk::Button::with_label(label);
+    button.add_css_class("destructive-action");
+    button
 }
