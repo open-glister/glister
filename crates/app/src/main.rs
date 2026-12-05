@@ -180,10 +180,13 @@ fn main() -> ExitCode {
     glister_profiler::profile_mark!(origin, "library opening started");
     // The volume monitor starts only once the window lists the devices.
     let devices = Rc::new(glister_app::devices::VolumeDevices::default());
-    let exit = glister_ui_gtk::run(source, Some(people.clone()), Some(devices), origin);
+    let exit = glister_ui_gtk::run(source.clone(), Some(people.clone()), Some(devices), origin);
     // The application has quit, but its tasks still hold People, which is
     // never dropped: stop the face scanner here, storing what it found.
     people.stop_scanner();
+    // Nor is the library source: stop a "Shrink…" under way, whose
+    // `ffmpeg` would otherwise encode on for hours.
+    source.stop_shrinking();
     exit.into()
 }
 

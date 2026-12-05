@@ -101,3 +101,9 @@ only) or Matroska; otherwise the video is skipped and the report says why.
 - 10-bit, HDR (PQ, HLG), interlaced, several video streams and cover pictures are skipped.
 - A source whose edit list hides some frames fails the frame-count gate: kept, not re-encoded.
 - Only measured on synthetic clips; timing on real phone videos is unknown.
+- The 30 dB frame threshold is calibrated on synthetic clips only; real phone footage (dark
+  scenes, heavy grain) may need it revised once measured.
+- A result GStreamer cannot read at its frame size with a duration is skipped, though ffmpeg
+  read it: the library reads videos with GStreamer (an AV1 result without a GStreamer AV1 parser).
+- Quitting Glister stops a running job and waits for it; a crash leaves `ffmpeg` and its working
+  file until it ends (the next job removes the file).

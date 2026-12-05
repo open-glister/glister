@@ -304,6 +304,9 @@ pub struct Reencoded {
     pub file: TempPath,
     pub size: u64,
     pub original_size: u64,
+    /// Its frame size, as stored, which the gates checked.
+    pub width: u32,
+    pub height: u32,
 }
 
 pub(crate) fn failed(what: &str, error: impl std::fmt::Display) -> Kept {
@@ -566,6 +569,8 @@ pub fn reencode(request: &Request) -> Result<Reencoded, Kept> {
         file,
         size,
         original_size,
+        width: target.0,
+        height: target.1,
     })
 }
 

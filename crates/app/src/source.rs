@@ -115,6 +115,9 @@ pub struct StoreSource {
     scanner: RefCell<Weak<Scanner>>,
     /// The folder last read for an import, until it is imported.
     folder_scan: Rc<RefCell<Option<folder_import::Scan>>>,
+    /// The last "Shrink…" job: what stops it, and its thread, which
+    /// [`StoreSource::stop_shrinking`] waits for on quit.
+    shrinking: RefCell<Option<(Arc<AtomicBool>, thread::JoinHandle<()>)>>,
 }
 
 /// The timeline or the Trash, with what each item's thumbnail is made from.
@@ -162,6 +165,7 @@ impl StoreSource {
             first_timeline: RefCell::new(Some(first_timeline)),
             scanner: RefCell::default(),
             folder_scan: Rc::default(),
+            shrinking: RefCell::default(),
         }
     }
 
@@ -398,14 +402,25 @@ fn on_thread<T: Send + 'static>(
     name: &str,
     job: impl FnOnce() -> T + Send + 'static,
 ) -> async_channel::Receiver<T> {
+    on_joinable_thread(name, job).0
+}
+
+/// [`on_thread`], with the thread to wait for, if it started.
+fn on_joinable_thread<T: Send + 'static>(
+    name: &str,
+    job: impl FnOnce() -> T + Send + 'static,
+) -> (async_channel::Receiver<T>, Option<thread::JoinHandle<()>>) {
     let (reply, result) = async_channel::bounded(1);
     let spawned = thread::Builder::new().name(name.to_owned()).spawn(move || {
         let _ = reply.send_blocking(job());
     });
-    if let Err(error) = spawned {
-        eprintln!("glister: cannot start {name}: {error}");
+    match spawned {
+        Ok(thread) => (result, Some(thread)),
+        Err(error) => {
+            eprintln!("glister: cannot start {name}: {error}");
+            (result, None)
+        }
     }
-    result
 }
 
 /// What the interface shows of a step of a folder's scan.
@@ -944,6 +959,20 @@ type ShrinkJob = fn(
 ) -> Result<heavy::Report, String>;
 
 impl StoreSource {
+    /// Stops the "Shrink…" job under way, if any, and waits for it: its
+    /// encoder is killed and its working file removed, and the item it was
+    /// on stays as it is. Called once the application has quit, so that no
+    /// `ffmpeg` outlives Glister.
+    pub fn stop_shrinking(&self) {
+        let Some((cancel, thread)) = self.shrinking.take() else {
+            return;
+        };
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        if thread.join().is_err() {
+            eprintln!("glister: the shrinking thread panicked");
+        }
+    }
+
     /// Runs `job` on `items` on a thread of its own at idle priority, as
     /// "Shrink…" in `what` (Heavy pictures or videos) asks; reads the
     /// library again once anything was replaced.
@@ -960,8 +989,9 @@ impl StoreSource {
         let (library, cache) = (self.library.clone(), self.cache.clone());
         // Only the last step matters: a newer one replaces one not shown.
         let (steps, stepped) = async_channel::bounded(1);
+        let stop = Arc::clone(&cancel);
         // `steps` goes with the job: the channel closes once it is done.
-        let job = on_thread("glister-shrink", move || {
+        let (job, thread) = on_joinable_thread("glister-shrink", move || {
             // Only when nothing else wants the processor or the disk;
             // `cjxl`, `ffmpeg` and the decoders inherit it.
             if let Err(error) = glister_faces::priority::make_current_thread_idle() {
@@ -975,6 +1005,10 @@ impl StoreSource {
                 });
             })
         });
+        if let Some(thread) = thread {
+            // One job at a time: the one before has ended.
+            self.shrinking.replace(Some((stop, thread)));
+        }
         let (library, changed, indexer, scanner) = (
             self.library.clone(),
             self.changed.clone(),

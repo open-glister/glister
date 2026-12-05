@@ -17,8 +17,9 @@
 //! cache must have room for a result as large as the original, and the
 //! item's folder for the largest result the size gate lets through, each
 //! with [`FREE_SPACE_MARGIN`](crate::heavy::FREE_SPACE_MARGIN) to spare.
-//! A failure or a cancel keeps the item as it is; those replaced before
-//! stay replaced.
+//! A result GStreamer cannot read at its size, with a duration, is
+//! skipped: the library reads videos with it. A failure or a cancel keeps
+//! the item as it is; those replaced before stay replaced.
 //!
 //! The caller runs this off the main loop at idle priority; `ffmpeg`
 //! inherits it and its decoders use half the processors.
@@ -28,7 +29,7 @@ use std::{path::Path, sync::atomic::AtomicBool};
 use glister_domain::{MediaItemId, VideoCodec, VideoRescaling};
 use glister_library_store::HeavyVideo;
 use glister_media::{
-    ThumbnailCache,
+    ThumbnailCache, read_video_metadata,
     reencode::{self, Encoder, Kept, Request, SizeGate, TEMPORARY_PREFIX},
 };
 
@@ -125,6 +126,11 @@ pub fn shrink(
             Err(Kept::TooSmall { .. }) => return Outcome::TooSmall,
             Err(kept) => return Outcome::Kept(kept.to_string()),
         };
+        // The library reads the result with GStreamer, not ffmpeg: one it
+        // cannot read would replace the original with no size or duration.
+        if let Err(why) = readable(&reencoded.file, (reencoded.width, reencoded.height)) {
+            return Outcome::Kept(why);
+        }
         put_in_place(
             library,
             files,
@@ -139,6 +145,28 @@ pub fn shrink(
             },
         )
     })
+}
+
+/// Whether GStreamer, which the library reads videos with, reads `file`
+/// as `size` frames (as stored) with a duration; why not otherwise.
+fn readable(file: &Path, size: (u32, u32)) -> Result<(), String> {
+    let video = read_video_metadata(file)
+        .map_err(|error| format!("skipped: Glister cannot read the result ({error})"))?;
+    if (video.width, video.height) != size || video.duration.is_none() {
+        return Err(format!(
+            "skipped: Glister reads the result as {} × {}{}, not {} × {}",
+            video.width,
+            video.height,
+            if video.duration.is_none() {
+                " without a duration"
+            } else {
+                ""
+            },
+            size.0,
+            size.1
+        ));
+    }
+    Ok(())
 }
 
 /// The settings, and `id` as the library records it now if it is still

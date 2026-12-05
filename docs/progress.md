@@ -1041,7 +1041,9 @@
   and model, audio packet count, SHA-256 per packet and span within one frame, video packet count
   and span, file duration, full decode without error and every frame >= 30 dB PSNR on Y, U and V
   against the original at 320 px (catches green, grey and garbage frames). Synthetic tests only;
-  speed on real phone videos not measured.
+  speed on real phone videos not measured. Review fixes: quitting cancels a running job and
+  waits for its thread (ffmpeg killed, working file removed); a result GStreamer cannot read at
+  its frame size with a duration is skipped instead of replacing the original.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

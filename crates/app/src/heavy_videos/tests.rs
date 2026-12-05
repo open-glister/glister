@@ -326,3 +326,27 @@ fn what_a_crash_left_in_the_working_folder_is_removed() {
     assert_eq!(report, Report::default());
     fixture.assert_clean();
 }
+
+#[test]
+fn a_result_gstreamer_cannot_read_at_its_size_is_skipped() {
+    let dir = tempfile::tempdir().expect("temporary folder");
+    let clip = dir.path().join("clip.mp4");
+    video_clip(&clip, &Clip::default()).expect("clip");
+    assert_eq!(readable(&clip, (320, 240)), Ok(()));
+    let wrong = readable(&clip, (640, 480));
+    assert!(
+        wrong.as_ref().is_err_and(|why| why.contains("320 × 240")),
+        "{wrong:?}"
+    );
+    // Its movie box cut off: no stream GStreamer can read.
+    let bytes = fs::read(&clip).expect("clip");
+    let cut = dir.path().join("cut.mp4");
+    fs::write(&cut, &bytes[..bytes.len() / 2]).expect("cut");
+    let unreadable = readable(&cut, (320, 240));
+    assert!(
+        unreadable
+            .as_ref()
+            .is_err_and(|why| why.starts_with("skipped:")),
+        "{unreadable:?}"
+    );
+}
