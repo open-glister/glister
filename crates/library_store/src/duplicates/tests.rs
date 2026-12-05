@@ -238,6 +238,38 @@ fn the_rules_leave_crops_bursts_and_the_trash_apart() {
 }
 
 #[test]
+fn an_undated_thumbnail_matches_at_twice_the_threshold() {
+    let base = picture(3);
+    let rough = changed(base, 10, 8);
+    let store = library(&[
+        (dated(photo("a", 100, 1), 1_000), Some(base)),
+        // A quarter of the pixels, undated: a thumbnail.
+        (sized(photo("thumbnail", 10, 2), 2000, 1500), Some(rough)),
+    ]);
+    assert_eq!(groups(&store), [vec![1, 2]]);
+
+    // Rougher still; dated, maybe a burst's frame; more than a quarter of
+    // the pixels: not copies.
+    for (copy, signature) in [
+        (
+            sized(photo("rougher", 10, 2), 2000, 1500),
+            changed(base, 10, 9),
+        ),
+        (
+            dated(sized(photo("dated", 10, 2), 2000, 1500), 1_001),
+            rough,
+        ),
+        (sized(photo("larger", 10, 2), 2400, 1800), rough),
+    ] {
+        let store = library(&[
+            (dated(photo("a", 100, 1), 1_000), Some(base)),
+            (copy, Some(signature)),
+        ]);
+        assert!(groups(&store).is_empty());
+    }
+}
+
+#[test]
 fn the_same_bytes_are_copies_whatever_their_signatures() {
     let mut store = library(&[
         (photo("a", 100, 1), None),

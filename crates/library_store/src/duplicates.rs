@@ -12,7 +12,11 @@
 //!
 //! - their perceptual signatures match: no cell differs by more than the
 //!   caller's threshold (`glister_media::MAX_CELL_DIFFERENCE`, which says
-//!   how it was chosen);
+//!   how it was chosen), or twice it for a thumbnail: a copy without a
+//!   capture time and with at most a [`THUMBNAIL_PIXEL_SHARE`]th of the
+//!   other's pixels. Other photo managers wrote such thumbnails, small and
+//!   heavily compressed, without the picture's metadata; frames of a burst
+//!   are neither that small nor undated;
 //! - their shapes match: displayed aspect ratios within
 //!   [`MAX_ASPECT_DIFFERENCE`], so a crop is not a copy;
 //! - if both have a capture time, they are at most
@@ -38,7 +42,9 @@
 //! their grids do too: each photo is filed under those means, in bins twice
 //! the threshold wide, and compared only with the photos filed in its bins
 //! or in the neighbouring bin a copy could fall in (at most 16 bins).
-//! Exact copies are filed by content hash.
+//! Photos without a capture time, the only ones that can be thumbnails,
+//! are filed a second time in bins twice as wide. Exact copies are filed
+//! by content hash.
 //!
 //! # Removal
 //!
@@ -70,6 +76,10 @@ pub type PictureSignature = [u8; SIGNATURE_BYTES];
 /// larger: a small thumbnail rounds its sides to whole pixels (a 64 × 43
 /// copy of a 3:2 picture is 0.8 % off).
 pub const MAX_ASPECT_DIFFERENCE: f32 = 0.02;
+
+/// A thumbnail has at most this fraction of its picture's pixels: a
+/// quarter, half the width and height.
+pub const THUMBNAIL_PIXEL_SHARE: u64 = 4;
 
 /// Copies with a capture time each are at most this many seconds apart.
 pub const MAX_CAPTURE_GAP_SECONDS: i64 = 2;
@@ -168,10 +178,23 @@ fn copies(a: &Photo, b: &Photo, max_cell_difference: u8) -> bool {
     {
         return false;
     }
+    let max_cell_difference = if is_thumbnail(a, b) || is_thumbnail(b, a) {
+        max_cell_difference.saturating_mul(2)
+    } else {
+        max_cell_difference
+    };
     signature_a
         .iter()
         .zip(signature_b)
         .all(|(a, b)| a.abs_diff(*b) <= max_cell_difference)
+}
+
+/// Whether `small` may be a thumbnail of `large`: undated, with at most a
+/// [`THUMBNAIL_PIXEL_SHARE`]th of its pixels.
+fn is_thumbnail(small: &Photo, large: &Photo) -> bool {
+    small.captured.is_none()
+        && small.pixels > 0
+        && small.pixels.saturating_mul(THUMBNAIL_PIXEL_SHARE) <= large.pixels
 }
 
 /// Whether `a` is better kept than `b`: chosen by the user, then more
@@ -213,6 +236,30 @@ fn bins(value: f32, width: f32, reach: f32) -> (i32, Option<i32>) {
     (bin as i32, neighbour)
 }
 
+/// The bins of the means of a signature's quarters ([`quarters`],
+/// [`bins`]).
+fn filed(signature: &PictureSignature, width: f32, reach: f32) -> [(i32, Option<i32>); 4] {
+    quarters(signature).map(|mean| bins(mean, width, reach))
+}
+
+/// Every key a copy of a signature filed as `filed` may be filed under:
+/// each quarter's bin or its neighbour, at most 16 keys.
+fn keys(filed: [(i32, Option<i32>); 4]) -> Vec<[i32; 4]> {
+    let mut keys = vec![[0; 4]];
+    for (dimension, (bin, neighbour)) in filed.into_iter().enumerate() {
+        let mut next = Vec::with_capacity(keys.len() * 2);
+        for key in &keys {
+            for bin in std::iter::once(bin).chain(neighbour) {
+                let mut key = *key;
+                key[dimension] = bin;
+                next.push(key);
+            }
+        }
+        keys = next;
+    }
+    keys
+}
+
 /// The groups among `photos`, each as indices into it: the kept photo
 /// first, then its copies best kept first. Pairs in `dismissed` (smaller
 /// id first) are never grouped.
@@ -223,16 +270,23 @@ fn group(
 ) -> Vec<Vec<usize>> {
     let reach = f32::from(max_cell_difference);
     let width = (2.0 * reach).max(1.0);
-    let filed =
-        |signature: &PictureSignature| quarters(signature).map(|mean| bins(mean, width, reach));
+    // Undated photos, which may be thumbnails, in bins for twice the reach.
+    let (wide_reach, wide_width) = (2.0 * reach, 2.0 * width);
     let mut by_bins: HashMap<[i32; 4], Vec<usize>> = HashMap::new();
+    let mut undated_by_bins: HashMap<[i32; 4], Vec<usize>> = HashMap::new();
     let mut by_content: HashMap<[u8; 32], Vec<usize>> = HashMap::new();
     for (index, photo) in photos.iter().enumerate() {
         if let Some(signature) = &photo.signature {
             by_bins
-                .entry(filed(signature).map(|(bin, _)| bin))
+                .entry(filed(signature, width, reach).map(|(bin, _)| bin))
                 .or_default()
                 .push(index);
+            if photo.captured.is_none() {
+                undated_by_bins
+                    .entry(filed(signature, wide_width, wide_reach).map(|(bin, _)| bin))
+                    .or_default()
+                    .push(index);
+            }
         }
         if let Some(hash) = photo.content_hash {
             by_content.entry(hash).or_default().push(index);
@@ -256,20 +310,11 @@ fn group(
             found.extend(by_content.get(hash).into_iter().flatten());
         }
         if let Some(signature) = &kept.signature {
-            let mut keys = vec![[0; 4]];
-            for (dimension, (bin, neighbour)) in filed(signature).into_iter().enumerate() {
-                let mut next = Vec::with_capacity(keys.len() * 2);
-                for key in &keys {
-                    for bin in std::iter::once(bin).chain(neighbour) {
-                        let mut key = *key;
-                        key[dimension] = bin;
-                        next.push(key);
-                    }
-                }
-                keys = next;
-            }
-            for key in keys {
+            for key in keys(filed(signature, width, reach)) {
                 found.extend(by_bins.get(&key).into_iter().flatten());
+            }
+            for key in keys(filed(signature, wide_width, wide_reach)) {
+                found.extend(undated_by_bins.get(&key).into_iter().flatten());
             }
         }
         found.sort_unstable();
