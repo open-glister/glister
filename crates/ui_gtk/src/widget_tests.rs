@@ -32,11 +32,11 @@ use crate::{
         Album, AlbumId, DateChange, DatesChanged, DeletedTag, DuplicateGroup, DuplicateRemoval,
         EmbeddedVideo, Event, EventId, EventsChanged, ExportFailure, ExportMetadata,
         ExportProgress, ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport,
-        FolderScan, FolderScanStep, FoundFiles, HeavyPicture, ImportBatch, ImportFrom,
-        ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime,
-        LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport, PhotoRescaling,
-        RemovedDuplicates, ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport,
-        StoredDate, Tag, TagId, TimelineItem,
+        FolderScan, FolderScanStep, FoundFiles, HeavyItem, ImportBatch, ImportFrom, ImportReport,
+        ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture,
+        NoThumbnail, OrganiseProgress, OrganiseReport, PhotoRescaling, RemovedDuplicates,
+        ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, Tag, TagId,
+        TimelineItem, VideoRescaling,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -156,9 +156,15 @@ struct SmallLibrary {
     /// How heavy pictures are shrunk.
     photo_rescaling: Cell<PhotoRescaling>,
     /// The photos worth shrinking, largest first; those shrunk go.
-    heavy: Rc<RefCell<Vec<HeavyPicture>>>,
-    /// Every shrinking asked for, in order.
+    heavy: Rc<RefCell<Vec<HeavyItem>>>,
+    /// Every shrinking of photos asked for, in order.
     shrinks: RefCell<Vec<Vec<ItemId>>>,
+    /// How heavy videos are re-encoded.
+    video_rescaling: Cell<VideoRescaling>,
+    /// The videos worth re-encoding, largest first; those shrunk go.
+    heavy_videos: Rc<RefCell<Vec<HeavyItem>>>,
+    /// Every shrinking of videos asked for, in order.
+    video_shrinks: RefCell<Vec<Vec<ItemId>>>,
     /// Shrinking says how far it is, then waits for a message here, when
     /// set; cancelled meanwhile, it shrinks nothing.
     shrink_gate: RefCell<Option<async_channel::Receiver<()>>>,
@@ -215,6 +221,9 @@ impl SmallLibrary {
             photo_rescaling: Cell::default(),
             heavy: Rc::default(),
             shrinks: RefCell::default(),
+            video_rescaling: Cell::default(),
+            heavy_videos: Rc::default(),
+            video_shrinks: RefCell::default(),
             shrink_gate: RefCell::default(),
         }
     }
@@ -226,6 +235,64 @@ impl SmallLibrary {
         items.sort_by_key(|item| std::cmp::Reverse((item.captured_at, item.id)));
         self.current.replace(items.clone());
         let _ = self.reloads.0.try_send(items);
+    }
+}
+
+impl SmallLibrary {
+    /// Shrinks each of `items` in `heavy`: its original's file numbered
+    /// [`SHRUNK_FILES`] after it, it leaves `heavy`. Says how far it is
+    /// (the first item half done), then waits for [`Self::shrink_gate`]
+    /// if set; cancelled meanwhile, it shrinks nothing.
+    fn shrink_in(
+        &self,
+        heavy: &Rc<RefCell<Vec<HeavyItem>>>,
+        items: Vec<ItemId>,
+        progress: Box<dyn Fn(ShrinkProgress)>,
+        cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<ShrinkReport, String>> {
+        let total = items.len() as u32;
+        let gate = self.shrink_gate.borrow().clone();
+        let heavy = Rc::clone(heavy);
+        let shrunk = {
+            let heavy = heavy.borrow();
+            items
+                .iter()
+                .filter_map(|id| heavy.iter().find(|item| item.id == *id))
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        Box::pin(async move {
+            progress(ShrinkProgress {
+                done: 0,
+                total,
+                within: 500,
+            });
+            if let Some(gate) = gate {
+                let _ = gate.recv().await;
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(ShrinkReport {
+                    cancelled: true,
+                    ..ShrinkReport::default()
+                });
+            }
+            heavy
+                .borrow_mut()
+                .retain(|item| !shrunk.iter().any(|done| done.id == item.id));
+            progress(ShrinkProgress {
+                done: total,
+                total,
+                within: 0,
+            });
+            Ok(ShrinkReport {
+                replaced: shrunk
+                    .iter()
+                    .map(|item| (item.id, ItemId(SHRUNK_FILES + item.id.0)))
+                    .collect(),
+                saved: shrunk.iter().map(|item| item.saving).sum(),
+                ..ShrinkReport::default()
+            })
+        })
     }
 }
 
@@ -746,12 +813,11 @@ impl LibrarySource for SmallLibrary {
         ready(Ok(()))
     }
 
-    fn heavy_pictures(&self) -> LocalFuture<Result<Vec<HeavyPicture>, String>> {
+    fn heavy_pictures(&self) -> LocalFuture<Result<Vec<HeavyItem>, String>> {
         ready(Ok(self.heavy.borrow().clone()))
     }
 
-    /// Each item asked for is shrunk, its original's file numbered
-    /// [`SHRUNK_FILES`] after it, and leaves the heavy pictures.
+    /// Each item asked for is shrunk, as [`SmallLibrary::shrink_in`] says.
     fn shrink(
         &self,
         items: Vec<ItemId>,
@@ -759,41 +825,32 @@ impl LibrarySource for SmallLibrary {
         cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<ShrinkReport, String>> {
         self.shrinks.borrow_mut().push(items.clone());
-        let total = items.len() as u32;
-        let gate = self.shrink_gate.borrow().clone();
-        let heavy = Rc::clone(&self.heavy);
-        let shrunk = {
-            let heavy = heavy.borrow();
-            items
-                .iter()
-                .filter_map(|id| heavy.iter().find(|picture| picture.id == *id))
-                .copied()
-                .collect::<Vec<_>>()
-        };
-        Box::pin(async move {
-            progress(ShrinkProgress { done: 0, total });
-            if let Some(gate) = gate {
-                let _ = gate.recv().await;
-            }
-            if cancel.load(Ordering::Relaxed) {
-                return Ok(ShrinkReport {
-                    cancelled: true,
-                    ..ShrinkReport::default()
-                });
-            }
-            heavy
-                .borrow_mut()
-                .retain(|picture| !shrunk.iter().any(|done| done.id == picture.id));
-            progress(ShrinkProgress { done: total, total });
-            Ok(ShrinkReport {
-                replaced: shrunk
-                    .iter()
-                    .map(|picture| (picture.id, ItemId(SHRUNK_FILES + picture.id.0)))
-                    .collect(),
-                saved: shrunk.iter().map(|picture| picture.saving).sum(),
-                ..ShrinkReport::default()
-            })
-        })
+        self.shrink_in(&self.heavy, items, progress, cancel)
+    }
+
+    fn video_rescaling(&self) -> LocalFuture<Result<VideoRescaling, String>> {
+        ready(Ok(self.video_rescaling.get()))
+    }
+
+    fn set_video_rescaling(&self, rescaling: VideoRescaling) -> LocalFuture<Result<(), String>> {
+        self.video_rescaling.set(rescaling);
+        ready(Ok(()))
+    }
+
+    fn heavy_videos(&self) -> LocalFuture<Result<Vec<HeavyItem>, String>> {
+        ready(Ok(self.heavy_videos.borrow().clone()))
+    }
+
+    /// Each video asked for is shrunk, as [`SmallLibrary::shrink_in`]
+    /// says.
+    fn shrink_videos(
+        &self,
+        items: Vec<ItemId>,
+        progress: Box<dyn Fn(ShrinkProgress)>,
+        cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<ShrinkReport, String>> {
+        self.video_shrinks.borrow_mut().push(items.clone());
+        self.shrink_in(&self.heavy_videos, items, progress, cancel)
     }
 
     /// Those whose original is missing go; nothing reads the timeline

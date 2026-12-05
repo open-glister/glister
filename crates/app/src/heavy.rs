@@ -22,6 +22,9 @@
 //!
 //! The caller runs this off the main loop at idle priority; `cjxl`
 //! inherits it and uses half the processors.
+//!
+//! Heavy videos ([`crate::heavy_videos`]) share the loop over the items
+//! (`Each`), the free-space check and the last step (`put_in_place`).
 
 use std::{
     fs, io,
@@ -30,7 +33,7 @@ use std::{
     time::SystemTime,
 };
 
-use glister_domain::{MediaItemId, PhotoEncoding, PhotoRescaling};
+use glister_domain::{MediaItemId, PhotoEncoding, PhotoRescaling, RelativePath};
 use glister_library_store::HeavyPicture;
 use glister_media::{
     ThumbnailCache,
@@ -48,8 +51,12 @@ const BYTES_PER_PIXEL: u64 = 12;
 /// How far the job is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Progress {
+    /// Items finished.
     pub done: usize,
     pub total: usize,
+    /// How far the item under way is, in thousandths: a video takes
+    /// minutes.
+    pub within: u16,
 }
 
 /// What the job did.
@@ -75,12 +82,15 @@ fn encoding(encoding: PhotoEncoding) -> Encoding {
 }
 
 /// What happened to one item.
-enum Outcome {
+pub(crate) enum Outcome {
     Replaced { file: MediaItemId, saved: u64 },
     TooSmall,
     Kept(String),
     Cancelled,
 }
+
+/// Why an item selected is no longer made smaller.
+pub(crate) const NO_LONGER_HEAVY: &str = "no longer worth shrinking";
 
 /// Shrinks `items`, in their order, as the module says, through `files`
 /// and `disk`, making each in `work_dir`; forgets their thumbnails in
@@ -96,67 +106,112 @@ pub fn shrink(
     cancel: &AtomicBool,
     progress: &dyn Fn(Progress),
 ) -> Result<Report, String> {
-    let root = library
-        .run(|opened| opened.root.clone())
-        .recv_blocking()
-        .map_err(|_| "The library is not open.".to_owned())?
-        .ok_or_else(|| "The library has no folder yet.".to_owned())?;
-    prepare(work_dir).map_err(|error| {
-        format!(
-            "Cannot prepare the working folder {}: {error}",
-            work_dir.display()
-        )
-    })?;
-    let threads = std::thread::available_parallelism().map_or(1, |cores| (cores.get() / 2).max(1));
-    let total = items.len();
-    let mut report = Report::default();
-    for (done, &id) in items.iter().enumerate() {
-        progress(Progress { done, total });
-        if cancel.load(Ordering::Relaxed) {
-            report.cancelled = true;
-            break;
-        }
+    let threads = half_the_processors();
+    let each = Each {
+        library,
+        work_dir,
+        prefix: TEMPORARY_PREFIX,
+        cancel,
+        progress,
+    };
+    each.run(items, &mut |root, id, _within| {
         // As it is now: the user may have replaced its file, undone a
         // replacement or changed the settings since the job started.
         let (rescaling, picture) = match current(library, id) {
             Ok((rescaling, Some(picture))) => (rescaling, picture),
-            Ok((_, None)) => {
-                report
-                    .kept
-                    .push((id, "no longer worth shrinking".to_owned()));
-                continue;
-            }
-            Err(error) => {
-                report.kept.push((id, error));
-                continue;
-            }
+            Ok((_, None)) => return Outcome::Kept(NO_LONGER_HEAVY.to_owned()),
+            Err(error) => return Outcome::Kept(error),
         };
         let job = Job {
             library,
             files,
             disk,
             cache,
-            root: &root,
+            root,
             rescaling,
             work_dir,
             cancel,
             threads,
         };
-        match job.run(&picture) {
-            Outcome::Replaced { file, saved } => {
-                report.replaced.push((id, file));
-                report.saved += saved;
-            }
-            Outcome::TooSmall => report.too_small.push(id),
-            Outcome::Kept(why) => report.kept.push((id, why)),
-            Outcome::Cancelled => {
+        job.run(&picture)
+    })
+}
+
+/// Half the processors, at least one: the machine stays the user's.
+pub(crate) fn half_the_processors() -> usize {
+    std::thread::available_parallelism().map_or(1, |cores| (cores.get() / 2).max(1))
+}
+
+/// What [`Each::run`] does to one item, given the library folder, the
+/// item, and how to tell how far it is (0 to 1).
+pub(crate) type OneItem<'a> = dyn FnMut(&Path, MediaItemId, &dyn Fn(f64)) -> Outcome + 'a;
+
+/// The loop both kinds of heavy item share: one item at a time, in
+/// order, progress before each and at the end, the working folder cleaned
+/// of what a crash left first, and a cancel heard between items.
+pub(crate) struct Each<'a> {
+    pub library: &'a Library,
+    pub work_dir: &'a Path,
+    /// The start of the names of the working files to clean up.
+    pub prefix: &'a str,
+    pub cancel: &'a AtomicBool,
+    pub progress: &'a dyn Fn(Progress),
+}
+
+impl Each<'_> {
+    /// Runs `one` on each of `items`.
+    pub(crate) fn run(&self, items: &[MediaItemId], one: &mut OneItem) -> Result<Report, String> {
+        let root = self
+            .library
+            .run(|opened| opened.root.clone())
+            .recv_blocking()
+            .map_err(|_| "The library is not open.".to_owned())?
+            .ok_or_else(|| "The library has no folder yet.".to_owned())?;
+        prepare(self.work_dir, self.prefix).map_err(|error| {
+            format!(
+                "Cannot prepare the working folder {}: {error}",
+                self.work_dir.display()
+            )
+        })?;
+        let total = items.len();
+        let mut report = Report::default();
+        for (done, &id) in items.iter().enumerate() {
+            (self.progress)(Progress {
+                done,
+                total,
+                within: 0,
+            });
+            if self.cancel.load(Ordering::Relaxed) {
                 report.cancelled = true;
                 break;
             }
+            let within = |share: f64| {
+                (self.progress)(Progress {
+                    done,
+                    total,
+                    within: (share.clamp(0.0, 1.0) * 1000.0) as u16,
+                });
+            };
+            match one(&root, id, &within) {
+                Outcome::Replaced { file, saved } => {
+                    report.replaced.push((id, file));
+                    report.saved += saved;
+                }
+                Outcome::TooSmall => report.too_small.push(id),
+                Outcome::Kept(why) => report.kept.push((id, why)),
+                Outcome::Cancelled => {
+                    report.cancelled = true;
+                    break;
+                }
+            }
         }
+        (self.progress)(Progress {
+            done: total,
+            total,
+            within: 0,
+        });
+        Ok(report)
     }
-    progress(Progress { done: total, total });
-    Ok(report)
 }
 
 /// The settings, and `id` as the library records it now if it is still
@@ -176,17 +231,13 @@ fn current(
         .map_err(|error| format!("cannot read it: {error}"))
 }
 
-/// Makes `work_dir`, and removes what an interrupted job left in it.
-fn prepare(work_dir: &Path) -> io::Result<()> {
+/// Makes `work_dir`, and removes what an interrupted job left in it: the
+/// files whose names start with `prefix`.
+fn prepare(work_dir: &Path, prefix: &str) -> io::Result<()> {
     fs::create_dir_all(work_dir)?;
     for entry in fs::read_dir(work_dir)? {
         let entry = entry?;
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(TEMPORARY_PREFIX)
-            && entry.file_type()?.is_file()
-        {
+        if entry.file_name().to_string_lossy().starts_with(prefix) && entry.file_type()?.is_file() {
             fs::remove_file(entry.path())?;
         }
     }
@@ -194,9 +245,60 @@ fn prepare(work_dir: &Path) -> io::Result<()> {
 }
 
 /// A file's size and modification time: whether it changed.
-fn identity(path: &Path) -> io::Result<(u64, SystemTime)> {
+pub(crate) fn identity(path: &Path) -> io::Result<(u64, SystemTime)> {
     let metadata = fs::metadata(path)?;
     Ok((metadata.len(), metadata.modified()?))
+}
+
+/// Whether each folder has room for the bytes it needs, with
+/// [`FREE_SPACE_MARGIN`] to spare; why not otherwise. Each folder is
+/// named in messages as its `which` says.
+pub(crate) fn room(disk: &dyn Storage, needs: &[(&Path, u64, &str)]) -> Result<(), String> {
+    for &(folder, needed, which) in needs {
+        match disk.available(folder) {
+            Ok(available) if available >= needed.saturating_add(FREE_SPACE_MARGIN) => {}
+            Ok(_) => return Err(format!("not enough free space in {which}")),
+            Err(error) => {
+                return Err(format!("cannot tell the free space in {which}: {error}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What [`put_in_place`] needs to know of the item.
+pub(crate) struct Made<'a> {
+    pub id: MediaItemId,
+    /// Its file, as the library recorded it when it was read.
+    pub path: &'a RelativePath,
+    /// That file on disk.
+    pub source: &'a Path,
+    /// Its [`identity`] before it was read.
+    pub before: (u64, SystemTime),
+    /// The smaller copy, finished.
+    pub file: &'a Path,
+    pub saved: u64,
+}
+
+/// Puts `made.file` in its item's place through the shared replacement
+/// step, unless the original changed while it was made.
+pub(crate) fn put_in_place(
+    library: &Library,
+    files: &dyn FileSystem,
+    cache: &ThumbnailCache,
+    made: &Made,
+) -> Outcome {
+    if identity(made.source).ok() != Some(made.before) {
+        return Outcome::Kept("it changed while being shrunk".to_owned());
+    }
+    // Refused if its file is no longer the one shrunk.
+    match replace::replace_file_at(library, files, cache, made.id, made.file, Some(made.path)) {
+        Ok(file) => Outcome::Replaced {
+            file,
+            saved: made.saved,
+        },
+        Err(error) => Outcome::Kept(format!("cannot replace it: {error}")),
+    }
 }
 
 /// What shrinking one item needs.
@@ -222,23 +324,18 @@ impl Job<'_> {
         let size = before.0;
         let pixels = u64::from(picture.pixel_size.width()) * u64::from(picture.pixel_size.height());
         let folder = source.parent().unwrap_or(self.root);
-        for (folder, needed, which) in [
-            (
-                self.work_dir,
-                pixels.saturating_mul(BYTES_PER_PIXEL).saturating_add(size),
-                "the cache",
-            ),
-            (folder, size, "its folder"),
-        ] {
-            match self.disk.available(folder) {
-                Ok(available) if available >= needed.saturating_add(FREE_SPACE_MARGIN) => {}
-                Ok(_) => return Outcome::Kept(format!("not enough free space in {which}")),
-                Err(error) => {
-                    return Outcome::Kept(format!(
-                        "cannot tell the free space in {which}: {error}"
-                    ));
-                }
-            }
+        if let Err(why) = room(
+            self.disk,
+            &[
+                (
+                    self.work_dir,
+                    pixels.saturating_mul(BYTES_PER_PIXEL).saturating_add(size),
+                    "the cache",
+                ),
+                (folder, size, "its folder"),
+            ],
+        ) {
+            return Outcome::Kept(why);
         }
         let made = shrink::shrink(&Request {
             source: &source,
@@ -254,24 +351,19 @@ impl Job<'_> {
             Err(Kept::TooSmall { .. }) => return Outcome::TooSmall,
             Err(kept) => return Outcome::Kept(kept.to_string()),
         };
-        if identity(&source).ok() != Some(before) {
-            return Outcome::Kept("it changed while being shrunk".to_owned());
-        }
-        // Refused if its file is no longer the one shrunk.
-        match replace::replace_file_at(
+        put_in_place(
             self.library,
             self.files,
             self.cache,
-            picture.id,
-            &shrunk.file,
-            Some(&picture.path),
-        ) {
-            Ok(file) => Outcome::Replaced {
-                file,
+            &Made {
+                id: picture.id,
+                path: &picture.path,
+                source: &source,
+                before,
+                file: &shrunk.file,
                 saved: shrunk.original_size.saturating_sub(shrunk.size),
             },
-            Err(error) => Outcome::Kept(format!("cannot replace it: {error}")),
-        }
+        )
     }
 }
 

@@ -20,9 +20,10 @@
 //! "On this day" keeps the timeline's months: all its pictures share one
 //! month, so each section is one year, the latest first.
 //!
-//! "Heavy pictures" lists the photos worth shrinking in one section,
-//! largest file first; while "Shrink…" runs, its progress and a Stop
-//! button sit in the header ([`CollectionPage::shrinking`]).
+//! "Heavy pictures" and "Heavy videos" list the photos and the videos
+//! worth shrinking in one section, largest file first; while "Shrink…"
+//! runs in either, its progress and a Stop button sit in both headers
+//! ([`CollectionPage::shrinking`]): one runs at a time.
 //!
 //! A smart album shows what its saved search finds, found again each time
 //! it opens; nothing is added to or removed from it by hand.
@@ -64,6 +65,8 @@ pub enum Collection {
     Missing,
     /// The photos worth shrinking, largest file first.
     HeavyPictures,
+    /// The videos worth re-encoding, largest file first.
+    HeavyVideos,
     /// Every item, by import.
     RecentlyImported,
     /// The items the header's search finds, out of the Trash.
@@ -87,6 +90,7 @@ impl Collection {
             Collection::NoDate => "no date",
             Collection::Missing => "missing files",
             Collection::HeavyPictures => "heavy pictures",
+            Collection::HeavyVideos => "heavy videos",
             Collection::RecentlyImported => "recently imported",
             Collection::Search => "search",
             Collection::OnThisDay => "on this day",
@@ -97,7 +101,7 @@ impl Collection {
     fn grouping(self) -> Grouping {
         match self {
             Collection::NoDate | Collection::RecentlyImported => Grouping::Import,
-            Collection::HeavyPictures => Grouping::Largest,
+            Collection::HeavyPictures | Collection::HeavyVideos => Grouping::Largest,
             Collection::Favourites
             | Collection::Trash
             | Collection::Event(_)
@@ -131,6 +135,7 @@ impl Collection {
             | Collection::Search
             | Collection::Missing
             | Collection::HeavyPictures
+            | Collection::HeavyVideos
             | Collection::OnThisDay => None,
         }
     }
@@ -159,7 +164,7 @@ pub struct CollectionPage {
     pub empty_trash: gtk::Button,
     /// Saves the search shown as a smart album.
     pub save_search: gtk::Button,
-    /// Heavy pictures' progress while shrinking: [`Self::shrink_progress`]
+    /// Heavy pictures' or videos' progress while shrinking: [`Self::shrink_progress`]
     /// and [`Self::stop_shrinking`]; hidden otherwise.
     pub shrinking: gtk::Box,
     pub shrink_progress: gtk::ProgressBar,
@@ -275,6 +280,11 @@ impl CollectionPage {
                     "Photos worth shrinking under Settings → Rescaling wait here, largest \
                      first: select them, then choose “Shrink…”.",
                 ),
+                Some(Collection::HeavyVideos) => (
+                    "No heavy videos",
+                    "Videos worth re-encoding under Settings → Rescaling wait here, largest \
+                     first: select them, then choose “Shrink…”.",
+                ),
                 Some(Collection::Missing) => (
                     "No missing files",
                     "Photos and videos whose original was moved or deleted outside Glister \
@@ -319,9 +329,12 @@ impl CollectionPage {
 
     /// The page's actions, for the header: `selection`'s, then an event's,
     /// an album's, a tag's, the Trash's or the search's own, or Heavy
-    /// pictures' progress.
+    /// pictures' or videos' progress.
     pub fn header_items(&self, selection: Vec<HeaderItem>) -> Vec<HeaderItem> {
-        if self.shown.get() == Some(Collection::HeavyPictures) {
+        if matches!(
+            self.shown.get(),
+            Some(Collection::HeavyPictures | Collection::HeavyVideos)
+        ) {
             let mut items = vec![HeaderItem::Pinned(self.shrinking.clone().upcast())];
             items.extend(selection);
             return items;

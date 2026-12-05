@@ -36,11 +36,11 @@ use glister_ui_gtk::source::{
     Album, AlbumId, DateChange, DatesChanged, DeletedTag, DuplicateGroup, DuplicateRemoval,
     EmbeddedVideo, Event, EventId, EventPlacement, EventsChanged, ExportFailure, ExportMetadata,
     ExportProgress, ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport,
-    FolderScan, FolderScanStep, FoundFiles, HeavyPicture, ImportFrom, ImportReport, ImportStep,
+    FolderScan, FolderScanStep, FoundFiles, HeavyItem, ImportFrom, ImportReport, ImportStep,
     ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
     OrganiseProgress, OrganiseReport, PhotoEncoding, PhotoRescaling, Relinked, RemovedDuplicates,
     ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, Tag, TagId,
-    TimelineItem,
+    TimelineItem, VideoCodec, VideoRescaling,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -48,7 +48,7 @@ use crate::{
     details::{item_details, timeline_item},
     duplicates, export,
     folder_import::{self, Failure, ImportError},
-    heavy, import,
+    heavy, heavy_videos, import,
     library::{Indexer, Library, Opened},
     missing, now_unix, organise,
     people_source::StorePeople,
@@ -932,6 +932,115 @@ fn stored_rescaling(rescaling: PhotoRescaling) -> glister_domain::PhotoRescaling
     }
 }
 
+/// What [`StoreSource::shrink_heavy`] runs: a job of [`heavy`] or
+/// [`heavy_videos`], given the library, the thumbnail cache, the items,
+/// the cancel and where progress goes.
+type ShrinkJob = fn(
+    &Library,
+    &ThumbnailCache,
+    &[MediaItemId],
+    &AtomicBool,
+    &dyn Fn(heavy::Progress),
+) -> Result<heavy::Report, String>;
+
+impl StoreSource {
+    /// Runs `job` on `items` on a thread of its own at idle priority, as
+    /// "Shrink…" in `what` (Heavy pictures or videos) asks; reads the
+    /// library again once anything was replaced.
+    fn shrink_heavy(
+        &self,
+        what: &'static str,
+        items: Vec<ItemId>,
+        progress: Box<dyn Fn(ShrinkProgress)>,
+        cancel: Arc<AtomicBool>,
+        job: ShrinkJob,
+    ) -> LocalFuture<Result<ShrinkReport, String>> {
+        let started = Instant::now();
+        let ids = media_items(&items);
+        let (library, cache) = (self.library.clone(), self.cache.clone());
+        // Only the last step matters: a newer one replaces one not shown.
+        let (steps, stepped) = async_channel::bounded(1);
+        // `steps` goes with the job: the channel closes once it is done.
+        let job = on_thread("glister-shrink", move || {
+            // Only when nothing else wants the processor or the disk;
+            // `cjxl`, `ffmpeg` and the decoders inherit it.
+            if let Err(error) = glister_faces::priority::make_current_thread_idle() {
+                eprintln!("glister: shrinking runs at normal priority: {error}");
+            }
+            job(&library, &cache, &ids, &cancel, &|done| {
+                let _ = steps.force_send(ShrinkProgress {
+                    done: count(done.done),
+                    total: count(done.total),
+                    within: done.within,
+                });
+            })
+        });
+        let (library, changed, indexer, scanner) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.indexer.clone(),
+            self.scanner.borrow().clone(),
+        );
+        Box::pin(async move {
+            while let Ok(next) = stepped.recv().await {
+                progress(next);
+            }
+            let report = job
+                .recv()
+                .await
+                .map_err(|_| format!("Cannot shrink the {what}."))??;
+            if !report.replaced.is_empty() {
+                replaced(&library, &changed, &indexer, &scanner);
+            }
+            glister_profiler::profile!(
+                "{what}: {} shrunk, {} bytes saved, in {:.1}ms",
+                report.replaced.len(),
+                report.saved,
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            Ok(ShrinkReport {
+                replaced: report
+                    .replaced
+                    .iter()
+                    .map(|&(item, file)| (item_id(item), item_id(file)))
+                    .collect(),
+                saved: report.saved,
+                too_small: count(report.too_small.len()),
+                kept: report
+                    .kept
+                    .into_iter()
+                    .map(|(item, why)| (item_id(item), why))
+                    .collect(),
+                cancelled: report.cancelled,
+            })
+        })
+    }
+}
+
+/// The interface's view of how heavy videos are re-encoded.
+fn video_rescaling(rescaling: glister_domain::VideoRescaling) -> VideoRescaling {
+    VideoRescaling {
+        codec: match rescaling.codec {
+            glister_domain::VideoCodec::Hevc => VideoCodec::Hevc,
+            glister_domain::VideoCodec::Av1 => VideoCodec::Av1,
+        },
+        quality: rescaling.quality,
+        max_short_side: rescaling.max_short_side,
+    }
+}
+
+/// The library's view of how heavy videos are re-encoded.
+fn stored_video_rescaling(rescaling: VideoRescaling) -> glister_domain::VideoRescaling {
+    glister_domain::VideoRescaling {
+        codec: match rescaling.codec {
+            VideoCodec::Hevc => glister_domain::VideoCodec::Hevc,
+            VideoCodec::Av1 => glister_domain::VideoCodec::Av1,
+        },
+        quality: rescaling.quality,
+        max_short_side: rescaling.max_short_side,
+    }
+}
+
 impl LibrarySource for StoreSource {
     fn timeline(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {
         let first_timeline = self.first_timeline.take();
@@ -1733,7 +1842,7 @@ impl LibrarySource for StoreSource {
         })
     }
 
-    fn heavy_pictures(&self) -> LocalFuture<Result<Vec<HeavyPicture>, String>> {
+    fn heavy_pictures(&self) -> LocalFuture<Result<Vec<HeavyItem>, String>> {
         let started = Instant::now();
         let read = self.library.run(|opened| {
             let rescaling = opened.store.photo_rescaling()?;
@@ -1745,7 +1854,7 @@ impl LibrarySource for StoreSource {
                         let (width, height) =
                             (picture.pixel_size.width(), picture.pixel_size.height());
                         let estimate = rescaling.estimated_size(picture.file_size, width, height);
-                        HeavyPicture {
+                        HeavyItem {
                             id: item_id(picture.id),
                             size: picture.file_size,
                             saving: picture.file_size - estimate,
@@ -1775,73 +1884,107 @@ impl LibrarySource for StoreSource {
         progress: Box<dyn Fn(ShrinkProgress)>,
         cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<ShrinkReport, String>> {
-        let started = Instant::now();
-        let ids = media_items(&items);
-        let (library, cache) = (self.library.clone(), self.cache.clone());
-        // Only the last step matters: a newer one replaces one not shown.
-        let (steps, stepped) = async_channel::bounded(1);
-        // `steps` goes with the job: the channel closes once it is done.
-        let job = on_thread("glister-shrink", move || {
-            // Only when nothing else wants the processor or the disk;
-            // `cjxl` and the decoders inherit it.
-            if let Err(error) = glister_faces::priority::make_current_thread_idle() {
-                eprintln!("glister: shrinking runs at normal priority: {error}");
-            }
-            heavy::shrink(
-                &library,
-                &organise::files::Disk,
-                &folder_import::Disk,
-                &cache,
-                &ids,
-                &glister_media::shrink::work_dir(),
-                &cancel,
-                &|done| {
-                    let _ = steps.force_send(ShrinkProgress {
-                        done: count(done.done),
-                        total: count(done.total),
-                    });
-                },
-            )
-        });
-        let (library, changed, indexer, scanner) = (
-            self.library.clone(),
-            self.changed.clone(),
-            self.indexer.clone(),
-            self.scanner.borrow().clone(),
-        );
+        self.shrink_heavy(
+            "heavy pictures",
+            items,
+            progress,
+            cancel,
+            |library, cache, ids, cancel, progress| {
+                heavy::shrink(
+                    library,
+                    &organise::files::Disk,
+                    &folder_import::Disk,
+                    cache,
+                    ids,
+                    &glister_media::shrink::work_dir(),
+                    cancel,
+                    progress,
+                )
+            },
+        )
+    }
+
+    fn video_rescaling(&self) -> LocalFuture<Result<VideoRescaling, String>> {
+        let read = self.library.run(|opened| opened.store.video_rescaling());
         Box::pin(async move {
-            while let Ok(next) = stepped.recv().await {
-                progress(next);
-            }
-            let report = job
+            read.recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map(video_rescaling)
+                .map_err(|error| format!("Cannot read the settings: {error}"))
+        })
+    }
+
+    fn set_video_rescaling(&self, rescaling: VideoRescaling) -> LocalFuture<Result<(), String>> {
+        let rescaling = stored_video_rescaling(rescaling);
+        let write = self
+            .library
+            .run(move |opened| opened.store.set_video_rescaling(rescaling));
+        Box::pin(async move {
+            write
                 .recv()
                 .await
-                .map_err(|_| "Cannot shrink the pictures.".to_owned())??;
-            if !report.replaced.is_empty() {
-                replaced(&library, &changed, &indexer, &scanner);
-            }
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot store the setting: {error}"))
+        })
+    }
+
+    fn heavy_videos(&self) -> LocalFuture<Result<Vec<HeavyItem>, String>> {
+        let started = Instant::now();
+        let read = self.library.run(|opened| {
+            let rescaling = opened.store.video_rescaling()?;
+            let heavy = opened.store.heavy_videos(rescaling)?;
+            Ok::<_, glister_library_store::StoreError>(
+                heavy
+                    .into_iter()
+                    .map(|video| HeavyItem {
+                        id: item_id(video.id),
+                        size: video.file_size,
+                        saving: video.estimated_saving(rescaling),
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        });
+        Box::pin(async move {
+            let heavy = read
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot read the heavy videos: {error}"))?;
             glister_profiler::profile!(
-                "heavy pictures: {} shrunk, {} bytes saved, in {:.1}ms",
-                report.replaced.len(),
-                report.saved,
+                "heavy videos: {} listed in {:.1}ms",
+                heavy.len(),
                 started.elapsed().as_secs_f64() * 1000.0
             );
-            Ok(ShrinkReport {
-                replaced: report
-                    .replaced
-                    .iter()
-                    .map(|&(item, file)| (item_id(item), item_id(file)))
-                    .collect(),
-                saved: report.saved,
-                too_small: count(report.too_small.len()),
-                kept: report
-                    .kept
-                    .into_iter()
-                    .map(|(item, why)| (item_id(item), why))
-                    .collect(),
-                cancelled: report.cancelled,
-            })
+            Ok(heavy)
         })
+    }
+
+    fn shrink_videos(
+        &self,
+        items: Vec<ItemId>,
+        progress: Box<dyn Fn(ShrinkProgress)>,
+        cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<ShrinkReport, String>> {
+        self.shrink_heavy(
+            "heavy videos",
+            items,
+            progress,
+            cancel,
+            |library, cache, ids, cancel, progress| {
+                heavy_videos::shrink(
+                    library,
+                    &organise::files::Disk,
+                    &folder_import::Disk,
+                    cache,
+                    ids,
+                    &glister_media::reencode::work_dir(),
+                    heavy_videos::Encoding::here(),
+                    cancel,
+                    progress,
+                )
+            },
+        )
     }
 
     fn events(&self) -> LocalFuture<Result<Vec<Event>, String>> {

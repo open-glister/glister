@@ -58,6 +58,7 @@ mod timeline_view;
 mod trash;
 mod undo;
 mod video_player;
+mod video_rescaling_settings;
 mod viewer;
 #[cfg(test)]
 mod widget_tests;

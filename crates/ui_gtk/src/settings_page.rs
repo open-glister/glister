@@ -4,7 +4,8 @@
 //! Settings: the library folder and whether its files are kept organised
 //! (`library_settings`); whether videos play on hover; the viewer's
 //! blurred fill; whether exported copies list tags; how heavy pictures are
-//! shrunk (`rescaling_settings`); People on or off, the scan's progress,
+//! shrunk (`rescaling_settings`) and heavy videos re-encoded
+//! (`video_rescaling_settings`); People on or off, the scan's progress,
 //! and deleting every face data.
 
 use std::{cell::RefCell, rc::Rc};
@@ -18,6 +19,7 @@ use crate::{
     people_source::ScanStatus,
     rescaling_settings::{RescalingCard, rescaling_card},
     source::{LibrarySource, LocalFuture},
+    video_rescaling_settings::video_rescaling_card,
 };
 
 /// A card's row: a title and its switch.
@@ -196,15 +198,15 @@ pub struct SettingsPage {
     status: gtk::Label,
     delete: gtk::Button,
     _library: Rc<LibrarySettings>,
-    _rescaling: RescalingCard,
+    _rescaling: [RescalingCard; 2],
 }
 
 impl SettingsPage {
     /// `play` is told whether videos play on hover and `blurred` whether
     /// the viewer's fill is blurred, once read and on each change;
     /// `enabled` when People is turned on or off, or deleted; `rescaled`
-    /// once how heavy pictures are shrunk changed. Without `people`, the
-    /// page has no People section.
+    /// once how heavy pictures or videos are shrunk changed. Without
+    /// `people`, the page has no People section.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         source: Rc<dyn LibrarySource>,
@@ -247,8 +249,17 @@ impl SettingsPage {
         content.append(&heading("Export"));
         content.append(&export_card(&source, notifications));
         content.append(&heading("Rescaling"));
-        let rescaling = rescaling_card(&source, notifications, rescaled);
-        content.append(&rescaling.widget);
+        let rescaled = Rc::new(rescaled);
+        let rescaling = [
+            rescaling_card(&source, notifications, {
+                let rescaled = Rc::clone(&rescaled);
+                move || rescaled()
+            }),
+            video_rescaling_card(&source, notifications, move || rescaled()),
+        ];
+        for card in &rescaling {
+            content.append(&card.widget);
+        }
         if people.is_some() {
             content.append(&heading("People"));
             content.append(&card);

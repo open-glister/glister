@@ -62,10 +62,21 @@ fn snapped(value: f64) -> u32 {
     (from + steps * by).min(to)
 }
 
-/// The Rescaling card, which the settings page keeps while it shows it.
+/// A Rescaling card, Photos or Videos, which the settings page keeps
+/// while it shows it.
 pub(crate) struct RescalingCard {
     pub widget: gtk::Box,
-    _state: Rc<Card>,
+    _state: Rc<dyn std::any::Any>,
+}
+
+impl RescalingCard {
+    /// `widget`, kept working by `state`.
+    pub(crate) fn new(widget: gtk::Box, state: Rc<dyn std::any::Any>) -> Self {
+        Self {
+            widget,
+            _state: state,
+        }
+    }
 }
 
 /// The Rescaling card; `changed` is told after each change is stored.
@@ -202,10 +213,7 @@ pub(crate) fn rescaling_card(
             Err(error) => card.notifications.show(&error),
         }
     });
-    RescalingCard {
-        widget: card,
-        _state: state,
-    }
+    RescalingCard::new(card, state)
 }
 
 struct Card {

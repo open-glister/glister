@@ -14,6 +14,7 @@ mod face_crops;
 pub mod facts;
 pub mod folder_import;
 pub mod heavy;
+pub mod heavy_videos;
 pub mod import;
 pub mod library;
 pub mod missing;

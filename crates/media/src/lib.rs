@@ -15,6 +15,8 @@
 //!   JPEG with only the metadata given.
 //! - [`picture_signature`]: what Duplicates compares to find copies of a
 //!   picture, resized or recompressed.
+//! - [`reencode`]: heavy videos re-encoded as HEVC or AV1 with `ffmpeg`,
+//!   their audio and metadata carried, and the result checked.
 //! - [`Edited`]: photos shown with the edits Shotwell stores for them, in
 //!   thumbnails, the viewer and exported copies.
 //!
@@ -28,6 +30,7 @@ mod jpeg;
 pub mod metadata;
 mod perceptual;
 mod pool;
+pub mod reencode;
 pub mod shrink;
 mod thumbnail;
 mod video;

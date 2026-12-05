@@ -1022,6 +1022,27 @@
   (orientation other than 1): its JPEG XL decodes upright, so bit-exactness cannot be checked.
   Not measured on real scans (synthetic tests only).
 
+- 2026-12-05: heavy videos (#31, branch `videos`). Schema v26 adds `preferences.video_codec`
+  (HEVC or AV1; default HEVC), `video_quality` (0-9, default 3: HEVC QP 28, AV1 CRF 30) and
+  `video_max_short_side` (keep, 720, 1080, 1440, 2160; default keep). Settings → Rescaling →
+  Videos: codec toggles, quality slider (stored once it rests), resolution list. Heavy videos,
+  in LIBRARY while non-empty, lists videos out of the Trash whose estimate (4 bits per
+  pixel-second at QP 28, `glister_domain::VideoRescaling`) saves at least 100 MB and ends at no
+  more than 75 %, largest first (`heavy_videos` in the store). "Shrink…" there, on a selection,
+  asks with the count, the estimated saving, the sound kept and the Trash's 30 days; one job at a
+  time across both heavy views, progress within each video. The job (`glister_app::heavy_videos`,
+  sharing `heavy`'s loop and `replace_file_at`) re-reads each item, checks free space in the
+  cache and the item's folder, and runs `glister_media::reencode`: ffmpeg/ffprobe subprocesses at
+  idle priority; Vulkan HEVC (`hevc_vulkan`, probed once) or `libx265`, `libsvtav1` for AV1
+  (`docs/research/heavy-videos.md`: the AMD AV1 encoders pad frames). Every other stream copied
+  packet for packet; MP4, else the original's QuickTime or Matroska, else skipped. The original's
+  `udta`/`meta` boxes, `mvhd` times and display matrix are carried box for box. Gates: size
+  (>= 100 MB saved and <= 75 %), streams and frame size, rotation, creation time, location, make
+  and model, audio packet count, SHA-256 per packet and span within one frame, video packet count
+  and span, file duration, full decode without error and every frame >= 30 dB PSNR on Y, U and V
+  against the original at 320 px (catches green, grey and garbage frames). Synthetic tests only;
+  speed on real phone videos not measured.
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

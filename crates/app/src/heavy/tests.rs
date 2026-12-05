@@ -152,7 +152,11 @@ impl Fixture {
         let total = items.len();
         assert_eq!(
             steps.borrow().last(),
-            Some(&Progress { done: total, total })
+            Some(&Progress {
+                done: total,
+                total,
+                within: 0
+            })
         );
         report
     }
@@ -232,7 +236,7 @@ fn only_the_selected_pictures_are_replaced_and_their_originals_go_to_the_trash()
 
     // Shrunk, they are no longer heavy: a second run keeps them.
     let again = fixture.shrink(&[a], &Disk, false);
-    assert_eq!(again.kept, [(a, "no longer worth shrinking".to_owned())]);
+    assert_eq!(again.kept, [(a, NO_LONGER_HEAVY.to_owned())]);
     assert!(again.replaced.is_empty());
 }
 
@@ -282,7 +286,7 @@ fn a_file_replaced_meanwhile_is_kept_with_the_new_file() {
         }
     });
 
-    assert_eq!(report.kept, [(a, "no longer worth shrinking".to_owned())]);
+    assert_eq!(report.kept, [(a, NO_LONGER_HEAVY.to_owned())]);
     assert_eq!(
         report
             .replaced

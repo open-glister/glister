@@ -1047,6 +1047,7 @@ dependencies = [
  "flate2",
  "futures-lite",
  "gio",
+ "glister-domain",
  "glister-shotwell-edits",
  "glycin",
  "gstreamer",

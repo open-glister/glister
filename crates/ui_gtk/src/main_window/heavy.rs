@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! "Heavy pictures", in the sidebar while it holds any, lists the photos
-//! worth shrinking under Settings → Rescaling, largest file first. They
-//! are read again at startup, when items come or go, when it is opened
-//! and when the settings change.
+//! "Heavy pictures" and "Heavy videos", each in the sidebar while it
+//! holds any, list the photos and the videos worth shrinking under
+//! Settings → Rescaling, largest file first. They are read again at
+//! startup, when items come or go, when either is opened and when the
+//! settings change.
 //!
 //! "Shrink…" there, once confirmed with their count, the saving expected
-//! and where the originals go, makes the selected photos smaller in the
-//! background, one at a time; the header shows how far it is, with a
-//! button to stop. Each shrunk photo's original goes to the Trash, and
-//! undo puts them all back ([`LibraryChange::PutBack`]). A note says what
-//! was shrunk and what was kept, and why.
+//! and where the originals go, makes the selected items smaller in the
+//! background, one at a time; videos are re-encoded, their sound copied
+//! as it is. One job runs at a time: the header of both lists shows how
+//! far it is, with a button to stop. Each shrunk item's original goes to
+//! the Trash, and undo puts them all back ([`LibraryChange::PutBack`]). A
+//! note says what was shrunk and what was kept, and why.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -25,35 +27,64 @@ use std::{
 
 use gtk::{glib, prelude::*};
 
-use super::{Navigation, Page};
+use super::Navigation;
 use crate::{
     albums::items_text,
     format,
-    source::{ItemId, LibraryChange, LocalFuture, ShrinkProgress, ShrinkReport, TimelineItem},
+    source::{
+        HeavyItem, HeavyKind, ItemId, LibraryChange, LocalFuture, ShrinkProgress, ShrinkReport,
+        TimelineItem,
+    },
     undo::{Entry, Step},
 };
 
-/// The confirmation's message and detail, for `items` expected to save
-/// `saving` bytes.
-pub(crate) fn confirmation_text(items: &[TimelineItem], saving: u64) -> (String, String) {
+/// The photos and the videos worth shrinking, largest first, as last
+/// read.
+#[derive(Debug, Default)]
+pub(super) struct HeavyLists {
+    pictures: Vec<HeavyItem>,
+    videos: Vec<HeavyItem>,
+}
+
+impl HeavyLists {
+    fn of(&self, kind: HeavyKind) -> &[HeavyItem] {
+        match kind {
+            HeavyKind::Pictures => &self.pictures,
+            HeavyKind::Videos => &self.videos,
+        }
+    }
+}
+
+/// The confirmation's message and detail, for `items`, of `kind`,
+/// expected to save `saving` bytes.
+pub(crate) fn confirmation_text(
+    kind: HeavyKind,
+    items: &[TimelineItem],
+    saving: u64,
+) -> (String, String) {
+    let how = match kind {
+        HeavyKind::Pictures => "",
+        HeavyKind::Videos => " Their picture is re-encoded; their sound is kept as it is.",
+    };
     (
         format!("Shrink {}?", items_text(items)),
         format!(
-            "About {} would be saved, as Settings → Rescaling says. The originals go to the \
-             Trash and can be restored for 30 days.",
+            "About {} would be saved, as Settings → Rescaling says.{how} The originals go to \
+             the Trash and can be restored for 30 days.",
             format::file_size(saving)
         ),
     )
 }
 
-/// Asks, over `parent`, whether to shrink `items`, expected to save
-/// `saving` bytes. Cancel is the default. Completes with the answer.
+/// Asks, over `parent`, whether to shrink `items`, of `kind`, expected to
+/// save `saving` bytes. Cancel is the default. Completes with the answer.
 fn confirm_shrink(
     parent: Option<gtk::Window>,
+    kind: HeavyKind,
     items: &[TimelineItem],
     saving: u64,
 ) -> LocalFuture<bool> {
-    let (message, detail) = confirmation_text(items, saving);
+    let (message, detail) = confirmation_text(kind, items, saving);
     let dialog = gtk::AlertDialog::builder()
         .message(message)
         .detail(detail)
@@ -65,24 +96,32 @@ fn confirm_shrink(
     Box::pin(async move { dialog.choose_future(parent.as_ref()).await == Ok(1) })
 }
 
+/// `count` items of `kind`: "2 photos", "1 video".
+fn counted(kind: HeavyKind, count: u32) -> String {
+    match kind {
+        HeavyKind::Pictures => format::photos_and_videos(count, 0),
+        HeavyKind::Videos => format::photos_and_videos(0, count),
+    }
+}
+
 /// What shrinking replaced, as the history says it: "shrank 2 photos,
 /// saving 3.0 MB".
-fn shrank(report: &ShrinkReport) -> String {
+fn shrank(kind: HeavyKind, report: &ShrinkReport) -> String {
     format!(
         "shrank {}, saving {}",
-        format::photos_and_videos(report.replaced.len() as u32, 0),
+        counted(kind, report.replaced.len() as u32),
         format::file_size(report.saved)
     )
 }
 
-/// What shrinking did, in a sentence or a few; `None` when it shrank
-/// every photo asked, which [`shrank`] says.
-fn report_note(report: &ShrinkReport) -> Option<String> {
+/// What shrinking items of `kind` did, in a sentence or a few; `None`
+/// when it shrank every item asked, which [`shrank`] says.
+fn report_note(kind: HeavyKind, report: &ShrinkReport) -> Option<String> {
     let mut parts = Vec::new();
     if report.too_small > 0 {
         parts.push(format!(
             "Kept {}: shrinking saved too little.",
-            format::photos_and_videos(report.too_small, 0)
+            counted(kind, report.too_small)
         ));
     }
     if !report.kept.is_empty() {
@@ -93,7 +132,7 @@ fn report_note(report: &ShrinkReport) -> Option<String> {
         reasons.truncate(3);
         parts.push(format!(
             "Kept {}: {}{more}.",
-            format::photos_and_videos(report.kept.len() as u32, 0),
+            counted(kind, report.kept.len() as u32),
             reasons.join("; ")
         ));
     }
@@ -104,11 +143,15 @@ fn report_note(report: &ShrinkReport) -> Option<String> {
         return None;
     }
     let done = if report.replaced.is_empty() {
-        "No photo was shrunk.".to_owned()
+        match kind {
+            HeavyKind::Pictures => "No photo was shrunk.",
+            HeavyKind::Videos => "No video was shrunk.",
+        }
+        .to_owned()
     } else {
         format!(
             "{}; the originals are in the Trash.",
-            sentence_start(&shrank(report))
+            sentence_start(&shrank(kind, report))
         )
     };
     parts.insert(0, done);
@@ -124,9 +167,9 @@ fn sentence_start(what: &str) -> String {
 }
 
 impl Navigation {
-    /// The timeline's photos worth shrinking, largest file first; hidden
-    /// ones stay out, as on the timeline.
-    pub(super) fn heavy_items(&self) -> Vec<TimelineItem> {
+    /// The timeline's items of `kind` worth shrinking, largest file
+    /// first; hidden ones stay out, as on the timeline.
+    pub(super) fn heavy_items(&self, kind: HeavyKind) -> Vec<TimelineItem> {
         let items = self.items.borrow();
         let by_id: HashMap<ItemId, &TimelineItem> = items
             .iter()
@@ -135,18 +178,20 @@ impl Navigation {
             .collect();
         self.heavy
             .borrow()
+            .of(kind)
             .iter()
-            .filter_map(|picture| by_id.get(&picture.id).map(|item| (*item).clone()))
+            .filter_map(|heavy| by_id.get(&heavy.id).map(|item| (*item).clone()))
             .collect()
     }
 
-    /// How many photos [`Self::heavy_items`] holds, without copying them.
-    pub(super) fn heavy_count(&self) -> usize {
+    /// How many items [`Self::heavy_items`] holds, without copying them.
+    fn heavy_count(&self, kind: HeavyKind) -> usize {
         let heavy: HashSet<ItemId> = self
             .heavy
             .borrow()
+            .of(kind)
             .iter()
-            .map(|picture| picture.id)
+            .map(|heavy| heavy.id)
             .collect();
         self.items
             .borrow()
@@ -155,79 +200,89 @@ impl Navigation {
             .count()
     }
 
-    /// Reads the photos worth shrinking again, away from the main loop;
-    /// Heavy pictures and its count follow.
+    /// Heavy pictures' and Heavy videos' counts in the sidebar, each
+    /// hidden while it holds none.
+    pub(super) fn show_heavy_counts(&self) {
+        self.sidebar
+            .set_heavy_pictures_count(self.heavy_count(HeavyKind::Pictures));
+        self.sidebar
+            .set_heavy_videos_count(self.heavy_count(HeavyKind::Videos));
+    }
+
+    /// Reads the photos and the videos worth shrinking again, away from
+    /// the main loop; Heavy pictures, Heavy videos and their counts follow.
     pub(super) fn look_for_heavy(self: &Rc<Self>) {
-        let looking = self.source.heavy_pictures();
+        let pictures = self.source.heavy_pictures();
+        let videos = self.source.heavy_videos();
         let navigation = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let result = looking.await;
+            let (pictures, videos) = (pictures.await, videos.await);
             let Some(navigation) = navigation.upgrade() else {
                 return;
             };
-            match result {
-                Ok(heavy) => {
-                    navigation.heavy.replace(heavy);
+            match (pictures, videos) {
+                (Ok(pictures), Ok(videos)) => {
+                    navigation.heavy.replace(HeavyLists { pictures, videos });
                     navigation.heavy_changed();
                 }
-                Err(error) => navigation.notifications.show(&error),
+                (Err(error), _) | (_, Err(error)) => navigation.notifications.show(&error),
             }
         });
     }
 
-    /// The photos worth shrinking changed: Heavy pictures and its count
-    /// follow.
+    /// The items worth shrinking changed: Heavy pictures, Heavy videos
+    /// and their counts follow.
     fn heavy_changed(self: &Rc<Self>) {
-        self.sidebar.set_heavy_pictures_count(self.heavy_count());
+        self.show_heavy_counts();
         self.update_selection();
-        if self.current.get() == Page::HeavyPictures {
+        if self.current.get().heavy_kind().is_some() {
             self.refresh_collection();
         }
     }
 
-    /// Stops the shrinking under way, if any, after the photo it is on.
+    /// Stops the shrinking under way, if any, during the item it is on.
     pub(super) fn stop_shrinking(&self) {
-        if let Some(cancel) = self.shrinking.borrow().as_ref() {
+        if let Some((_, cancel)) = self.shrinking.borrow().as_ref() {
             cancel.store(true, Ordering::Relaxed);
             self.collection.stop_shrinking.set_sensitive(false);
         }
     }
 
-    /// Shrinks `items` once confirmed, one at a time in the background,
-    /// then says what it did and offers to undo it.
-    pub(super) fn shrink(self: &Rc<Self>, items: Vec<TimelineItem>) {
+    /// Shrinks `items`, of `kind`, once confirmed, one at a time in the
+    /// background, then says what it did and offers to undo it.
+    pub(super) fn shrink(self: &Rc<Self>, kind: HeavyKind, items: Vec<TimelineItem>) {
         if items.is_empty() || self.shrinking.borrow().is_some() {
             return;
         }
         let saving: u64 = {
-            let savings: HashMap<ItemId, u64> = self
-                .heavy
-                .borrow()
+            let heavy = self.heavy.borrow();
+            let savings: HashMap<ItemId, u64> = heavy
+                .of(kind)
                 .iter()
-                .map(|picture| (picture.id, picture.saving))
+                .map(|heavy| (heavy.id, heavy.saving))
                 .collect();
             items.iter().filter_map(|item| savings.get(&item.id)).sum()
         };
         let parent = self.stack.root().and_downcast::<gtk::Window>();
         let navigation = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            if !confirm_shrink(parent, &items, saving).await {
+            if !confirm_shrink(parent, kind, &items, saving).await {
                 return;
             }
             if let Some(navigation) = navigation.upgrade() {
-                navigation.start_shrinking(items.iter().map(|item| item.id).collect());
+                navigation.start_shrinking(kind, items.iter().map(|item| item.id).collect());
             }
         });
     }
 
-    /// Runs the shrinking of `ids`, its progress in the header.
-    fn start_shrinking(self: &Rc<Self>, ids: Vec<ItemId>) {
+    /// Runs the shrinking of `ids`, of `kind`, its progress in the header.
+    fn start_shrinking(self: &Rc<Self>, kind: HeavyKind, ids: Vec<ItemId>) {
         if self.shrinking.borrow().is_some() {
             return;
         }
         let started = Instant::now();
         let cancel = Arc::new(AtomicBool::new(false));
-        self.shrinking.replace(Some(Arc::clone(&cancel)));
+        self.shrinking.replace(Some((kind, Arc::clone(&cancel))));
         let bar = self.collection.shrink_progress.clone();
         bar.set_fraction(0.0);
         bar.set_text(Some(&format!("0 of {}", ids.len())));
@@ -235,11 +290,13 @@ impl Navigation {
         self.collection.shrinking.set_visible(true);
         self.update_selection();
         let progress = Box::new(move |progress: ShrinkProgress| {
-            let total = progress.total.max(1);
-            bar.set_fraction(progress.done as f64 / total as f64);
+            bar.set_fraction(progress.fraction());
             bar.set_text(Some(&format!("{} of {}", progress.done, progress.total)));
         });
-        let shrinking = self.source.shrink(ids, progress, cancel);
+        let shrinking = match kind {
+            HeavyKind::Pictures => self.source.shrink(ids, progress, cancel),
+            HeavyKind::Videos => self.source.shrink_videos(ids, progress, cancel),
+        };
         let navigation = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let result = shrinking.await;
@@ -250,22 +307,22 @@ impl Navigation {
             navigation.collection.shrinking.set_visible(false);
             navigation.update_selection();
             match result {
-                Ok(report) => navigation.shrunk(&report),
+                Ok(report) => navigation.shrunk(kind, &report),
                 Err(error) => navigation.notifications.show(&error),
             }
             navigation.look_for_heavy();
             glister_profiler::profile!(
-                "heavy pictures: shrinking ended in {:.2}ms",
+                "heavy {kind:?}: shrinking ended in {:.2}ms",
                 started.elapsed().as_secs_f64() * 1000.0
             );
         });
     }
 
-    /// Says what shrinking did; offers to undo the replacements. The
-    /// note says what was kept and why, if any was; undo then stays in
-    /// the history, without a button.
-    fn shrunk(self: &Rc<Self>, report: &ShrinkReport) {
-        let note = report_note(report);
+    /// Says what shrinking items of `kind` did; offers to undo the
+    /// replacements. The note says what was kept and why, if any was;
+    /// undo then stays in the history, without a button.
+    fn shrunk(self: &Rc<Self>, kind: HeavyKind, report: &ShrinkReport) {
+        let note = report_note(kind, report);
         let files: Vec<ItemId> = report.replaced.iter().map(|(_, file)| *file).collect();
         if !files.is_empty() {
             // The timeline is read again by the source; the Trash holds
@@ -273,7 +330,7 @@ impl Navigation {
             glib::spawn_future_local(self.read_trash());
             self.record(
                 Entry {
-                    what: shrank(report),
+                    what: shrank(kind, report),
                     undo: Step::Change(LibraryChange::PutBack(files.clone())),
                     redo: Step::Change(LibraryChange::PutBack(files.clone())),
                     items: files,
@@ -299,8 +356,11 @@ mod tests {
             ..ShrinkReport::default()
         };
         let saved = format::file_size(3_000_000);
-        assert_eq!(shrank(&report), format!("shrank 2 photos, saving {saved}"));
-        assert_eq!(report_note(&report), None);
+        assert_eq!(
+            shrank(HeavyKind::Pictures, &report),
+            format!("shrank 2 photos, saving {saved}")
+        );
+        assert_eq!(report_note(HeavyKind::Pictures, &report), None);
         report.too_small = 1;
         report.kept = vec![
             (ItemId(3), "it is CMYK".to_owned()),
@@ -308,7 +368,7 @@ mod tests {
         ];
         report.cancelled = true;
         assert_eq!(
-            report_note(&report),
+            report_note(HeavyKind::Pictures, &report),
             Some(format!(
                 "Shrank 2 photos, saving {saved}; the originals are in the Trash. Kept 1 \
                  photo: shrinking saved too little. Kept 2 photos: it is CMYK. Stopped before \
@@ -320,8 +380,42 @@ mod tests {
             ..ShrinkReport::default()
         };
         assert_eq!(
-            report_note(&kept).as_deref(),
+            report_note(HeavyKind::Pictures, &kept).as_deref(),
             Some("No photo was shrunk. Kept 1 photo: shrinking saved too little.")
         );
+        let videos = ShrinkReport {
+            replaced: vec![(ItemId(5), ItemId(12))],
+            saved: 300_000_000,
+            kept: vec![(ItemId(6), "refused: it is HDR".to_owned())],
+            ..ShrinkReport::default()
+        };
+        assert_eq!(
+            report_note(HeavyKind::Videos, &videos),
+            Some(format!(
+                "Shrank 1 video, saving {}; the originals are in the Trash. Kept 1 video: \
+                 refused: it is HDR.",
+                format::file_size(300_000_000)
+            ))
+        );
+        let none = ShrinkReport {
+            cancelled: true,
+            ..ShrinkReport::default()
+        };
+        assert_eq!(
+            report_note(HeavyKind::Videos, &none).as_deref(),
+            Some("No video was shrunk. Stopped before the rest.")
+        );
+    }
+
+    #[test]
+    fn progress_counts_the_video_under_way() {
+        let progress = |done, within| ShrinkProgress {
+            done,
+            total: 4,
+            within,
+        };
+        assert_eq!(progress(0, 0).fraction(), 0.0);
+        assert_eq!(progress(1, 500).fraction(), 0.375);
+        assert_eq!(progress(4, 0).fraction(), 1.0);
     }
 }

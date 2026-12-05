@@ -97,6 +97,8 @@ pub enum Destination {
     NoDate,
     /// The photos worth shrinking, largest first.
     HeavyPictures,
+    /// The videos worth re-encoding, largest first.
+    HeavyVideos,
     /// The items whose original is missing.
     Missing,
     /// The groups of copies of one picture.
@@ -125,6 +127,7 @@ pub struct Sidebar {
     recently_imported: Row,
     no_date: Row,
     heavy_pictures: Row,
+    heavy_videos: Row,
     missing: Row,
     duplicates: Row,
     hidden: Row,
@@ -167,7 +170,8 @@ impl Sidebar {
         let videos = row(&list, "camera-video-symbolic", "Videos", false);
         let heavy_pictures = row(&list, "drive-harddisk-symbolic", "Heavy pictures", true);
         heavy_pictures.row.set_visible(false);
-        row(&list, "drive-harddisk-symbolic", "Heavy videos", false);
+        let heavy_videos = row(&list, "drive-harddisk-symbolic", "Heavy videos", true);
+        heavy_videos.row.set_visible(false);
         let recently_imported = row(
             &list,
             "document-open-recent-symbolic",
@@ -211,6 +215,7 @@ impl Sidebar {
             recently_imported,
             no_date,
             heavy_pictures,
+            heavy_videos,
             missing,
             duplicates,
             hidden,
@@ -365,6 +370,13 @@ impl Sidebar {
         self.heavy_pictures.count.set_label(&thousands(count));
     }
 
+    /// Shows how many videos are worth re-encoding, or hides Heavy videos
+    /// if none.
+    pub fn set_heavy_videos_count(&self, count: usize) {
+        self.heavy_videos.row.set_visible(count > 0);
+        self.heavy_videos.count.set_label(&thousands(count));
+    }
+
     /// Shows how many items have lost their original, or hides Missing
     /// files if none.
     pub fn set_missing_count(&self, count: usize) {
@@ -437,6 +449,8 @@ impl Sidebar {
                 Destination::NoDate
             } else if *row == sidebar.heavy_pictures.row {
                 Destination::HeavyPictures
+            } else if *row == sidebar.heavy_videos.row {
+                Destination::HeavyVideos
             } else if *row == sidebar.missing.row {
                 Destination::Missing
             } else if *row == sidebar.duplicates.row {
@@ -472,6 +486,7 @@ impl Sidebar {
             Some(Destination::RecentlyImported) => Some(self.recently_imported.row.clone()),
             Some(Destination::NoDate) => Some(self.no_date.row.clone()),
             Some(Destination::HeavyPictures) => Some(self.heavy_pictures.row.clone()),
+            Some(Destination::HeavyVideos) => Some(self.heavy_videos.row.clone()),
             Some(Destination::Missing) => Some(self.missing.row.clone()),
             Some(Destination::Duplicates) => Some(self.duplicates.row.clone()),
             Some(Destination::Hidden) => Some(self.hidden.row.clone()),

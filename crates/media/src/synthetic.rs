@@ -9,9 +9,15 @@
 //! a round trip. The pixel `width`/`height`/`format` fields of the metadata
 //! are ignored: the pixel buffer defines them.
 //!
+//! [`video_clip`] writes test-pattern videos with sound, with GStreamer,
+//! and [`phone_movie_metadata`] the movie metadata phones add to them.
+//!
 //! [`read_photo_metadata`]: crate::metadata::read_photo_metadata
 
 use std::io::{Cursor, Write};
+
+mod clips;
+pub use clips::{CLIP_RATE, Clip, phone_movie_metadata, video_clip};
 
 use exif::{Context, Field, In, Rational, Tag, Value};
 use jpeg_encoder::{ColorType, Encoder};

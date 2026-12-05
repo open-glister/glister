@@ -27,10 +27,10 @@ use crate::source::{
     Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, DateChange, DatesChanged, DeletedTag,
     DuplicateGroup, DuplicateRemoval, EmbeddedVideo, Event, EventId, EventsChanged, ExportProgress,
     ExportReport, ExportSettings, FolderProgress, FolderReport, FolderScan, FolderScanStep,
-    FoundFiles, HeavyPicture, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails,
-    ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, MediaKind, OrganiseProgress,
+    FoundFiles, HeavyItem, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId,
+    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, MediaKind, OrganiseProgress,
     OrganiseReport, PhotoRescaling, RemovedDuplicates, ShotwellSearch, ShrinkProgress,
-    ShrinkReport, StoredDate, Tag, TagId, TimelineItem,
+    ShrinkReport, StoredDate, Tag, TagId, TimelineItem, VideoRescaling,
 };
 
 mod memory_events;
@@ -482,6 +482,8 @@ pub struct DemoSource {
     person_page_faces: Cell<bool>,
     /// How photos are shrunk, for this run only.
     photo_rescaling: Cell<PhotoRescaling>,
+    /// How videos are re-encoded, for this run only.
+    video_rescaling: Cell<VideoRescaling>,
     albums: MemoryAlbums,
     tags: MemoryTags,
     trash: MemoryTrash,
@@ -730,6 +732,7 @@ impl DemoSource {
             events: std::cell::OnceCell::new(),
             person_page_faces: Cell::new(false),
             photo_rescaling: Cell::default(),
+            video_rescaling: Cell::default(),
             albums: MemoryAlbums::default(),
             tags: demo_tags(),
             trash: MemoryTrash::default(),
@@ -1132,11 +1135,36 @@ impl LibrarySource for DemoSource {
     }
 
     /// The demo's items have no files: none is heavy.
-    fn heavy_pictures(&self) -> LocalFuture<Result<Vec<HeavyPicture>, String>> {
+    fn heavy_pictures(&self) -> LocalFuture<Result<Vec<HeavyItem>, String>> {
         Box::pin(std::future::ready(Ok(Vec::new())))
     }
 
     fn shrink(
+        &self,
+        _items: Vec<ItemId>,
+        _progress: Box<dyn Fn(ShrinkProgress)>,
+        _cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<ShrinkReport, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library has no files.".to_owned()
+        )))
+    }
+
+    fn video_rescaling(&self) -> LocalFuture<Result<VideoRescaling, String>> {
+        Box::pin(std::future::ready(Ok(self.video_rescaling.get())))
+    }
+
+    fn set_video_rescaling(&self, rescaling: VideoRescaling) -> LocalFuture<Result<(), String>> {
+        self.video_rescaling.set(rescaling);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    /// The demo's items have no files: none is heavy.
+    fn heavy_videos(&self) -> LocalFuture<Result<Vec<HeavyItem>, String>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
+    fn shrink_videos(
         &self,
         _items: Vec<ItemId>,
         _progress: Box<dyn Fn(ShrinkProgress)>,

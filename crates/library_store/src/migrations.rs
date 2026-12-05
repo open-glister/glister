@@ -16,7 +16,7 @@ use crate::{
         SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL, SCHEMA_V10_SQL, SCHEMA_V11_SQL,
         SCHEMA_V12_SQL, SCHEMA_V13_SQL, SCHEMA_V14_SQL, SCHEMA_V15_SQL, SCHEMA_V16_SQL,
         SCHEMA_V17_SQL, SCHEMA_V18_SQL, SCHEMA_V19_SQL, SCHEMA_V20_SQL, SCHEMA_V21_SQL,
-        SCHEMA_V22_SQL, SCHEMA_V23_SQL, SCHEMA_V24_SQL, SCHEMA_V25_SQL,
+        SCHEMA_V22_SQL, SCHEMA_V23_SQL, SCHEMA_V24_SQL, SCHEMA_V25_SQL, SCHEMA_V26_SQL,
     },
     shotwell::shotwell_levels,
 };
@@ -181,9 +181,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V25_SQL,
         then: None,
     },
+    Migration {
+        version: 26,
+        description: "preferences: how heavy videos are re-encoded",
+        sql: SCHEMA_V26_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 25;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 26;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -851,6 +857,31 @@ mod tests {
             "UPDATE preferences SET photo_long_edge = 2047",
             "UPDATE preferences SET photo_long_edge = 4100",
             "UPDATE preferences SET photo_long_edge = 8448",
+        ] {
+            assert!(connection.execute(wrong, []).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_version_25_library_upgrades_re_encoding_videos_as_hevc_at_full_size() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 25).expect("version 25");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let (codec, quality, short_side): (u8, u8, u32) = connection
+            .query_row(
+                "SELECT video_codec, video_quality, video_max_short_side FROM preferences",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("the preferences");
+        assert_eq!((codec, quality, short_side), (0, 3, 0));
+        for wrong in [
+            "UPDATE preferences SET video_codec = 2",
+            "UPDATE preferences SET video_quality = 10",
+            "UPDATE preferences SET video_quality = -1",
+            "UPDATE preferences SET video_max_short_side = 1000",
         ] {
             assert!(connection.execute(wrong, []).is_err(), "{wrong}");
         }

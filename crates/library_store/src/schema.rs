@@ -733,3 +733,17 @@ ALTER TABLE preferences ADD COLUMN photo_encoding INTEGER NOT NULL DEFAULT 2 CHE
 -- to 8192 in steps of 256. Never upscaled.
 ALTER TABLE preferences ADD COLUMN photo_long_edge INTEGER NOT NULL DEFAULT 4096 CHECK (photo_long_edge BETWEEN 2048 AND 8192 AND photo_long_edge % 256 = 0);
 "#;
+
+/// Migration 26: how heavy videos are re-encoded ("Settings → Rescaling →
+/// Videos").
+pub(crate) const SCHEMA_V26_SQL: &str = r#"
+-- The codec heavy videos become (glister_domain::VideoCodec): 0 HEVC, the
+-- default, or 1 AV1. The settings say how, never when: videos are
+-- re-encoded only when the user asks.
+ALTER TABLE preferences ADD COLUMN video_codec INTEGER NOT NULL DEFAULT 0 CHECK (video_codec IN (0, 1));
+-- The quality level, 0 (smallest) to 9 (best); 3 is HEVC QP 28.
+ALTER TABLE preferences ADD COLUMN video_quality INTEGER NOT NULL DEFAULT 3 CHECK (video_quality BETWEEN 0 AND 9);
+-- The largest short side kept, in pixels; 0 keeps the resolution, the
+-- default. Never upscaled.
+ALTER TABLE preferences ADD COLUMN video_max_short_side INTEGER NOT NULL DEFAULT 0 CHECK (video_max_short_side IN (0, 720, 1080, 1440, 2160));
+"#;

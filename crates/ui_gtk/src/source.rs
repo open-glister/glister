@@ -770,9 +770,51 @@ impl Default for PhotoRescaling {
     }
 }
 
-/// A photo worth shrinking under the settings.
+/// What heavy videos are re-encoded as, as "Settings → Rescaling →
+/// Videos" says: the library's `glister_domain::VideoCodec`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VideoCodec {
+    #[default]
+    Hevc,
+    Av1,
+}
+
+/// The highest quality level the setting offers; the lowest is 0.
+pub const MAX_VIDEO_QUALITY: u8 = 9;
+/// The resolution caps the setting offers, by the short side, in pixels.
+pub const VIDEO_SHORT_SIDES: [u32; 4] = [720, 1080, 1440, 2160];
+
+/// How heavy videos are re-encoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HeavyPicture {
+pub struct VideoRescaling {
+    pub codec: VideoCodec,
+    /// From 0, the smallest files, to [`MAX_VIDEO_QUALITY`].
+    pub quality: u8,
+    /// The short side larger videos are scaled down to, one of
+    /// [`VIDEO_SHORT_SIDES`]; `None` keeps their size.
+    pub max_short_side: Option<u32>,
+}
+
+impl Default for VideoRescaling {
+    fn default() -> Self {
+        Self {
+            codec: VideoCodec::default(),
+            quality: 3,
+            max_short_side: None,
+        }
+    }
+}
+
+/// Heavy pictures or Heavy videos.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HeavyKind {
+    Pictures,
+    Videos,
+}
+
+/// A photo or a video worth shrinking under the settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeavyItem {
     pub id: ItemId,
     /// Its file's size, in bytes.
     pub size: u64,
@@ -780,25 +822,35 @@ pub struct HeavyPicture {
     pub saving: u64,
 }
 
-/// How far shrinking is: `done` of `total` pictures.
+/// How far shrinking is: `done` of `total` items, and the one under way
+/// `within` thousandths through.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShrinkProgress {
     pub done: u32,
     pub total: u32,
+    pub within: u16,
+}
+
+impl ShrinkProgress {
+    /// The share done, from 0 to 1.
+    pub fn fraction(self) -> f64 {
+        let done = f64::from(self.done) + f64::from(self.within.min(1000)) / 1000.0;
+        (done / f64::from(self.total.max(1))).min(1.0)
+    }
 }
 
 /// What shrinking did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShrinkReport {
-    /// Each picture shrunk, with its original's file, now in the Trash.
+    /// Each item shrunk, with its original's file, now in the Trash.
     pub replaced: Vec<(ItemId, ItemId)>,
     /// The bytes saved.
     pub saved: u64,
-    /// Pictures kept: their smaller copy saved too little.
+    /// Items kept: their smaller copy saved too little.
     pub too_small: u32,
-    /// Pictures kept for another reason, each with it.
+    /// Items kept for another reason, each with it.
     pub kept: Vec<(ItemId, String)>,
-    /// Whether the user stopped it before its last picture.
+    /// Whether the user stopped it before its last item.
     pub cancelled: bool,
 }
 
@@ -984,7 +1036,7 @@ pub trait LibrarySource {
 
     /// The photos out of the Trash worth shrinking under the settings,
     /// largest file first.
-    fn heavy_pictures(&self) -> LocalFuture<Result<Vec<HeavyPicture>, String>>;
+    fn heavy_pictures(&self) -> LocalFuture<Result<Vec<HeavyItem>, String>>;
 
     /// Shrinks the photos among `items` still worth it, one at a time in
     /// the background, each replaced by its smaller copy only once that
@@ -992,6 +1044,29 @@ pub trait LibrarySource {
     /// `progress` is told how far it is. Once `cancel` is set, it stops
     /// during the current picture, which stays as it is.
     fn shrink(
+        &self,
+        items: Vec<ItemId>,
+        progress: Box<dyn Fn(ShrinkProgress)>,
+        cancel: Arc<AtomicBool>,
+    ) -> LocalFuture<Result<ShrinkReport, String>>;
+
+    /// How heavy videos are re-encoded.
+    fn video_rescaling(&self) -> LocalFuture<Result<VideoRescaling, String>>;
+
+    /// Stores how heavy videos are re-encoded.
+    fn set_video_rescaling(&self, rescaling: VideoRescaling) -> LocalFuture<Result<(), String>>;
+
+    /// The videos out of the Trash worth re-encoding under the settings,
+    /// largest file first.
+    fn heavy_videos(&self) -> LocalFuture<Result<Vec<HeavyItem>, String>>;
+
+    /// Re-encodes the videos among `items` still worth it, one at a time
+    /// in the background at idle priority, their sound copied as it is;
+    /// each is replaced by its copy only once that passed every gate, and
+    /// the originals go to the Trash. `progress` is told how far it is,
+    /// within each video too. Once `cancel` is set, it stops during the
+    /// current video, which stays as it is.
+    fn shrink_videos(
         &self,
         items: Vec<ItemId>,
         progress: Box<dyn Fn(ShrinkProgress)>,

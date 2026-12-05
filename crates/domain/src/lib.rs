@@ -14,6 +14,7 @@ mod item;
 mod organisation;
 mod rescaling;
 mod time;
+mod video_rescaling;
 
 pub use formats::media_format;
 pub use id::{AlbumId, EventId, MediaItemId, TagId};
@@ -27,3 +28,7 @@ pub use rescaling::{
     PhotoEncoding, PhotoRescaling,
 };
 pub use time::{CaptureTime, LocalDateTime, UtcOffset};
+pub use video_rescaling::{
+    BITS_PER_PIXEL_SECOND, DEFAULT_VIDEO_QUALITY, MAX_VIDEO_QUALITY, MAX_VIDEO_RESULT_RATIO,
+    MIN_VIDEO_SAVING_BYTES, VIDEO_SHORT_SIDES, VideoCodec, VideoRescaling,
+};
