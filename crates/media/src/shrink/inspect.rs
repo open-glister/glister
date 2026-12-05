@@ -318,11 +318,15 @@ fn inspect_tiff(bytes: &[u8]) -> Result<Carried, Kept> {
         Some(2) if samples_per_pixel == 3 => {}
         _ => return Err(refused("it is not greyscale or RGB")),
     }
-    // A tag moved from IFD0 and also in the EXIF IFD: which one holds
-    // cannot be told.
+    // A tag stated twice with different values, or moved from IFD0 and
+    // also in the EXIF IFD with another value: which one holds cannot be
+    // told. The same number repeated, as some writers do, is kept once.
     let mut unique: Vec<Field> = Vec::with_capacity(kept.len());
     for field in kept {
-        if unique.iter().any(|other| other.tag == field.tag) {
+        if let Some(other) = unique.iter().find(|other| other.tag == field.tag) {
+            if uints(other).is_some_and(|values| Some(values) == uints(&field)) {
+                continue;
+            }
             return Err(refused(format!(
                 "it states tag {} twice",
                 field.tag.number()

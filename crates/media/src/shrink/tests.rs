@@ -411,6 +411,28 @@ fn a_reduced_copy_on_a_second_page_is_left_behind() {
 }
 
 #[test]
+fn a_tag_repeated_with_the_same_value_is_kept_once() {
+    let space = workspace();
+    let (width, height) = (320, 240);
+    let mut fields = structure(width, height, 2, 3, 8);
+    let orientation = |value| field(Tag::Orientation, Value::Short(vec![value]));
+    fields.extend([orientation(1), orientation(1)]);
+    let pixels = bytes(&samples(width, height, 3, 2), 8);
+    let source = space.write("repeated.tif", &tiff(&[(fields.clone(), pixels.clone())]));
+    space
+        .shrink(&source, Encoding::JpegXlLossless, 2048)
+        .expect("shrunk");
+    fields.pop();
+    fields.push(orientation(3));
+    let source = space.write("conflicting.tif", &tiff(&[(fields, pixels)]));
+    let result = space.shrink(&source, Encoding::JpegXlLossless, 2048);
+    assert!(
+        matches!(&result, Err(Kept::Refused(reason)) if reason.contains("twice")),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn downscaling_fits_the_long_edge_and_scales_the_resolution() {
     let space = workspace();
     let source = space.write("scan.tif", &scan(640, 480, 3, 16, 2));
