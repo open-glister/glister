@@ -10,10 +10,12 @@
 //!
 //! Each page decodes its picture at full resolution through the library
 //! (off the main loop, the orientation and edits applied) only when GTK
-//! asks for that page, and lets it go once drawn: one picture in memory
-//! at a time. Colour is left to GTK and Cairo. The choice of fit or fill,
-//! the print settings and the page setup stay as last printed in the
-//! session.
+//! asks for that page, crops it to the part shown and scales it down to
+//! the printer's resolution (300 dpi unless the settings say), off the
+//! main loop too, and lets it go once drawn: one picture in memory at a
+//! time, and print jobs sized for the paper. Colour is left to GTK and
+//! Cairo. The choice of fit or fill, the print settings (not which pages)
+//! and the page setup stay as last printed in the session.
 
 use std::{
     cell::{Cell, RefCell},
@@ -70,6 +72,72 @@ pub fn place(picture: (f64, f64), area: (f64, f64), scaling: Scaling) -> Placeme
     }
 }
 
+/// The printing resolution when the print settings give none, in dots
+/// per inch.
+const DEFAULT_RESOLUTION: f64 = 300.0;
+
+/// Points per inch: the printable area's unit.
+const POINTS_PER_INCH: f64 = 72.0;
+
+/// The part of a picture a page shows, where it goes and the pixels it
+/// is printed with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Raster {
+    /// The part shown, in the picture's pixels: x, y, width, height.
+    pub shown: (f64, f64, f64, f64),
+    /// Where it goes in the printable area, in points: x, y, width,
+    /// height.
+    pub at: (f64, f64, f64, f64),
+    /// The pixels it is printed with: as many as `resolution` puts in
+    /// `at`, never more than the part shown has.
+    pub width: i32,
+    pub height: i32,
+}
+
+/// The raster of a picture of `picture` (width, height) pixels in a
+/// printable `area` (width, height) in points, as `scaling` says, at
+/// `resolution` dots per inch.
+pub fn raster(picture: (f64, f64), area: (f64, f64), scaling: Scaling, resolution: f64) -> Raster {
+    let placement = place(picture, area, scaling);
+    // Fill shows the picture within the area; fit, all of it.
+    let x = (-placement.x / placement.scale).max(0.0);
+    let y = (-placement.y / placement.scale).max(0.0);
+    let width = (area.0 / placement.scale).min(picture.0);
+    let height = (area.1 / placement.scale).min(picture.1);
+    // Printed pixels per pixel shown, never upscaled.
+    let ratio = (placement.scale * resolution / POINTS_PER_INCH).min(1.0);
+    let pixels = |length: f64| (length * ratio).round().max(1.0) as i32;
+    Raster {
+        shown: (x, y, width, height),
+        at: (
+            placement.x + x * placement.scale,
+            placement.y + y * placement.scale,
+            width * placement.scale,
+            height * placement.scale,
+        ),
+        width: pixels(width),
+        height: pixels(height),
+    }
+}
+
+/// The resolution `settings` print at, in dots per inch.
+fn resolution(settings: Option<&gtk::PrintSettings>) -> f64 {
+    settings
+        .filter(|settings| settings.has_key(gtk::PRINT_SETTINGS_RESOLUTION))
+        .map(gtk::PrintSettings::resolution)
+        .filter(|&resolution| resolution > 0)
+        .map_or(DEFAULT_RESOLUTION, f64::from)
+}
+
+/// `settings` for a new job: every page, whatever the last job printed.
+fn for_new_job(settings: &gtk::PrintSettings) -> gtk::PrintSettings {
+    let settings = settings.copy();
+    settings.set_print_pages(gtk::PrintPages::All);
+    settings.unset(gtk::PRINT_SETTINGS_PAGE_RANGES);
+    settings.set_page_set(gtk::PageSet::All);
+    settings
+}
+
 /// The photos among `items`, in their order: videos are not printed.
 pub fn photos(items: &[TimelineItem]) -> Vec<ItemId> {
     items
@@ -110,18 +178,26 @@ fn operation(
     operation.set_job_name("Glister");
     operation.set_n_pages(i32::try_from(photos.len()).unwrap_or(i32::MAX));
     operation.set_allow_async(true);
+    // The printable area in points, whatever the printer's resolution.
+    operation.set_unit(gtk::Unit::Points);
     // The paper size and the orientation in the dialog itself.
     operation.set_embed_page_setup(true);
-    operation.set_print_settings(choices.settings.borrow().as_ref());
+    let settings = choices.settings.borrow().as_ref().map(for_new_job);
+    operation.set_print_settings(settings.as_ref());
     operation.set_default_page_setup(choices.page_setup.borrow().as_ref());
 
-    // The "Picture" tab: kept only once the user prints.
+    // The "Picture" tab: kept only once the user prints. Returned as a
+    // value, which hands GTK a reference of its own: gtk4-rs's
+    // `connect_create_custom_widget` returns a borrowed pointer, freed
+    // before GTK takes it.
     operation.set_custom_tab_label(Some("Picture"));
     let chosen = Rc::new(Cell::new(choices.scaling.get()));
-    operation.connect_create_custom_widget({
-        let chosen = Rc::clone(&chosen);
-        move |_| Some(scaling_tab(&chosen).upcast())
-    });
+    let tab = scaling_tab(&chosen);
+    operation.connect_closure(
+        "create-custom-widget",
+        false,
+        glib::RustClosure::new_local(move |_| Some(tab.to_value())),
+    );
     operation.connect_custom_widget_apply({
         let choices = Rc::clone(&choices);
         move |_, _| choices.scaling.set(chosen.get())
@@ -141,12 +217,17 @@ fn operation(
             let decoded = picture(id);
             let (cr, area) = (context.cairo_context(), (context.width(), context.height()));
             let scaling = choices.scaling.get();
+            let resolution = resolution(operation.print_settings().as_ref());
             let (operation, unreadable) = (operation.clone(), Rc::clone(&unreadable));
             glib::spawn_future_local(async move {
                 let drawn = match decoded.await {
-                    Some(texture) => surface(texture)
-                        .await
-                        .is_some_and(|surface| draw(&cr, &surface, area, scaling).is_ok()),
+                    Some(texture) => {
+                        let picture = (f64::from(texture.width()), f64::from(texture.height()));
+                        let raster = raster(picture, area, scaling, resolution);
+                        rasterise(texture, raster)
+                            .await
+                            .is_some_and(|image| draw(&cr, &image, &raster).is_ok())
+                    }
                     None => false,
                 };
                 if !drawn {
@@ -204,41 +285,66 @@ fn scaling_tab(chosen: &Rc<Cell<Scaling>>) -> gtk::Box {
     tab
 }
 
-/// `texture` as a Cairo image, converted off the main loop.
-async fn surface(texture: gdk::Texture) -> Option<cairo::ImageSurface> {
-    let (width, height) = (texture.width(), texture.height());
-    let stride = cairo::Format::ARgb32
-        .stride_for_width(u32::try_from(width).ok()?)
-        .ok()?;
-    let length = usize::try_from(stride).ok()? * usize::try_from(height).ok()?;
-    let pixels = gio::spawn_blocking(move || {
-        // `download` writes Cairo's ARGB32.
-        let mut pixels = vec![0; length];
-        texture.download(&mut pixels, stride as usize);
-        pixels
-    })
-    .await
-    .ok()?;
-    cairo::ImageSurface::create_for_data(pixels, cairo::Format::ARgb32, width, height, stride).ok()
+/// The part of `texture` that `raster` shows, at its pixel size, as a
+/// Cairo image made off the main loop.
+async fn rasterise(texture: gdk::Texture, raster: Raster) -> Option<cairo::ImageSurface> {
+    let (pixels, stride) = gio::spawn_blocking(move || resample(&texture, &raster))
+        .await
+        .ok()??;
+    cairo::ImageSurface::create_for_data(
+        pixels,
+        cairo::Format::ARgb32,
+        raster.width,
+        raster.height,
+        stride,
+    )
+    .ok()
 }
 
-/// Draws `picture` on `cr`, in its printable `area`, as `scaling` says.
+/// The pixels of the part of `texture` that `raster` shows, scaled to
+/// its pixel size, in Cairo's ARGB32, with their stride.
+fn resample(texture: &gdk::Texture, raster: &Raster) -> Option<(Vec<u8>, i32)> {
+    let format = cairo::Format::ARgb32;
+    let (width, height) = (texture.width(), texture.height());
+    let stride = format.stride_for_width(u32::try_from(width).ok()?).ok()?;
+    let mut pixels = vec![0; usize::try_from(stride).ok()? * usize::try_from(height).ok()?];
+    // `download` writes Cairo's ARGB32.
+    texture.download(&mut pixels, usize::try_from(stride).ok()?);
+    let full = cairo::ImageSurface::create_for_data(pixels, format, width, height, stride).ok()?;
+    let mut scaled = cairo::ImageSurface::create(format, raster.width, raster.height).ok()?;
+    {
+        let cr = cairo::Context::new(&scaled).ok()?;
+        let (x, y, shown_width, shown_height) = raster.shown;
+        cr.scale(
+            f64::from(raster.width) / shown_width,
+            f64::from(raster.height) / shown_height,
+        );
+        cr.set_source_surface(&full, -x, -y).ok()?;
+        // No transparent fringe where the filter reads past the edges.
+        cr.source().set_extend(cairo::Extend::Pad);
+        cr.source().set_filter(cairo::Filter::Good);
+        cr.paint().ok()?;
+    }
+    drop(full);
+    scaled.flush();
+    let stride = scaled.stride();
+    let pixels = scaled.data().ok()?.to_vec();
+    Some((pixels, stride))
+}
+
+/// Draws `image`, the pixels of `raster`, on `cr` where `raster` goes.
 fn draw(
     cr: &cairo::Context,
-    picture: &cairo::ImageSurface,
-    area: (f64, f64),
-    scaling: Scaling,
+    image: &cairo::ImageSurface,
+    raster: &Raster,
 ) -> Result<(), cairo::Error> {
-    let placement = place(
-        (f64::from(picture.width()), f64::from(picture.height())),
-        area,
-        scaling,
+    let (x, y, width, height) = raster.at;
+    cr.translate(x, y);
+    cr.scale(
+        width / f64::from(image.width()),
+        height / f64::from(image.height()),
     );
-    cr.rectangle(0.0, 0.0, area.0, area.1);
-    cr.clip();
-    cr.translate(placement.x, placement.y);
-    cr.scale(placement.scale, placement.scale);
-    cr.set_source_surface(picture, 0.0, 0.0)?;
+    cr.set_source_surface(image, 0.0, 0.0)?;
     cr.paint()
 }
 
@@ -438,20 +544,126 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_picture_is_drawn_in_the_printable_area() {
-        let page = cairo::ImageSurface::create(cairo::Format::ARgb32, 500, 900).expect("a page");
-        let cr = cairo::Context::new(&page).expect("a context");
-        let picture =
-            cairo::ImageSurface::create(cairo::Format::ARgb32, 300, 200).expect("a picture");
-        draw(&cr, &picture, (500.0, 900.0), Scaling::Fill).expect("drawn");
-        // Filled: the picture's centre at the area's, cropped to the area.
-        let (centre_x, centre_y) = cr.user_to_device(150.0, 100.0);
-        assert!((centre_x - 250.0).abs() < 1e-9 && (centre_y - 450.0).abs() < 1e-9);
-        cr.identity_matrix();
-        assert_eq!(
-            cr.clip_extents().expect("the clip"),
-            (0.0, 0.0, 500.0, 900.0)
+    fn assert_near(found: (f64, f64, f64, f64), expected: (f64, f64, f64, f64)) {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(
+            near(found.0, expected.0)
+                && near(found.1, expected.1)
+                && near(found.2, expected.2)
+                && near(found.3, expected.3),
+            "{found:?} is not {expected:?}"
         );
+    }
+
+    #[test]
+    fn a_picture_is_printed_at_the_printers_resolution_never_upscaled() {
+        // A 6000 by 4000 scan fitted in a 6 by 4 inch area: 300 dpi gives
+        // 1800 by 1200 pixels; 600 dpi, 3600 by 2400.
+        let scan = (6000.0, 4000.0);
+        let area = (432.0, 288.0);
+        let fitted = raster(scan, area, Scaling::Fit, 300.0);
+        assert_eq!((fitted.width, fitted.height), (1800, 1200));
+        assert_near(fitted.shown, (0.0, 0.0, 6000.0, 4000.0));
+        assert_near(fitted.at, (0.0, 0.0, 432.0, 288.0));
+        let fine = raster(scan, area, Scaling::Fit, 600.0);
+        assert_eq!((fine.width, fine.height), (3600, 2400));
+        // Filled in a 4 inch square: the centre 4000 by 4000 shown, at
+        // 1200 by 1200.
+        let filled = raster(scan, (288.0, 288.0), Scaling::Fill, 300.0);
+        assert_near(filled.shown, (1000.0, 0.0, 4000.0, 4000.0));
+        assert_near(filled.at, (0.0, 0.0, 288.0, 288.0));
+        assert_eq!((filled.width, filled.height), (1200, 1200));
+        // A small picture keeps its pixels.
+        let small = raster((600.0, 400.0), area, Scaling::Fit, 300.0);
+        assert_eq!((small.width, small.height), (600, 400));
+        let small = raster((600.0, 400.0), (288.0, 288.0), Scaling::Fill, 300.0);
+        assert_near(small.shown, (100.0, 0.0, 400.0, 400.0));
+        assert_eq!((small.width, small.height), (400, 400));
+    }
+
+    #[gtk::test]
+    fn the_resolution_is_the_settings_else_300_dpi() {
+        assert_eq!(resolution(None), 300.0);
+        let settings = gtk::PrintSettings::new();
+        assert_eq!(resolution(Some(&settings)), 300.0);
+        settings.set_resolution(600);
+        assert_eq!(resolution(Some(&settings)), 600.0);
+    }
+
+    #[gtk::test]
+    fn a_large_scan_reaches_cairo_at_the_printed_size() {
+        // 6000 by 4000 filled in a 3 inch square at 300 dpi: its centre
+        // 4000 by 4000 as 900 by 900 pixels.
+        let raster = raster((6000.0, 4000.0), (216.0, 216.0), Scaling::Fill, 300.0);
+        let image = glib::MainContext::default()
+            .block_on(rasterise(texture(6000, 4000), raster))
+            .expect("the image");
+        assert_eq!((image.width(), image.height()), (900, 900));
+        // Drawn where the raster goes, the whole printable area.
+        let page = cairo::ImageSurface::create(cairo::Format::ARgb32, 216, 216).expect("a page");
+        let cr = cairo::Context::new(&page).expect("a context");
+        draw(&cr, &image, &raster).expect("drawn");
+        let (x, y) = cr.user_to_device(900.0, 900.0);
+        assert_near((x, y, 0.0, 0.0), (216.0, 216.0, 0.0, 0.0));
+    }
+
+    #[gtk::test]
+    fn a_new_job_prints_every_page() {
+        let last = gtk::PrintSettings::new();
+        last.set_print_pages(gtk::PrintPages::Ranges);
+        last.set_page_ranges(&[gtk::PageRange::new(1, 2)]);
+        last.set_page_set(gtk::PageSet::Even);
+        last.set_resolution(600);
+        let choices = Rc::new(Choices::default());
+        choices.settings.replace(Some(last.clone()));
+        let picture =
+            |_: ItemId| -> LocalFuture<Option<gdk::Texture>> { Box::pin(std::future::ready(None)) };
+        let operation = operation(vec![ItemId(0)], picture, choices, |_: &str| {});
+        let settings = operation.print_settings().expect("the settings");
+        assert_eq!(settings.print_pages(), gtk::PrintPages::All);
+        assert!(settings.page_ranges().is_empty());
+        assert_eq!(settings.page_set(), gtk::PageSet::All);
+        // The rest stays, and the last job's settings are left as they were.
+        assert_eq!(settings.resolution(), 600);
+        assert_eq!(last.print_pages(), gtk::PrintPages::Ranges);
+    }
+
+    #[gtk::test]
+    fn the_picture_tab_chooses_fit_or_fill_once_printing() {
+        let choices = Rc::new(Choices::default());
+        let picture =
+            |_: ItemId| -> LocalFuture<Option<gdk::Texture>> { Box::pin(std::future::ready(None)) };
+        let operation = operation(vec![ItemId(0)], picture, Rc::clone(&choices), |_: &str| {});
+        // As the dialog asks for it, twice to be sure it outlives the call.
+        let tab = operation
+            .emit_by_name::<Option<glib::Object>>("create-custom-widget", &[])
+            .and_downcast::<gtk::Widget>()
+            .expect("the tab");
+        let again = operation
+            .emit_by_name::<Option<glib::Object>>("create-custom-widget", &[])
+            .and_downcast::<gtk::Widget>()
+            .expect("the tab");
+        assert_eq!(tab, again);
+        // Each call handed over a reference of its own: the handler's and
+        // ours are left.
+        drop(again);
+        assert_eq!(tab.ref_count(), 2);
+        let fit = tab
+            .first_child()
+            .and_downcast::<gtk::CheckButton>()
+            .expect("Fit");
+        let fill = fit
+            .next_sibling()
+            .and_downcast::<gtk::CheckButton>()
+            .expect("Fill");
+        assert!(fit.is_active() && !fill.is_active());
+        fill.set_active(true);
+        assert_eq!(
+            choices.scaling.get(),
+            Scaling::Fit,
+            "kept only once printing"
+        );
+        operation.emit_by_name::<()>("custom-widget-apply", &[&tab]);
+        assert_eq!(choices.scaling.get(), Scaling::Fill);
     }
 }

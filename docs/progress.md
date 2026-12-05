@@ -1090,14 +1090,17 @@
   printable area covered, cropped about the centre). One photo per page, videos left out, no
   automatic rotation (the page's orientation is the user's). Each page decodes its picture through
   `LibrarySource::picture` (full size, orientation and Shotwell edits applied) only when GTK draws
-  it (`set_defer_drawing`), converts it to a Cairo image off the main loop, and drops it once
-  drawn: one picture in memory at a time. A picture that cannot be read cancels the job (nothing
+  it (`set_defer_drawing`), crops it to the part shown and scales it down to its printed size at
+  the settings' resolution (300 dpi without one; never upscaled) off the main loop, and drops it
+  once drawn: one picture in memory at a time, print jobs sized for the paper. A picture that cannot be read cancels the job (nothing
   printed) with a note. Colour is left to GTK and Cairo. Fit or fill, the print settings and the
-  page setup stay for the session after a print. Landmarks: "print: dialog opened for N photos",
+  page setup stay for the session after a print; a new job prints every page (no range or
+  odd/even carried over). The "Picture" tab goes through `connect_closure`: gtk4-rs 0.11's
+  `connect_create_custom_widget` returns a borrowed pointer that GTK's marshaller takes as its own. Landmarks: "print: dialog opened for N photos",
   "print: page N drawn in X ms". Tested: the geometry, video skipping, the action's sensitivity,
   the menu entry and Ctrl+P, and a real run to PDF through GTK's Export action (one page per photo,
-  one decode at a time). Not tested: the dialog itself (showing it would query the system's CUPS);
-  full-size images make large spool files (no downscaling to the printer's resolution).
+  one decode at a time), the pixel size a large scan reaches Cairo at, the tab's reference and the
+  page range reset. Not tested: the dialog itself (showing it would query the system's CUPS).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
