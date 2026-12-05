@@ -933,9 +933,15 @@ impl Run<'_> {
             )?),
             None => None,
         };
-        // Read from the copy: the file is read only once.
+        let name = file
+            .path
+            .file_name()
+            .ok_or_else(|| Stop::Failed(Failure::Read, "the file has no name".to_owned()))?;
+        // Read from the copy, under the name it takes: the file is read
+        // only once.
         let facts = facts::read_file_and_sidecar(
             &copied.temporary,
+            name,
             sidecar.as_ref().map(|sidecar| &*sidecar.temporary),
             file.kind,
             &self.zone,
@@ -943,10 +949,6 @@ impl Run<'_> {
         .ok_or_else(|| Stop::Failed(Failure::Write, "the copy cannot be read".to_owned()))?;
         let day = self.day_folder(file, &facts)?;
         let folder = day.resolve(&self.root);
-        let name = file
-            .path
-            .file_name()
-            .ok_or_else(|| Stop::Failed(Failure::Read, "the file has no name".to_owned()))?;
         let (hash, length) = (copied.hash, copied.length);
         // No file is added from the library folder, nor moved into its
         // day folder, between the copy taking its name and its item.

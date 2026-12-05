@@ -7,6 +7,7 @@ use super::*;
 use crate::synthetic;
 
 mod formats;
+mod modes;
 mod motion;
 
 /// Stands in for an MP4: detection only checks the `ftyp` box.
@@ -147,7 +148,7 @@ fn ultra_hdr_and_motion_photo_are_detected() {
     expected.capture_modes = CaptureModes {
         ultra_hdr: true,
         motion_photo: true,
-        panorama: false,
+        ..CaptureModes::default()
     };
     let bytes = synthetic::jpeg(&pixels(), 64, 48, &expected, Some(FAKE_MP4)).expect("encode");
     let read = read_photo_metadata(&write_fixture(&dir, "a.jpg", &bytes)).expect("read");

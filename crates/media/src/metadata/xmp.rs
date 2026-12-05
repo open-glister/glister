@@ -21,6 +21,10 @@ pub(crate) const NS_GPANO: &str = "http://ns.google.com/photos/1.0/panorama/";
 pub(crate) const NS_CONTAINER: &str = "http://ns.google.com/photos/1.0/container/";
 pub(crate) const NS_ITEM: &str = "http://ns.google.com/photos/1.0/container/item/";
 
+/// What every Google Camera `GCamera:SpecialTypeID` value starts with.
+pub(crate) const SPECIAL_TYPE_PREFIX: &str =
+    "com.google.android.apps.camera.gallery.specialtype.SpecialType-";
+
 /// XMP packets are small; anything larger is not parsed.
 pub(crate) const MAX_PACKET_BYTES: usize = 4 * 1024 * 1024;
 const MAX_NODES: u32 = 100_000;
@@ -38,6 +42,9 @@ pub(crate) struct ContainerItem {
 pub(crate) struct Xmp {
     /// `(namespace URI, local name, value)` of every simple property.
     properties: Vec<(String, String, String)>,
+    /// `(namespace URI, local name, value)` of every text item of an
+    /// array property (`rdf:Bag`, `rdf:Seq` or `rdf:Alt`).
+    array_items: Vec<(String, String, String)>,
     items: Vec<ContainerItem>,
     /// `dc:title`, a language alternative.
     title: Option<String>,
@@ -84,6 +91,23 @@ impl Xmp {
                     text.trim().to_owned(),
                 ));
             }
+            if name.namespace() == Some(NS_RDF)
+                && name.name() == "li"
+                && !node.children().any(|child| child.is_element())
+                && let Some(text) = node.text()
+                && !text.trim().is_empty()
+                && let Some(property) = node
+                    .parent_element()
+                    .and_then(|array| array.parent_element())
+                && let Some(namespace) = property.tag_name().namespace()
+                && namespace != NS_RDF
+            {
+                xmp.array_items.push((
+                    namespace.to_owned(),
+                    property.tag_name().name().to_owned(),
+                    text.trim().to_owned(),
+                ));
+            }
             if name.namespace() == Some(NS_CONTAINER) && name.name() == "Item" {
                 xmp.items.push(container_item(node));
             }
@@ -98,6 +122,15 @@ impl Xmp {
         self.properties
             .iter()
             .find(|(ns, local, _)| ns == namespace && local == name)
+            .map(|(_, _, value)| value.as_str())
+    }
+
+    /// Every value of a property: its simple value, or its array's items.
+    fn values<'a>(&'a self, namespace: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
+        self.properties
+            .iter()
+            .chain(&self.array_items)
+            .filter(move |(ns, local, _)| ns == namespace && local == name)
             .map(|(_, _, value)| value.as_str())
     }
 
@@ -123,6 +156,25 @@ impl Xmp {
             .parse()
             .ok()
             .filter(|&offset| offset > 0)
+    }
+
+    /// Google Camera's `GCamera:SpecialTypeID` names the mode a photo was
+    /// taken in, read by Google Photos for its badges. ExifTool lists it as
+    /// a list (an `rdf:Bag`); `special_type` is the part after
+    /// [`SPECIAL_TYPE_PREFIX`], such as `NIGHT` or `PORTRAIT`.
+    pub(crate) fn has_special_type(&self, special_type: &str) -> bool {
+        self.values(NS_GCAMERA, "SpecialTypeID").any(|value| {
+            value
+                .strip_prefix(SPECIAL_TYPE_PREFIX)
+                .is_some_and(|rest| rest == special_type)
+        })
+    }
+
+    /// `exif:UserComment` (a language alternative by the XMP specification)
+    /// says `comment`, in any of its languages.
+    pub(crate) fn has_user_comment(&self, comment: &str) -> bool {
+        self.values(NS_EXIF, "UserComment")
+            .any(|value| value == comment)
     }
 
     pub(crate) fn panorama_projection(&self) -> Option<&str> {

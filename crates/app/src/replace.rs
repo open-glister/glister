@@ -198,13 +198,15 @@ fn free_name(
     Err("The photo's folder has no free name for the new file.".to_owned())
 }
 
-/// What the library keeps of the copy at `copy`, of `kind`, read from it.
+/// What the library keeps of the copy at `copy`, of `kind`, to be named
+/// `name`, read from it.
 fn read_new_file(
     copy: &Path,
+    name: &std::ffi::OsStr,
     kind: MediaKind,
     copied: &folder_import::Copied,
 ) -> Result<NewFile, String> {
-    let facts = facts::read_file_and_sidecar(copy, None, kind, &TimeZone::system())
+    let facts = facts::read_file_and_sidecar(copy, name, None, kind, &TimeZone::system())
         .ok_or_else(|| "Cannot read the new file's copy.".to_owned())?;
     let mime_type = match facts.mime_type {
         Some(mime_type) => mime_type,
@@ -306,7 +308,8 @@ pub fn replace_file_at(
         &mut |_| {},
     )
     .map_err(|error| format!("Cannot copy the new file: {error:?}"))?;
-    let new = read_new_file(&copied.temporary, kind, &copied)?;
+    let name = to.as_path().file_name().unwrap_or_default();
+    let new = read_new_file(&copied.temporary, name, kind, &copied)?;
     let Ok(Entry::File(identity)) = lookup(&copied.temporary) else {
         return Err("The new file's copy is gone.".to_owned());
     };

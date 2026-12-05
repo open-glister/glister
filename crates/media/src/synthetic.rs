@@ -23,7 +23,9 @@ use exif::{Context, Field, In, Rational, Tag, Value};
 use jpeg_encoder::{ColorType, Encoder};
 
 use crate::export::{exif_date_time, gps_fields, hundredths, offset_text, user_comment, xml_text};
-use crate::metadata::xmp::{NS_CONTAINER, NS_DC, NS_GCAMERA, NS_GPANO, NS_HDRGM, NS_ITEM};
+use crate::metadata::xmp::{
+    NS_CONTAINER, NS_DC, NS_EXIF, NS_GCAMERA, NS_GPANO, NS_HDRGM, NS_ITEM, SPECIAL_TYPE_PREFIX,
+};
 use crate::metadata::{CaptureModes, CaptureTime, ImageFormat, Orientation, PhotoMetadata};
 
 /// Quality of synthetic originals: high, with 4:2:0 chroma as phones write.
@@ -452,6 +454,9 @@ fn xmp_packet(
 ) -> Option<String> {
     let modes = metadata.capture_modes;
     if !modes.panorama
+        && !modes.night
+        && !modes.portrait
+        && !modes.screenshot
         && gain_map_length.is_none()
         && video_length.is_none()
         && metadata.title.is_none()
@@ -487,6 +492,24 @@ fn xmp_packet(
             xml_text(title)
         ));
     }
+    // Google Camera's mode list; the screenshot comment as macOS writes it.
+    let special_types: Vec<_> = [(modes.night, "NIGHT"), (modes.portrait, "PORTRAIT")]
+        .into_iter()
+        .filter(|(present, _)| *present)
+        .map(|(_, special_type)| format!("<rdf:li>{SPECIAL_TYPE_PREFIX}{special_type}</rdf:li>"))
+        .collect();
+    if !special_types.is_empty() {
+        directory.push_str(&format!(
+            "<GCamera:SpecialTypeID><rdf:Bag>{}</rdf:Bag></GCamera:SpecialTypeID>",
+            special_types.concat()
+        ));
+    }
+    if modes.screenshot {
+        directory.push_str(
+            "<exif:UserComment><rdf:Alt><rdf:li xml:lang=\"x-default\">Screenshot</rdf:li>\
+             </rdf:Alt></exif:UserComment>",
+        );
+    }
     if gain_map_length.is_some() || video_length.is_some() {
         let item = |semantic: &str, mime: &str, length: Option<usize>| {
             let length = length
@@ -513,7 +536,7 @@ fn xmp_packet(
          <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n\
          <rdf:Description rdf:about=\"\" xmlns:hdrgm=\"{NS_HDRGM}\" xmlns:GCamera=\"{NS_GCAMERA}\" \
          xmlns:GPano=\"{NS_GPANO}\" xmlns:Container=\"{NS_CONTAINER}\" xmlns:Item=\"{NS_ITEM}\" \
-         xmlns:dc=\"{NS_DC}\"\
+         xmlns:dc=\"{NS_DC}\" xmlns:exif=\"{NS_EXIF}\"\
          {attributes}>{directory}</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n\
          <?xpacket end=\"w\"?>"
     ))

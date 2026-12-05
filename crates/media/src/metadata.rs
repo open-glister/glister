@@ -40,6 +40,10 @@
 //! declaration while dropping the appended gain map or video; such a file
 //! gets no badge.
 //!
+//! Night Sight, Portrait and Screenshot leave no payload to find: they are
+//! read from a documented declaration only, or from the file's name
+//! ([`capture_modes_from_name`]). Sources: `docs/research/capture-modes.md`.
+//!
 //! # Known gaps
 //!
 //! - Ultra HDR and Motion Photo are detected in JPEG only; HEIF gain maps
@@ -50,6 +54,7 @@
 
 pub(crate) mod container;
 mod heif;
+mod names;
 pub(crate) mod xmp;
 
 use std::fs::File;
@@ -60,6 +65,7 @@ use exif::{Exif, In, Tag, Value};
 
 pub use container::FileRange;
 use container::JpegFacts;
+pub use names::capture_modes_from_name;
 use xmp::Xmp;
 
 /// Container format of a photo, as sniffed from its first bytes.
@@ -199,6 +205,31 @@ pub struct CaptureModes {
     pub motion_photo: bool,
     /// Panorama or photo sphere: XMP `GPano:ProjectionType` is present.
     pub panorama: bool,
+    /// Night Sight: Google Camera's XMP `GCamera:SpecialTypeID` says
+    /// `NIGHT`, or the file has a Pixel Night Sight name (see
+    /// [`capture_modes_from_name`]).
+    pub night: bool,
+    /// Portrait: `GCamera:SpecialTypeID` says `PORTRAIT`, or the file has a
+    /// Pixel portrait name.
+    pub portrait: bool,
+    /// Screenshot: no camera make or model, and the EXIF or XMP
+    /// `UserComment` is `Screenshot` (Apple), or the file has a screenshot
+    /// name (Android, GNOME).
+    pub screenshot: bool,
+}
+
+impl CaptureModes {
+    /// The modes either of `self` and `other` holds.
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            ultra_hdr: self.ultra_hdr || other.ultra_hdr,
+            motion_photo: self.motion_photo || other.motion_photo,
+            panorama: self.panorama || other.panorama,
+            night: self.night || other.night,
+            portrait: self.portrait || other.portrait,
+            screenshot: self.screenshot || other.screenshot,
+        }
+    }
 }
 
 /// Everything read from one photo.
@@ -390,6 +421,13 @@ pub fn read_photo_metadata(path: &Path) -> Result<PhotoMetadata, MetadataError> 
     metadata.title = xmp.as_ref().and_then(Xmp::title).and_then(one_line);
     // ISO 21496-1 gain maps need no XMP: the APP2 marker and MPF suffice.
     metadata.capture_modes = capture_modes(xmp.as_ref(), &jpeg, format, &mut reader, file_len)?;
+    // A camera's own picture is no screenshot, whatever its comment says.
+    metadata.capture_modes.screenshot = metadata.camera_make.is_none()
+        && metadata.camera_model.is_none()
+        && (metadata.comment.as_deref() == Some(SCREENSHOT_COMMENT)
+            || xmp
+                .as_ref()
+                .is_some_and(|xmp| xmp.has_user_comment(SCREENSHOT_COMMENT)));
     Ok(metadata)
 }
 
@@ -712,6 +750,9 @@ fn degrees(value: &Value) -> Option<f64> {
 const SEMANTIC_GAIN_MAP: &str = "GainMap";
 const SEMANTIC_MOTION_PHOTO: &str = "MotionPhoto";
 
+/// The `UserComment` macOS and iOS give their screenshots.
+const SCREENSHOT_COMMENT: &str = "Screenshot";
+
 fn capture_modes(
     xmp: Option<&Xmp>,
     jpeg: &JpegFacts,
@@ -721,6 +762,8 @@ fn capture_modes(
 ) -> io::Result<CaptureModes> {
     let mut modes = CaptureModes {
         panorama: xmp.is_some_and(|xmp| xmp.panorama_projection().is_some()),
+        night: xmp.is_some_and(|xmp| xmp.has_special_type("NIGHT")),
+        portrait: xmp.is_some_and(|xmp| xmp.has_special_type("PORTRAIT")),
         ..CaptureModes::default()
     };
     // Gain maps and motion videos are appended after a JPEG primary image.

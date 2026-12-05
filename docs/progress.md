@@ -1116,6 +1116,20 @@
   irot, grid, XMP selection, invalid clap) with every truncation and single-byte change of it and
   of a fixture, and three small committed fixtures (`metadata/tests/`: libheif `clap.heic`
   1,059 bytes, `cjxl` `xmp.jxl` 589 bytes, ffmpeg `ffmpeg.jxl` 472 bytes, all synthetic).
+- 2026-12-05: Night Sight, Portrait and Screenshot at import (#12, branch `capture-modes`), no
+  migration. Signals and sources: `docs/research/capture-modes.md`. Night Sight and Portrait: XMP
+  `GCamera:SpecialTypeID` (`…SpecialType-NIGHT`, `…SpecialType-PORTRAIT`, read from its `rdf:Bag`),
+  or a Pixel name (`PXL_…NIGHT.jpg`, `PXL_…PORTRAIT[-NN]….jpg`) on a photo whose make is `Google`.
+  Screenshot, only without a camera make or model: EXIF or XMP `UserComment` `Screenshot` (macOS,
+  iOS), Android's `Screenshot_YYYYMMDD-HHMMSS[-display-N]` or GNOME Shell's
+  `Screenshot from|From YYYY-MM-DD HH-MM-SS[-N].png` and its French `Capture d’écran du …`. The
+  facts reader takes the name the file has in the library, since an import reads a temporary copy.
+  Left undetected: Apple Portrait and Night mode, other makers' modes, depth maps alone,
+  Motorola's `SpecialTypeID`, Samsung's screenshot names. Existing libraries are not re-read: new
+  imports, and the integrity check's re-reads of files that change on disk, pick the modes up.
+  Tests: synthetic JPEG and PNG for each XMP and EXIF signal, other and malformed special types,
+  Pixel and screenshot names with their near misses, and camera photos named or commented like
+  screenshots (never flagged).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

@@ -45,14 +45,17 @@ pub fn read_files(
 /// What `path` says about itself, or `None` if it cannot be read now.
 pub fn read_file(path: &Path, kind: MediaKind, zone: &TimeZone) -> Option<FileFacts> {
     let sidecar = glister_metadata_writer::sidecar_path(path);
-    read_file_and_sidecar(path, Some(&sidecar), kind, zone)
+    let name = path.file_name().unwrap_or_default();
+    read_file_and_sidecar(path, name, Some(&sidecar), kind, zone)
 }
 
-/// What `path` and its XMP sidecar at `sidecar`, if any, say about the
-/// file, or `None` if it cannot be read now: an import reads a copy that
-/// does not have its final name yet.
+/// What `path`, named `name` in the library, and its XMP sidecar at
+/// `sidecar`, if any, say about the file, or `None` if it cannot be read
+/// now: an import reads a copy that does not have its final name yet.
+/// The name can state capture modes, such as a Pixel's Night Sight.
 pub fn read_file_and_sidecar(
     path: &Path,
+    name: &OsStr,
     sidecar: Option<&Path>,
     kind: MediaKind,
     zone: &TimeZone,
@@ -60,7 +63,7 @@ pub fn read_file_and_sidecar(
     let file = fs::metadata(path).ok()?;
     let facts = match kind {
         MediaKind::Photo => match metadata::read_photo_metadata(path) {
-            Ok(metadata) => photo_facts(path, &metadata),
+            Ok(metadata) => photo_facts(path, name, &metadata),
             Err(MetadataError::Io(_)) => return None,
             Err(MetadataError::UnsupportedFormat) => FileFacts::default(),
         },
@@ -88,7 +91,7 @@ pub fn read_file_and_sidecar(
     })
 }
 
-fn photo_facts(path: &Path, metadata: &PhotoMetadata) -> FileFacts {
+fn photo_facts(path: &Path, name: &OsStr, metadata: &PhotoMetadata) -> FileFacts {
     // Camera raw files are TIFF inside, but their first image is often a
     // small preview: its size and the TIFF type are not the file's.
     let raw = metadata.format == ImageFormat::Tiff
@@ -98,7 +101,9 @@ fn photo_facts(path: &Path, metadata: &PhotoMetadata) -> FileFacts {
             .is_some_and(|extension| {
                 extension.eq_ignore_ascii_case("tif") || extension.eq_ignore_ascii_case("tiff")
             });
-    let modes = &metadata.capture_modes;
+    let modes = metadata
+        .capture_modes
+        .union(metadata::capture_modes_from_name(name, metadata));
     let mode = |present: bool, mode: CaptureModes| {
         if present { mode } else { CaptureModes::empty() }
     };
@@ -131,7 +136,10 @@ fn photo_facts(path: &Path, metadata: &PhotoMetadata) -> FileFacts {
                 .and_then(|gps| GeoPoint::new(gps.latitude, gps.longitude)),
             modes: mode(modes.ultra_hdr, CaptureModes::ULTRA_HDR)
                 .union(mode(modes.motion_photo, CaptureModes::MOTION_PHOTO))
-                .union(mode(modes.panorama, CaptureModes::PANORAMA)),
+                .union(mode(modes.panorama, CaptureModes::PANORAMA))
+                .union(mode(modes.night, CaptureModes::NIGHT))
+                .union(mode(modes.portrait, CaptureModes::PORTRAIT))
+                .union(mode(modes.screenshot, CaptureModes::SCREENSHOT)),
         }),
     }
 }
@@ -291,6 +299,68 @@ mod tests {
             })
         );
         assert_eq!(fs::read(&path).expect("photo"), jpeg);
+    }
+
+    #[test]
+    fn capture_modes_come_from_the_file_and_the_name_it_takes() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let modes = |name: &str, metadata: &PhotoMetadata, png: bool| {
+            let pixels = vec![128; 64 * 48 * 3];
+            let bytes = if png {
+                synthetic::png(&pixels, 64, 48, metadata)
+            } else {
+                synthetic::jpeg(&pixels, 64, 48, metadata, None)
+            }
+            .expect("encode");
+            // An import reads a copy that does not have its name yet.
+            let copy = dir.path().join(".glister-copy");
+            fs::write(&copy, bytes).expect("write");
+            read_file_and_sidecar(
+                &copy,
+                OsStr::new(name),
+                None,
+                MediaKind::Photo,
+                &TimeZone::UTC,
+            )
+            .and_then(|facts| facts.capture)
+            .map(|capture| capture.modes)
+            .expect("modes")
+        };
+        let pixel = written_metadata();
+        let mut declared = written_metadata();
+        declared.capture_modes.portrait = true;
+        let screen = PhotoMetadata {
+            format: ImageFormat::Png,
+            camera_make: None,
+            camera_model: None,
+            ..written_metadata()
+        };
+
+        assert_eq!(
+            modes("PXL_20200820_143015285.NIGHT.jpg", &pixel, false),
+            CaptureModes::NIGHT
+        );
+        assert_eq!(
+            modes(
+                "PXL_20200820_143019420.PORTRAIT-01.COVER.jpg",
+                &pixel,
+                false
+            ),
+            CaptureModes::PORTRAIT
+        );
+        assert_eq!(modes("photo.jpg", &declared, false), CaptureModes::PORTRAIT);
+        assert_eq!(
+            modes("PXL_20200820_143015285.NIGHT.jpg", &declared, false),
+            CaptureModes::NIGHT.union(CaptureModes::PORTRAIT)
+        );
+        assert_eq!(
+            modes("Screenshot_20201215-090626.png", &screen, true),
+            CaptureModes::SCREENSHOT
+        );
+        assert!(modes("PXL_20200820_143015285.jpg", &pixel, false).is_empty());
+        // A camera's photo named like a screenshot is none.
+        assert!(modes("Screenshot_20201215-090626.jpg", &pixel, false).is_empty());
+        assert!(modes("Screenshot From 2017-05-21 12-24-03.png", &pixel, true).is_empty());
     }
 
     #[test]
