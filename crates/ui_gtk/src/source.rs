@@ -489,7 +489,11 @@ pub struct ItemDetails {
     pub iso: Option<u32>,
     /// Focal length in millimetres, as its 35 mm film equivalent.
     pub focal_length_35mm: Option<u32>,
+    /// Where it was taken, as coordinates.
     pub place: Option<String>,
+    /// The place nearest to where it was taken, "Place, Region,
+    /// Country", once the library has named it.
+    pub place_name: Option<String>,
     /// The names of its tags, by name.
     pub tags: Vec<String>,
     /// Width and height in pixels, as displayed, when known.

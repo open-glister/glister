@@ -202,15 +202,16 @@ fn camera_for(year: i32) -> (&'static str, u32, bool) {
     }
 }
 
-const PLACES: [&str; 8] = [
-    "Riverside park",
-    "Old harbour",
-    "Mountain pass",
-    "Town centre",
-    "Pine forest",
-    "Lakeshore",
-    "Village square",
-    "Coastal path",
+/// Made-up places, with where each is, as the hover card shows them.
+const PLACES: [(&str, &str); 8] = [
+    ("Riverside, Lowmark, Demoland", "45.7640° N, 4.8357° E"),
+    ("Old Harbour, Westmark, Demoland", "47.2184° N, 1.5536° W"),
+    ("Highpass, Upland, Demoland", "45.9237° N, 6.8694° E"),
+    ("Townsend, Lowmark, Demoland", "48.8566° N, 2.3522° E"),
+    ("Pinewood, Upland, Demoland", "44.6333° N, 1.0833° W"),
+    ("Lakeshore, Eastmark, Demoland", "46.2044° N, 6.1432° E"),
+    ("Greenvale, Eastmark, Demoland", "43.2965° N, 5.3698° E"),
+    ("Cliffside, Westmark, Demoland", "48.6493° N, 2.0257° W"),
 ];
 
 /// The hover card's facts about a synthetic item, derived from its id.
@@ -279,15 +280,21 @@ pub fn details_for(item: &TimelineItem) -> ItemDetails {
             (f64::from(width) * f64::from(height) * (0.2 + random.unit() * 0.15)) as u64,
         ),
     };
+    let f_number = *random.pick(&[1.68, 1.7, 2.2, 2.8, 4.0, 5.6, 8.0]);
+    let exposure_time = 1.0 / *random.pick(&[15.0, 60.0, 125.0, 250.0, 640.0, 2000.0]);
+    let iso = *random.pick(&[50, 100, 200, 400, 800, 1600]);
+    let focal_length_35mm = *random.pick(&[13, 24, 24, 24, 35, 50, 113]);
+    let place = (random.below(10) < 7).then(|| *random.pick(&PLACES));
     ItemDetails {
         captured_at: item.captured_at,
         badges,
         camera: Some(camera.to_owned()),
-        f_number: Some(*random.pick(&[1.68, 1.7, 2.2, 2.8, 4.0, 5.6, 8.0])),
-        exposure_time: Some(1.0 / *random.pick(&[15.0, 60.0, 125.0, 250.0, 640.0, 2000.0])),
-        iso: Some(*random.pick(&[50, 100, 200, 400, 800, 1600])),
-        focal_length_35mm: Some(*random.pick(&[13, 24, 24, 24, 35, 50, 113])),
-        place: (random.below(10) < 7).then(|| (*random.pick(&PLACES)).to_owned()),
+        f_number: Some(f_number),
+        exposure_time: Some(exposure_time),
+        iso: Some(iso),
+        focal_length_35mm: Some(focal_length_35mm),
+        place: place.map(|(_, at)| at.to_owned()),
+        place_name: place.map(|(name, _)| name.to_owned()),
         tags: Vec::new(),
         pixel_size: Some((width, height)),
         file_size,

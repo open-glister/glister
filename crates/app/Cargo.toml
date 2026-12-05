@@ -27,6 +27,7 @@ glister-faces = { path = "../faces" }
 glister-library-store = { path = "../library_store" }
 glister-media = { path = "../media" }
 glister-metadata-writer = { path = "../metadata_writer" }
+glister-places = { path = "../places" }
 glister-profiler = { path = "../profiler" }
 glister-shotwell-import = { path = "../shotwell_import" }
 glister-ui-gtk = { path = "../ui_gtk" }
@@ -36,8 +37,9 @@ jiff = "1.1.0"
 # (`fadvise`) before it is read back (`folder_import`). tempfile uses it
 # already.
 rustix = { version = "1.1", features = ["fs"] }
-# The checksum that shows the Shotwell database untouched by an import, and
-# the content hash of each item (`folder_import`).
+# The checksum that shows the Shotwell database untouched by an import, the
+# content hash of each item (`folder_import`), and the place index's
+# identity (`places`).
 sha2 = "0.11"
 # The copies a folder import makes, renamed without replacing a file.
 tempfile = "3.27"

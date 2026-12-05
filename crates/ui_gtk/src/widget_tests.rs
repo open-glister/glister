@@ -2785,6 +2785,68 @@ fn the_card_shows_only_over_a_selected_picture() {
     run_for(Duration::from_millis(50));
 }
 
+/// Whether a label under `root` names a place of the demo's.
+fn place_named(root: &gtk::Widget) -> bool {
+    descendants::<gtk::Label>(root)
+        .iter()
+        .any(|label| label.is_drawable() && label.label().contains("Demoland"))
+}
+
+#[gtk::test]
+fn the_card_and_the_inspector_name_the_place_when_there_is_one() {
+    let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(20, 7))));
+    let view = shown_timeline(&root);
+    let items = view.items();
+    let with_place = |wanted: bool| {
+        photos(&view)
+            .into_iter()
+            .find(|&index| details_for(&items[index as usize]).place_name.is_some() == wanted)
+            .expect("such a photo")
+    };
+    let (placed, unplaced) = (with_place(true), with_place(false));
+    let details = details_for(&items[placed as usize]);
+    // The place's name, over its coordinates.
+    let expected = format!(
+        "{}\n{}",
+        details.place_name.expect("a name"),
+        details.place.expect("coordinates")
+    );
+
+    // The hover card.
+    let card = descendants::<gtk::Popover>(view.upcast_ref())
+        .into_iter()
+        .find(|popover| popover.has_css_class("hover-card-popover"))
+        .expect("the hover card");
+    let motion = controller::<gtk::EventControllerMotion>(&view, |_| true);
+    let hover = |index: u32| {
+        let (x, y) = tile_centre(&view, index as usize);
+        click(&view, index as usize, NONE);
+        motion.emit_by_name::<()>("motion", &[&f64::from(x), &f64::from(y)]);
+        run_for(Duration::from_millis(500));
+        assert!(card.is_visible());
+    };
+    hover(placed);
+    assert!(label_shown(card.upcast_ref(), &expected));
+    hover(unplaced);
+    assert!(!place_named(card.upcast_ref()));
+
+    // The viewer's inspector.
+    view.emit_by_name::<()>("item-activated", &[&placed]);
+    run_for(Duration::from_millis(100));
+    descendants::<gtk::ToggleButton>(&root)
+        .into_iter()
+        .find(|button| button.tooltip_text().as_deref() == Some("Information"))
+        .expect("the info toggle")
+        .set_active(true);
+    run_for(Duration::from_millis(100));
+    assert!(label_shown(&root, &expected));
+    view.emit_by_name::<()>("item-activated", &[&unplaced]);
+    run_for(Duration::from_millis(100));
+    assert!(!place_named(&root));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
 #[gtk::test]
 fn the_header_counts_the_selection_and_offers_its_actions() {
     let items = generate_items(20, 7);
@@ -3158,7 +3220,8 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
             "Import from Folder…",
             "Import from Shotwell…",
             "Settings",
-            "Keyboard Shortcuts"
+            "Keyboard Shortcuts",
+            "About Glister"
         ]
     );
 
@@ -5232,6 +5295,35 @@ fn ctrl_question_lists_every_shortcut_and_esc_closes_the_list() {
     WidgetExt::activate_action(&window, "win.shortcuts", None).expect("the menu's entry");
     run_for(Duration::from_millis(50));
     shortcuts_window(&window).expect("the list").close();
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn the_about_window_credits_the_place_names() {
+    let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(20, 7))));
+    assert!(main_menu(&root).contains(&"About Glister".to_owned()));
+    WidgetExt::activate_action(&window, "win.about", None).expect("the menu's entry");
+    run_for(Duration::from_millis(50));
+    let about = gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|shown| shown.downcast::<gtk::AboutDialog>().ok())
+        .find(|about| {
+            about.is_visible() && about.transient_for().as_ref() == Some(window.upcast_ref())
+        })
+        .expect("the About window");
+    assert_eq!(about.program_name().as_deref(), Some("Glister"));
+    let licence = about.license().expect("the licence").to_string();
+    for credit in [
+        "GNU General Public License",
+        "Place names: GeoNames, licensed under CC BY 4.0. Reduced to names, regions and \
+         countries and converted to Glister's index.",
+        "\nhttps://www.geonames.org/\n",
+        "\nhttps://creativecommons.org/licenses/by/4.0/",
+    ] {
+        assert!(licence.contains(credit), "{credit}");
+    }
+    about.close();
     window.close();
     run_for(Duration::from_millis(50));
 }

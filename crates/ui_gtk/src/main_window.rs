@@ -89,7 +89,7 @@ mod share;
 pub(crate) use heavy::confirmation_text as shrink_confirmation;
 
 use crate::{
-    albums,
+    about, albums,
     collection_page::{Collection, CollectionPage},
     date_dialog,
     device_source::{Device, DeviceId, DeviceSource},
@@ -3141,12 +3141,16 @@ pub fn build_with(
     let show_shortcuts = gio::ActionEntry::builder("shortcuts")
         .activate(|window: &gtk::ApplicationWindow, _, _| shortcuts::show(window.upcast_ref()))
         .build();
+    let show_about = gio::ActionEntry::builder("about")
+        .activate(|window: &gtk::ApplicationWindow, _, _| about::show(window.upcast_ref()))
+        .build();
     window.add_action_entries([
         open_settings,
         open_import,
         import_folder,
         import_from,
         show_shortcuts,
+        show_about,
     ]);
     let weak = Rc::downgrade(&navigation);
     import.connect_show_photos(move || {

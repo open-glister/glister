@@ -1,8 +1,9 @@
 # Place names (offline reverse geocoding)
 
 Issue #26. `glister-places` names the populated place nearest to a GPS position, with
-its first-level region and its country, entirely offline. It is not wired into the
-application yet: the hover card, inspector and search will use it.
+its first-level region and its country, entirely offline. The hover card and the viewer's
+inspector show "Place, Region, Country" over the coordinates, and search matches the place,
+region and country names (see [In the application](#in-the-application)).
 
 Neither the GeoNames files nor the index are committed. `cargo xtask fetch-places`
 downloads the pinned files into `places/` (git-ignored), checks each SHA-256, and builds
@@ -84,6 +85,49 @@ positions against the real index (Paris, Reykjavík, Fiji across 180°, Longyear
 poles, mid-Atlantic) are ignored unless asked for:
 `cargo test -p glister-places -- --include-ignored`.
 
+## In the application
+
+The index is read once, on a thread of its own, from `--places FILE`, else
+`/usr/share/glister/places.bin`, beside the face models' `/usr/share/glister/models/`. A
+development build passes `--places places/places.bin`. Without a readable index, places
+are simply absent: one line on stderr says so, and nothing else changes. No log line names
+a place; `--profile` gives counts and times only.
+
+Each located item keeps a key into the `places` table (schema v28), which holds each
+place's name, region and country once, with the three folded for search. Search matches the
+folded names of the places, which are few, then the items by key (`place_id IN rarray(?)`),
+as it does events. The hover card and inspector read the same row: SQLite stays the source
+of truth, and the card shows what search finds.
+
+- Naming runs in the background (`glister-places` thread), 500 items per library job, after
+  the index is read and after every indexer run (imports, relinks, replacements). The first
+  start after the migration names every existing located item; quitting stops between two
+  batches and the rest waits for the next start.
+- A trigger clears an item's key whenever its latitude or longitude changes, so whatever
+  writes a location (a file re-read, a Shotwell re-import, a replacement), its place is
+  looked up again. An item no place is within 100 km of gets key 0.
+- The library records the SHA-256 of the index its places came from (`place_index`): a
+  rebuilt or updated index clears every key and the items are named again from it.
+- Places no item is named after any more are deleted at the end of each naming run.
+
+Why stored rather than looked up as the search runs, measured with
+`cargo run --release -p glister-library-store --example search_timing` (52,000 items, nine
+in ten located at random over Europe, naming 9,375 distinct places; power-saver profile,
+on AC, load average 1.6–9.6 from other agents' builds, so compare rows, not absolute
+numbers):
+
+| | Median per search |
+|---|---|
+| Parent commit, no places | 21.7–24.0 ms (29.0 for "canon 2008") |
+| Lookups at search time, one per located item | 70–88 ms: +47–63 ms |
+| Stored names, folded at search time | 37.6–51.6 ms: about +15 ms |
+| Stored names and their folded copy, per item | 26.6–30.1 ms: +4–6 ms |
+| Stored key, folded names in `places` (chosen) | +1.5–3 ms for a word that names no place (24.2–25.7 ms), +3–5 ms for one that does (26.3–28.9 ms); 32 ms for "canon 2008" |
+
+Random positions are the worst case for the chosen design, as search reads every distinct
+place; a real library's cluster around far fewer. Naming the 47,000 located items took
+296–304 ms in all, the slowest batch of 500 16–17 ms.
+
 ## Licence and attribution
 
 GeoNames data is licensed under the Creative Commons Attribution 4.0 License
@@ -91,14 +135,16 @@ GeoNames data is licensed under the Creative Commons Attribution 4.0 License
 The licence asks for credit, a link to the licence, and an indication of changes wherever
 the index is distributed.
 
-The About dialog must show (not implemented yet):
+The About window (main menu, "About Glister", its License page) shows, the links on lines
+of their own so that GTK links them without the punctuation:
 
-> Place names: GeoNames (https://www.geonames.org/), licensed under CC BY 4.0
-> (https://creativecommons.org/licenses/by/4.0/). Reduced to names, regions and
+> Place names: GeoNames, licensed under CC BY 4.0. Reduced to names, regions and
 > countries and converted to Glister's index.
+> https://www.geonames.org/
+> https://creativecommons.org/licenses/by/4.0/
 
-The last sentence is the indication of changes CC BY 4.0 requires. The same notice
-belongs in the Debian package's `debian/copyright` for the index file.
+The second sentence is the indication of changes CC BY 4.0 requires. The same notice
+belongs in the Debian package's `debian/copyright` for the index file (no packaging yet).
 
 ## Known limits
 
@@ -109,6 +155,7 @@ belongs in the Debian package's `debian/copyright` for the index file.
 - Place names are GeoNames' (mostly local), region and country names are in English; no
   translation.
 - Beyond 100 km nothing is named, not even the country.
+- `glister --demo` shows made-up places on its cards; its search does not match them.
 
 ## Packaging (to decide)
 

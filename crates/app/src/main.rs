@@ -10,13 +10,13 @@ use std::{
     rc::Rc,
 };
 
-use glister_app::{data_dir, database_path, import, people, source::StoreSource};
+use glister_app::{data_dir, database_path, import, people, places, source::StoreSource};
 use glister_library_store::LibraryStore;
 use glister_media::ThumbnailCache;
 use glister_ui_gtk::demo::DemoSource;
 
 const USAGE: &str = "\
-Usage: glister [--profile] [--models DIR]
+Usage: glister [--profile] [--models DIR] [--places FILE]
        glister --library-root DIR --import-shotwell PATH
        glister --demo [--profile]
        glister --people-scan [--models DIR]
@@ -36,6 +36,8 @@ Usage: glister [--profile] [--models DIR]
   --people-stats         Print People's counts and exit.
   --people-delete        Delete all face data, turn People off, and exit.
   --models DIR           The face models (default /usr/share/glister/models).
+  --places FILE          The place index, which names where pictures were
+                         taken (default /usr/share/glister/places.bin).
   --profile              Print startup and frame-timing landmarks to stderr.
   --help                 Show this help.";
 
@@ -57,6 +59,7 @@ struct Options {
     import_shotwell: Option<PathBuf>,
     people: Option<PeopleCommand>,
     models: Option<PathBuf>,
+    places: Option<PathBuf>,
 }
 
 /// Paths may be any bytes, so the arguments are not required to be UTF-8.
@@ -77,6 +80,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
             "--library-root" => options.library_root = Some(path("--library-root")?),
             "--import-shotwell" => options.import_shotwell = Some(path("--import-shotwell")?),
             "--models" => options.models = Some(path("--models")?),
+            "--places" => options.places = Some(path("--places")?),
             command @ ("--people-scan" | "--people-stats" | "--people-delete") => {
                 if options.people.is_some() {
                     return Err("give one --people command at a time".to_owned());
@@ -102,6 +106,11 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
             ))
     {
         return Err("--models goes with browsing or --people-scan".to_owned());
+    }
+    if options.places.is_some()
+        && (options.demo || options.import_shotwell.is_some() || options.people.is_some())
+    {
+        return Err("--places goes with browsing".to_owned());
     }
     if options.library_root.is_some() && options.import_shotwell.is_none() {
         return Err("--library-root goes with --import-shotwell".to_owned());
@@ -176,6 +185,11 @@ fn main() -> ExitCode {
         ThumbnailCache::in_user_cache(),
         import::shotwell_databases(),
     ));
+    source.use_places(
+        options
+            .places
+            .unwrap_or_else(|| PathBuf::from(places::DEFAULT_PLACES)),
+    );
     let people = Rc::new(source.people(&database, options.models));
     glister_profiler::profile_mark!(origin, "library opening started");
     // The volume monitor starts only once the window lists the devices.
@@ -189,6 +203,8 @@ fn main() -> ExitCode {
     source.stop_shrinking();
     // And the check for changed files, which stops between two files.
     source.stop_checking();
+    // And the naming of places, which stops between two batches.
+    source.stop_naming();
     exit.into()
 }
 
@@ -305,6 +321,16 @@ mod tests {
                 ..Options::default()
             })
         );
+        assert_eq!(
+            parse(args(&["--places", "places.bin"])),
+            Ok(Options {
+                places: Some(PathBuf::from("places.bin")),
+                ..Options::default()
+            })
+        );
+        assert!(parse(args(&["--places"])).is_err());
+        assert!(parse(args(&["--demo", "--places", "places.bin"])).is_err());
+        assert!(parse(args(&["--people-scan", "--places", "places.bin"])).is_err());
         assert!(parse(args(&["--people-scan", "--people-delete"])).is_err());
         assert!(parse(args(&["--people-stats", "--models", "models"])).is_err());
         assert!(parse(args(&["--people-stats", "--demo"])).is_err());

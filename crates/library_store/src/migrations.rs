@@ -17,7 +17,7 @@ use crate::{
         SCHEMA_V12_SQL, SCHEMA_V13_SQL, SCHEMA_V14_SQL, SCHEMA_V15_SQL, SCHEMA_V16_SQL,
         SCHEMA_V17_SQL, SCHEMA_V18_SQL, SCHEMA_V19_SQL, SCHEMA_V20_SQL, SCHEMA_V21_SQL,
         SCHEMA_V22_SQL, SCHEMA_V23_SQL, SCHEMA_V24_SQL, SCHEMA_V25_SQL, SCHEMA_V26_SQL,
-        SCHEMA_V27_SQL,
+        SCHEMA_V27_SQL, SCHEMA_V28_SQL,
     },
     shotwell::shotwell_levels,
 };
@@ -194,9 +194,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V27_SQL,
         then: None,
     },
+    Migration {
+        version: 28,
+        description: "each located item's place name",
+        sql: SCHEMA_V28_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 27;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 28;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -483,6 +489,7 @@ mod tests {
                 "media_items",
                 "persons",
                 "picture_signatures",
+                "places",
                 "preferences",
                 "replaced_files",
                 "shotwell_events",
@@ -1655,5 +1662,53 @@ mod tests {
             )
             .expect("read");
         assert_eq!(row, (10, None));
+    }
+    #[test]
+    fn a_version_27_library_upgrades_with_its_located_items_to_name() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 27).expect("version 27");
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
+                    imported_at_unix, latitude, longitude) VALUES \
+                    (1, 0, X'61', 10, 'image/jpeg', 0, 48.86, 2.35), \
+                    (2, 0, X'62', 10, 'image/jpeg', 0, NULL, NULL);",
+            )
+            .expect("insert");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        assert_eq!(user_version(&connection), Ok(CURRENT_SCHEMA_VERSION));
+        let unnamed: Vec<i64> = connection
+            .prepare(
+                "SELECT id FROM media_items INDEXED BY media_items_unnamed_place \
+                 WHERE place_id IS NULL AND latitude IS NOT NULL",
+            )
+            .expect("the index")
+            .query_map([], |row| row.get(0))
+            .expect("query")
+            .collect::<rusqlite::Result<_>>()
+            .expect("ids");
+        assert_eq!(unnamed, [1], "only the located item is to name");
+        let index: Option<String> = connection
+            .query_row("SELECT place_index FROM preferences", [], |row| row.get(0))
+            .expect("the preference");
+        assert_eq!(index, None);
+
+        // Named, then moved: its place goes.
+        connection
+            .execute_batch(
+                "INSERT INTO places (id, name, region, country, folded) \
+                    VALUES (1, 'Paris', 'Île-de-France', 'France', 'paris'); \
+                 UPDATE media_items SET place_id = 1 WHERE id = 1; \
+                 UPDATE media_items SET latitude = 45.76, longitude = 4.84 WHERE id = 1;",
+            )
+            .expect("moved");
+        let place: Option<i64> = connection
+            .query_row("SELECT place_id FROM media_items WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .expect("read");
+        assert_eq!(place, None);
     }
 }

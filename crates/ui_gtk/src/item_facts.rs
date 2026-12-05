@@ -3,8 +3,8 @@
 
 //! The facts about one item, as the hover card and the viewer's inspector
 //! show them: the capture date in large type, the time and how long ago,
-//! the capture-mode badges, the camera and its exposure, the place, the
-//! tags (in the inspector only: the hover card stays short), and the
+//! the capture-mode badges, the camera and its exposure, the place (its
+//! name over its coordinates), the tags (in the inspector only: the hover card stays short), and the
 //! picture's size.
 
 use gtk::prelude::*;
@@ -193,9 +193,14 @@ impl ItemFacts {
                 || details.iso.is_some()
                 || details.focal_length_35mm.is_some(),
         );
-        self.place_row.set_visible(details.place.is_some());
-        self.place
-            .set_label(details.place.as_deref().unwrap_or_default());
+        // One line each: an ellipsized label ellipsizes each line apart.
+        let place: Vec<&str> = [&details.place_name, &details.place]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        self.place_row.set_visible(!place.is_empty());
+        self.place.set_label(&place.join("\n"));
         self.tags_row
             .set_visible(self.with_tags && !details.tags.is_empty());
         self.tags.set_label(&details.tags.join(", "));

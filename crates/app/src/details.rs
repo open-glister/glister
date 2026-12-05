@@ -67,6 +67,7 @@ pub fn item_details(item: &MediaItem) -> ItemDetails {
             )
         }),
         // The library reads them apart: see `StoreSource::details`.
+        place_name: None,
         tags: Vec::new(),
         pixel_size: item.pixel_size.map(|size| {
             if item.orientation.swaps_axes() {

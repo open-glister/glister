@@ -984,6 +984,7 @@ dependencies = [
  "glister-library-store",
  "glister-media",
  "glister-metadata-writer",
+ "glister-places",
  "glister-profiler",
  "glister-shotwell-import",
  "glister-ui-gtk",
@@ -1031,6 +1032,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "glister-domain",
  "glister-faces",
+ "glister-places",
  "jiff",
  "rusqlite",
  "tempfile",

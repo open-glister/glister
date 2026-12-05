@@ -1137,6 +1137,18 @@
   is one more date word: ANDed with the others, the same single query. Anything else with `..`
   (`2019..abc`, `...`, `2019-13..2020`) stays a text word. The search field's tooltip lists
   `2019..2021`. Not measured: the SQL is unchanged, only the bounds differ.
+- 2026-12-05: place names wired in (#26, branch `places-ui`), schema v28. The hover card and the
+  viewer's inspector show "Place, Region, Country" over the coordinates; search matches place,
+  region and country names, folded. `--places FILE`, else `/usr/share/glister/places.bin` beside
+  the face models; without it places are absent, with one stderr line. Each located item keeps a
+  key into a `places` table (names once, plus their folded form); a trigger clears the key when
+  the location changes; a background namer (500 items per library job) names unnamed items after
+  the index loads and after each indexer run, and stops between batches on quit; a new index
+  (SHA-256 recorded) renames everything. About window added (main menu) with the GeoNames CC BY
+  4.0 notice. Measured (search_timing, 52k items, 9,375 distinct places, power-saver on AC, load
+  3–4): +1.5–3 ms per search for words naming no place, +3–5 ms otherwise, all under 33 ms;
+  lookups at search time cost +47–63 ms and were rejected (`docs/places.md`). The demo shows
+  made-up places on its cards but its search ignores them.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

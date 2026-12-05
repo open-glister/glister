@@ -757,3 +757,41 @@ pub(crate) const SCHEMA_V27_SQL: &str = r#"
 -- the library check first sees it.
 ALTER TABLE media_items ADD COLUMN file_modified_unix INTEGER;
 "#;
+
+/// Migration 28: each located item's place, for search and the hover
+/// card (`glister-places`).
+pub(crate) const SCHEMA_V28_SQL: &str = r#"
+-- The places items are named after, each once: the place nearest to an
+-- item's location in the place index, its first-level region ('' when
+-- unknown) and its country; and the three, one per line, folded as search
+-- folds what the user types, so that no search folds them again.
+CREATE TABLE places (
+    id INTEGER PRIMARY KEY CHECK (id > 0),
+    name TEXT NOT NULL,
+    region TEXT NOT NULL,
+    country TEXT NOT NULL,
+    folded TEXT NOT NULL,
+    UNIQUE (name, region, country)
+);
+
+-- The item's place in `places`; 0 when no place is near enough, so no
+-- foreign key. NULL until named, and again whenever the location changes.
+ALTER TABLE media_items ADD COLUMN place_id INTEGER;
+
+-- The located items not named yet: what naming reads.
+CREATE INDEX media_items_unnamed_place ON media_items (id)
+    WHERE place_id IS NULL AND latitude IS NOT NULL;
+
+-- Whatever writes a location, the old one's place goes, to be looked up
+-- again.
+CREATE TRIGGER media_items_place_moved
+    AFTER UPDATE OF latitude, longitude ON media_items
+    WHEN NEW.latitude IS NOT OLD.latitude OR NEW.longitude IS NOT OLD.longitude
+BEGIN
+    UPDATE media_items SET place_id = NULL WHERE id = NEW.id;
+END;
+
+-- The SHA-256 of the place index the places were looked up in, NULL
+-- before any: another index clears them all, to be named again from it.
+ALTER TABLE preferences ADD COLUMN place_index TEXT;
+"#;

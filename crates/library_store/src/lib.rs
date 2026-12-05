@@ -10,8 +10,12 @@
 
 #![forbid(unsafe_code)]
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
+use glister_places::Places;
 use rusqlite::Connection;
 
 mod albums;
@@ -32,6 +36,7 @@ mod moves;
 mod on_this_day;
 mod organisation;
 mod people;
+mod places;
 mod replace;
 mod schema;
 mod search;
@@ -197,6 +202,9 @@ impl From<rusqlite::Error> for StoreError {
 #[derive(Debug)]
 pub struct LibraryStore {
     connection: Connection,
+    /// The place index that names the items' locations, if any
+    /// ([`Self::set_places`]).
+    places: Option<Arc<Places>>,
 }
 
 impl LibraryStore {
@@ -251,7 +259,10 @@ impl LibraryStore {
         }
         migrations::apply_pending(&mut connection)?;
         drop(upgrading);
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            places: None,
+        })
     }
 
     /// How long a write waits for another connection's write lock before

@@ -8,6 +8,7 @@
 //! domain model; [`demo::DemoSource`] stands in for them under
 //! `glister --demo`.
 
+mod about;
 mod albums;
 mod collection_page;
 mod date_dialog;

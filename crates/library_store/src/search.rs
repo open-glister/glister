@@ -12,7 +12,9 @@
 //!   "motion photo", "ultra hdr"...);
 //! - the path of one of its tags, from the top ("France" then "Paris"
 //!   for Paris under France, so "france" finds Paris's items);
-//! - the name of one of its albums, or of its event.
+//! - the name of one of its albums, or of its event;
+//! - the name of its place, of that place's region or of its country,
+//!   once named (`crate::places`).
 //!
 //! A word that is a date, `2019`, `2019-07` or `2019-07-14`, also matches
 //! the items captured that year, month or day, and a range of two,
@@ -20,10 +22,12 @@
 //! of the second; either end may be left out (`2019..`). Items without a
 //! capture date have no date to match.
 //!
-//! Nothing is stored for it: the items' text is folded as SQLite reads
-//! each row ([`MATCHES`], a function made in Rust), so it can never be
-//! stale, and the names of tags, albums and events, which are few, are
-//! matched here first.
+//! Nothing is stored for it but each item's place key: the items' text is
+//! folded as SQLite reads each row ([`MATCHES`], a function made in Rust),
+//! so it can never be stale, and the names of tags, albums, events and
+//! places, which are few, are matched here first. Looking each item's
+//! place up as a search runs would cost tens of milliseconds, so the key
+//! is stored, and cleared whenever the item's location changes.
 
 use std::{collections::HashMap, ffi::OsStr, os::unix::ffi::OsStrExt, path::Path, rc::Rc};
 
@@ -237,6 +241,7 @@ impl LibraryStore {
         let tags = self.folded_tag_paths()?;
         let albums = self.folded_names("SELECT id, name FROM albums")?;
         let events = self.folded_names("SELECT id, name FROM events WHERE name IS NOT NULL")?;
+        let places = self.place_names()?;
 
         // NOT INDEXED: through the timeline's index, which holds only the
         // items out of the Trash, SQLite would look each row up (30 ms at
@@ -264,6 +269,11 @@ impl LibraryStore {
             );
             let events = parameter(Box::new(named(&events, &word.text)));
             sql += &format!(" OR event_id IN rarray(?{events})");
+            let places = named(&places, &word.text);
+            if !places.is_empty() {
+                let places = parameter(Box::new(places));
+                sql += &format!(" OR place_id IN rarray(?{places})");
+            }
             if let Some((start, end)) = word.dates {
                 let start = parameter(Box::new(start));
                 let end = parameter(Box::new(end));
@@ -278,6 +288,18 @@ impl LibraryStore {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(items)
+    }
+
+    /// Every place's id with its name, region and country, folded and one
+    /// per line (`crate::places`).
+    fn place_names(&self) -> StoreResult<Vec<(i64, String)>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT id, folded FROM places")?;
+        let names = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(names)
     }
 
     /// Every `(id, name)` `sql` reads, the names folded.
@@ -615,6 +637,32 @@ mod tests {
         assert_eq!(found(&store, &ids, "2019"), [1]);
         store.restore_from_trash(&[ids[0]]).expect("restored");
         assert_eq!(found(&store, &ids, "sunset"), [0]);
+    }
+
+    #[test]
+    fn places_match_by_name_region_and_country_once_named() {
+        use crate::places::tests::{located, places};
+
+        let mut store = LibraryStore::open_in_memory().expect("store");
+        let ids = store
+            .insert_items(&[
+                located("a.jpg", Some((48.86, 2.35))),
+                located("b.jpg", Some((45.76, 4.84))),
+                located("c.jpg", Some((64.14, -21.9))),
+                located("d.jpg", None),
+            ])
+            .expect("insert");
+        assert_eq!(found(&store, &ids, "france"), Vec::<usize>::new());
+
+        store.set_places(places(), "index").expect("places");
+        store.name_places(100).expect("named");
+        assert_eq!(found(&store, &ids, "PARIS"), [0], "by place");
+        assert_eq!(found(&store, &ids, "rhone"), [1], "by region, folded");
+        assert_eq!(found(&store, &ids, "france"), [0, 1], "by country");
+        assert_eq!(found(&store, &ids, "reykjavik iceland"), [2]);
+        assert_eq!(found(&store, &ids, "paris lyon"), Vec::<usize>::new());
+        // No word spans the place's name and its region.
+        assert_eq!(found(&store, &ids, "parisile"), Vec::<usize>::new());
     }
 
     #[test]

@@ -3,30 +3,42 @@
 
 //! Times searches, and the list of events, over a synthetic library of the
 //! reference size: 50,000 photos and 2,000 videos, with titles, comments,
-//! cameras, a tag tree, albums and named events, in a database file.
+//! cameras, a tag tree, albums and named events, in a database file. Nine
+//! items in ten have a location, spread over Europe.
 //!
-//! `cargo run --release -p glister-library-store --example search_timing`.
-//! A search is the store's whole call, names included; the budget it
-//! fits in is the view switch's 50 ms.
+//! `cargo run --release -p glister-library-store --example search_timing
+//! [-- INDEX]`. With a place index (default `places/places.bin`, from
+//! `cargo xtask fetch-places`), the items' places are named first, and
+//! the naming timed. A search is the store's whole call, names included;
+//! the budget it fits in is the view switch's 50 ms.
 
 use std::{
+    collections::HashSet,
     hint::black_box,
+    path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use glister_domain::{
-    Album, CaptureFacts, CaptureModes, CaptureTime, Event, LocalDateTime, MediaItem, MediaKind,
-    Orientation, PixelSize, RelativePath, Tag,
+    Album, CaptureFacts, CaptureModes, CaptureTime, Event, GeoPoint, LocalDateTime, MediaItem,
+    MediaKind, Orientation, PixelSize, RelativePath, Tag,
 };
 use glister_library_store::LibraryStore;
+use glister_places::Places;
 
 const PHOTOS: usize = 50_000;
 const VIDEOS: usize = 2_000;
 const RUNS: usize = 15;
+/// Items named per transaction, as the application does.
+const NAMING_BATCH: usize = 500;
 
-const QUERIES: [&str; 12] = [
+const QUERIES: [&str; 15] = [
     "paris",
     "france",
+    "brittany",
+    "italy",
+    "lyon 2019",
     "été",
     "pixel",
     "canon 2008",
@@ -126,6 +138,15 @@ fn library() -> Vec<MediaItem> {
                     } else {
                         CaptureModes::empty()
                     },
+                    // Europe, 36–60° N, 10° W–30° E, in thousandths.
+                    location: (random.below(10) != 0)
+                        .then(|| {
+                            GeoPoint::new(
+                                36.0 + random.below(24_000) as f64 / 1000.0,
+                                -10.0 + random.below(40_000) as f64 / 1000.0,
+                            )
+                        })
+                        .flatten(),
                     ..CaptureFacts::default()
                 },
             }
@@ -134,9 +155,24 @@ fn library() -> Vec<MediaItem> {
 }
 
 fn main() {
+    let index = std::env::args_os().nth(1).map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../places/places.bin"),
+        PathBuf::from,
+    );
+    let places = match Places::load(&index) {
+        Ok(places) => Some(Arc::new(places)),
+        Err(error) => {
+            println!(
+                "{}: {error}: no place names (`cargo xtask fetch-places`)",
+                index.display()
+            );
+            None
+        }
+    };
     let folder = tempfile::tempdir().expect("a temporary folder");
     let mut store = LibraryStore::open(folder.path().join("library.db")).expect("the store");
-    let ids = store.insert_items(&library()).expect("the items");
+    let library = library();
+    let ids = store.insert_items(&library).expect("the items");
     let mut random = Random(7);
     let mut pick = |share: u64| -> Vec<_> {
         ids.iter()
@@ -213,10 +249,43 @@ fn main() {
             .expect("its items");
     }
 
+    if let Some(places) = places {
+        // Spread at random, the items name thousands of places: the
+        // search's worst case, as it matches every place's names. A real
+        // library's cluster around far fewer.
+        let distinct: HashSet<_> = library
+            .iter()
+            .filter_map(|item| item.facts.location)
+            .filter_map(|at| places.nearest(at.latitude, at.longitude))
+            .map(|place| (place.name, place.region, place.country))
+            .collect();
+        println!("{} distinct places", distinct.len());
+        store
+            .set_places(places.clone(), "timing")
+            .expect("the places");
+        let start = Instant::now();
+        let mut batches = 0;
+        let mut slowest = Duration::ZERO;
+        loop {
+            let batch = Instant::now();
+            let named = store.name_places(NAMING_BATCH).expect("named");
+            slowest = slowest.max(batch.elapsed());
+            batches += 1;
+            if named < NAMING_BATCH {
+                break;
+            }
+        }
+        println!(
+            "Places named in {:.0} ms, {batches} batches of {NAMING_BATCH}, the slowest {:.1} ms",
+            start.elapsed().as_secs_f64() * 1000.0,
+            slowest.as_secs_f64() * 1000.0
+        );
+    }
     println!(
         "{} items, {RUNS} runs each, median (min-max):",
         PHOTOS + VIDEOS
     );
+    let ms = |time: Duration| time.as_secs_f64() * 1000.0;
     for query in QUERIES {
         let mut times = Vec::with_capacity(RUNS);
         let mut found = 0;
@@ -226,7 +295,6 @@ fn main() {
             times.push(start.elapsed());
         }
         times.sort();
-        let ms = |time: Duration| time.as_secs_f64() * 1000.0;
         println!(
             "  {query:>22}: {:6.2} ms ({:.2}-{:.2}), {found} found",
             ms(times[RUNS / 2]),
@@ -244,7 +312,6 @@ fn main() {
         times.push(start.elapsed());
     }
     times.sort();
-    let ms = |time: Duration| time.as_secs_f64() * 1000.0;
     println!(
         "  {:>22}: {:6.2} ms ({:.2}-{:.2}), {listed} listed",
         "events",

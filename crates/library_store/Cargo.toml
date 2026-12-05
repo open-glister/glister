@@ -15,6 +15,8 @@ path = "src/lib.rs"
 glister-domain = { path = "../domain" }
 # The face set the People tables mirror.
 glister-faces = { path = "../faces" }
+# Search names the items' locations: the place nearest to each.
+glister-places = { path = "../places" }
 # Time zones, to compare a capture time without an offset with another.
 jiff = "1.1.0"
 # `array`: a set of item ids bound once, as `rarray(?)`. `functions`: the

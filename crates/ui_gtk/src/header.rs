@@ -238,6 +238,7 @@ impl Header {
                 "win.shortcuts",
                 Some(Command::ShowShortcuts),
             ),
+            ("About Glister", "win.about", None),
         ] {
             let item = gtk::gio::MenuItem::new(Some(label), Some(action));
             if let Some(accel) = command.and_then(shortcuts::accel) {

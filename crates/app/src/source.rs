@@ -54,6 +54,7 @@ use crate::{
     missing, now_unix, organise,
     people_source::StorePeople,
     pictures::Pictures,
+    places::{self, Namer},
     replace,
     shotwell_edits::{self, EditedPhoto},
     sidecars::SidecarWriter,
@@ -102,6 +103,9 @@ pub struct StoreSource {
     changed: async_channel::Sender<Reload>,
     changes: async_channel::Receiver<Reload>,
     indexer: Indexer,
+    /// Names the located items' places, after the indexer and once the
+    /// place index is read ([`StoreSource::use_places`]).
+    namer: Namer,
     /// Gets a message after each batch of photos signed for Duplicates.
     signed: async_channel::Receiver<()>,
     /// Writes the edited values to the files' sidecars once committed.
@@ -154,6 +158,7 @@ impl StoreSource {
         drop(library.run(move |opened| empty_expired_trash(opened, &expired)));
         let sidecars = SidecarWriter::default();
         let (signer, signed) = async_channel::unbounded();
+        let namer = Namer::default();
         Self {
             library,
             pool,
@@ -163,7 +168,8 @@ impl StoreSource {
             files: Rc::default(),
             changed,
             changes,
-            indexer: Indexer::new(sidecars.clone(), signer),
+            indexer: Indexer::new(sidecars.clone(), signer, namer.clone()),
+            namer,
             signed,
             sidecars,
             shotwell: shotwell.into(),
@@ -173,6 +179,31 @@ impl StoreSource {
             shrinking: RefCell::default(),
             checking: RefCell::default(),
         }
+    }
+
+    /// Names the located items' places from the place index at `path`,
+    /// read on a thread of its own. Without it, places are simply absent
+    /// (`crate::places`).
+    pub fn use_places(&self, path: PathBuf) {
+        let (library, namer) = (self.library.clone(), self.namer.clone());
+        drop(on_thread("glister-places", move || {
+            let Some((index, identity)) = places::load(&path) else {
+                return;
+            };
+            let set = library.run(move |opened| opened.store.set_places(index, &identity));
+            match set.recv_blocking() {
+                Ok(Ok(())) => namer.request(&library),
+                Ok(Err(error)) => eprintln!("glister: cannot use the place names: {error}"),
+                // The library did not open.
+                Err(_) => {}
+            }
+        }));
+    }
+
+    /// Names no more places after the batch under way. Called once the
+    /// application has quit: the rest waits for the next start.
+    pub fn stop_naming(&self) {
+        self.namer.stop();
     }
 
     /// The library's people, read through the same library thread and
@@ -1143,6 +1174,7 @@ impl LibrarySource for StoreSource {
             let item = opened.store.item(id).ok().flatten()?;
             Some(ItemDetails {
                 tags: opened.store.item_tag_names(id).unwrap_or_default(),
+                place_name: opened.store.item_place(id).ok().flatten(),
                 ..item_details(&item)
             })
         });
