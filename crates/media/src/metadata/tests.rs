@@ -508,6 +508,32 @@ fn a_sidecar_states_its_original_date_but_not_the_digitised_one() {
 }
 
 #[test]
+fn a_sidecar_states_the_orientation_a_photo_is_shown_in() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let orientation = |name: &str, value: &str| {
+        let text = format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about="" xmlns:tiff="{NS_TIFF}" tiff:Orientation="{value}"/></rdf:RDF></x:xmpmeta>"#,
+            NS_TIFF = xmp::NS_TIFF,
+        );
+        read_sidecar(&write_fixture(&dir, name, text.as_bytes()))
+            .expect("sidecar")
+            .orientation
+    };
+    assert_eq!(
+        orientation("right.jpg.xmp", "6"),
+        Some(Orientation::Rotate90)
+    );
+    assert_eq!(
+        orientation("upright.jpg.xmp", "1"),
+        Some(Orientation::Normal)
+    );
+    // Not an Exif orientation: none is read.
+    assert_eq!(orientation("nine.jpg.xmp", "9"), None);
+    assert_eq!(orientation("word.jpg.xmp", "right"), None);
+}
+
+#[test]
 fn a_sidecar_states_its_title_and_description_as_written() {
     let dir = tempfile::tempdir().expect("temp dir");
     let title = "<b> & \"quoted\" 'too' \u{1F305}\nsecond line\r\nthird ";
@@ -534,6 +560,7 @@ fn a_sidecar_states_its_title_and_description_as_written() {
             captured: None,
             title: Some(title.to_owned()),
             description: Some("Beach".to_owned()),
+            orientation: None,
         })
     );
 

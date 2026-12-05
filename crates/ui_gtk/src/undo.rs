@@ -29,7 +29,7 @@ use std::{
 
 use gtk::glib;
 
-use crate::source::{ItemId, LibraryChange, LocalFuture, StoredDate};
+use crate::source::{ItemId, LibraryChange, LocalFuture, StoredDate, StoredOrientation};
 
 /// A change to the library that undoes or redoes an action.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +37,8 @@ pub enum Step {
     Change(LibraryChange),
     /// Puts these dates back.
     Dates(Vec<StoredDate>),
+    /// Shows these photos turned this way again.
+    Orientations(Vec<StoredOrientation>),
 }
 
 impl Step {
@@ -80,6 +82,7 @@ impl Step {
                 | LibraryChange::DeleteTag(_),
             ) => {}
             Step::Dates(dates) => dates.retain(|date| kept(&date.id)),
+            Step::Orientations(photos) => photos.retain(|photo| kept(&photo.id)),
         }
     }
 }

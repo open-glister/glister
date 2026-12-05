@@ -1064,6 +1064,7 @@ fn read_facts() -> FileFacts {
         sidecar_captured: None,
         sidecar_title: None,
         sidecar_comment: None,
+        sidecar_orientation: None,
     }
 }
 
@@ -3077,6 +3078,7 @@ fn titles_and_comments_are_due_only_once_the_user_changes_the_item() {
                     captured: Some(captured_at(time, None)),
                     title: Some("Harbour 0".to_owned()),
                     comment: Some("Boats at dusk".to_owned()),
+                    orientation: None,
                 },
                 written: SidecarValues::default(),
             },
@@ -3087,6 +3089,7 @@ fn titles_and_comments_are_due_only_once_the_user_changes_the_item() {
                     captured: None,
                     title: Some("Harbour 1".to_owned()),
                     comment: Some("Boats at dusk".to_owned()),
+                    orientation: None,
                 },
                 written: SidecarValues::default(),
             },
@@ -3142,6 +3145,7 @@ fn a_title_or_comment_no_longer_edited_comes_back_out_of_the_sidecar() {
                 captured: None,
                 title: Some("Harbour 0".to_owned()),
                 comment: Some("Boats at dusk".to_owned()),
+                orientation: None,
             },
         }]
     );
@@ -3268,4 +3272,175 @@ fn tagging_thousands_of_items_marks_them_in_one_quick_change() {
     assert_eq!(store.keywords_due().map(|due| due.len()), Ok(5000));
     // Generous for a debug build on a loaded machine.
     assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+}
+
+#[test]
+fn a_rotation_turns_photos_only_and_is_put_back_exactly() {
+    use crate::OrientationState;
+    use glister_domain::QuarterTurn;
+
+    let (mut store, ids) = store_with(&[
+        photo("a.jpg", Some(NOV_28_2026)),
+        video("b.mp4", NOV_28_2026),
+    ]);
+    let (photo, video) = (ids[0], ids[1]);
+    let orientation =
+        |store: &LibraryStore, id| store.item(id).expect("read").expect("item").orientation;
+    let (photo_before, video_before) = (orientation(&store, photo), orientation(&store, video));
+    let missing = MediaItemId::new(9_999).expect("id");
+    assert!(store.edited_photos().expect("edited").is_empty());
+
+    let changed = store
+        .rotate(&[photo, video, missing], QuarterTurn::Clockwise)
+        .expect("rotate");
+    assert_eq!(changed.len(), 1, "the photo alone");
+    let change = changed[0];
+    assert_eq!(change.before.id, photo);
+    assert_eq!(change.before.orientation, photo_before);
+    assert_eq!(change.before.edited, EditedFacts::empty());
+    assert_eq!(
+        change.after.orientation,
+        photo_before.turned(QuarterTurn::Clockwise)
+    );
+    assert_eq!(change.after.edited, EditedFacts::ORIENTATION);
+    assert_eq!(orientation(&store, photo), change.after.orientation);
+    assert_eq!(orientation(&store, video), video_before);
+    // Shown as the library says from now on, without any Shotwell edit.
+    let edited = store.edited_photos().expect("edited");
+    assert_eq!(edited.len(), 1);
+    assert_eq!(edited[0].item, photo);
+    assert_eq!(edited[0].transformations, "");
+    assert_eq!(edited[0].orientation, change.after.orientation);
+
+    // Left again: where it was, still the user's.
+    let back = store
+        .rotate(&[photo], QuarterTurn::CounterClockwise)
+        .expect("rotate back");
+    assert_eq!(back[0].before, change.after);
+    assert_eq!(back[0].after.orientation, photo_before);
+    assert_eq!(back[0].after.edited, EditedFacts::ORIENTATION);
+
+    // Undone: as before the first rotation, the mark gone.
+    let gone = OrientationState {
+        id: missing,
+        ..change.before
+    };
+    let restored = store
+        .restore_orientations(&[change.before, gone])
+        .expect("restore");
+    assert_eq!(
+        restored,
+        vec![OrientationChanged {
+            before: back[0].after,
+            after: change.before
+        }]
+    );
+    assert_eq!(orientation(&store, photo), photo_before);
+    assert!(store.edited_photos().expect("edited").is_empty());
+
+    // Redone.
+    let restored = store
+        .restore_orientations(&[change.after])
+        .expect("restore");
+    assert_eq!(
+        restored,
+        vec![OrientationChanged {
+            before: change.before,
+            after: change.after
+        }]
+    );
+    assert_eq!(orientation(&store, photo), change.after.orientation);
+}
+
+#[test]
+fn a_rotation_survives_reading_the_file_and_a_shotwell_import() {
+    use glister_domain::QuarterTurn;
+
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    let batch = shotwell_batch();
+    let root = Path::new("/shotwell");
+    store.merge_shotwell(&batch, root).expect("merge");
+    let id = path_id(&store, "a.jpg");
+    let rotated = store.rotate(&[id], QuarterTurn::Clockwise).expect("rotate")[0]
+        .after
+        .orientation;
+    let shown = |store: &LibraryStore| store.item(id).expect("read").expect("item").orientation;
+
+    // Shotwell still holds the orientation it had.
+    store.merge_shotwell(&batch, root).expect("merge again");
+    assert_eq!(shown(&store), rotated);
+    // The file says another one.
+    let facts = FileFacts {
+        orientation: Some(Orientation::Rotate180),
+        ..read_facts()
+    };
+    store
+        .record_file_facts(&[(id, facts)], &TimeZone::UTC)
+        .expect("record");
+    assert_eq!(shown(&store), rotated);
+}
+
+#[test]
+fn a_sidecar_orientation_that_differs_from_the_files_is_the_users() {
+    let (mut store, ids) = store_with(&[photo("a.jpg", Some(NOV_28_2026)), photo("b.jpg", None)]);
+    let facts = |sidecar| FileFacts {
+        orientation: Some(Orientation::Rotate90),
+        sidecar_orientation: sidecar,
+        ..read_facts()
+    };
+    store
+        .record_file_facts(
+            &[
+                (ids[0], facts(Some(Orientation::Rotate180))),
+                (ids[1], facts(Some(Orientation::Rotate90))),
+            ],
+            &TimeZone::UTC,
+        )
+        .expect("record");
+    let shown = |store: &LibraryStore, id| store.item(id).expect("read").expect("item").orientation;
+    assert_eq!(shown(&store, ids[0]), Orientation::Rotate180);
+    assert_eq!(shown(&store, ids[1]), Orientation::Rotate90);
+    // The first alone is shown as the library says, and its sidecar holds
+    // that already: none is due.
+    let edited = store.edited_photos().expect("edited");
+    assert_eq!(edited.len(), 1);
+    assert_eq!(edited[0].item, ids[0]);
+    assert!(store.sidecars_due().expect("due").is_empty());
+    // Read again, it stays.
+    store
+        .record_file_facts(
+            &[(ids[0], facts(Some(Orientation::Rotate180)))],
+            &TimeZone::UTC,
+        )
+        .expect("record");
+    assert_eq!(shown(&store, ids[0]), Orientation::Rotate180);
+}
+
+#[test]
+fn a_rotation_is_due_in_the_sidecar_until_written_and_leaves_it_once_undone() {
+    use glister_domain::QuarterTurn;
+
+    let (mut store, ids) = store_with(&[photo("a.jpg", Some(NOV_28_2026))]);
+    // Read: an unread item's sidecar waits for its file.
+    store
+        .record_file_facts(&[(ids[0], read_facts())], &TimeZone::UTC)
+        .expect("record");
+    assert!(store.sidecars_due().expect("due").is_empty());
+    let change = store.rotate(&ids, QuarterTurn::Clockwise).expect("rotate")[0];
+    let due = store.sidecars_due().expect("due");
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].wanted.orientation, Some(change.after.orientation));
+    assert_eq!(due[0].written.orientation, None);
+    store
+        .record_sidecars(&[(ids[0], due[0].wanted.clone())])
+        .expect("record");
+    assert!(store.sidecars_due().expect("due").is_empty());
+
+    store
+        .restore_orientations(&[change.before])
+        .expect("restore");
+    let due = store.sidecars_due().expect("due");
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].wanted.orientation, None);
+    assert_eq!(due[0].written.orientation, Some(change.after.orientation));
 }

@@ -27,6 +27,7 @@ const NS_RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const NS_X: &str = "adobe:ns:meta/";
 const NS_EXIF: &str = "http://ns.adobe.com/exif/1.0/";
 const NS_PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
+const NS_TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
 const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
 const NS_LIGHTROOM: &str = "http://ns.adobe.com/lightroom/1.0/";
 /// The namespace of `xml:lang`, which every XML document declares.
@@ -58,6 +59,14 @@ pub(crate) const DATE_CREATED: Property = Property {
     namespace: NS_PHOTOSHOP,
     prefix: "photoshop",
     name: "DateCreated",
+};
+
+/// How the picture is shown, as the TIFF schema states it: the Exif
+/// orientation, 1 to 8, which darktable, digiKam and Lightroom read.
+pub(crate) const ORIENTATION: Property = Property {
+    namespace: NS_TIFF,
+    prefix: "tiff",
+    name: "Orientation",
 };
 
 /// The picture's title, a language alternative (`rdf:Alt`) as the Dublin
@@ -107,6 +116,26 @@ pub(crate) const NEW_SIDECAR: &str = concat!(
     " </rdf:RDF>\n",
     "</x:xmpmeta>\n",
 );
+
+/// [`NEW_SIDECAR`] once an orientation was written there and taken back
+/// out: the declaration of its namespace stays.
+const NEW_SIDECAR_ONCE_TURNED: &str = concat!(
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+    "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n",
+    " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n",
+    "  <rdf:Description rdf:about=\"\"\n",
+    "    xmlns:exif=\"http://ns.adobe.com/exif/1.0/\"\n",
+    "    xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\"\n",
+    "    xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\"/>\n",
+    " </rdf:RDF>\n",
+    "</x:xmpmeta>\n",
+);
+
+/// Whether `text` is a sidecar exactly as Glister creates one, holding
+/// nothing.
+pub(crate) fn holds_nothing(text: &str) -> bool {
+    text == NEW_SIDECAR || text == NEW_SIDECAR_ONCE_TURNED
+}
 
 /// Why an XMP document cannot be edited safely.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

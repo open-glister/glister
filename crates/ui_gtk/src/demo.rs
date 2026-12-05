@@ -29,8 +29,8 @@ use crate::source::{
     ExportReport, ExportSettings, FolderProgress, FolderReport, FolderScan, FolderScanStep,
     FoundFiles, HeavyItem, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId,
     LibraryChange, LibrarySource, LocalDateTime, LocalFuture, MediaKind, OrganiseProgress,
-    OrganiseReport, PhotoRescaling, RemovedDuplicates, ShotwellSearch, ShrinkProgress,
-    ShrinkReport, StoredDate, Tag, TagId, TimelineItem, VideoRescaling,
+    OrganiseReport, PhotoRescaling, RemovedDuplicates, Rotated, ShotwellSearch, ShrinkProgress,
+    ShrinkReport, StoredDate, StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoRescaling,
 };
 
 mod memory_events;
@@ -924,6 +924,22 @@ impl LibrarySource for DemoSource {
     ) -> LocalFuture<Result<Vec<(ItemId, LocalDateTime)>, String>> {
         Box::pin(std::future::ready(Err(
             "The demo library's dates cannot change.".to_owned(),
+        )))
+    }
+
+    /// The demo's pictures are painted, each in its one shape.
+    fn rotate(&self, _ids: Vec<ItemId>, _turn: Turn) -> LocalFuture<Result<Rotated, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library's pictures cannot be rotated.".to_owned(),
+        )))
+    }
+
+    fn restore_orientations(
+        &self,
+        _orientations: Vec<StoredOrientation>,
+    ) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library's pictures cannot be rotated.".to_owned(),
         )))
     }
 

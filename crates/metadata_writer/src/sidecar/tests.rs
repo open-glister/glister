@@ -730,6 +730,7 @@ fn described(title: &str, comment: &str) -> Values {
         captured: Some(date()),
         title: Some(title.to_owned()),
         description: Some(comment.to_owned()),
+        orientation: None,
     }
 }
 
@@ -940,4 +941,59 @@ fn a_sidecar_changed_during_a_title_edit_is_read_again() {
         changed.replace(">Harbour<", ">Port<")
     );
     library.assert_untouched();
+}
+
+#[test]
+fn a_rotation_is_written_as_the_tiff_orientation_and_taken_back_out() {
+    let turned = |orientation| Values {
+        orientation: Some(orientation),
+        ..Values::default()
+    };
+    let library = Library::new();
+    let right = turned(Orientation::Rotate90);
+    assert_eq!(
+        library
+            .write_values(&right, &Values::default())
+            .expect("written"),
+        Written::Created
+    );
+    assert!(read(&library.sidecar()).contains("tiff:Orientation=\"6\""));
+
+    // Turned again: the value is replaced, not given twice.
+    let upside_down = turned(Orientation::Rotate180);
+    assert_eq!(
+        library.write_values(&upside_down, &right).expect("written"),
+        Written::Updated
+    );
+    let text = read(&library.sidecar());
+    assert!(text.contains("tiff:Orientation=\"3\""));
+    assert_eq!(text.matches("tiff:Orientation").count(), 1);
+
+    // Undone: the sidecar held nothing else.
+    assert_eq!(
+        library
+            .write_values(&Values::default(), &upside_down)
+            .expect("removed"),
+        Written::Deleted
+    );
+    assert!(!library.sidecar().exists());
+    library.assert_untouched();
+
+    // In another program's sidecar, everything else stays.
+    fs::write(library.sidecar(), DARKTABLE).expect("sidecar");
+    assert_eq!(
+        library
+            .write_values(&right, &Values::default())
+            .expect("written"),
+        Written::Updated
+    );
+    assert_eq!(
+        library
+            .write_values(&Values::default(), &right)
+            .expect("removed"),
+        Written::Updated
+    );
+    let text = read(&library.sidecar());
+    assert!(!text.contains("tiff:Orientation"));
+    assert!(text.contains("darktable:operation=\"exposure\""));
 }

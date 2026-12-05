@@ -6,6 +6,10 @@
 //! `glister_shotwell_edits` (a port of Shotwell's own code) each time the
 //! photo is decoded. The original is never written.
 //!
+//! A photo rotated in Glister is shown the same way, in the orientation
+//! the library holds for it, with or without edits from Shotwell
+//! ([`Edited::turned`]).
+//!
 //! The steps follow Shotwell's `Photo.get_pixbuf_with_options`: the stored
 //! pixels, decoded at full size without their orientation; the red-eye,
 //! straightening and crop; the orientation Shotwell shows the photo in;
@@ -14,8 +18,10 @@
 //! before the orientation, which only moves whole pixels and so gives the
 //! same picture, to turn a thumbnail rather than the full-size picture.
 //!
-//! Edited photos are decoded in glycin's sandbox, never through the
-//! in-process JPEG fast path, which can only decode them upright.
+//! Photos with edits are decoded in glycin's sandbox, never through the
+//! in-process JPEG fast path, which cannot apply them. A photo only
+//! turned keeps the fast path for its resampled copies: its pixels are
+//! the file's, shown in another orientation.
 //!
 //! Faces stay where they were found: in the photo as its file shows it,
 //! upright by the file's own orientation (`decode_photo`, which the face
@@ -31,7 +37,8 @@ use crate::jpeg;
 use crate::metadata::{ImageFormat, Orientation, read_photo_metadata};
 use crate::thumbnail::{self, Fit, Picture, PictureFormat, Thumbnail, ThumbnailError};
 
-/// A photo's Shotwell edits, with the orientation Shotwell shows it in.
+/// A photo's Shotwell edits, if any, with the orientation the library
+/// shows it in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edited {
     edits: Edits,
@@ -47,6 +54,30 @@ impl Edited {
     pub fn from_shotwell(transformations: &str, orientation: Orientation) -> Option<Self> {
         let (edits, _problems) = Edits::from_shotwell(transformations);
         (!edits.is_empty()).then_some(Self { edits, orientation })
+    }
+
+    /// A photo without edits, shown in `orientation` whatever its file
+    /// says: one rotated in Glister.
+    pub fn turned(orientation: Orientation) -> Self {
+        Self {
+            edits: Edits::default(),
+            orientation,
+        }
+    }
+
+    /// The same edits, shown in `orientation`. `None` for a photo
+    /// without edits that is no longer `turned` (its rotation was
+    /// undone): it is shown as its file says, as any other.
+    pub fn shown_in(&self, orientation: Orientation, turned: bool) -> Option<Self> {
+        (turned || !self.edits.is_empty()).then(|| Self {
+            edits: self.edits.clone(),
+            orientation,
+        })
+    }
+
+    /// The orientation the photo is shown in.
+    pub fn orientation(&self) -> Orientation {
+        self.orientation
     }
 
     /// The displayed size of a photo whose stored pixels are `width` ×
@@ -129,6 +160,17 @@ impl Edited {
         cancellable: &gio::Cancellable,
         fit: Option<Fit>,
     ) -> Result<Thumbnail, ThumbnailError> {
+        if cancellable.is_cancelled() {
+            return Err(ThumbnailError::Cancelled);
+        }
+        // Only turned: the file's pixels, which the fast path decodes.
+        if self.edits.is_empty()
+            && let Some(fit) = fit
+            && let Some(bytes) = thumbnail::read_if_jpeg(path)?
+            && let Some(image) = jpeg::decode_shown(&bytes, fit, Some(self.orientation))
+        {
+            return Ok(image);
+        }
         let stored = thumbnail::decode_stored(path, cancellable)?;
         let edited = self.edits.apply_geometry(RgbImage {
             width: stored.width,

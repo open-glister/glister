@@ -14,8 +14,9 @@
 //! - the facts read from the file itself, once Glister has read it (see
 //!   [`LibraryStore::record_file_facts`]): size, type, pixel size,
 //!   duration. A photo's orientation stays Shotwell's: it holds the
-//!   rotations made there. Shotwell does not rotate videos: a video's comes
-//!   from its file;
+//!   rotations made there, until the photo is rotated in Glister, which is
+//!   newer than anything Shotwell holds (see `crate::orientations`).
+//!   Shotwell does not rotate videos: a video's comes from its file;
 //! - the capture time, location, title and comment, once the file was
 //!   read: Shotwell's replaces the stored one only where they disagree, and
 //!   is then marked as the user's edit (see [`crate::edits`]). A value
@@ -50,7 +51,7 @@ use glister_domain::{EventId, GeoPoint, MediaItem, MediaItemId, MediaKind, Pixel
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::{
-    LibraryStore, StoreResult,
+    EditedFacts, LibraryStore, StoreResult,
     codec::{
         described_columns, described_from_row, insert_item, kind_to_db, path_to_db, write_described,
     },
@@ -253,7 +254,7 @@ fn merge_items(
                                    ELSE COALESCE(trashed_at_unix, ?4) END, \
             hidden = CASE WHEN ?10 = ?11 THEN hidden ELSE ?10 END, \
             event_id = ?5, import_batch = ?9, \
-            orientation = CASE WHEN kind = 0 THEN ?6 ELSE orientation END \
+            orientation = CASE WHEN kind = 0 AND edited & ?12 = 0 THEN ?6 ELSE orientation END \
          WHERE id = ?1",
     )?;
     let mut stored = transaction.prepare(concat!(
@@ -324,6 +325,7 @@ fn merge_items(
                     item.import_batch,
                     item.hidden,
                     was_hidden,
+                    EditedFacts::ORIENTATION.bits(),
                 ])?;
                 let (read, described, edited) = stored.query_row([id], |row| {
                     let (described, edited) = described_from_row(row, 1)?;

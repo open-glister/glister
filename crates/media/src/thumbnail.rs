@@ -246,7 +246,7 @@ pub(crate) fn decode_stored(
 
 /// The whole file when it starts like a JPEG and is at most
 /// [`jpeg::MAX_BYTES`]; `None` after reading only its first bytes otherwise.
-fn read_if_jpeg(path: &Path) -> Result<Option<Vec<u8>>, ThumbnailError> {
+pub(crate) fn read_if_jpeg(path: &Path) -> Result<Option<Vec<u8>>, ThumbnailError> {
     let mut file = std::fs::File::open(path)?;
     let mut head = [0; 3];
     if file.read_exact(&mut head).is_err() || !jpeg::is_jpeg(&head) {

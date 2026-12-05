@@ -380,7 +380,7 @@ fn shotwells_record_goes_with_the_file_it_describes() {
     let file = replace(&mut store, id, "2020/a.png");
     assert_eq!(mapped(&store), file.get());
     let edited: Vec<MediaItemId> = store
-        .shotwell_edits()
+        .edited_photos()
         .expect("edits")
         .into_iter()
         .map(|edits| edits.item)

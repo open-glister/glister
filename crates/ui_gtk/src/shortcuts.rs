@@ -13,7 +13,8 @@
 //! The keys follow GNOME's conventions: Ctrl+? lists them, Ctrl+, opens
 //! the settings, Ctrl+F searches, F9 shows or hides the sidebar, F10 opens
 //! the main menu.
-//! The date's, the export's and Ctrl+T to tag are Shotwell's, as is Ctrl+I to import.
+//! The date's, the export's and Ctrl+T to tag are Shotwell's, as are Ctrl+I to import
+//! and Ctrl+R and Shift+Ctrl+R to rotate.
 
 use std::rc::Rc;
 
@@ -42,6 +43,8 @@ pub enum Command {
     Print,
     Favourite,
     AddTag,
+    RotateLeft,
+    RotateRight,
     Delete,
     Previous,
     Next,
@@ -156,6 +159,9 @@ pub const SECTIONS: &[Section] = &[
             ),
             // Shotwell's, for its "Add Tags…".
             row(Command::AddTag, "Add a tag", &["<Control>t"]),
+            // Shotwell's too.
+            row(Command::RotateRight, "Rotate right", &["<Control>r"]),
+            row(Command::RotateLeft, "Rotate left", &["<Shift><Control>r"]),
             row(
                 Command::Delete,
                 "Move to Trash; in the Trash, delete permanently",
@@ -199,6 +205,18 @@ pub fn accel(command: Command) -> Option<&'static str> {
     all()
         .find(|shortcut| shortcut.command == command)
         .and_then(|shortcut| shortcut.keys.first().copied())
+}
+
+/// `text` followed by the first key of `command`, for a tooltip:
+/// "Rotate right (Ctrl+R)".
+pub fn with_key(text: &str, command: Command) -> String {
+    let label = accel(command)
+        .and_then(gtk::accelerator_parse)
+        .map(|(keyval, modifiers)| gtk::accelerator_get_label(keyval, modifiers));
+    match label {
+        Some(label) => format!("{text} ({label})"),
+        None => text.to_owned(),
+    }
 }
 
 /// Whether a text field has the focus in `widget`'s window.

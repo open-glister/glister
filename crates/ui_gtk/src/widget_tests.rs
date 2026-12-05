@@ -34,9 +34,9 @@ use crate::{
         ExportProgress, ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport,
         FolderScan, FolderScanStep, FoundFiles, HeavyItem, ImportBatch, ImportFrom, ImportReport,
         ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture,
-        NoThumbnail, OrganiseProgress, OrganiseReport, PhotoRescaling, RemovedDuplicates,
-        ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, Tag, TagId,
-        TimelineItem, VideoRescaling,
+        NoThumbnail, OrganiseProgress, OrganiseReport, PhotoRescaling, RemovedDuplicates, Rotated,
+        ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate,
+        StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoRescaling,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -54,6 +54,7 @@ mod missing;
 mod on_this_day;
 mod people_changes;
 mod replace;
+mod rotate;
 mod share;
 mod smart_albums;
 
@@ -75,6 +76,10 @@ struct SmallLibrary {
     date_changes: RefCell<Vec<(Vec<ItemId>, DateChange)>>,
     /// Every set of dates put back, in order.
     restored_dates: RefCell<Vec<Vec<StoredDate>>>,
+    /// Every rotation asked, in order.
+    rotations: RefCell<Vec<(Vec<ItemId>, Turn)>>,
+    /// Every set of orientations put back, in order.
+    restored_orientations: RefCell<Vec<Vec<StoredOrientation>>>,
     /// The items whose original is missing, with where it was expected.
     missing: RefCell<std::collections::HashMap<ItemId, PathBuf>>,
     /// The items whose files changed outside Glister.
@@ -182,6 +187,8 @@ impl SmallLibrary {
             current: RefCell::new(items.clone()),
             date_changes: RefCell::default(),
             restored_dates: RefCell::default(),
+            rotations: RefCell::default(),
+            restored_orientations: RefCell::default(),
             missing: RefCell::default(),
             changed_files: RefCell::default(),
             rebuilt: RefCell::default(),
@@ -498,6 +505,50 @@ impl LibrarySource for SmallLibrary {
         }
         self.reload(items);
         ready(Ok(restored))
+    }
+
+    /// Like the library, turns the photos only. Each is upright, and not
+    /// rotated by hand (marks 0), before; turned, with marks 1, after.
+    fn rotate(&self, ids: Vec<ItemId>, turn: Turn) -> LocalFuture<Result<Rotated, String>> {
+        self.rotations.borrow_mut().push((ids.clone(), turn));
+        let mut items = self.current.borrow().clone();
+        let mut rotated = Rotated::default();
+        for item in &mut items {
+            if ids.contains(&item.id) && item.kind == crate::source::MediaKind::Photo {
+                item.aspect_ratio = 1.0 / item.aspect_ratio;
+                rotated.before.push(StoredOrientation {
+                    id: item.id,
+                    orientation: 1,
+                    marks: 0,
+                });
+                rotated.after.push(StoredOrientation {
+                    id: item.id,
+                    orientation: if turn == Turn::Right { 6 } else { 8 },
+                    marks: 1,
+                });
+            }
+        }
+        self.reload(items);
+        ready(Ok(rotated))
+    }
+
+    fn restore_orientations(
+        &self,
+        orientations: Vec<StoredOrientation>,
+    ) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        self.restored_orientations
+            .borrow_mut()
+            .push(orientations.clone());
+        let mut items = self.current.borrow().clone();
+        let mut turned = Vec::new();
+        for item in &mut items {
+            if orientations.iter().any(|photo| photo.id == item.id) {
+                item.aspect_ratio = 1.0 / item.aspect_ratio;
+                turned.push(item.id);
+            }
+        }
+        self.reload(items);
+        ready(Ok(turned))
     }
 
     fn import_shotwell(

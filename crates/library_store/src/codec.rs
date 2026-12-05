@@ -92,6 +92,21 @@ pub(crate) fn orientation_from_db(row: &Row<'_>, index: usize) -> rusqlite::Resu
     ))
 }
 
+/// An orientation column that may hold none.
+pub(crate) fn optional_orientation_from_db(
+    row: &Row<'_>,
+    index: usize,
+) -> rusqlite::Result<Option<Orientation>> {
+    row.get::<_, Option<u16>>(index)?
+        .map(|value| {
+            Orientation::from_exif(value).ok_or(rusqlite::Error::IntegralValueOutOfRange(
+                index,
+                value.into(),
+            ))
+        })
+        .transpose()
+}
+
 pub(crate) fn duration_from_db(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<Duration>> {
     row.get::<_, Option<i64>>(index)?
         .map(|millis| {

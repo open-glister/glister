@@ -20,7 +20,7 @@ pub use formats::media_format;
 pub use id::{AlbumId, EventId, MediaItemId, TagId};
 pub use item::{
     CaptureFacts, CaptureModes, ContentHash, GeoPoint, MediaItem, MediaKind, Orientation,
-    PixelSize, RelativePath, TRASH_RETENTION_SECONDS, displayed_aspect_ratio,
+    PixelSize, QuarterTurn, RelativePath, TRASH_RETENTION_SECONDS, displayed_aspect_ratio,
 };
 pub use organisation::{Album, Event, Tag};
 pub use rescaling::{

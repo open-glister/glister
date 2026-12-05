@@ -312,6 +312,9 @@ pub struct SidecarMetadata {
     pub title: Option<String>,
     /// `dc:description`, in its default language (else its first).
     pub description: Option<String>,
+    /// `tiff:Orientation`: how a photo is shown, when not as its file
+    /// says.
+    pub orientation: Option<Orientation>,
 }
 
 /// What the XMP sidecar at `sidecar` (see
@@ -333,6 +336,7 @@ pub fn read_sidecar(sidecar: &Path) -> Option<SidecarMetadata> {
         captured: xmp.sidecar_capture_time(),
         title: xmp.sidecar_title().map(str::to_owned),
         description: xmp.sidecar_description().map(str::to_owned),
+        orientation: xmp.sidecar_orientation(),
     })
 }
 

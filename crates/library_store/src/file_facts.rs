@@ -28,9 +28,12 @@ use crate::{
     EditedFacts, LibraryStore, SidecarValues, StoreError, StoreResult,
     codec::{
         captured_from_db, described_columns, described_from_row, id_from_db, kind_from_db,
-        path_from_db, write_described,
+        optional_orientation_from_db, path_from_db, write_described,
     },
-    edits::{Described, Incoming, reconcile, sidecar_comment, sidecar_time, sidecar_title},
+    edits::{
+        Described, Incoming, reconcile, sidecar_comment, sidecar_orientation, sidecar_time,
+        sidecar_title,
+    },
 };
 
 /// An item whose file has not been read yet.
@@ -53,8 +56,8 @@ pub struct FileFacts {
     pub captured: Option<CaptureTime>,
     pub pixel_size: Option<PixelSize>,
     /// Kept for photos from Shotwell, whose orientation holds the rotations
-    /// made there; Shotwell does not rotate videos, so a video's comes from
-    /// its file.
+    /// made there, and for photos rotated in Glister; Shotwell does not
+    /// rotate videos, so a video's comes from its file.
     pub orientation: Option<Orientation>,
     pub video_duration: Option<Duration>,
     /// The camera, exposure and capture modes, when the file's metadata
@@ -70,6 +73,9 @@ pub struct FileFacts {
     /// The comment the file's XMP sidecar states (`dc:description`), if
     /// any.
     pub sidecar_comment: Option<String>,
+    /// The orientation a photo's XMP sidecar states (`tiff:Orientation`),
+    /// if any.
+    pub sidecar_orientation: Option<Orientation>,
 }
 
 /// The timeline columns of one item, compared before and after an update.
@@ -131,7 +137,9 @@ impl LibraryStore {
     /// edit; a capture time without an offset is compared as a time on a
     /// clock in `zone`, this computer's. An edited value is never replaced.
     /// A capture time, title or comment the file's XMP sidecar states fills
-    /// in one the library holds no edit for (see `edits::sidecar_time`).
+    /// in one the library holds no edit for (see `edits::sidecar_time`), and
+    /// an orientation it states that is not the file's is a rotation the
+    /// user made: the photo keeps it.
     pub fn record_file_facts(
         &mut self,
         facts: &[(MediaItemId, FileFacts)],
@@ -192,7 +200,7 @@ pub(crate) fn record_facts(
             "SELECT file_facts_read, ",
             described_columns!(),
             ", sidecar_captured_local, sidecar_captured_utc_offset, \
-                sidecar_title, sidecar_comment \
+                sidecar_title, sidecar_comment, sidecar_orientation \
              FROM media_items WHERE id = ?1"
         ))?;
         let mut update = transaction.prepare_cached(
@@ -202,7 +210,8 @@ pub(crate) fn record_facts(
                 width = COALESCE(?4, width), height = COALESCE(?5, height), \
                 orientation = CASE \
                     WHEN kind = 0 \
-                     AND EXISTS (SELECT 1 FROM shotwell_items WHERE item_id = ?1) \
+                     AND (edited & ?19 <> 0 \
+                          OR EXISTS (SELECT 1 FROM shotwell_items WHERE item_id = ?1)) \
                     THEN orientation ELSE COALESCE(?6, orientation) END, \
                 video_duration_ms = COALESCE(?7, video_duration_ms), \
                 camera_make = CASE WHEN ?8 THEN ?9 ELSE camera_make END, \
@@ -222,6 +231,9 @@ pub(crate) fn record_facts(
             "UPDATE media_items \
              SET sidecar_captured_local = ?2, sidecar_captured_utc_offset = ?3 \
              WHERE id = ?1",
+        )?;
+        let mut take_orientation = transaction.prepare_cached(
+            "UPDATE media_items SET orientation = ?2, sidecar_orientation = ?2 WHERE id = ?1",
         )?;
         for (id, facts) in facts {
             let read = |statement: &mut rusqlite::CachedStatement<'_>| {
@@ -246,6 +258,7 @@ pub(crate) fn record_facts(
                         captured: captured_from_db(row, 8)?,
                         title: row.get(10)?,
                         comment: row.get(11)?,
+                        orientation: optional_orientation_from_db(row, 12)?,
                     };
                     Ok((row.get::<_, bool>(0)?, described, edited, written))
                 })
@@ -298,6 +311,19 @@ pub(crate) fn record_facts(
                 described.comment = Some(comment);
                 edited = edited.union(EditedFacts::COMMENT);
             }
+            // A rotation the sidecar holds and the library does not: the
+            // sidecar holds it already, so no write is due.
+            let orientation_from_sidecar = facts.orientation.and_then(|file| {
+                sidecar_orientation(
+                    edited,
+                    Some(file),
+                    facts.sidecar_orientation,
+                    written.orientation,
+                )
+            });
+            if orientation_from_sidecar.is_some() {
+                edited = edited.union(EditedFacts::ORIENTATION);
+            }
             if let Some(time) = from_sidecar {
                 described.captured = Some(time);
                 edited = edited
@@ -332,7 +358,11 @@ pub(crate) fn record_facts(
                 capture.and_then(|capture| capture.focal_length_35mm),
                 capture.map(|capture| capture.modes.bits()),
                 facts.modified_unix,
+                EditedFacts::ORIENTATION.bits(),
             ])?;
+            if let Some(orientation) = orientation_from_sidecar {
+                take_orientation.execute(params![id.get(), orientation.exif()])?;
+            }
             changed |= read(&mut timeline_columns)? != before;
         }
     }

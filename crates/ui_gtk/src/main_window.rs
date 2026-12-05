@@ -97,9 +97,9 @@ use crate::{
     events_page::{EventsPage, event_title},
     export_dialog,
     folder_import_page::{self, FolderImportPage},
-    frame_profile,
+    format, frame_profile,
     glass::{GlassFrame, Pane},
-    header::{DEFAULT_STYLE, HEADER_HEIGHT, Header, set_view_controls},
+    header::{DEFAULT_STYLE, HEADER_HEIGHT, Header, RotateButtons, set_view_controls},
     header_actions::{self, HeaderActions},
     hover_preview::{HoverPreview, Play},
     import_page::ImportPage,
@@ -117,7 +117,7 @@ use crate::{
     sidebar::{Destination, Sidebar},
     source::{
         Album, AlbumId, DeletedTag, Event, EventId, HeavyKind, ImportFrom, ItemId, LibraryChange,
-        LibrarySource, LocalFuture, MediaKind, Tag, TagId, TimelineItem,
+        LibrarySource, LocalFuture, MediaKind, Tag, TagId, TimelineItem, Turn,
     },
     timeline_view::TimelineView,
     trash,
@@ -323,6 +323,8 @@ struct Navigation {
     header: gtk::Widget,
     /// The header's main menu and sidebar toggle, for F10 and F9.
     main_menu: gtk::MenuButton,
+    /// The header's buttons that rotate the selected photos.
+    rotate: RotateButtons,
     sidebar_toggle: gtk::ToggleButton,
     /// The sidebar and the pages, out of focus's reach while the viewer
     /// is open.
@@ -399,6 +401,8 @@ impl Navigation {
         self.viewer
             .allow_slideshow(self.current.get() != Page::Trash);
         self.viewer.allow_sharing(self.current.get() != Page::Trash);
+        self.viewer
+            .allow_rotating(self.current.get() != Page::Trash);
         self.viewer.open(items, index, origin, opening);
         self.update_selection();
     }
@@ -2109,7 +2113,106 @@ impl Navigation {
             originals_missing: view.selected_missing(&self.missing.borrow()),
             people: self.enabled.get(),
         });
+        // Photos only: a video plays as its file says. Not in the Trash.
+        self.rotate.set_sensitive(
+            selected.as_ref().is_some_and(|selected| {
+                selected.photos > 0 && !selected.trash && !selected.missing
+            }),
+        );
         self.selection.update(selected.as_ref());
+    }
+
+    /// Rotates the photo the viewer shows, else the photos selected in
+    /// the timeline shown, a quarter turn: whether there was any.
+    fn rotate_shown(self: &Rc<Self>, turn: Turn) -> bool {
+        if self.viewer.is_open() {
+            return match self.viewer.to_rotate() {
+                Some(item) => self.rotate(vec![item], turn),
+                None => false,
+            };
+        }
+        if self.current.get() == Page::Trash {
+            return false;
+        }
+        match self.shown_timeline() {
+            Some(view) => self.rotate(view.selected_items(), turn),
+            None => false,
+        }
+    }
+
+    /// Rotates the photos among `items` whose original is there a quarter
+    /// turn, once the changes asked before are stored: whether there are
+    /// any. Only how the library shows them changes; every view then
+    /// shows them turned, and the rotation can be undone.
+    fn rotate(self: &Rc<Self>, items: Vec<TimelineItem>, turn: Turn) -> bool {
+        let ids: Vec<ItemId> = {
+            let missing = self.missing.borrow();
+            items
+                .iter()
+                .filter(|item| item.kind == MediaKind::Photo && !missing.contains(&item.id))
+                .map(|item| item.id)
+                .collect()
+        };
+        if ids.is_empty() {
+            return false;
+        }
+        let source = self.source.clone();
+        let navigation = Rc::downgrade(self);
+        self.write(async move {
+            let rotated = source.rotate(ids, turn).await;
+            let Some(navigation) = navigation.upgrade() else {
+                return;
+            };
+            match rotated {
+                Ok(rotated) => {
+                    let ids: Vec<ItemId> = rotated.after.iter().map(|photo| photo.id).collect();
+                    if ids.is_empty() {
+                        return;
+                    }
+                    navigation.turned(&ids);
+                    let way = match turn {
+                        Turn::Left => "left",
+                        Turn::Right => "right",
+                    };
+                    navigation.record(
+                        Entry {
+                            what: format!(
+                                "rotated {} {way}",
+                                format::photos_and_videos(ids.len() as u32, 0)
+                            ),
+                            undo: Step::Orientations(rotated.before),
+                            redo: Step::Orientations(rotated.after),
+                            items: ids,
+                        },
+                        false,
+                    );
+                }
+                Err(error) => navigation.notifications.show(&error),
+            }
+        });
+        true
+    }
+
+    /// The photos `ids` are now shown a quarter turn away: their
+    /// thumbnails are made again, and the viewer shows them turned. The
+    /// timeline is read again with their new shapes; a person's photos,
+    /// which that leaves as they are, take them here.
+    fn turned(self: &Rc<Self>, ids: &[ItemId]) {
+        let ids: HashSet<ItemId> = ids.iter().copied().collect();
+        crate::thumbnails::forget_all();
+        self.viewer.turned(&ids);
+        if let Some(people) = &self.people {
+            let person = &people.person.timeline;
+            let mut theirs = person.items();
+            if theirs.iter().any(|item| ids.contains(&item.id)) {
+                for item in &mut theirs {
+                    if ids.contains(&item.id) {
+                        item.aspect_ratio = 1.0 / item.aspect_ratio.max(f32::MIN_POSITIVE);
+                    }
+                }
+                person.set_items(theirs);
+            }
+        }
     }
 
     /// The grid of faces shown, if any, and not under the viewer.
@@ -2230,6 +2333,8 @@ impl Navigation {
                 self.selection.activate(Action::AddFavourite)
                     || self.selection.activate(Action::RemoveFavourite)
             }
+            Command::RotateLeft => self.rotate_shown(Turn::Left),
+            Command::RotateRight => self.rotate_shown(Turn::Right),
             Command::AddTag => match viewed {
                 Some(item) => {
                     let chooser = self.choose_tag(vec![item], &self.viewer.tag_anchor());
@@ -2521,6 +2626,11 @@ impl Navigation {
                     // The timeline is read again, with the dates put back.
                     let navigation = navigation.upgrade()?;
                     Some(result.map(|times| navigation.viewer.dates_changed(&times)))
+                }
+                Step::Orientations(photos) => {
+                    let result = source.restore_orientations(photos).await;
+                    let navigation = navigation.upgrade()?;
+                    Some(result.map(|turned| navigation.turned(&turned)))
                 }
             }
         })
@@ -2973,6 +3083,7 @@ pub fn build_with(
         }),
         header: header.widget.clone().upcast(),
         main_menu: header.menu.clone(),
+        rotate: header.rotate.clone(),
         sidebar_toggle: header.sidebar_toggle.clone(),
         content: pages_and_sidebar.clone().upcast(),
         return_focus: RefCell::default(),
@@ -3233,6 +3344,18 @@ pub fn build_with(
     viewer.connect_back(move || {
         if let Some(navigation) = weak.upgrade() {
             navigation.back();
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
+    header.rotate.connect_clicked(move |turn| {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.rotate_shown(turn);
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
+    viewer.connect_rotate(move |item, turn| {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.rotate(vec![item], turn);
         }
     });
     let weak = Rc::downgrade(&navigation);

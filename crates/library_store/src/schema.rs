@@ -812,3 +812,16 @@ ALTER TABLE media_items ADD COLUMN sidecar_mirror INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE media_items ADD COLUMN sidecar_title TEXT;
 ALTER TABLE media_items ADD COLUMN sidecar_comment TEXT;
 "#;
+
+/// Migration 30: photos rotated in Glister, and their sidecars.
+pub(crate) const SCHEMA_V30_SQL: &str = r#"
+-- The orientation last written to the item's sidecar (`tiff:Orientation`),
+-- which Glister alone takes back out of it.
+ALTER TABLE media_items ADD COLUMN sidecar_orientation INTEGER
+    CHECK (sidecar_orientation BETWEEN 1 AND 8);
+
+-- The photos rotated in Glister (bit 32 of `edited`), which are shown as
+-- `orientation` says instead of as their file does: found without reading
+-- every item. A query uses it only by repeating this condition exactly.
+CREATE INDEX media_items_turned ON media_items (id) WHERE edited & 32 <> 0;
+"#;

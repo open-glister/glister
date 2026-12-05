@@ -56,7 +56,10 @@ use crate::{
     faces_mode::FacesMode,
     format, frame_profile,
     glass::{GlassFrame, Pane},
-    header::{HEADER_HEIGHT, bar, icon_button, set_icon_label, view_controls, window_controls},
+    header::{
+        HEADER_HEIGHT, RotateButtons, bar, icon_button, set_icon_label, view_controls,
+        window_controls,
+    },
     header_actions::{HeaderActions, HeaderItem},
     item_facts::ItemFacts,
     layout::TileStyle,
@@ -69,7 +72,7 @@ use crate::{
     share::{self, Share, ShareMenu},
     shortcuts::{self, Command, Scope},
     slideshow::{self, Controls, Slideshow},
-    source::{ItemId, LibrarySource, LocalDateTime, MediaKind, NoThumbnail, TimelineItem},
+    source::{ItemId, LibrarySource, LocalDateTime, MediaKind, NoThumbnail, TimelineItem, Turn},
     thumbnails::{self, ThumbnailCache},
     tile::Tile,
     timeline_view::TimelineView,
@@ -172,6 +175,9 @@ struct State {
     slideshow: Option<Slideshow>,
     /// The items whose original is missing, with where it was expected.
     missing: HashMap<ItemId, PathBuf>,
+    /// The item shown was just rotated: its next thumbnail replaces the
+    /// picture's, unless the full picture came first, and the fill.
+    turned: Option<ItemId>,
 }
 
 impl State {
@@ -207,6 +213,12 @@ pub struct Viewer {
     title: gtk::Label,
     faces_button: gtk::ToggleButton,
     info_button: gtk::ToggleButton,
+    /// Rotate the photo shown.
+    rotate: RotateButtons,
+    /// Whether the items shown may be rotated: not in the Trash.
+    rotatable: Cell<bool>,
+    /// Rotates an item.
+    rotate_item: RefCell<Option<RotateItem>>,
     /// Marks the item shown as a favourite, or not.
     heart: gtk::Button,
     filmstrip: RefCell<Filmstrip>,
@@ -251,6 +263,9 @@ type ShareItem = Box<dyn Fn(TimelineItem, Share, bool)>;
 /// Marks an item as a favourite, or no longer.
 type FavouriteCallback = Box<dyn Fn(ItemId, bool)>;
 
+/// Rotates an item a quarter turn.
+type RotateItem = Box<dyn Fn(TimelineItem, Turn)>;
+
 fn toggle(icon: &str, tooltip: &str) -> gtk::ToggleButton {
     let button = gtk::ToggleButton::new();
     button.set_icon_name(icon);
@@ -279,7 +294,9 @@ impl Viewer {
         let faces_button = toggle("auth-face-symbolic", "Faces in this photo");
         faces_button.set_visible(false);
         let info_button = toggle("help-about-symbolic", "Information");
+        let rotate = RotateButtons::default();
         let controls = view_controls();
+        controls.append(&rotate.widget);
         controls.append(&faces_button);
         controls.append(&info_button);
         let heart = gtk::Button::from_icon_name("glister-heart-outline-symbolic");
@@ -389,6 +406,9 @@ impl Viewer {
             title,
             faces_button,
             info_button,
+            rotate,
+            rotatable: Cell::new(true),
+            rotate_item: RefCell::default(),
             heart,
             filmstrip: RefCell::new(Filmstrip {
                 widget: strip,
@@ -418,6 +438,15 @@ impl Viewer {
         });
         viewer.connect_sharing();
         viewer.connect_controls(&back);
+        let weak = Rc::downgrade(&viewer);
+        viewer.rotate.connect_clicked(move |turn| {
+            if let Some(viewer) = weak.upgrade()
+                && let Some(item) = viewer.to_rotate()
+                && let Some(rotate) = viewer.rotate_item.borrow().as_ref()
+            {
+                rotate(item, turn);
+            }
+        });
         let weak = Rc::downgrade(&viewer);
         change_date.connect_clicked(move |_| {
             if let Some(viewer) = weak.upgrade()
@@ -510,6 +539,105 @@ impl Viewer {
     /// Ctrl+D ask for it.
     pub fn connect_favourite(&self, callback: impl Fn(ItemId, bool) + 'static) {
         self.favourite.replace(Some(Box::new(callback)));
+    }
+
+    /// Sets what rotates an item: the header's two buttons call it with
+    /// the photo shown.
+    pub fn connect_rotate(&self, callback: impl Fn(TimelineItem, Turn) + 'static) {
+        self.rotate_item.replace(Some(Box::new(callback)));
+    }
+
+    /// Whether the items shown may be rotated: not in the Trash.
+    pub fn allow_rotating(&self, allowed: bool) {
+        self.rotatable.set(allowed);
+    }
+
+    /// The photo shown, if it may be rotated: not a video, which plays
+    /// as its file says, nor a photo whose original is missing.
+    pub fn to_rotate(&self) -> Option<TimelineItem> {
+        let state = self.state.borrow();
+        state
+            .items
+            .get(state.index)
+            .filter(|item| {
+                state.open
+                    && self.rotatable.get()
+                    && item.kind == MediaKind::Photo
+                    && !state.missing.contains_key(&item.id)
+            })
+            .cloned()
+    }
+
+    /// The photos `ids` were rotated: the viewer shows them turned. The
+    /// picture shown stays until its turned one is decoded, then is
+    /// fitted afresh.
+    pub fn turned(self: &Rc<Self>, ids: &HashSet<ItemId>) {
+        let shown = {
+            let mut guard = self.state.borrow_mut();
+            let state = &mut *guard;
+            if !state.open {
+                return;
+            }
+            for item in &mut state.items {
+                if ids.contains(&item.id) {
+                    item.aspect_ratio = 1.0 / item.aspect_ratio.max(f32::MIN_POSITIVE);
+                }
+            }
+            // What was decoded, or is being, shows them as they were.
+            state.pictures.retain(|id, _| !ids.contains(id));
+            state.decoding.retain(|id, task| {
+                let keep = !ids.contains(id);
+                if !keep {
+                    task.abort();
+                }
+                keep
+            });
+            state.thumbnail_requests.retain(|(id, _), task| {
+                let keep = !ids.contains(id);
+                if !keep {
+                    task.abort();
+                }
+                keep
+            });
+            let shown = state
+                .items
+                .get(state.index)
+                .filter(|item| ids.contains(&item.id))
+                .cloned();
+            state.turned = shown.as_ref().map(|item| item.id);
+            if shown.is_some() {
+                state.pending = Some(Pending {
+                    started: Instant::now(),
+                    what: "viewer: rotated, full resolution",
+                });
+            }
+            shown
+        };
+        self.thumbnails.borrow_mut().forget(|id| ids.contains(&id));
+        let slots: Vec<(ItemId, u32)> = self
+            .filmstrip
+            .borrow()
+            .slots
+            .iter()
+            .filter_map(|slot| Some((slot.id().filter(|id| ids.contains(id))?, slot.edge())))
+            .collect();
+        for (id, edge) in slots {
+            self.request_thumbnail(id, edge);
+        }
+        let Some(item) = shown else {
+            // A neighbour: decoded again ahead of the next step.
+            self.prefetch();
+            return;
+        };
+        self.request_thumbnail(item.id, PREVIEW_EDGE);
+        self.decode(item.id);
+        // A turned photo offers no Motion Photo clip.
+        self.show_kind(&item);
+        if self.faces_button.is_active()
+            && let Some(faces) = &self.faces
+        {
+            faces.show(item.id);
+        }
     }
 
     pub fn is_open(&self) -> bool {
@@ -1457,6 +1585,11 @@ impl Viewer {
         let item = state.items.get(state.index).filter(|item| item.id == id);
         self.share
             .update(item, self.shareable.get() && missing.is_none());
+        self.rotate.set_sensitive(
+            self.rotatable.get()
+                && missing.is_none()
+                && item.is_some_and(|item| item.kind == MediaKind::Photo),
+        );
     }
 
     fn thumbnail_arrived(&self, id: ItemId, edge: u32, texture: Option<gdk::Texture>) {
@@ -1470,21 +1603,25 @@ impl Viewer {
         self.thumbnails
             .borrow_mut()
             .insert(id, edge, texture.clone());
-        let (current, decoded) = {
-            let state = self.state.borrow();
-            (
-                state.items.get(state.index).map(|item| item.id) == Some(id),
-                state.pictures.contains_key(&id),
-            )
+        let (current, decoded, turned) = {
+            let mut state = self.state.borrow_mut();
+            let current = state.items.get(state.index).map(|item| item.id) == Some(id);
+            let turned = current && edge == PREVIEW_EDGE && state.turned == Some(id);
+            if turned {
+                state.turned = None;
+            }
+            (current, state.pictures.contains_key(&id), turned)
         };
-        let larger = self
-            .picture
-            .texture()
-            .is_none_or(|shown| shown.width() < texture.width());
+        // The picture of an item just rotated shows it as it was.
+        let larger = turned
+            || self
+                .picture
+                .texture()
+                .is_none_or(|shown| shown.width() < texture.width());
         if current && !decoded && larger {
             self.picture.sharpen(texture.clone(), None);
         }
-        if current && !self.picture.has_fill() {
+        if current && (turned || !self.picture.has_fill()) {
             self.picture.fill_from(&texture);
         }
         for slot in &self.filmstrip.borrow().slots {

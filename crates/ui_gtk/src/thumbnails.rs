@@ -101,6 +101,22 @@ impl ThumbnailCache {
         !self.is_stale() && self.entries.contains_key(&(id, edge))
     }
 
+    /// Drops the thumbnails of the items `gone` says to, at every size.
+    pub fn forget(&mut self, gone: impl Fn(ItemId) -> bool) {
+        self.refresh();
+        let keys: Vec<(ItemId, u32)> = self
+            .entries
+            .iter()
+            .map(|(key, _)| *key)
+            .filter(|(id, _)| gone(*id))
+            .collect();
+        for key in keys {
+            if let Some(texture) = self.entries.remove(&key) {
+                self.bytes -= texture_bytes(&texture);
+            }
+        }
+    }
+
     /// Keep `texture`, dropping the least recently used thumbnails beyond
     /// the budget.
     pub fn insert(&mut self, id: ItemId, edge: u32, texture: gdk::Texture) {

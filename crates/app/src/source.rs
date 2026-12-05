@@ -21,11 +21,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use glister_domain::{CaptureTime, MediaItemId, MediaKind, RelativePath, UtcOffset};
+use glister_domain::{CaptureTime, MediaItemId, MediaKind, QuarterTurn, RelativePath, UtcOffset};
 use glister_face_scanner::Scanner;
 use glister_library_store::DeletedTag as StoreDeletedTag;
 use glister_library_store::{
-    CaptureTimeChange, CaptureTimeState, EditedFacts, LibraryStore, StoreResult, TimelineEntry,
+    CaptureTimeChange, CaptureTimeState, EditedFacts, LibraryStore, OrientationChanged,
+    OrientationState, StoreResult, TimelineEntry,
 };
 use glister_media::{
     Edited, PaddedThumbnail, PoolConfig, Thumbnail, ThumbnailCache, ThumbnailError, ThumbnailPool,
@@ -39,8 +40,8 @@ use glister_ui_gtk::source::{
     FolderScan, FolderScanStep, FoundFiles, HeavyItem, ImportFrom, ImportReport, ImportStep,
     ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
     OrganiseProgress, OrganiseReport, PhotoEncoding, PhotoRescaling, Relinked, RemovedDuplicates,
-    ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, Tag, TagId,
-    TimelineItem, VideoCodec, VideoRescaling,
+    Rotated, ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate,
+    StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoCodec, VideoRescaling,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -79,7 +80,8 @@ pub(crate) struct ThumbnailFile {
     pub(crate) path: PathBuf,
     kind: glister_media::MediaKind,
     aspect_ratio: f32,
-    /// The edits made in Shotwell, rendered over the photo.
+    /// The edits made in Shotwell, rendered over the photo, and the
+    /// orientation of a photo rotated in Glister.
     pub(crate) edited: Option<Arc<Edited>>,
 }
 
@@ -825,6 +827,49 @@ fn capture_time_state(date: StoredDate) -> Option<CaptureTimeState> {
     })
 }
 
+/// `state` as the interface holds it.
+fn stored_orientation(state: OrientationState) -> StoredOrientation {
+    StoredOrientation {
+        id: item_id(state.id),
+        // 1 to 8.
+        orientation: state.orientation.exif() as u8,
+        marks: state.edited.bits(),
+    }
+}
+
+/// `stored` as the store holds it; `None` for one it never gave.
+fn orientation_state(stored: StoredOrientation) -> Option<OrientationState> {
+    Some(OrientationState {
+        id: MediaItemId::new(i64::try_from(stored.id.0).ok()?)?,
+        orientation: glister_domain::Orientation::from_exif(u16::from(stored.orientation))?,
+        edited: EditedFacts::from_bits(stored.marks),
+    })
+}
+
+/// Makes the thumbnails and pictures of the photos of `changes` as the
+/// library now shows them, from the next one asked for: a photo rotated
+/// is shown in the library's orientation, and one whose rotation was
+/// undone as its file says again, unless Shotwell's edits say otherwise.
+fn show_turned(files: &RefCell<HashMap<ItemId, ThumbnailFile>>, changes: &[OrientationChanged]) {
+    let mut files = files.borrow_mut();
+    for change in changes {
+        let Some(file) = files.get_mut(&item_id(change.after.id)) else {
+            continue;
+        };
+        let Some(orientation) = glister_media::metadata::Orientation::from_exif(u32::from(
+            change.after.orientation.exif(),
+        )) else {
+            continue;
+        };
+        let turned = change.after.edited.contains(EditedFacts::ORIENTATION);
+        file.edited = match &file.edited {
+            Some(edited) => edited.shown_in(orientation, turned),
+            None => turned.then(|| Edited::turned(orientation)),
+        }
+        .map(Arc::new);
+    }
+}
+
 /// The store's id of `event`; `None` for one it never gave.
 fn store_event(event: EventId) -> Option<glister_domain::EventId> {
     glister_domain::EventId::new(i64::try_from(event.0).ok()?)
@@ -1498,6 +1543,93 @@ impl LibrarySource for StoreSource {
             Ok(restored
                 .into_iter()
                 .map(|(id, time)| (item_id(id), LocalDateTime(time.seconds())))
+                .collect())
+        })
+    }
+
+    fn rotate(&self, ids: Vec<ItemId>, turn: Turn) -> LocalFuture<Result<Rotated, String>> {
+        let ids = media_items(&ids);
+        let turn = match turn {
+            Turn::Left => QuarterTurn::CounterClockwise,
+            Turn::Right => QuarterTurn::Clockwise,
+        };
+        let started = Instant::now();
+        let write = self
+            .library
+            .run(move |opened| opened.store.rotate(&ids, turn));
+        let (library, changed, sidecars, files) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.sidecars.clone(),
+            Rc::clone(&self.files),
+        );
+        Box::pin(async move {
+            let changes = write
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot rotate: {error}"))?;
+            glister_profiler::profile!(
+                "rotate: {} photos turned in {:.1}ms",
+                changes.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            // Before the interface asks for their pictures again.
+            show_turned(&files, &changes);
+            let _ = changed.try_send(Reload::Now);
+            // Committed: the sidecars follow, on their own thread.
+            sidecars.request(&library);
+            Ok(Rotated {
+                before: changes
+                    .iter()
+                    .map(|change| stored_orientation(change.before))
+                    .collect(),
+                after: changes
+                    .iter()
+                    .map(|change| stored_orientation(change.after))
+                    .collect(),
+            })
+        })
+    }
+
+    fn restore_orientations(
+        &self,
+        orientations: Vec<StoredOrientation>,
+    ) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let states: Vec<OrientationState> = orientations
+            .into_iter()
+            .filter_map(orientation_state)
+            .collect();
+        let started = Instant::now();
+        let write = self
+            .library
+            .run(move |opened| opened.store.restore_orientations(&states));
+        let (library, changed, sidecars, files) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.sidecars.clone(),
+            Rc::clone(&self.files),
+        );
+        Box::pin(async move {
+            let mut changes = write
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot put the rotation back: {error}"))?;
+            // A photo already shown that way did not turn.
+            changes.retain(|change| change.before != change.after);
+            glister_profiler::profile!(
+                "rotate: {} photos put back in {:.1}ms",
+                changes.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            show_turned(&files, &changes);
+            let _ = changed.try_send(Reload::Now);
+            // Committed: the sidecars follow, written again or emptied.
+            sidecars.request(&library);
+            Ok(changes
+                .iter()
+                .map(|change| item_id(change.after.id))
                 .collect())
         })
     }
@@ -2790,6 +2922,88 @@ mod tests {
             event: None,
             facts: glister_domain::CaptureFacts::default(),
         }
+    }
+
+    #[test]
+    fn a_rotation_turns_the_photo_at_once_and_is_put_back() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let database = dir.path().join("library.db");
+        {
+            let mut store = glister_library_store::LibraryStore::open(&database).expect("store");
+            store.set_library_root(dir.path()).expect("root");
+            let item = glister_domain::MediaItem {
+                pixel_size: glister_domain::PixelSize::new(64, 48),
+                ..photo("a.jpg", NOON)
+            };
+            store.insert_items(&[item]).expect("items");
+        }
+        let bytes = crate::folder_import::tests::photo((2012, 3, 12), 120);
+        std::fs::write(dir.path().join("a.jpg"), &bytes).expect("picture");
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let source = StoreSource::open(
+                    database,
+                    ThumbnailCache::new(dir.path().join("cache")),
+                    Vec::new(),
+                );
+                let first = context.block_on(source.timeline()).expect("timeline");
+                let id = first[0].id;
+                assert!(first[0].aspect_ratio > 1.0);
+                let shown = |source: &StoreSource| {
+                    let files = source.files.borrow();
+                    files[&id]
+                        .edited
+                        .as_ref()
+                        .map(|edited| edited.orientation())
+                };
+                assert_eq!(shown(&source), None);
+
+                let rotated = context
+                    .block_on(source.rotate(vec![id, ItemId(u64::MAX)], Turn::Right))
+                    .expect("rotated");
+                // Made turned from now on, before the timeline is read.
+                assert_eq!(
+                    shown(&source),
+                    Some(glister_media::metadata::Orientation::Rotate90)
+                );
+                assert_eq!(rotated.after.len(), 1);
+                assert_eq!((rotated.after[0].id, rotated.after[0].orientation), (id, 6));
+                assert_eq!(rotated.before[0].orientation, 1);
+                let reloaded = context.block_on(source.timeline()).expect("timeline");
+                assert!(reloaded[0].aspect_ratio < 1.0);
+
+                // The sidecar follows; the picture is never written.
+                let sidecar = dir.path().join("a.jpg.xmp");
+                let written = || {
+                    std::fs::read_to_string(&sidecar)
+                        .is_ok_and(|text| text.contains("tiff:Orientation=\"6\""))
+                };
+                let waiting = Instant::now();
+                while !written() && waiting.elapsed() < Duration::from_secs(10) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(written());
+
+                // Undone: as its file says again, the sidecar gone.
+                let restored = context
+                    .block_on(source.restore_orientations(rotated.before))
+                    .expect("restored");
+                assert_eq!(restored, [id]);
+                assert_eq!(shown(&source), None);
+                let reloaded = context.block_on(source.timeline()).expect("timeline");
+                assert!(reloaded[0].aspect_ratio > 1.0);
+                let waiting = Instant::now();
+                while sidecar.exists() && waiting.elapsed() < Duration::from_secs(10) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(!sidecar.exists());
+                assert_eq!(
+                    std::fs::read(dir.path().join("a.jpg")).expect("picture"),
+                    bytes
+                );
+            })
+            .expect("thread default context");
     }
 
     #[test]

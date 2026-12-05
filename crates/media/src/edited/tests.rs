@@ -153,3 +153,52 @@ fn face_boxes_follow_the_edits_both_ways() {
     };
     assert_eq!(frames.to_edited(outside), None);
 }
+
+#[test]
+fn a_photo_only_turned_shows_its_files_pixels_in_the_librarys_orientation() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("photo.jpg");
+    // The file says upright; the library shows it a quarter turn right:
+    // stored (150..190, 40..80) lands at x 160 - 80 to 160 - 40, y 150
+    // to 190.
+    photo(&path, Orientation::Normal);
+    let edited = Edited::turned(Orientation::Rotate90);
+    assert_eq!(edited.displayed_size(240, 160), (160, 240));
+    let cancellable = gio::Cancellable::new();
+
+    let full = edited.render(&path, &cancellable, None).expect("render");
+    assert_eq!((full.width, full.height), (160, 240));
+    assert!(is_green(&full, 100.0, 170.0));
+    assert!(!is_green(&full, 170.0, 60.0));
+
+    // A resampled copy, which the JPEG fast path decodes: the same turn.
+    let small = edited
+        .render(&path, &cancellable, Some(Fit::ShortEdge(40)))
+        .expect("render");
+    assert!(small.height > small.width);
+    let (x, y) = (
+        small.width as f32 * 100.0 / 160.0,
+        small.height as f32 * 170.0 / 240.0,
+    );
+    assert!(is_green(&small, x, y));
+
+    // A file that says turned is still shown as the library says.
+    photo(&path, Orientation::Rotate270);
+    let upright = Edited::turned(Orientation::Normal);
+    for fit in [None, Some(Fit::ShortEdge(40))] {
+        let image = upright.render(&path, &cancellable, fit).expect("render");
+        assert!(image.width > image.height, "{fit:?}");
+        let (x, y) = (
+            image.width as f32 * 170.0 / 240.0,
+            image.height as f32 * 60.0 / 160.0,
+        );
+        assert!(is_green(&image, x, y), "{fit:?}");
+    }
+
+    // Back as its file says and without edits: shown as any other photo.
+    assert_eq!(edited.shown_in(Orientation::Normal, false), None);
+    assert_eq!(
+        edited.shown_in(Orientation::Rotate180, true),
+        Some(Edited::turned(Orientation::Rotate180))
+    );
+}

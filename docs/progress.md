@@ -1239,6 +1239,24 @@
   33–47 ms with a heart already on the first screen; the first return to Photos, which draws no
   new heart, also costs 24–26 ms against 8–13 ms later. The ~100 ms was Xvfb's software
   rendering; a first visit stays within the 50 ms budget, so no preload was added.
+- 2026-12-05: rotate (#15, branch `rotate`), schema v30. Two square buttons, rotate left and
+  rotate right, at the right of the header before the main menu, and the same two in the
+  viewer's header before the faces and ⓘ toggles; Ctrl+R and Shift+Ctrl+R (Shotwell's), listed
+  under Pictures in "Keyboard Shortcuts". They turn the selected photos of the timeline shown
+  (Photos, an event, an album, a tag, search results, a person's photos), or the photo the
+  viewer shows, which stays open. Insensitive with no photo to rotate; not in the Trash; videos
+  are left out (they play as their file says). Undo and redo put back the exact orientations.
+  Storage: only `media_items.orientation` changes, marked `EditedFacts::ORIENTATION` in
+  `edited`; the original is never written. A rotated photo is rendered from its stored pixels
+  in the library's orientation (`Edited::turned`: thumbnails, viewer, export, print), and a file
+  read or a Shotwell re-import no longer replaces its orientation. The sidecar mirrors it as
+  `tiff:Orientation` (`sidecar_orientation`), and a sidecar orientation differing from the
+  file's is adopted when the file is read.
+  Limits: a rotation made in Shotwell without any other edit is still shown as the file says
+  until rotated in Glister; a rotated photo offers no Motion Photo clip; a rotated HEIF, AVIF or
+  JPEG XL shows no face boxes; the zoom returns to fit once the turned picture is decoded; the
+  demo library refuses rotation (its pictures are painted); no rotation from the Events cards
+  or the grids of faces.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

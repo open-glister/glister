@@ -35,6 +35,7 @@ mod missing;
 mod moves;
 mod on_this_day;
 mod organisation;
+mod orientations;
 mod people;
 mod places;
 mod replace;
@@ -62,13 +63,14 @@ pub use items::{MonthCount, TimelineEntry};
 pub use missing::StoredFile;
 pub use moves::{FileIdentity, FileMove, PlacedItem};
 pub use organisation::{EVENT_GAP_SECONDS, EventPlacement, EventSummary, EventsChanged};
+pub use orientations::{OrientationChanged, OrientationState};
 pub use people::{FaceDetails, FaceInPhoto, GroupSummary, PersonSummary};
 pub use replace::{NewFile, PlacedFile, ReplacedFile, Replacement};
 pub use search::fold;
 pub use shotwell::{
     ShotwellBatch, ShotwellEvent, ShotwellItem, ShotwellMergeCounts, ShotwellSourceId, ShotwellTag,
 };
-pub use shotwell_edits::ShotwellEdits;
+pub use shotwell_edits::EditedPhoto;
 pub use sidecars::{KeywordsDue, KeywordsWritten, SidecarDue, SidecarKeywords, SidecarValues};
 pub use tags::{DeletedTag, TagSummary};
 

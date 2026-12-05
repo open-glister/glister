@@ -273,6 +273,7 @@ fn values(values: &SidecarValues) -> Values {
         captured: values.captured,
         title: values.title.clone(),
         description: values.comment.clone(),
+        orientation: values.orientation,
     }
 }
 

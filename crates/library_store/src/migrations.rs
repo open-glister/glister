@@ -17,7 +17,7 @@ use crate::{
         SCHEMA_V12_SQL, SCHEMA_V13_SQL, SCHEMA_V14_SQL, SCHEMA_V15_SQL, SCHEMA_V16_SQL,
         SCHEMA_V17_SQL, SCHEMA_V18_SQL, SCHEMA_V19_SQL, SCHEMA_V20_SQL, SCHEMA_V21_SQL,
         SCHEMA_V22_SQL, SCHEMA_V23_SQL, SCHEMA_V24_SQL, SCHEMA_V25_SQL, SCHEMA_V26_SQL,
-        SCHEMA_V27_SQL, SCHEMA_V28_SQL, SCHEMA_V29_SQL,
+        SCHEMA_V27_SQL, SCHEMA_V28_SQL, SCHEMA_V29_SQL, SCHEMA_V30_SQL,
     },
     shotwell::shotwell_levels,
 };
@@ -206,9 +206,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V29_SQL,
         then: None,
     },
+    Migration {
+        version: 30,
+        description: "photos rotated in Glister, and the orientation their sidecars hold",
+        sql: SCHEMA_V30_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 29;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 30;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -1368,6 +1374,26 @@ mod tests {
         assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
         assert_eq!(store.sidecars_due(), Ok(Vec::new()));
         assert_eq!(store.keywords_due(), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_version_29_library_upgrades_with_no_photo_rotated_and_no_sidecar_due() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 29).expect("version 29");
+        // A photo its file shows turned, read, with an edited title.
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
+                    imported_at_unix, orientation, title, edited, file_facts_read) \
+                    VALUES (1, 0, X'61', 10, 'image/jpeg', 0, 6, 'Harbour', 4, 1);",
+            )
+            .expect("insert");
+
+        let store = crate::LibraryStore::from_connection(connection, None).expect("upgrade");
+
+        assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
+        assert_eq!(store.edited_photos(), Ok(Vec::new()));
+        assert_eq!(store.sidecars_due(), Ok(Vec::new()));
     }
 
     #[test]

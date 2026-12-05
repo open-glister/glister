@@ -13,9 +13,10 @@
 //! Only edited values go there: a value still equal to the file's own
 //! needs no sidecar. Favourites, albums and People are never written.
 //!
-//! An edited capture time is always mirrored. The other values are
-//! mirrored once the user changed the item in Glister: its date or its
-//! tags (`media_items.sidecar_mirror`, set by those changes and never
+//! An edited capture time is always mirrored, and so is the orientation of
+//! a photo rotated in Glister (`tiff:Orientation`). The other values are
+//! mirrored once the user changed the item in Glister: its date, its
+//! orientation or its tags (`media_items.sidecar_mirror`, set by those changes and never
 //! cleared). Its sidecar then holds its edited title (`dc:title`) and
 //! comment (`dc:description`) too, and the keywords of all its tags. An
 //! item the user did not change since this was introduced gets nothing
@@ -32,12 +33,12 @@
 //! import cleared it) while the sidecar holds the one Glister wrote is due
 //! too: that value comes back out of the sidecar.
 
-use glister_domain::{CaptureTime, MediaItemId, RelativePath};
+use glister_domain::{CaptureTime, MediaItemId, Orientation, RelativePath};
 use rusqlite::{Connection, params};
 
 use crate::{
     EditedFacts, LibraryStore, StoreResult,
-    codec::{captured_from_db, id_from_db, path_from_db},
+    codec::{captured_from_db, id_from_db, optional_orientation_from_db, path_from_db},
     items::id_array,
 };
 
@@ -48,6 +49,8 @@ pub struct SidecarValues {
     pub captured: Option<CaptureTime>,
     pub title: Option<String>,
     pub comment: Option<String>,
+    /// The orientation of a photo rotated in Glister.
+    pub orientation: Option<Orientation>,
 }
 
 /// An item whose sidecar does not hold what the library says yet.
@@ -122,17 +125,22 @@ impl LibraryStore {
                           WHEN file_facts_read = 0 THEN sidecar_title END AS wanted_title, \
                      CASE WHEN sidecar_mirror = 1 AND edited & ?3 <> 0 THEN NULLIF(comment, '') \
                           WHEN file_facts_read = 0 THEN sidecar_comment END AS wanted_comment, \
+                     CASE WHEN edited & ?4 <> 0 THEN orientation \
+                          WHEN file_facts_read = 0 THEN sidecar_orientation END \
+                         AS wanted_orientation, \
                      sidecar_captured_local, sidecar_captured_utc_offset, \
-                     sidecar_title, sidecar_comment \
+                     sidecar_title, sidecar_comment, sidecar_orientation \
                  FROM media_items) \
              SELECT id, relative_path, wanted_local, wanted_offset, wanted_title, \
-                    wanted_comment, sidecar_captured_local, sidecar_captured_utc_offset, \
-                    sidecar_title, sidecar_comment \
+                    wanted_comment, wanted_orientation, \
+                    sidecar_captured_local, sidecar_captured_utc_offset, \
+                    sidecar_title, sidecar_comment, sidecar_orientation \
              FROM mirror \
              WHERE wanted_local IS NOT sidecar_captured_local \
                 OR wanted_offset IS NOT sidecar_captured_utc_offset \
                 OR wanted_title IS NOT sidecar_title \
                 OR wanted_comment IS NOT sidecar_comment \
+                OR wanted_orientation IS NOT sidecar_orientation \
              ORDER BY id",
         )?;
         let due = statement
@@ -141,6 +149,7 @@ impl LibraryStore {
                     EditedFacts::CAPTURE_TIME.bits(),
                     EditedFacts::TITLE.bits(),
                     EditedFacts::COMMENT.bits(),
+                    EditedFacts::ORIENTATION.bits(),
                 ],
                 |row| {
                     let values = |first: usize| -> rusqlite::Result<SidecarValues> {
@@ -148,13 +157,14 @@ impl LibraryStore {
                             captured: captured_from_db(row, first)?,
                             title: row.get(first + 2)?,
                             comment: row.get(first + 3)?,
+                            orientation: optional_orientation_from_db(row, first + 4)?,
                         })
                     };
                     Ok(SidecarDue {
                         id: id_from_db(row, 0, MediaItemId::new)?,
                         path: path_from_db(row, 1)?,
                         wanted: values(2)?,
-                        written: values(6)?,
+                        written: values(7)?,
                     })
                 },
             )?
@@ -171,7 +181,7 @@ impl LibraryStore {
             let mut record = transaction.prepare_cached(
                 "UPDATE media_items \
                  SET sidecar_captured_local = ?2, sidecar_captured_utc_offset = ?3, \
-                     sidecar_title = ?4, sidecar_comment = ?5 \
+                     sidecar_title = ?4, sidecar_comment = ?5, sidecar_orientation = ?6 \
                  WHERE id = ?1",
             )?;
             for (id, values) in written {
@@ -184,6 +194,7 @@ impl LibraryStore {
                         .map(|offset| offset.seconds()),
                     values.title,
                     values.comment,
+                    values.orientation.map(Orientation::exif),
                 ])?;
             }
         }

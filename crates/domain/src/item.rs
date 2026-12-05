@@ -138,6 +138,43 @@ impl Orientation {
             Self::Transpose | Self::Rotate90 | Self::Transverse | Self::Rotate270
         )
     }
+
+    /// The orientation that shows the picture as this one does, then
+    /// turned a quarter turn `turn`'s way. Four turns one way come back to
+    /// it; a mirrored picture stays mirrored.
+    pub const fn turned(self, turn: QuarterTurn) -> Self {
+        match turn {
+            QuarterTurn::Clockwise => match self {
+                Self::Normal => Self::Rotate90,
+                Self::Rotate90 => Self::Rotate180,
+                Self::Rotate180 => Self::Rotate270,
+                Self::Rotate270 => Self::Normal,
+                Self::MirrorHorizontal => Self::Transverse,
+                Self::Transverse => Self::MirrorVertical,
+                Self::MirrorVertical => Self::Transpose,
+                Self::Transpose => Self::MirrorHorizontal,
+            },
+            QuarterTurn::CounterClockwise => match self {
+                Self::Normal => Self::Rotate270,
+                Self::Rotate270 => Self::Rotate180,
+                Self::Rotate180 => Self::Rotate90,
+                Self::Rotate90 => Self::Normal,
+                Self::MirrorHorizontal => Self::Transpose,
+                Self::Transpose => Self::MirrorVertical,
+                Self::MirrorVertical => Self::Transverse,
+                Self::Transverse => Self::MirrorHorizontal,
+            },
+        }
+    }
+}
+
+/// Which way a picture turns by 90°.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum QuarterTurn {
+    /// To the right.
+    Clockwise,
+    /// To the left.
+    CounterClockwise,
 }
 
 /// A WGS 84 position in decimal degrees.
@@ -337,6 +374,47 @@ mod tests {
         }
         assert_eq!(Orientation::from_exif(0), None);
         assert_eq!(Orientation::from_exif(9), None);
+    }
+
+    #[test]
+    fn quarter_turns_compose_as_the_exif_orientations_do() {
+        // Each orientation as the 2 × 2 matrix that takes a stored
+        // pixel's offset from the centre (x right, y down) to where it
+        // shows, written from the EXIF definitions.
+        let matrix = |orientation| match orientation {
+            Orientation::Normal => [1, 0, 0, 1],
+            Orientation::MirrorHorizontal => [-1, 0, 0, 1],
+            Orientation::Rotate180 => [-1, 0, 0, -1],
+            Orientation::MirrorVertical => [1, 0, 0, -1],
+            Orientation::Transpose => [0, 1, 1, 0],
+            Orientation::Rotate90 => [0, -1, 1, 0],
+            Orientation::Transverse => [0, -1, -1, 0],
+            Orientation::Rotate270 => [0, 1, -1, 0],
+        };
+        let product = |a: [i32; 4], b: [i32; 4]| {
+            [
+                a[0] * b[0] + a[1] * b[2],
+                a[0] * b[1] + a[1] * b[3],
+                a[2] * b[0] + a[3] * b[2],
+                a[2] * b[1] + a[3] * b[3],
+            ]
+        };
+        for orientation in (1..=8).filter_map(Orientation::from_exif) {
+            let right = orientation.turned(QuarterTurn::Clockwise);
+            let left = orientation.turned(QuarterTurn::CounterClockwise);
+            assert_eq!(
+                matrix(right),
+                product(matrix(Orientation::Rotate90), matrix(orientation)),
+                "{orientation:?} turned right"
+            );
+            assert_eq!(
+                matrix(left),
+                product(matrix(Orientation::Rotate270), matrix(orientation)),
+                "{orientation:?} turned left"
+            );
+            assert_eq!(right.turned(QuarterTurn::CounterClockwise), orientation);
+            assert_eq!(right.swaps_axes(), !orientation.swaps_axes());
+        }
     }
 
     #[test]

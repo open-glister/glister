@@ -30,7 +30,7 @@
 //! `DateTime`, IPTC captions) also counts as a correction: it is kept the
 //! same, only marked.
 
-use glister_domain::{CaptureTime, GeoPoint};
+use glister_domain::{CaptureTime, GeoPoint, Orientation};
 use jiff::{
     Timestamp,
     tz::{AmbiguousOffset, Offset, TimeZone},
@@ -53,6 +53,11 @@ impl EditedFacts {
     /// Shotwell, where the user may correct them again; Glister's would
     /// be undone by the next import, which still holds the old value.
     pub const CAPTURE_TIME_IN_GLISTER: Self = Self(1 << 4);
+    /// The photo was rotated in Glister (`crate::orientations`): it is
+    /// shown in the orientation the library holds, which neither its file
+    /// nor a Shotwell import replaces. The partial index
+    /// `media_items_turned` repeats this bit's value.
+    pub const ORIENTATION: Self = Self(1 << 5);
 
     pub const fn empty() -> Self {
         Self(0)
@@ -73,6 +78,11 @@ impl EditedFacts {
 
     pub const fn union(self, facts: Self) -> Self {
         Self(self.0 | facts.0)
+    }
+
+    /// The bits of `facts` set here.
+    pub const fn intersection(self, facts: Self) -> Self {
+        Self(self.0 & facts.0)
     }
 
     fn with(self, facts: Self, on: bool) -> Self {
@@ -223,6 +233,26 @@ pub(crate) fn sidecar_comment(
         sidecar.filter(|comment| !comment.trim().is_empty()),
         written,
         same_comment,
+    )
+}
+
+/// The orientation a photo takes from its file's XMP sidecar
+/// (`tiff:Orientation`), by the rule of [`sidecar_time`]: one that
+/// differs from the file's own and from what Glister last `written` there
+/// is a rotation the user made, in Glister before its database was lost
+/// or in another program.
+pub(crate) fn sidecar_orientation(
+    edited: EditedFacts,
+    file: Option<Orientation>,
+    sidecar: Option<Orientation>,
+    written: Option<Orientation>,
+) -> Option<Orientation> {
+    from_sidecar(
+        edited.contains(EditedFacts::ORIENTATION),
+        file.as_ref(),
+        sidecar,
+        written.as_ref(),
+        |a, b| a == b,
     )
 }
 

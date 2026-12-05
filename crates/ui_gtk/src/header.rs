@@ -6,8 +6,9 @@
 //! view's actions ([`HeaderActions`]: the selection count, a person's or a
 //! group's corrections); at the right, the view's controls (Photos or
 //! Faces, the thumbnail style and size, the viewer's faces and ⓘ toggles),
-//! the search field ([`SearchField`]), changes waiting to be stored, the
-//! main menu and the desktop's window buttons. It is also the handle that
+//! the search field ([`SearchField`]), the two buttons that rotate
+//! ([`RotateButtons`]), changes waiting to be stored, the main menu and
+//! the desktop's window buttons. It is also the handle that
 //! moves the window.
 //!
 //! The view's controls and actions are as tall as the toggle groups; only
@@ -23,6 +24,7 @@ use crate::{
     layout::TileStyle,
     search_field::SearchField,
     shortcuts::{self, Command},
+    source::Turn,
     timeline_view::DEFAULT_TILE_SIZE,
 };
 
@@ -53,6 +55,8 @@ pub struct Header {
     pub style_switch: gtk::Box,
     /// Searches the library (Ctrl+F); its results show as a page.
     pub search: SearchField,
+    /// Rotate the selected photos; nothing to rotate, they are insensitive.
+    pub rotate: RotateButtons,
     /// Spins while changes wait to be stored.
     pub pending: gtk::Spinner,
     /// The style buttons, one per style.
@@ -140,6 +144,62 @@ pub fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
     button
 }
 
+/// The two buttons that rotate photos a quarter turn, left then right:
+/// the main header's act on the selection, the viewer's on the picture
+/// shown. They never take the focus from the pictures.
+#[derive(Clone)]
+pub struct RotateButtons {
+    pub widget: gtk::Box,
+    pub left: gtk::Button,
+    pub right: gtk::Button,
+}
+
+impl Default for RotateButtons {
+    fn default() -> Self {
+        let button = |icon: &str, text: &str, command: Command| {
+            let button = icon_button(icon, &shortcuts::with_key(text, command));
+            button.set_focus_on_click(false);
+            button
+        };
+        let left = button(
+            "object-rotate-left-symbolic",
+            "Rotate left",
+            Command::RotateLeft,
+        );
+        let right = button(
+            "object-rotate-right-symbolic",
+            "Rotate right",
+            Command::RotateRight,
+        );
+        let widget = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        widget.set_valign(gtk::Align::Center);
+        widget.append(&left);
+        widget.append(&right);
+        Self {
+            widget,
+            left,
+            right,
+        }
+    }
+}
+
+impl RotateButtons {
+    /// Whether there is something to rotate.
+    pub fn set_sensitive(&self, sensitive: bool) {
+        self.left.set_sensitive(sensitive);
+        self.right.set_sensitive(sensitive);
+    }
+
+    /// Calls `rotate` with the way a button clicked turns.
+    pub fn connect_clicked(&self, rotate: impl Fn(Turn) + 'static) {
+        let rotate = std::rc::Rc::new(rotate);
+        for (button, turn) in [(&self.left, Turn::Left), (&self.right, Turn::Right)] {
+            let rotate = std::rc::Rc::clone(&rotate);
+            button.connect_clicked(move |_| rotate(turn));
+        }
+    }
+}
+
 /// A flat button showing the generic picture icon at `pixel_size`.
 fn picture_button(pixel_size: i32, tooltip: &str) -> gtk::Button {
     let image = gtk::Image::from_icon_name("image-x-generic-symbolic");
@@ -220,6 +280,8 @@ impl Header {
         let controls_and_search = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         controls_and_search.append(&view_controls);
         controls_and_search.append(&search);
+        let rotate = RotateButtons::default();
+        rotate.set_sensitive(false);
         let pending = gtk::Spinner::new();
         pending.set_tooltip_text(Some("Storing changes"));
         pending.set_visible(false);
@@ -263,6 +325,7 @@ impl Header {
             &actions,
             &[
                 controls_and_search.upcast_ref(),
+                rotate.widget.upcast_ref(),
                 pending.upcast_ref(),
                 menu.upcast_ref(),
                 window_controls(gtk::PackType::End).upcast_ref(),
@@ -278,6 +341,7 @@ impl Header {
             timeline_controls,
             style_switch: switch,
             search,
+            rotate,
             pending,
             styles,
             tile_size,

@@ -7,8 +7,8 @@
 //! (Lightroom's name) would describe both.
 //!
 //! Glister writes only standard properties there, and never the picture
-//! itself: the capture time, title and comment ([`write_values`]) and the
-//! keywords ([`write_keywords`]). An existing sidecar is edited as text
+//! itself: the capture time, title, comment and orientation
+//! ([`write_values`]) and the keywords ([`write_keywords`]). An existing sidecar is edited as text
 //! ([`crate::xmp_text`]): every byte other programs wrote stays. A sidecar
 //! that cannot be edited safely is left as it is, and the write refused.
 //!
@@ -51,13 +51,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use glister_domain::{CaptureTime, RelativePath};
+use glister_domain::{CaptureTime, Orientation, RelativePath};
 use jiff::{SignedDuration, civil};
 use tempfile::TempPath;
 
 use crate::xmp_text::{
     self, DATE_CREATED, DATE_TIME_ORIGINAL, DESCRIPTION, HIERARCHICAL_SUBJECT, MAX_DOCUMENT_BYTES,
-    SUBJECT, TITLE, Unsupported,
+    ORIENTATION, SUBJECT, TITLE, Unsupported,
 };
 
 /// The sidecar of the file at `file`: the same path with `.xmp` added.
@@ -175,11 +175,17 @@ pub struct Values {
     /// The comment, as `dc:description` in the default language: the
     /// Metadata Working Group's description.
     pub description: Option<String>,
+    /// How a photo rotated in Glister is shown, as `tiff:Orientation`:
+    /// the Exif orientation, 1 to 8. The picture file keeps its own.
+    pub orientation: Option<Orientation>,
 }
 
 impl Values {
     pub fn is_empty(&self) -> bool {
-        self.captured.is_none() && self.title.is_none() && self.description.is_none()
+        self.captured.is_none()
+            && self.title.is_none()
+            && self.description.is_none()
+            && self.orientation.is_none()
     }
 }
 
@@ -206,6 +212,8 @@ pub fn write_values(
             .transpose()
     };
     let (wanted_date, written_date) = (date(wanted.captured)?, date(written.captured)?);
+    let turned = |orientation: Option<Orientation>| orientation.map(|it| it.exif().to_string());
+    let (wanted_turn, written_turn) = (turned(wanted.orientation), turned(written.orientation));
     let (folder, name) = sidecar_location(root, file)?;
     update(&folder, &name, |current| {
         if current.is_none() && wanted.is_empty() {
@@ -223,6 +231,15 @@ pub fn write_values(
                 text = edited;
                 changed = true;
             }
+        }
+        let edited = match (&wanted_turn, &written_turn) {
+            (Some(value), _) => xmp_text::set_property(&text, ORIENTATION, value)?,
+            (None, Some(value)) => xmp_text::remove_property(&text, ORIENTATION, value)?,
+            (None, None) => None,
+        };
+        if let Some(edited) = edited {
+            text = edited;
+            changed = true;
         }
         for (property, wanted, written) in [
             (TITLE, &wanted.title, &written.title),
@@ -244,7 +261,7 @@ pub fn write_values(
         }
         Ok(if !changed {
             Edit::Keep
-        } else if current.is_some() && text == xmp_text::NEW_SIDECAR {
+        } else if current.is_some() && xmp_text::holds_nothing(&text) {
             Edit::Delete
         } else {
             Edit::Replace(text)
@@ -321,7 +338,7 @@ pub fn write_keywords(
             return Ok(Edit::Keep);
         }
         claim(&now_added)?;
-        Ok(if current.is_some() && text == xmp_text::NEW_SIDECAR {
+        Ok(if current.is_some() && xmp_text::holds_nothing(&text) {
             Edit::Delete
         } else {
             Edit::Replace(text)

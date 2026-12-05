@@ -66,16 +66,26 @@ pub(crate) fn is_jpeg(bytes: &[u8]) -> bool {
 /// frame. Decodes at the smallest DCT scale (1/4, 1/2 or full) that covers
 /// it. `None` when this path declines the file.
 pub(crate) fn decode(bytes: &[u8], fit: Fit) -> Option<Thumbnail> {
+    decode_shown(bytes, fit, None)
+}
+
+/// [`decode`], the picture shown in the orientation `shown` when given
+/// (a photo rotated in the library), else in its file's own.
+pub(crate) fn decode_shown(
+    bytes: &[u8],
+    fit: Fit,
+    shown: Option<Orientation>,
+) -> Option<Thumbnail> {
     if !is_jpeg(bytes) {
         return None;
     }
     // A panic only unwinds out of the decoder's own state, dropped here.
-    catch_unwind(AssertUnwindSafe(|| decode_unchecked(bytes, fit)))
+    catch_unwind(AssertUnwindSafe(|| decode_unchecked(bytes, fit, shown)))
         .ok()
         .flatten()
 }
 
-fn decode_unchecked(bytes: &[u8], fit: Fit) -> Option<Thumbnail> {
+fn decode_unchecked(bytes: &[u8], fit: Fit, shown: Option<Orientation>) -> Option<Thumbnail> {
     let mut decoder = Decoder::new(Cursor::new(bytes));
     decoder.read_info().ok()?;
     let info = decoder.info()?;
@@ -112,8 +122,10 @@ fn decode_unchecked(bytes: &[u8], fit: Fit) -> Option<Thumbnail> {
         to_srgb(&profile, &mut pixels);
     }
     let image = resample(&pixels, width, height, target_width, target_height);
-    let orientation = decoder.exif_data().map_or(Orientation::Normal, |tiff| {
-        metadata::exif_orientation(tiff.to_vec())
+    let orientation = shown.unwrap_or_else(|| {
+        decoder.exif_data().map_or(Orientation::Normal, |tiff| {
+            metadata::exif_orientation(tiff.to_vec())
+        })
     });
     Some(orient(image, orientation))
 }

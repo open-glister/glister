@@ -423,6 +423,36 @@ pub struct DatesChanged {
     pub after: Vec<StoredDate>,
 }
 
+/// A quarter turn of a picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    /// Counter-clockwise.
+    Left,
+    /// Clockwise.
+    Right,
+}
+
+/// How the library shows a photo, exactly as it stores it: what undoing
+/// or redoing a rotation puts back. The interface reads only `id`; it
+/// hands the rest back to the library untouched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoredOrientation {
+    pub id: ItemId,
+    /// The Exif orientation, 1 to 8.
+    pub orientation: u8,
+    /// The library's record of who set it.
+    pub marks: u32,
+}
+
+/// What a rotation did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rotated {
+    /// The rotated photos as they were: what undoes the rotation.
+    pub before: Vec<StoredOrientation>,
+    /// The rotated photos as the rotation left them: what redoes it.
+    pub after: Vec<StoredOrientation>,
+}
+
 /// One photo or video on the timeline.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TimelineItem {
@@ -943,6 +973,22 @@ pub trait LibrarySource {
         &self,
         dates: Vec<StoredDate>,
     ) -> LocalFuture<Result<Vec<(ItemId, LocalDateTime)>, String>>;
+
+    /// Turns the photos among `ids` a quarter turn. Only how the library
+    /// shows them changes: their files stay as they are. Videos are left
+    /// alone: they play as their files say. Completes with the photos
+    /// turned: their pictures and thumbnails are made turned from then
+    /// on, and the timeline changes at once, with their new shapes.
+    fn rotate(&self, ids: Vec<ItemId>, turn: Turn) -> LocalFuture<Result<Rotated, String>>;
+
+    /// Puts back `orientations` exactly, as [`LibrarySource::rotate`]
+    /// reported them, for the photos that still exist: what undoes or
+    /// redoes a rotation. Completes with each photo whose picture turned,
+    /// as [`LibrarySource::rotate`] does.
+    fn restore_orientations(
+        &self,
+        orientations: Vec<StoredOrientation>,
+    ) -> LocalFuture<Result<Vec<ItemId>, String>>;
 
     /// Imports the Shotwell library [`LibrarySource::shotwell`] found,
     /// reading it only; `step` is told each step as it starts. The

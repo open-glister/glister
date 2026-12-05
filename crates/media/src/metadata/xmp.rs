@@ -4,12 +4,13 @@
 //! XMP packet reading: simple properties (in attribute or element form) and
 //! the GContainer directory, matched by namespace URI.
 
-use super::CaptureTime;
+use super::{CaptureTime, Orientation};
 
 const NS_RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const NS_X: &str = "adobe:ns:meta/";
 pub(crate) const NS_XMP: &str = "http://ns.adobe.com/xap/1.0/";
 pub(crate) const NS_EXIF: &str = "http://ns.adobe.com/exif/1.0/";
+pub(crate) const NS_TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
 pub(crate) const NS_PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
 pub(crate) const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
 pub(crate) const NS_LIGHTROOM: &str = "http://ns.adobe.com/lightroom/1.0/";
@@ -224,6 +225,13 @@ impl Xmp {
         [(NS_EXIF, "DateTimeOriginal"), (NS_PHOTOSHOP, "DateCreated")]
             .into_iter()
             .find_map(|(namespace, name)| parse_date_time(self.property(namespace, name)?))
+    }
+
+    /// The orientation an XMP sidecar states: `tiff:Orientation`, where
+    /// Glister writes how a photo rotated in it is shown.
+    pub(crate) fn sidecar_orientation(&self) -> Option<Orientation> {
+        let value = self.property(NS_TIFF, "Orientation")?.trim().parse().ok()?;
+        Orientation::from_exif(value)
     }
 
     /// The title an XMP sidecar states: `dc:title`, the one Glister writes
