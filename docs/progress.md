@@ -1168,6 +1168,10 @@
   a rebuilt database reading the fields back, 5,000 items tagged in one call. Not measured on
   a release build. Not done: tags read back from sidecars (darktable writes its own
   `darktable|…` keywords to every sidecar; reading keywords into tags needs a decision).
+  Review fix: the sidecar's title and comment are weighed after the file's, so a title or
+  comment kept as an edit (Shotwell's, on the first read after an import) wins over another
+  program's sidecar. A sidecar `dc:description` equal to the file's EXIF `ImageDescription`
+  (darktable copies "OLYMPUS DIGITAL CAMERA") is no comment; `PhotoMetadata` now reads it.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

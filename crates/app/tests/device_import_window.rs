@@ -115,6 +115,7 @@ fn write_photo(path: &Path, shade: u8) {
         gps: None,
         title: None,
         comment: None,
+        image_description: None,
         capture_modes: CaptureModes::default(),
     };
     let jpeg = synthetic::jpeg(&vec![shade; 64 * 48 * 3], 64, 48, &metadata, None).expect("jpeg");

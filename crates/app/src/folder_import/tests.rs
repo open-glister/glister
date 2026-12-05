@@ -51,6 +51,7 @@ pub(crate) fn photo((year, month, day): (u16, u8, u8), shade: u8) -> Vec<u8> {
         gps: None,
         title: None,
         comment: None,
+        image_description: None,
         capture_modes: CaptureModes::default(),
     };
     synthetic::jpeg(&vec![shade; 64 * 48 * 3], 64, 48, &metadata, None).expect("jpeg")

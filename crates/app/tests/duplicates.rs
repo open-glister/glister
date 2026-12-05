@@ -116,6 +116,7 @@ fn write_photo(path: &Path, factor: u32, moved: f32, other: bool) -> i64 {
         gps: None,
         title: None,
         comment: None,
+        image_description: None,
         capture_modes: CaptureModes::default(),
     };
     let pixels = shrunk(&scene(900, 600, moved, other), 900, factor as usize);

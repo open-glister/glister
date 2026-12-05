@@ -41,6 +41,7 @@ fn jpeg(width: u16, height: u16, shade: u8) -> Vec<u8> {
         gps: None,
         title: None,
         comment: None,
+        image_description: None,
         capture_modes: CaptureModes::default(),
     };
     let pixels = vec![shade; usize::from(width) * usize::from(height) * 3];

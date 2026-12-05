@@ -272,6 +272,12 @@ pub(crate) fn record_facts(
                 facts.sidecar_captured,
                 written.captured,
             );
+            let (mut described, mut edited) = reconcile(described, edited, from_file, source, zone);
+            // After the file's, so that a title or comment kept as an edit,
+            // the user's or Shotwell's, wins over the sidecar's. Not
+            // recorded as written: unless the user changes the item,
+            // nothing is mirrored for it, and its sidecar keeps them as
+            // they are.
             let title_from_sidecar = sidecar_title(
                 edited,
                 facts.title.as_deref(),
@@ -284,10 +290,6 @@ pub(crate) fn record_facts(
                 facts.sidecar_comment.clone(),
                 written.comment.as_deref(),
             );
-            let (mut described, mut edited) = reconcile(described, edited, from_file, source, zone);
-            // Not recorded as written: unless the user changes the item,
-            // nothing is mirrored for it, and its sidecar keeps them as
-            // they are.
             if let Some(title) = title_from_sidecar {
                 described.title = Some(title);
                 edited = edited.union(EditedFacts::TITLE);

@@ -244,6 +244,7 @@ fn a_file_and_its_thumbnail_match_through_the_decoders() {
         gps: None,
         title: None,
         comment: None,
+        image_description: None,
         capture_modes: CaptureModes::default(),
     };
     let scene = Scene::new(7);

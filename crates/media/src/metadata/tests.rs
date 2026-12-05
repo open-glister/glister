@@ -47,6 +47,7 @@ fn full_metadata() -> PhotoMetadata {
         }),
         title: Some("Champ-de-Mars & <Tour>".into()),
         comment: Some("Ciel dégagé, 23 °C".into()),
+        image_description: None,
         capture_modes: CaptureModes::default(),
     }
 }
@@ -69,6 +70,7 @@ fn bare_metadata(format: ImageFormat) -> PhotoMetadata {
         gps: None,
         title: None,
         comment: None,
+        image_description: None,
         capture_modes: CaptureModes::default(),
     }
 }

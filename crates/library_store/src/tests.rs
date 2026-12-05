@@ -1304,6 +1304,42 @@ fn values_corrected_in_shotwell_survive_reading_and_importing_again() {
 }
 
 #[test]
+fn a_title_and_comment_from_shotwell_win_over_another_programs_sidecar() {
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let database = folder.path().join("library.db");
+    let batch = corrected_in_shotwell();
+    let mut store = LibraryStore::open(&database).expect("store");
+    store
+        .merge_shotwell(&batch, Path::new("/shotwell"))
+        .expect("merge");
+    let a = path_id(&store, "a.jpg");
+    // darktable's sidecar beside the file, read for the first time.
+    let beside = FileFacts {
+        sidecar_title: Some("Untitled".to_owned()),
+        sidecar_comment: Some("OLYMPUS DIGITAL CAMERA".to_owned()),
+        ..read_facts()
+    };
+
+    store
+        .record_file_facts(&[(a, beside.clone())], &TimeZone::UTC)
+        .expect("first read");
+    let item = item_of(&store, a);
+    assert_eq!(
+        (item.title.as_deref(), item.comment.as_deref()),
+        (Some("Beach"), Some("Everyone came"))
+    );
+
+    // Nor does reading it again, or importing the same Shotwell library.
+    store
+        .record_file_facts(&[(a, beside)], &TimeZone::UTC)
+        .expect("read again");
+    store
+        .merge_shotwell(&batch, Path::new("/shotwell"))
+        .expect("merge again");
+    assert_eq!(item_of(&store, a), item);
+}
+
+#[test]
 fn a_correction_made_in_shotwell_after_the_first_read_replaces_the_files_value() {
     let mut store = LibraryStore::open_in_memory().expect("store");
     store

@@ -256,6 +256,9 @@ pub struct PhotoMetadata {
     pub title: Option<String>,
     /// EXIF `UserComment`.
     pub comment: Option<String>,
+    /// EXIF `ImageDescription`, often a camera's fixed text such as
+    /// "OLYMPUS DIGITAL CAMERA" rather than the owner's.
+    pub image_description: Option<String>,
     pub capture_modes: CaptureModes,
 }
 
@@ -417,6 +420,7 @@ pub fn read_photo_metadata(path: &Path) -> Result<PhotoMetadata, MetadataError> 
         gps: None,
         title: None,
         comment: None,
+        image_description: None,
         capture_modes: CaptureModes::default(),
     };
     if let Some(exif) = &exif {
@@ -611,6 +615,7 @@ fn apply_exif(metadata: &mut PhotoMetadata, exif: &Exif) {
     metadata.gps = gps_position(exif);
     metadata.comment =
         field(Tag::UserComment).and_then(|value| user_comment(value, exif.little_endian()));
+    metadata.image_description = field(Tag::ImageDescription).and_then(ascii);
 }
 
 /// A title is one line: Shotwell drops one that spans several.

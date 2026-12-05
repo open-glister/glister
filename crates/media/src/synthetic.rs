@@ -240,6 +240,7 @@ pub fn format_samples() -> Result<Vec<FormatSample>, SyntheticError> {
         gps: None,
         title: None,
         comment: None,
+        image_description: None,
         capture_modes: CaptureModes::default(),
     };
     let sample = |extension, format, exif, bytes| FormatSample {
@@ -368,6 +369,9 @@ fn exif_tiff(
     }
     if let Some(comment) = &metadata.comment {
         fields.push(field(Tag::UserComment, user_comment(comment)));
+    }
+    if let Some(description) = &metadata.image_description {
+        fields.push(field(Tag::ImageDescription, ascii(description)));
     }
     if let Some(time) = metadata.captured {
         fields.push(field(Tag::DateTimeOriginal, ascii(&exif_date_time(time))));

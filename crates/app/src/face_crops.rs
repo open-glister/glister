@@ -366,6 +366,7 @@ mod tests {
             gps: None,
             title: None,
             comment: None,
+            image_description: None,
             capture_modes: CaptureModes::default(),
         };
         let jpeg = synthetic::jpeg(&vec![128; 64 * 48 * 3], 64, 48, &metadata, None).expect("jpeg");

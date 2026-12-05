@@ -54,6 +54,7 @@ fn scan(shade: u8) -> Vec<u8> {
         gps: None,
         title: Some("A scan".to_owned()),
         comment: None,
+        image_description: None,
         capture_modes: CaptureModes::default(),
     };
     synthetic::tiff(&rgb, width, height, &metadata).expect("tiff")

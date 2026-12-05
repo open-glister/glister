@@ -167,6 +167,7 @@ fn located_original(width: u16, height: u16, orientation: metadata::Orientation)
         }),
         title: None,
         comment: None,
+        image_description: None,
         capture_modes: metadata::CaptureModes::default(),
     };
     let jpeg =

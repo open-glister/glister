@@ -91,6 +91,7 @@ fn png(shade: u8) -> Vec<u8> {
         gps: None,
         title: None,
         comment: None,
+        image_description: None,
         capture_modes: CaptureModes::default(),
     };
     synthetic::png(&vec![shade; 32 * 24 * 3], 32, 24, &metadata).expect("png")

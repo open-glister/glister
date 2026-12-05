@@ -457,6 +457,7 @@ fn photo_plan(
         gps: None,
         title: None,
         comment: None,
+        image_description: None,
         capture_modes: CaptureModes {
             panorama,
             ..CaptureModes::default()

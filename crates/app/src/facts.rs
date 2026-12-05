@@ -62,9 +62,13 @@ pub fn read_file_and_sidecar(
 ) -> Option<FileFacts> {
     let file = fs::metadata(path).ok()?;
     let sidecar = sidecar.and_then(metadata::read_sidecar);
+    let mut image_description = None;
     let facts = match kind {
         MediaKind::Photo => match metadata::read_photo_metadata(path) {
-            Ok(metadata) => photo_facts(path, name, &metadata),
+            Ok(metadata) => {
+                image_description = metadata.image_description.clone();
+                photo_facts(path, name, &metadata)
+            }
             Err(MetadataError::Io(_)) => return None,
             Err(MetadataError::UnsupportedFormat) => FileFacts::default(),
         },
@@ -90,7 +94,12 @@ pub fn read_file_and_sidecar(
             .and_then(|sidecar| sidecar.captured)
             .and_then(capture_time),
         sidecar_title: sidecar.as_ref().and_then(|sidecar| sidecar.title.clone()),
-        sidecar_comment: sidecar.and_then(|sidecar| sidecar.description),
+        // A description that only copies the file's EXIF ImageDescription,
+        // as darktable's does, is the camera's text, such as "OLYMPUS
+        // DIGITAL CAMERA", not the owner's comment.
+        sidecar_comment: sidecar
+            .and_then(|sidecar| sidecar.description)
+            .filter(|description| image_description.as_deref() != Some(description.trim())),
         ..facts
     })
 }
@@ -238,6 +247,7 @@ mod tests {
             }),
             title: Some("Bastille Day".to_owned()),
             comment: Some("Fireworks at 23:00".to_owned()),
+            image_description: None,
             capture_modes: metadata::CaptureModes::default(),
         }
     }
@@ -305,6 +315,41 @@ mod tests {
             })
         );
         assert_eq!(fs::read(&path).expect("photo"), jpeg);
+    }
+
+    #[test]
+    fn a_sidecar_description_copying_the_cameras_text_is_no_comment() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("photo.jpg");
+        let camera = PhotoMetadata {
+            image_description: Some("OLYMPUS DIGITAL CAMERA".to_owned()),
+            ..written_metadata()
+        };
+        let jpeg = synthetic::jpeg(&vec![128; 64 * 48 * 3], 64, 48, &camera, None).expect("jpeg");
+        fs::write(&path, &jpeg).expect("write");
+        let comment_beside = |description: &str| {
+            fs::write(
+                dir.path().join("photo.jpg.xmp"),
+                format!(
+                    r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF
+                    xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:description><rdf:Alt><rdf:li xml:lang="x-default">{description}</rdf:li>
+                    </rdf:Alt></dc:description></rdf:Description></rdf:RDF></x:xmpmeta>"#
+                ),
+            )
+            .expect("sidecar");
+            read_file(&path, MediaKind::Photo, &TimeZone::UTC)
+                .expect("facts")
+                .sidecar_comment
+        };
+
+        // darktable copies the camera's text, padded, into the sidecar.
+        assert_eq!(comment_beside("OLYMPUS DIGITAL CAMERA         "), None);
+        assert_eq!(
+            comment_beside("Harbour at dawn").as_deref(),
+            Some("Harbour at dawn")
+        );
     }
 
     #[test]

@@ -240,6 +240,7 @@ fn photo_metadata(orientation: Orientation) -> PhotoMetadata {
         gps: None,
         title: None,
         comment: None,
+        image_description: None,
         capture_modes: CaptureModes::default(),
     }
 }

@@ -40,6 +40,7 @@ fn photo(path: &Path, orientation: Orientation) {
         gps: None,
         title: None,
         comment: None,
+        image_description: None,
         capture_modes: CaptureModes::default(),
     };
     let pixels: Vec<u8> = (0..240 * 160)

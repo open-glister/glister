@@ -62,6 +62,7 @@ fn write_photo(path: &Path) -> i64 {
         gps: None,
         title: None,
         comment: None,
+        image_description: None,
         capture_modes: CaptureModes::default(),
     };
     let pixels = vec![128; 60 * 40 * 3];

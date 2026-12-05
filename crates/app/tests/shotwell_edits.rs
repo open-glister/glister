@@ -69,6 +69,7 @@ fn write_photo(path: &Path) {
         gps: None,
         title: None,
         comment: None,
+        image_description: None,
         capture_modes: CaptureModes::default(),
     };
     let pixels: Vec<u8> = (0..600 * 400)
