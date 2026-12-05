@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::embed::Embedding;
 use crate::engine::Face;
-use crate::geometry::Rect;
+use crate::geometry::{Point, Rect};
 
 pub type FaceId = u64;
 pub type PersonId = u64;
@@ -613,6 +613,57 @@ impl FaceSet {
                 }),
             });
         }
+    }
+
+    /// Moves to `into` the faces of `from` that carry user facts, `from`
+    /// being a copy of `into`'s picture that looks like it once turned
+    /// `turns` quarter turns clockwise: a duplicate removed for `into`.
+    /// Their boxes and analyses are turned to fit `into`; ids, names and
+    /// rejections stay. A face of `into` the moved face matches
+    /// ([`MATCH_IOU`]) is the same face: it goes if it carries no user
+    /// facts; if it does, it stays as the user left it, and the face of
+    /// `from` stays with `from`. Returns the faces moved.
+    pub fn adopt_user_faces(&mut self, from: PhotoId, into: PhotoId, turns: u8) -> Vec<FaceId> {
+        let turn_rect = |rect: Rect| (0..turns % 4).fold(rect, |rect, _| rect.turned_clockwise());
+        let turn_point =
+            |point: Point| (0..turns % 4).fold(point, |point, _| point.turned_clockwise());
+        let candidates: Vec<FaceId> = self
+            .by_photo
+            .get(&from)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|id| self.has_user_facts(&self.faces[id]))
+            .collect();
+        let mut moved = Vec::new();
+        for id in candidates {
+            let bounds = turn_rect(self.faces[&id].bounds);
+            let same = self
+                .by_photo
+                .get(&into)
+                .into_iter()
+                .flatten()
+                .map(|other| (self.faces[other].bounds.iou(&bounds), *other))
+                .filter(|&(overlap, _)| overlap >= MATCH_IOU)
+                .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
+            if let Some((_, other)) = same {
+                if self.has_user_facts(&self.faces[&other]) {
+                    continue;
+                }
+                self.remove(other);
+            }
+            let mut face = self.faces[&id].clone();
+            face.photo = into;
+            face.bounds = bounds;
+            if let Some(analysis) = &mut face.analysis {
+                analysis.face.bounds = turn_rect(analysis.face.bounds);
+                analysis.face.landmarks = analysis.face.landmarks.map(turn_point);
+            }
+            // `insert` replaces the face, and files it under its new photo.
+            self.insert(face);
+            moved.push(id);
+        }
+        moved
     }
 
     /// Recomputes every machine assignment and unnamed cluster from the

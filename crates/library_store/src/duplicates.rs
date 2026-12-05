@@ -64,6 +64,10 @@
 //! the first such copy showed it. Signatures are of the pictures as their
 //! files show them, so this takes each file's own orientation, which the
 //! caller reads.
+//!
+//! The faces the user named or otherwise corrected in a copy move to the
+//! kept item, turned as its file shows the picture, in the same
+//! transaction ([`glister_faces::people::FaceSet::adopt_user_faces`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -131,17 +135,18 @@ pub struct RemovedDuplicates {
     pub in_albums: Vec<MediaItemId>,
     /// Kept items turned to show as a copy moved, rotated by the user, did.
     pub turned: Vec<OrientationChanged>,
+    /// Kept items that took the faces the user named, or otherwise
+    /// corrected, in a copy moved.
+    pub faces: Vec<MediaItemId>,
     /// Groups left as they were: their kept item is gone, or in the Trash.
     pub skipped: usize,
 }
 
 /// What a copy holds that removing it would lose: the merge moves its
-/// albums, tags and favourite mark, not these. Duplicates does not mark
-/// such a copy for removal by itself.
+/// albums, tags, favourite mark, rotation and faces, not these. Duplicates
+/// does not mark such a copy for removal by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unmerged {
-    /// Faces the user named.
-    NamedFaces,
     /// A title or a comment.
     TitleOrComment,
     /// A capture time or a location the user set.
@@ -641,7 +646,6 @@ impl LibraryStore {
     pub fn unmerged(&self, items: &[MediaItemId]) -> StoreResult<HashMap<MediaItemId, Unmerged>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT id, \
-                    EXISTS (SELECT 1 FROM faces WHERE item_id = m.id AND assigned_by = 1), \
                     COALESCE(title, '') <> '' OR COALESCE(comment, '') <> '', \
                     edited & 3 <> 0 \
              FROM media_items AS m WHERE id IN rarray(?1)",
@@ -650,10 +654,8 @@ impl LibraryStore {
             .query_map([id_array(items)], |row| {
                 let id = id_from_db(row, 0, MediaItemId::new)?;
                 let unmerged = if row.get(1)? {
-                    Some(Unmerged::NamedFaces)
-                } else if row.get(2)? {
                     Some(Unmerged::TitleOrComment)
-                } else if row.get(3)? {
+                } else if row.get(2)? {
                     Some(Unmerged::EditedDateOrPlace)
                 } else {
                     None
@@ -730,8 +732,9 @@ impl LibraryStore {
 
     /// Moves to the Trash, as of `now_unix`, exactly the items each of
     /// `removals` names to remove, after merging into its kept item the
-    /// albums and tags they are in, their favourite mark, and the rotation
-    /// of the first the user rotated (see the module's documentation;
+    /// albums and tags they are in, their favourite mark, the faces the
+    /// user corrected, and the rotation of the first the user rotated (see
+    /// the module's documentation;
     /// `file_orientation` reads a file's own orientation); each group in
     /// the one transaction. Items already in the Trash, or gone, are left
     /// out. A group whose kept item is gone or in the Trash is left as it
@@ -768,6 +771,25 @@ impl LibraryStore {
             .collect();
         let mut removed = RemovedDuplicates::default();
         let transaction = self.connection.transaction()?;
+        // The face set is read, once, only when a copy has faces.
+        let removes: Vec<MediaItemId> = removals
+            .iter()
+            .flat_map(|removal| &removal.remove)
+            .copied()
+            .collect();
+        let with_faces: HashSet<MediaItemId> = listed(
+            &transaction,
+            "SELECT DISTINCT item_id FROM faces WHERE item_id IN rarray(?1)",
+            [id_array(&removes)],
+        )?
+        .into_iter()
+        .collect();
+        let mut faces = if with_faces.is_empty() {
+            None
+        } else {
+            let before = crate::faces::load(&transaction)?;
+            Some((before.clone(), before))
+        };
         for removal in removals {
             let keep = removal.keep.get();
             let present = transaction
@@ -821,6 +843,32 @@ impl LibraryStore {
                  RETURNING id",
                 params![copies_array, now_unix],
             )?;
+            if let Some((_, after)) = &mut faces {
+                let signature = |id| looks.get(id).and_then(|looks| looks.signature.as_ref());
+                let mut adopted = false;
+                for copy in moved.iter().filter(|copy| with_faces.contains(copy)) {
+                    // The quarter turns that take the copy's file picture
+                    // to the kept one's; none for the same bytes.
+                    let turns = match (signature(&removal.keep), signature(copy)) {
+                        (Some(kept), Some(copy)) => closest_turn(kept, copy),
+                        _ => 0,
+                    };
+                    let into = removal.keep.get() as u64;
+                    if !after
+                        .adopt_user_faces(copy.get() as u64, into, turns)
+                        .is_empty()
+                    {
+                        adopted = true;
+                        // Restored from the Trash, it is scanned again for
+                        // the faces it gave away.
+                        transaction
+                            .execute("DELETE FROM face_scans WHERE item_id = ?1", [copy.get()])?;
+                    }
+                }
+                if adopted {
+                    removed.faces.push(removal.keep);
+                }
+            }
             removed.moved.extend(moved);
             removed.favourites.extend(favourite);
             if let Some(&orientation) = inherits.get(&removal.keep) {
@@ -857,6 +905,9 @@ impl LibraryStore {
             if !albums.is_empty() {
                 removed.in_albums.push(removal.keep);
             }
+        }
+        if let Some((before, after)) = faces {
+            crate::faces::write_faces(&transaction, &before, &after)?;
         }
         transaction.commit()?;
         Ok(removed)

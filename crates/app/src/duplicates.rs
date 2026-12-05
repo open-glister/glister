@@ -196,7 +196,6 @@ fn shown(id: ItemId, item: &MediaItem, root: &Path, unmerged: Option<Unmerged>) 
         aspect_ratio: item.displayed_aspect_ratio(),
         unmerged: unmerged.map(|unmerged| {
             match unmerged {
-                Unmerged::NamedFaces => "Has named faces",
                 Unmerged::TitleOrComment => "Has a title or comment",
                 Unmerged::EditedDateOrPlace => "Has an edited date or place",
             }
@@ -241,6 +240,7 @@ pub(crate) fn remove(
             favourites: ids(removed.favourites),
             tagged: ids(removed.tagged),
             in_albums: ids(removed.in_albums),
+            faces: ids(removed.faces),
             turned: removed
                 .turned
                 .iter()

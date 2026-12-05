@@ -64,6 +64,17 @@ impl Rect {
             height: self.height * sy,
         }
     }
+
+    /// The box, in 0..1 fractions of a picture, where it lies once the
+    /// picture is turned a quarter turn clockwise.
+    pub fn turned_clockwise(&self) -> Rect {
+        Rect {
+            x: 1.0 - self.y - self.height,
+            y: self.x,
+            width: self.height,
+            height: self.width,
+        }
+    }
 }
 
 impl Point {
@@ -73,11 +84,20 @@ impl Point {
             y: self.y * sy,
         }
     }
+
+    /// The point, in 0..1 fractions of a picture, where it lies once the
+    /// picture is turned a quarter turn clockwise.
+    pub fn turned_clockwise(&self) -> Point {
+        Point {
+            x: 1.0 - self.y,
+            y: self.x,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Rect;
+    use super::{Point, Rect};
 
     fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
         Rect {
@@ -107,5 +127,23 @@ mod tests {
         assert_eq!(inner.overlap_of_smaller(&outer), 1.0);
         // Half of the 2×2 box lies inside.
         assert_eq!(outer.overlap_of_smaller(&rect(9.0, 0.0, 2.0, 2.0)), 0.5);
+    }
+
+    #[test]
+    fn a_quarter_turn_clockwise_takes_the_top_left_to_the_top_right() {
+        let face = rect(0.1, 0.2, 0.3, 0.1);
+        let turned = face.turned_clockwise();
+        for (got, want) in [
+            (turned.x, 0.7),
+            (turned.y, 0.1),
+            (turned.width, 0.1),
+            (turned.height, 0.3),
+        ] {
+            assert!((got - want).abs() < 1e-6, "{turned:?}");
+        }
+        let around = (0..4).fold(face, |face, _| face.turned_clockwise());
+        assert!(around.iou(&face) > 0.999);
+        let eye = Point { x: 0.1, y: 0.2 }.turned_clockwise();
+        assert!((eye.x - 0.8).abs() < 1e-6 && (eye.y - 0.1).abs() < 1e-6);
     }
 }

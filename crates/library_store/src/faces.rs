@@ -546,7 +546,7 @@ fn u64_from_db(row: &Row<'_>, index: usize) -> rusqlite::Result<u64> {
 }
 
 /// The face set as stored: one query per table.
-fn load(connection: &rusqlite::Connection) -> StoreResult<FaceSet> {
+pub(crate) fn load(connection: &rusqlite::Connection) -> StoreResult<FaceSet> {
     let next_face_id: i64 =
         connection.query_row("SELECT next_face_id FROM face_index", [], |row| row.get(0))?;
     let mut set = FaceSet::with_next_face_id(next_face_id as FaceId);
@@ -705,7 +705,7 @@ fn write_machine_pass(
 
 /// Writes what differs between `before`, as loaded, and `after`: only the
 /// faces and rejections that changed, and the face id high-water mark.
-fn write_faces(
+pub(crate) fn write_faces(
     transaction: &Transaction<'_>,
     before: &FaceSet,
     after: &FaceSet,

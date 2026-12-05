@@ -72,9 +72,10 @@ fn confirm_move(parent: Option<gtk::Window>, count: usize, groups: usize) -> Loc
     let dialog = gtk::AlertDialog::builder()
         .message(format!("Move {copies} marked in {groups} to the Trash?"))
         .detail(
-            "Only the copies marked Remove in the groups shown move. Their albums, tags and \
-             favourite mark go to the photo kept in their group first; named faces, titles and \
-             comments do not. They stay in the Trash for 30 days, and can be restored.",
+            "Only the copies marked Remove in the groups shown move. Their albums, tags, \
+             favourite mark, rotation and named faces go to the photo kept in their group \
+             first; titles and comments do not. They stay in the Trash for 30 days, and can be \
+             restored.",
         )
         .buttons(["Cancel", "Move to Trash"])
         .cancel_button(0)
@@ -195,14 +196,15 @@ impl Navigation {
                 let merged = !(removed.favourites.is_empty()
                     && removed.tagged.is_empty()
                     && removed.in_albums.is_empty()
-                    && removed.turned.is_empty());
+                    && removed.turned.is_empty()
+                    && removed.faces.is_empty());
                 let what = format!("moved {} to the Trash", items_text(&items));
                 navigation.record(
                     Entry {
                         what: if merged {
                             format!(
-                                "{what}; the photos kept got their albums, tags, favourites \
-                                 and rotations"
+                                "{what}; the photos kept got their albums, tags, favourites, \
+                                 rotations and faces"
                             )
                         } else {
                             what

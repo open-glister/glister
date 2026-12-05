@@ -334,6 +334,74 @@ fn a_rescan_reads_only_its_photos_faces() {
     assert_eq!(set.by_photo.get(&1).map(BTreeSet::len), Some(1));
 }
 
+#[test]
+fn a_duplicate_removed_hands_its_named_faces_to_the_copy_kept() {
+    let alice = unit(&[1.0]);
+    let bob = unit(&[0.0, 1.0]);
+    let carol = unit(&[0.0, 0.0, 1.0]);
+    let turn = |rect: Rect| rect.turned_clockwise();
+    // Photo 1, the copy removed; photo 2, kept, shows its picture turned a
+    // quarter turn clockwise. Faces 1 to 3 in photo 1, 4 and 5 in photo 2.
+    let mut set = FaceSet::new();
+    let mut alice_in_copy = detection(rect(0), alice.clone());
+    alice_in_copy.landmarks[0] = Point { x: 0.1, y: 0.4 };
+    set.rescan(
+        1,
+        MODEL,
+        vec![
+            alice_in_copy,
+            detection(rect(1), bob.clone()),
+            detection(rect(2), carol.clone()),
+        ],
+    );
+    let kept_detections = vec![
+        detection(turn(rect(0)), alice.clone()),
+        detection(turn(rect(1)), bob.clone()),
+    ];
+    set.rescan(2, MODEL, kept_detections.clone());
+    // Alice named in the copy only; Bob in both, otherwise; Carol in neither.
+    assign(&mut set, 1, 7);
+    set.apply(Correction::Reject { face: 1, person: 8 })
+        .expect("face");
+    assign(&mut set, 2, 8);
+    assign(&mut set, 5, 9);
+
+    assert_eq!(set.adopt_user_faces(1, 2, 1), vec![1]);
+    let moved = stored(&set, 1);
+    assert_eq!((moved.photo, moved.assignment), (2, user(7)));
+    assert!(moved.bounds.iou(&turn(rect(0))) > 0.999);
+    let analysis = &moved.analysis.as_ref().expect("analysed").face;
+    assert!(analysis.bounds.iou(&turn(rect(0))) > 0.999);
+    let eye = analysis.landmarks[0];
+    assert!((eye.x - 0.6).abs() < 1e-6 && (eye.y - 0.1).abs() < 1e-6);
+    assert!(set.rejections().contains(&(1, 8)));
+    assert!(
+        set.face(4).is_none(),
+        "the kept photo's plain face of Alice goes"
+    );
+    assert_eq!(stored(&set, 5).assignment, user(9), "the kept name stays");
+    assert_eq!(
+        stored(&set, 2).photo,
+        1,
+        "and the copy's stays with the copy"
+    );
+    assert_eq!(
+        stored(&set, 3).photo,
+        1,
+        "machine state stays with the copy"
+    );
+
+    // A later scan of the kept photo matches the face moved: no new face.
+    set.rescan(2, MODEL, kept_detections);
+    let kept: Vec<FaceId> = set
+        .faces()
+        .filter(|face| face.photo == 2)
+        .map(|face| face.id)
+        .collect();
+    assert_eq!(kept, vec![1, 5]);
+    assert_eq!(stored(&set, 1).assignment, user(7));
+}
+
 /// A square box of `side` centred on (0.5, 0.5).
 fn square(side: f32) -> Rect {
     Rect {

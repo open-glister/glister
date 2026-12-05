@@ -253,13 +253,14 @@ fn the_move_takes_exactly_the_copies_shown_marked_and_undo_brings_them_back() {
 fn a_copy_holding_what_the_merge_leaves_is_not_marked_by_itself() {
     let (library, groups) = library_with_copies();
     let named = groups[0][2];
-    library.duplicates.borrow_mut()[0].items[2].unmerged = Some("Has named faces".to_owned());
+    library.duplicates.borrow_mut()[0].items[2].unmerged =
+        Some("Has a title or comment".to_owned());
     let (window, root) = small_window(Rc::clone(&library));
     run_for(Duration::from_millis(100));
     choose_in_sidebar(&root, "Duplicates");
     run_for(Duration::from_millis(100));
 
-    assert!(label_shown(&root, "Has named faces"));
+    assert!(label_shown(&root, "Has a title or comment"));
     assert!(!card_button(&root, "remove", named).is_active());
     assert!(card_button(&root, "remove", groups[0][1]).is_active());
     assert!(label_shown(

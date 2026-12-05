@@ -527,6 +527,7 @@ fn removing_merges_albums_tags_and_the_favourite_into_the_kept_item() {
             tagged: vec![id(1)],
             in_albums: vec![id(1)],
             turned: Vec::new(),
+            faces: Vec::new(),
             skipped: 0,
         }
     );
@@ -826,16 +827,94 @@ fn copies_holding_what_the_merge_leaves_are_told_apart() {
     let unmerged = store
         .unmerged(&[id(1), id(2), id(3), id(4), id(5)])
         .expect("unmerged");
-    // A face the machine named is the machine's: rescanned on the kept
-    // photo anyway.
+    // Named faces move to the kept photo.
     assert_eq!(
         unmerged,
         HashMap::from([
-            (id(2), Unmerged::NamedFaces),
             (id(3), Unmerged::TitleOrComment),
             (id(4), Unmerged::EditedDateOrPlace),
         ])
     );
+}
+
+#[test]
+fn the_faces_named_in_a_copy_move_to_the_kept_item_turned_as_it_shows() {
+    let base = picture(10);
+    // The copy's pixels are the kept one's turned a quarter turn left.
+    let mut store = library(&[
+        (photo("kept", 300, 1), Some(base)),
+        (
+            sized(photo("copy", 200, 2), 3000, 4000),
+            Some(turned(&base, 3)),
+        ),
+    ]);
+    // Face 1, named, and face 2, the machine's, in the copy; face 3, the
+    // machine's, the same face as 1 in the kept photo.
+    store
+        .connection
+        .execute_batch(
+            "INSERT INTO persons (id, name, main_face_id) VALUES (1, 'Ada', NULL);
+             INSERT INTO faces (id, item_id, x, y, width, height, origin, status, person_id, \
+                assigned_by) VALUES (1, 2, 0.1, 0.2, 0.3, 0.1, 0, 0, 1, 1), \
+                (2, 2, 0.5, 0.5, 0.1, 0.1, 0, 0, NULL, NULL), \
+                (3, 1, 0.7, 0.1, 0.1, 0.3, 0, 0, 1, 0);
+             UPDATE persons SET main_face_id = 1;
+             UPDATE face_index SET next_face_id = 4;
+             INSERT INTO face_scans (item_id, embedder) VALUES (1, 'model'), (2, 'model');",
+        )
+        .expect("faces");
+    let removed = store
+        .remove_duplicates(
+            &[DuplicateRemoval {
+                keep: id(1),
+                remove: vec![id(2)],
+            }],
+            NOW,
+            &|_| Some(Orientation::Normal),
+        )
+        .expect("remove");
+    assert_eq!(removed.faces, [id(1)]);
+
+    // Face, photo and assigned_by of each face left, by id.
+    let faces: Vec<[Option<i64>; 3]> = store
+        .connection
+        .prepare("SELECT id, item_id, assigned_by FROM faces ORDER BY id")
+        .expect("query")
+        .query_map([], |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?]))
+        .expect("faces")
+        .collect::<rusqlite::Result<_>>()
+        .expect("faces");
+    assert_eq!(
+        faces,
+        [[Some(1), Some(1), Some(1)], [Some(2), Some(2), None]],
+        "the named face moved, the machine's stays, the kept photo's own face of Ada went"
+    );
+    let bounds: [f64; 4] = store
+        .connection
+        .query_row(
+            "SELECT x, y, width, height FROM faces WHERE id = 1",
+            [],
+            |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?]),
+        )
+        .expect("bounds");
+    for (got, want) in bounds.iter().zip([0.7, 0.1, 0.1, 0.3]) {
+        assert!((got - want).abs() < 1e-6, "{bounds:?}");
+    }
+    let main: Option<i64> = store
+        .connection
+        .query_row("SELECT main_face_id FROM persons", [], |row| row.get(0))
+        .expect("person");
+    assert_eq!(main, Some(1));
+    // The copy, restored, is scanned again for the face it gave away.
+    let scanned: Vec<i64> = store
+        .connection
+        .prepare("SELECT item_id FROM face_scans ORDER BY item_id")
+        .expect("query")
+        .query_map([], |row| row.get(0))
+        .expect("scans")
+        .collect::<rusqlite::Result<_>>()
+        .expect("scans");
+    assert_eq!(scanned, [1]);
 }
 
 #[test]

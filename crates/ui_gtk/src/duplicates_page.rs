@@ -9,7 +9,7 @@
 //! In each group one photo is kept, the one the library suggests (the
 //! most pixels, then the largest file, a capture date, the oldest import)
 //! or the one the user chose; the others are marked "Remove", but for a
-//! copy holding what the kept photo would not get (named faces, a title):
+//! copy holding what the kept photo would not get (a title, an edited date):
 //! that one says so and is left unmarked. The user can keep another, mark
 //! or unmark a copy, or say the group is "Not duplicates"; the kept photo
 //! and "Not duplicates" are stored, the marks only remembered while the

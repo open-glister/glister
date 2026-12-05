@@ -239,7 +239,7 @@ pub struct DuplicateItem {
     /// Width over height as displayed.
     pub aspect_ratio: f32,
     /// What it holds that moving it to the Trash would lose, such as
-    /// "Has named faces": Duplicates does not mark it for removal by
+    /// "Has a title or comment": Duplicates does not mark it for removal by
     /// itself. `None` when the kept photo gets all it holds.
     pub unmerged: Option<String>,
 }
@@ -272,6 +272,8 @@ pub struct RemovedDuplicates {
     pub in_albums: Vec<ItemId>,
     /// Kept items turned to show as a copy moved, rotated by the user, did.
     pub turned: Vec<ItemId>,
+    /// Kept items that took the faces the user corrected in a copy moved.
+    pub faces: Vec<ItemId>,
     /// Groups left as they were: their kept item is gone, or in the Trash.
     pub skipped: usize,
 }
