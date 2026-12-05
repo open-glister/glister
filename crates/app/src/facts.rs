@@ -57,7 +57,7 @@ pub fn read_file_and_sidecar(
     kind: MediaKind,
     zone: &TimeZone,
 ) -> Option<FileFacts> {
-    let file_size = fs::metadata(path).ok()?.len();
+    let file = fs::metadata(path).ok()?;
     let facts = match kind {
         MediaKind::Photo => match metadata::read_photo_metadata(path) {
             Ok(metadata) => photo_facts(path, &metadata),
@@ -79,7 +79,8 @@ pub fn read_file_and_sidecar(
         },
     };
     Some(FileFacts {
-        file_size: Some(file_size),
+        file_size: Some(file.len()),
+        modified_unix: file.modified().ok().map(crate::folder_import::unix_seconds),
         sidecar_captured: sidecar
             .and_then(metadata::read_sidecar_capture_time)
             .and_then(capture_time),
@@ -103,6 +104,7 @@ fn photo_facts(path: &Path, metadata: &PhotoMetadata) -> FileFacts {
     };
     FileFacts {
         file_size: None,
+        modified_unix: None,
         mime_type: (!raw).then(|| mime_type(metadata.format).to_owned()),
         captured: metadata.captured.and_then(capture_time),
         pixel_size: if raw {
@@ -328,10 +330,15 @@ mod tests {
 
         let text = dir.path().join("notes.jpg");
         fs::write(&text, b"not a picture").expect("write");
+        let modified = fs::metadata(&text)
+            .and_then(|metadata| metadata.modified())
+            .map(crate::folder_import::unix_seconds)
+            .expect("modified");
         assert_eq!(
             read_file(&text, MediaKind::Photo, &TimeZone::UTC),
             Some(FileFacts {
                 file_size: Some(13),
+                modified_unix: Some(modified),
                 ..FileFacts::default()
             })
         );

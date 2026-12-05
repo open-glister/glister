@@ -438,7 +438,7 @@ fn modified(info: &gio::FileInfo) -> Option<SystemTime> {
 }
 
 /// `time` in whole Unix seconds.
-fn unix_seconds(time: SystemTime) -> i64 {
+pub(crate) fn unix_seconds(time: SystemTime) -> i64 {
     match time.duration_since(UNIX_EPOCH) {
         Ok(after) => after.as_secs() as i64,
         Err(before) => -(before.duration().as_secs_f64().ceil() as i64),

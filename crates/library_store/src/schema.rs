@@ -747,3 +747,13 @@ ALTER TABLE preferences ADD COLUMN video_quality INTEGER NOT NULL DEFAULT 3 CHEC
 -- default. Never upscaled.
 ALTER TABLE preferences ADD COLUMN video_max_short_side INTEGER NOT NULL DEFAULT 0 CHECK (video_max_short_side IN (0, 720, 1080, 1440, 2160));
 "#;
+
+/// Migration 27: each item's file's modification time, for the library
+/// check of files changed outside Glister.
+pub(crate) const SCHEMA_V27_SQL: &str = r#"
+-- The modification time of the item's file, in Unix seconds, when it was
+-- last read (with `file_size`): a file whose size or time differs from
+-- these was changed outside Glister. NULL until the file is read again or
+-- the library check first sees it.
+ALTER TABLE media_items ADD COLUMN file_modified_unix INTEGER;
+"#;

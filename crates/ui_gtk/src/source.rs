@@ -1170,6 +1170,21 @@ pub trait LibrarySource {
     /// good. Completes with the items removed.
     fn remove_from_library(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>>;
 
+    /// Looks, once, in the background, for the files changed outside
+    /// Glister since the library read them: those whose size or
+    /// modification time differs. Their facts, thumbnails, signatures for
+    /// Duplicates and face scans are made again; each stays the same item,
+    /// with its tags, albums, dates, marks and named faces. No file is
+    /// written, and no item leaves the library; a missing file is not a
+    /// changed one. Completes with the items whose files changed, the
+    /// Trash's included, the timeline then read again; an error while the
+    /// library folder is not there.
+    fn changed_files(&self) -> LocalFuture<Result<Vec<ItemId>, String>>;
+
+    /// Forgets the stored thumbnails of `items`: they are made again from
+    /// their files when next asked for.
+    fn rebuild_thumbnails(&self, items: Vec<ItemId>) -> LocalFuture<Result<(), String>>;
+
     /// The items in the Trash, newest first, as the timeline orders them.
     fn trash(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>>;
 

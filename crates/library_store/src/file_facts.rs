@@ -22,7 +22,7 @@ use glister_domain::{
     CaptureFacts, CaptureTime, MediaItemId, MediaKind, Orientation, PixelSize, RelativePath,
 };
 use jiff::tz::TimeZone;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::{
     EditedFacts, LibraryStore, StoreError, StoreResult,
@@ -46,6 +46,9 @@ pub struct UnreadFile {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileFacts {
     pub file_size: Option<u64>,
+    /// The file's modification time, in Unix seconds: with its size, what
+    /// tells that the file changed since (`crate::changed`).
+    pub modified_unix: Option<i64>,
     pub mime_type: Option<String>,
     pub captured: Option<CaptureTime>,
     pub pixel_size: Option<PixelSize>,
@@ -130,129 +133,7 @@ impl LibraryStore {
         zone: &TimeZone,
     ) -> StoreResult<bool> {
         let transaction = self.connection.transaction()?;
-        let mut changed = false;
-        {
-            let mut timeline_columns = transaction.prepare_cached(
-                "SELECT COALESCE(captured_local, imported_at_unix), width, height, orientation, \
-                        video_duration_ms \
-                 FROM media_items WHERE id = ?1",
-            )?;
-            let mut stored = transaction.prepare_cached(concat!(
-                "SELECT file_facts_read, ",
-                described_columns!(),
-                ", sidecar_captured_local, sidecar_captured_utc_offset \
-                 FROM media_items WHERE id = ?1"
-            ))?;
-            let mut update = transaction.prepare_cached(
-                "UPDATE media_items SET \
-                    file_size = COALESCE(?2, file_size), \
-                    mime_type = COALESCE(?3, mime_type), \
-                    width = COALESCE(?4, width), height = COALESCE(?5, height), \
-                    orientation = CASE \
-                        WHEN kind = 0 \
-                         AND EXISTS (SELECT 1 FROM shotwell_items WHERE item_id = ?1) \
-                        THEN orientation ELSE COALESCE(?6, orientation) END, \
-                    video_duration_ms = COALESCE(?7, video_duration_ms), \
-                    camera_make = CASE WHEN ?8 THEN ?9 ELSE camera_make END, \
-                    camera_model = CASE WHEN ?8 THEN ?10 ELSE camera_model END, \
-                    lens = CASE WHEN ?8 THEN ?11 ELSE lens END, \
-                    f_number = CASE WHEN ?8 THEN ?12 ELSE f_number END, \
-                    exposure_time_seconds = CASE WHEN ?8 THEN ?13 ELSE exposure_time_seconds END, \
-                    iso = CASE WHEN ?8 THEN ?14 ELSE iso END, \
-                    focal_length_mm = CASE WHEN ?8 THEN ?15 ELSE focal_length_mm END, \
-                    focal_length_35mm = CASE WHEN ?8 THEN ?16 ELSE focal_length_35mm END, \
-                    capture_modes = CASE WHEN ?8 THEN ?17 ELSE capture_modes END, \
-                    file_facts_read = 1 \
-                 WHERE id = ?1",
-            )?;
-            let mut record_sidecar = transaction.prepare_cached(
-                "UPDATE media_items \
-                 SET sidecar_captured_local = ?2, sidecar_captured_utc_offset = ?3 \
-                 WHERE id = ?1",
-            )?;
-            for (id, facts) in facts {
-                let read = |statement: &mut rusqlite::CachedStatement<'_>| {
-                    statement
-                        .query_row([id.get()], |row| {
-                            Ok((
-                                row.get(0)?,
-                                row.get(1)?,
-                                row.get(2)?,
-                                row.get(3)?,
-                                row.get(4)?,
-                            ))
-                        })
-                        .optional()
-                };
-                let before: Option<TimelineColumns> = read(&mut timeline_columns)?;
-                let Some((already_read, described, edited, written)) = stored
-                    .query_row([id.get()], |row| {
-                        let (described, edited) = described_from_row(row, 1)?;
-                        Ok((
-                            row.get::<_, bool>(0)?,
-                            described,
-                            edited,
-                            captured_from_db(row, 8)?,
-                        ))
-                    })
-                    .optional()?
-                else {
-                    // Deleted meanwhile.
-                    continue;
-                };
-                let capture = facts.capture.as_ref();
-                let from_file = Described {
-                    captured: facts.captured,
-                    location: capture.and_then(|capture| capture.location),
-                    title: facts.title.clone(),
-                    comment: facts.comment.clone(),
-                };
-                let source = if already_read {
-                    Incoming::Reread
-                } else {
-                    Incoming::FirstRead
-                };
-                let from_sidecar =
-                    sidecar_time(edited, facts.captured, facts.sidecar_captured, written);
-                let (mut described, mut edited) =
-                    reconcile(described, edited, from_file, source, zone);
-                if let Some(time) = from_sidecar {
-                    described.captured = Some(time);
-                    edited = edited
-                        .union(EditedFacts::CAPTURE_TIME)
-                        .union(EditedFacts::CAPTURE_TIME_IN_GLISTER);
-                    // The sidecar holds it already: no write is due.
-                    record_sidecar.execute(params![
-                        id.get(),
-                        time.local.seconds(),
-                        time.utc_offset.map(|offset| offset.seconds()),
-                    ])?;
-                }
-                write_described(&transaction, *id, &described, edited)?;
-                update.execute(params![
-                    id.get(),
-                    facts.file_size.map(|size| size as i64),
-                    facts.mime_type,
-                    facts.pixel_size.map(PixelSize::width),
-                    facts.pixel_size.map(PixelSize::height),
-                    facts.orientation.map(Orientation::exif),
-                    facts
-                        .video_duration
-                        .map(|duration| duration.as_millis() as i64),
-                    capture.is_some(),
-                    capture.and_then(|capture| capture.camera_make.as_deref()),
-                    capture.and_then(|capture| capture.camera_model.as_deref()),
-                    capture.and_then(|capture| capture.lens.as_deref()),
-                    capture.and_then(|capture| capture.f_number),
-                    capture.and_then(|capture| capture.exposure_time_seconds),
-                    capture.and_then(|capture| capture.iso),
-                    capture.and_then(|capture| capture.focal_length_mm),
-                    capture.and_then(|capture| capture.focal_length_35mm),
-                    capture.map(|capture| capture.modes.bits()),
-                ])?;
-                changed |= read(&mut timeline_columns)? != before;
-            }
-        }
+        let changed = record_facts(&transaction, facts, zone)?;
         transaction.commit()?;
         Ok(changed)
     }
@@ -287,6 +168,139 @@ impl LibraryStore {
             },
         )?)
     }
+}
+
+/// [`LibraryStore::record_file_facts`], in `transaction`.
+pub(crate) fn record_facts(
+    transaction: &Transaction<'_>,
+    facts: &[(MediaItemId, FileFacts)],
+    zone: &TimeZone,
+) -> StoreResult<bool> {
+    let mut changed = false;
+    {
+        let mut timeline_columns = transaction.prepare_cached(
+            "SELECT COALESCE(captured_local, imported_at_unix), width, height, orientation, \
+                    video_duration_ms \
+             FROM media_items WHERE id = ?1",
+        )?;
+        let mut stored = transaction.prepare_cached(concat!(
+            "SELECT file_facts_read, ",
+            described_columns!(),
+            ", sidecar_captured_local, sidecar_captured_utc_offset \
+             FROM media_items WHERE id = ?1"
+        ))?;
+        let mut update = transaction.prepare_cached(
+            "UPDATE media_items SET \
+                file_size = COALESCE(?2, file_size), \
+                mime_type = COALESCE(?3, mime_type), \
+                width = COALESCE(?4, width), height = COALESCE(?5, height), \
+                orientation = CASE \
+                    WHEN kind = 0 \
+                     AND EXISTS (SELECT 1 FROM shotwell_items WHERE item_id = ?1) \
+                    THEN orientation ELSE COALESCE(?6, orientation) END, \
+                video_duration_ms = COALESCE(?7, video_duration_ms), \
+                camera_make = CASE WHEN ?8 THEN ?9 ELSE camera_make END, \
+                camera_model = CASE WHEN ?8 THEN ?10 ELSE camera_model END, \
+                lens = CASE WHEN ?8 THEN ?11 ELSE lens END, \
+                f_number = CASE WHEN ?8 THEN ?12 ELSE f_number END, \
+                exposure_time_seconds = CASE WHEN ?8 THEN ?13 ELSE exposure_time_seconds END, \
+                iso = CASE WHEN ?8 THEN ?14 ELSE iso END, \
+                focal_length_mm = CASE WHEN ?8 THEN ?15 ELSE focal_length_mm END, \
+                focal_length_35mm = CASE WHEN ?8 THEN ?16 ELSE focal_length_35mm END, \
+                capture_modes = CASE WHEN ?8 THEN ?17 ELSE capture_modes END, \
+                file_modified_unix = COALESCE(?18, file_modified_unix), \
+                file_facts_read = 1 \
+             WHERE id = ?1",
+        )?;
+        let mut record_sidecar = transaction.prepare_cached(
+            "UPDATE media_items \
+             SET sidecar_captured_local = ?2, sidecar_captured_utc_offset = ?3 \
+             WHERE id = ?1",
+        )?;
+        for (id, facts) in facts {
+            let read = |statement: &mut rusqlite::CachedStatement<'_>| {
+                statement
+                    .query_row([id.get()], |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                        ))
+                    })
+                    .optional()
+            };
+            let before: Option<TimelineColumns> = read(&mut timeline_columns)?;
+            let Some((already_read, described, edited, written)) = stored
+                .query_row([id.get()], |row| {
+                    let (described, edited) = described_from_row(row, 1)?;
+                    Ok((
+                        row.get::<_, bool>(0)?,
+                        described,
+                        edited,
+                        captured_from_db(row, 8)?,
+                    ))
+                })
+                .optional()?
+            else {
+                // Deleted meanwhile.
+                continue;
+            };
+            let capture = facts.capture.as_ref();
+            let from_file = Described {
+                captured: facts.captured,
+                location: capture.and_then(|capture| capture.location),
+                title: facts.title.clone(),
+                comment: facts.comment.clone(),
+            };
+            let source = if already_read {
+                Incoming::Reread
+            } else {
+                Incoming::FirstRead
+            };
+            let from_sidecar =
+                sidecar_time(edited, facts.captured, facts.sidecar_captured, written);
+            let (mut described, mut edited) = reconcile(described, edited, from_file, source, zone);
+            if let Some(time) = from_sidecar {
+                described.captured = Some(time);
+                edited = edited
+                    .union(EditedFacts::CAPTURE_TIME)
+                    .union(EditedFacts::CAPTURE_TIME_IN_GLISTER);
+                // The sidecar holds it already: no write is due.
+                record_sidecar.execute(params![
+                    id.get(),
+                    time.local.seconds(),
+                    time.utc_offset.map(|offset| offset.seconds()),
+                ])?;
+            }
+            write_described(transaction, *id, &described, edited)?;
+            update.execute(params![
+                id.get(),
+                facts.file_size.map(|size| size as i64),
+                facts.mime_type,
+                facts.pixel_size.map(PixelSize::width),
+                facts.pixel_size.map(PixelSize::height),
+                facts.orientation.map(Orientation::exif),
+                facts
+                    .video_duration
+                    .map(|duration| duration.as_millis() as i64),
+                capture.is_some(),
+                capture.and_then(|capture| capture.camera_make.as_deref()),
+                capture.and_then(|capture| capture.camera_model.as_deref()),
+                capture.and_then(|capture| capture.lens.as_deref()),
+                capture.and_then(|capture| capture.f_number),
+                capture.and_then(|capture| capture.exposure_time_seconds),
+                capture.and_then(|capture| capture.iso),
+                capture.and_then(|capture| capture.focal_length_mm),
+                capture.and_then(|capture| capture.focal_length_35mm),
+                capture.map(|capture| capture.modes.bits()),
+                facts.modified_unix,
+            ])?;
+            changed |= read(&mut timeline_columns)? != before;
+        }
+    }
+    Ok(changed)
 }
 
 fn library_root(connection: &Connection) -> StoreResult<Option<PathBuf>> {

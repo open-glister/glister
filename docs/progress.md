@@ -1044,6 +1044,25 @@
   speed on real phone videos not measured. Review fixes: quitting cancels a running job and
   waits for its thread (ffmpeg killed, working file removed); a result GStreamer cannot read at
   its frame size with a duration is skipped instead of replacing the original.
+- 2026-12-05: files changed outside Glister and "Rebuild thumbnails" (#25, branch `integrity`).
+  Schema v27 adds `media_items.file_modified_unix` (Unix seconds), stored with `file_size`
+  whenever a file's facts are read (the indexer, a replacement; it goes with the file in
+  `replace`'s file columns). Once the library opens, after the first timeline, a thread at idle
+  CPU and I/O priority lists the files read (one query), then stats them one folder at a time in
+  batches of 256: a file whose size, or known time, differs changed; only its header is read
+  again. One library job per batch with something to record, none for a batch found as it was.
+  The job checks each item still has the path seen, records the facts as a later read
+  (`record_file_facts`: edited values stay, a Shotwell photo keeps Shotwell's orientation),
+  forgets its content hash, perceptual signature and face scan (as a replacement does), and
+  learns the time of files read before v27. The cached thumbnails go; the timeline is read again,
+  the signer and, with People on, the face scanner look again: a rescan keeps the faces the user
+  named, drew or rejected, at their old boxes, and drops unnamed ones it no longer finds. A note
+  counts the files ("N files changed outside Glister: …"). Missing or unreadable files are not
+  changed; nothing is written to a file; no row is dropped. Quitting stops it between two files.
+  "Rebuild thumbnails", in the pictures' menu only, forgets the selection's cached thumbnails;
+  every view asks again. Not measured at scale; a library copied without its modification times
+  shows every file as changed once. Not done: a "Locate…" button in the viewer, and relinking
+  outside the library folder (both deferred by the maintainer).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

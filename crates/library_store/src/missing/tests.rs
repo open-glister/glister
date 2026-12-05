@@ -66,13 +66,17 @@ fn every_file_is_listed_with_its_size() {
         vec![
             StoredFile {
                 id: ids[0],
+                kind: MediaKind::Photo,
                 path: path("a/1.jpg"),
                 size: 100,
+                modified_unix: None,
             },
             StoredFile {
                 id: ids[1],
+                kind: MediaKind::Photo,
                 path: path("b/2.jpg"),
                 size: 101,
+                modified_unix: None,
             },
         ]
     );

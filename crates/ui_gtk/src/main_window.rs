@@ -77,6 +77,7 @@ use std::{
 
 use gtk::{gio, glib, prelude::*};
 
+mod changed;
 mod duplicates;
 mod heavy;
 mod missing;
@@ -2320,6 +2321,7 @@ impl Navigation {
             Action::Restore => self.restore(view.selected_items()),
             Action::DeleteForGood => self.delete_for_good(view.selected_items(), false),
             Action::RemoveFromLibrary => self.remove_from_library(view.selected_items()),
+            Action::RebuildThumbnails => self.rebuild_thumbnails(view.selected_items(), &view),
             Action::Shrink => {
                 if let Some(kind) = self.current.get().heavy_kind() {
                     self.shrink(kind, view.selected_items());
@@ -3352,6 +3354,10 @@ pub fn build_with(
                 navigation.look_for_duplicates(false);
                 if looked_for.replace(count) != Some(count) {
                     navigation.look_for_missing();
+                }
+                // Once, when the library opens.
+                if first {
+                    navigation.look_for_changed_files();
                 }
                 // Imports, replacements and the indexer's facts change
                 // which photos and videos are heavy.

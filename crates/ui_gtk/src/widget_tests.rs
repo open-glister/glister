@@ -42,6 +42,7 @@ use crate::{
     timeline_view::TimelineView,
 };
 
+mod changed;
 mod duplicates;
 mod events;
 mod header;
@@ -75,6 +76,10 @@ struct SmallLibrary {
     restored_dates: RefCell<Vec<Vec<StoredDate>>>,
     /// The items whose original is missing, with where it was expected.
     missing: RefCell<std::collections::HashMap<ItemId, PathBuf>>,
+    /// The items whose files changed outside Glister.
+    changed_files: RefCell<Vec<ItemId>>,
+    /// Every set of items whose thumbnails were rebuilt, in order.
+    rebuilt: RefCell<Vec<Vec<ItemId>>>,
     /// How many thumbnails were asked for.
     thumbnails_asked: Cell<usize>,
     /// The thumbnails that decode; the others cannot be made.
@@ -177,6 +182,8 @@ impl SmallLibrary {
             date_changes: RefCell::default(),
             restored_dates: RefCell::default(),
             missing: RefCell::default(),
+            changed_files: RefCell::default(),
+            rebuilt: RefCell::default(),
             thumbnails_asked: Cell::new(0),
             thumbnails: RefCell::default(),
             items,
@@ -862,6 +869,15 @@ impl LibrarySource for SmallLibrary {
             .filter(|item| missing.remove(item).is_some())
             .collect();
         ready(Ok(removed))
+    }
+
+    fn changed_files(&self) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        ready(Ok(self.changed_files.borrow().clone()))
+    }
+
+    fn rebuild_thumbnails(&self, items: Vec<ItemId>) -> LocalFuture<Result<(), String>> {
+        self.rebuilt.borrow_mut().push(items);
+        ready(Ok(()))
     }
 
     fn trash(&self) -> LocalFuture<Result<Vec<TimelineItem>, String>> {
@@ -2876,6 +2892,7 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "F5",
             "Hide",
             "Move to Trash",
+            "Rebuild thumbnails",
             "Remove location",
             "Select all",
             "Select none",
@@ -2910,6 +2927,7 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Move to Trash",
             "Open",
             "Open with…",
+            "Rebuild thumbnails",
             "Remove location",
             "Replace with…",
             "Select all",

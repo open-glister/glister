@@ -17,6 +17,7 @@ use crate::{
         SCHEMA_V12_SQL, SCHEMA_V13_SQL, SCHEMA_V14_SQL, SCHEMA_V15_SQL, SCHEMA_V16_SQL,
         SCHEMA_V17_SQL, SCHEMA_V18_SQL, SCHEMA_V19_SQL, SCHEMA_V20_SQL, SCHEMA_V21_SQL,
         SCHEMA_V22_SQL, SCHEMA_V23_SQL, SCHEMA_V24_SQL, SCHEMA_V25_SQL, SCHEMA_V26_SQL,
+        SCHEMA_V27_SQL,
     },
     shotwell::shotwell_levels,
 };
@@ -187,9 +188,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V26_SQL,
         then: None,
     },
+    Migration {
+        version: 27,
+        description: "each item's file's modification time",
+        sql: SCHEMA_V27_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 26;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 27;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -1624,5 +1631,29 @@ mod tests {
                 .is_err(),
             "a name is unique beside its own"
         );
+    }
+
+    #[test]
+    fn a_version_26_library_upgrades_with_no_modification_time_known() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 26).expect("version 26");
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
+                    imported_at_unix, file_facts_read) VALUES (1, 0, X'61', 10, 'image/jpeg', 0, 1);",
+            )
+            .expect("insert");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        assert_eq!(user_version(&connection), Ok(CURRENT_SCHEMA_VERSION));
+        let row: (i64, Option<i64>) = connection
+            .query_row(
+                "SELECT file_size, file_modified_unix FROM media_items WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("read");
+        assert_eq!(row, (10, None));
     }
 }

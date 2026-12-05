@@ -11,7 +11,7 @@
 //! or take out of the album shown, tag or take the tag shown off, move to
 //! the Trash (or, in the Trash, restore or delete for good), remove from
 //! the library those whose original is missing, shrink heavy pictures,
-//! select.
+//! rebuild thumbnails (the menu only), select.
 //!
 //! Each action is a window action, `selection.<name>`, enabled while it
 //! applies to the selection: the menu hides the others, and so does the
@@ -59,6 +59,7 @@ pub enum Action {
     DeleteForGood,
     RemoveFromLibrary,
     Shrink,
+    RebuildThumbnails,
     SelectAll,
     SelectNone,
 }
@@ -117,7 +118,7 @@ pub struct Selected {
 
 impl Action {
     /// Every action, in the menu's order; the header keeps it.
-    pub const ALL: [Action; 27] = [
+    pub const ALL: [Action; 28] = [
         Action::Open,
         Action::Faces,
         Action::Slideshow,
@@ -143,6 +144,7 @@ impl Action {
         Action::DeleteForGood,
         Action::RemoveFromLibrary,
         Action::Shrink,
+        Action::RebuildThumbnails,
         Action::SelectAll,
         Action::SelectNone,
     ];
@@ -171,6 +173,7 @@ impl Action {
             Action::DeleteForGood => "delete-for-good",
             Action::RemoveFromLibrary => "remove-from-library",
             Action::Shrink => "shrink",
+            Action::RebuildThumbnails => "rebuild-thumbnails",
             Action::SelectAll => "select-all",
             Action::SelectNone => "select-none",
         }
@@ -200,6 +203,7 @@ impl Action {
             Action::DeleteForGood => "Delete permanently…",
             Action::RemoveFromLibrary => "Remove from library…",
             Action::Shrink => "Shrink…",
+            Action::RebuildThumbnails => "Rebuild thumbnails",
             Action::SelectAll => "Select all",
             Action::SelectNone => "Select none",
         }
@@ -242,7 +246,8 @@ impl Action {
             | Action::Restore
             | Action::DeleteForGood
             | Action::RemoveFromLibrary
-            | Action::Shrink => 4,
+            | Action::Shrink
+            | Action::RebuildThumbnails => 4,
             Action::SelectAll | Action::SelectNone => SELECTION_SECTION,
         }
     }
@@ -275,7 +280,8 @@ impl Action {
             | Action::Unhide
             | Action::SetEventCover
             | Action::MoveToNewEvent
-            | Action::ReplaceWith => InHeader::No,
+            | Action::ReplaceWith
+            | Action::RebuildThumbnails => InHeader::No,
             Action::SelectNone => InHeader::Icon("window-close-symbolic"),
             Action::Share(_) => InHeader::Share,
         }
@@ -350,6 +356,8 @@ impl Action {
             Action::RemoveFromLibrary => organised && selected.missing,
             // Only in Heavy pictures, one run at a time.
             Action::Shrink => organised && selected.heavy,
+            // Made from the originals: one at least must be there.
+            Action::RebuildThumbnails => organised && selected.originals_missing < selected.count,
             Action::SelectAll => selected.count < selected.total,
             Action::SelectNone => selected.count > 0,
         }
@@ -640,6 +648,7 @@ mod tests {
                 AddToAlbum,
                 AddTag,
                 MoveToTrash,
+                RebuildThumbnails,
                 SelectAll,
                 SelectNone
             ]
@@ -662,6 +671,7 @@ mod tests {
                 AddToAlbum,
                 AddTag,
                 MoveToTrash,
+                RebuildThumbnails,
                 SelectAll,
                 SelectNone
             ]
@@ -681,6 +691,7 @@ mod tests {
                 AddToAlbum,
                 AddTag,
                 MoveToTrash,
+                RebuildThumbnails,
                 SelectAll,
                 SelectNone
             ]
@@ -698,6 +709,7 @@ mod tests {
                 AddToAlbum,
                 AddTag,
                 MoveToTrash,
+                RebuildThumbnails,
                 SelectAll,
                 SelectNone
             ]
@@ -715,6 +727,7 @@ mod tests {
                 AddToAlbum,
                 AddTag,
                 MoveToTrash,
+                RebuildThumbnails,
                 SelectNone
             ]
         );
@@ -734,6 +747,20 @@ mod tests {
             }),
             [SelectAll]
         );
+    }
+
+    #[test]
+    fn thumbnails_are_rebuilt_while_an_original_is_there() {
+        let offered = |originals_missing: usize| {
+            applying(&Selected {
+                originals_missing,
+                ..selected(3, None, false)
+            })
+            .contains(&Action::RebuildThumbnails)
+        };
+        assert!(offered(0));
+        assert!(offered(2));
+        assert!(!offered(3));
     }
 
     #[test]

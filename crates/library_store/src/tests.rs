@@ -1043,6 +1043,7 @@ fn the_library_root_is_set_once() {
 fn read_facts() -> FileFacts {
     FileFacts {
         file_size: Some(3_500_000),
+        modified_unix: None,
         mime_type: Some("image/jpeg".to_owned()),
         captured: Some(CaptureTime {
             local: LocalDateTime::from_seconds(NOV_28_2026 + 3600),

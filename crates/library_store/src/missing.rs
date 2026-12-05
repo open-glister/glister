@@ -10,12 +10,12 @@
 
 use std::path::Path;
 
-use glister_domain::{MediaItemId, RelativePath};
+use glister_domain::{MediaItemId, MediaKind, RelativePath};
 use rusqlite::{OptionalExtension, params};
 
 use crate::{
     LibraryStore, StoreResult,
-    codec::{id_from_db, path_from_db, path_to_db},
+    codec::{id_from_db, kind_from_db, path_from_db, path_to_db},
     trash::{DELETE_CHUNK, delete_chunk},
 };
 
@@ -23,9 +23,28 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredFile {
     pub id: MediaItemId,
+    pub kind: MediaKind,
     pub path: RelativePath,
     /// Its size in bytes, when it was last read.
     pub size: u64,
+    /// Its modification time, in Unix seconds, when it was last read, if
+    /// known (`crate::changed`).
+    pub modified_unix: Option<i64>,
+}
+
+/// The columns [`stored_file`] reads, in its order.
+pub(crate) const STORED_FILE_COLUMNS: &str =
+    "id, kind, relative_path, file_size, file_modified_unix";
+
+/// The [`StoredFile`] of a row of [`STORED_FILE_COLUMNS`].
+pub(crate) fn stored_file(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredFile> {
+    Ok(StoredFile {
+        id: id_from_db(row, 0, MediaItemId::new)?,
+        kind: kind_from_db(row, 1)?,
+        path: path_from_db(row, 2)?,
+        size: u64::try_from(row.get::<_, i64>(3)?).unwrap_or_default(),
+        modified_unix: row.get(4)?,
+    })
 }
 
 impl LibraryStore {
@@ -33,15 +52,9 @@ impl LibraryStore {
     pub fn stored_files(&self) -> StoreResult<Vec<StoredFile>> {
         let mut statement = self
             .connection
-            .prepare_cached("SELECT id, relative_path, file_size FROM media_items")?;
+            .prepare_cached(&format!("SELECT {STORED_FILE_COLUMNS} FROM media_items"))?;
         let files = statement
-            .query_map([], |row| {
-                Ok(StoredFile {
-                    id: id_from_db(row, 0, MediaItemId::new)?,
-                    path: path_from_db(row, 1)?,
-                    size: u64::try_from(row.get::<_, i64>(2)?).unwrap_or_default(),
-                })
-            })?
+            .query_map([], stored_file)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(files)
     }

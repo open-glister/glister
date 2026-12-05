@@ -226,6 +226,7 @@ fn read_new_file(
             .map(|capture| capture.modes)
             .unwrap_or_default(),
         content_hash: copied.hash,
+        modified_unix: facts.modified_unix,
     })
 }
 
@@ -525,11 +526,12 @@ pub(crate) fn recover(store: &mut LibraryStore, root: Option<&Path>, files: &dyn
     eprintln!("glister: replace: {undone} replacements a stop interrupted were undone");
 }
 
-/// Forgets the cached thumbnails of `items`, whose files changed.
-fn forget_thumbnails(cache: &ThumbnailCache, items: &[MediaItemId]) {
+/// Forgets the cached thumbnails of `items` in `cache`, whose files
+/// changed: they are made again from their files when next shown.
+pub(crate) fn forget_thumbnails(cache: &ThumbnailCache, items: &[MediaItemId]) {
     for item in items {
         if let Err(error) = cache.remove(&thumbnail_key(item_id(*item))) {
-            eprintln!("glister: replace: a cached thumbnail stays: {error}");
+            eprintln!("glister: a cached thumbnail stays: {error}");
         }
     }
 }

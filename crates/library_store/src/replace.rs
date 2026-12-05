@@ -10,14 +10,15 @@
 //! the replaced file is the item's once more, and the other one takes its
 //! place in the Trash. Doing it twice is doing nothing.
 //!
-//! What belongs to a file goes with it: its path, size, type, pixel size,
-//! orientation, duration, content hash, capture modes, and Shotwell's
-//! record of it (`shotwell_items`), whose edits and orientation describe
-//! that file. The item's perceptual signature and face scan are forgotten,
-//! so Duplicates and People look at the new file; a rescan keeps the names
-//! of the faces it finds where they were. The item's capture time stays,
-//! marked edited: it is no longer the new file's, which editing tools
-//! often strip or rewrite, and the sidecar writer mirrors it.
+//! What belongs to a file goes with it: its path, size, modification
+//! time, type, pixel size, orientation, duration, content hash, capture
+//! modes, and Shotwell's record of it (`shotwell_items`), whose edits and
+//! orientation describe that file. The item's perceptual signature and
+//! face scan are forgotten, so Duplicates and People look at the new file;
+//! a rescan keeps the names of the faces it finds where they were. The
+//! item's capture time stays, marked edited: it is no longer the new
+//! file's, which editing tools often strip or rewrite, and the sidecar
+//! writer mirrors it.
 //!
 //! The store never touches a file. The caller journals the replacement
 //! first ([`LibraryStore::journal_replacement`]), changes the names, then
@@ -40,7 +41,7 @@ use crate::{
 /// The columns of `media_items` that describe its file rather than the
 /// item, which go with the file.
 const FILE_COLUMNS: &str = "relative_path, file_size, mime_type, width, height, orientation, \
-     video_duration_ms, content_hash, capture_modes, file_facts_read";
+     video_duration_ms, content_hash, capture_modes, file_facts_read, file_modified_unix";
 
 /// The values of [`FILE_COLUMNS`], as stored.
 type FileValues = Vec<Value>;
@@ -57,6 +58,8 @@ pub struct NewFile {
     pub video_duration: Option<Duration>,
     pub capture_modes: CaptureModes,
     pub content_hash: ContentHash,
+    /// Its modification time, in Unix seconds, if known.
+    pub modified_unix: Option<i64>,
 }
 
 /// A new file copied in for a replacement.
@@ -154,7 +157,7 @@ fn file_values(
             "SELECT {FILE_COLUMNS} FROM media_items WHERE id = ?1"
         ))?
         .query_row([item.get()], |row| {
-            (0..10).map(|index| row.get::<_, Value>(index)).collect()
+            (0..11).map(|index| row.get::<_, Value>(index)).collect()
         })
         .optional()?)
 }
@@ -169,7 +172,8 @@ fn write_file_values(
         .prepare_cached(
             "UPDATE media_items SET relative_path = ?2, file_size = ?3, mime_type = ?4, \
                 width = ?5, height = ?6, orientation = ?7, video_duration_ms = ?8, \
-                content_hash = ?9, capture_modes = ?10, file_facts_read = ?11 \
+                content_hash = ?9, capture_modes = ?10, file_facts_read = ?11, \
+                file_modified_unix = ?12 \
              WHERE id = ?1",
         )?
         .execute(params_from_iter(
@@ -195,13 +199,17 @@ fn new_file_values(path: &RelativePath, new: &NewFile) -> FileValues {
         Value::Blob(new.content_hash.0.to_vec()),
         Value::Integer(new.capture_modes.bits().into()),
         Value::Integer(1),
+        new.modified_unix.map_or(Value::Null, Value::Integer),
     ]
 }
 
 /// Forgets what was looked at in the files of `items`, now others: their
 /// perceptual signatures and face scans, which Duplicates and People make
 /// again.
-fn forget_looks(transaction: &Transaction<'_>, items: &[MediaItemId]) -> StoreResult<()> {
+pub(crate) fn forget_looks(
+    transaction: &Transaction<'_>,
+    items: &[MediaItemId],
+) -> StoreResult<()> {
     let items = crate::items::id_array(items);
     transaction.execute(
         "DELETE FROM picture_signatures WHERE item_id IN rarray(?1)",
@@ -335,7 +343,7 @@ impl LibraryStore {
                      SELECT kind, captured_local, captured_utc_offset, imported_at_unix, \
                         import_batch, camera_make, camera_model, lens, f_number, \
                         exposure_time_seconds, iso, focal_length_mm, focal_length_35mm, \
-                        latitude, longitude, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12 \
+                        latitude, longitude, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13 \
                      FROM media_items WHERE id = ?1 \
                      RETURNING id"
                 ))?

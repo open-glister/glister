@@ -58,6 +58,7 @@ fn new_file() -> NewFile {
         video_duration: None,
         capture_modes: CaptureModes::empty(),
         content_hash: ContentHash([3; 32]),
+        modified_unix: Some(1_800_000_000),
     }
 }
 

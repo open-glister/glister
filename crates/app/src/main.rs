@@ -187,6 +187,8 @@ fn main() -> ExitCode {
     // Nor is the library source: stop a "Shrink…" under way, whose
     // `ffmpeg` would otherwise encode on for hours.
     source.stop_shrinking();
+    // And the check for changed files, which stops between two files.
+    source.stop_checking();
     exit.into()
 }
 

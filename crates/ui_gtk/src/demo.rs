@@ -1125,6 +1125,14 @@ impl LibrarySource for DemoSource {
         Box::pin(std::future::ready(Ok(Vec::new())))
     }
 
+    fn changed_files(&self) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
+    fn rebuild_thumbnails(&self, _items: Vec<ItemId>) -> LocalFuture<Result<(), String>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
     fn photo_rescaling(&self) -> LocalFuture<Result<PhotoRescaling, String>> {
         Box::pin(std::future::ready(Ok(self.photo_rescaling.get())))
     }

@@ -16,6 +16,7 @@ use rusqlite::Connection;
 
 mod albums;
 mod capture_times;
+mod changed;
 mod codec;
 mod content;
 mod duplicates;

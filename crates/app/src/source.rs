@@ -45,6 +45,7 @@ use glister_ui_gtk::source::{
 use gtk::{gdk, gio, glib, prelude::*};
 
 use crate::{
+    changed,
     details::{item_details, timeline_item},
     duplicates, export,
     folder_import::{self, Failure, ImportError},
@@ -118,6 +119,10 @@ pub struct StoreSource {
     /// The last "Shrink…" job: what stops it, and its thread, which
     /// [`StoreSource::stop_shrinking`] waits for on quit.
     shrinking: RefCell<Option<(Arc<AtomicBool>, thread::JoinHandle<()>)>>,
+    /// The check for files changed outside Glister, while it runs: what
+    /// stops it, and its thread, which [`StoreSource::stop_checking`]
+    /// waits for on quit.
+    checking: RefCell<Option<(Arc<AtomicBool>, thread::JoinHandle<()>)>>,
 }
 
 /// The timeline or the Trash, with what each item's thumbnail is made from.
@@ -166,6 +171,7 @@ impl StoreSource {
             scanner: RefCell::default(),
             folder_scan: Rc::default(),
             shrinking: RefCell::default(),
+            checking: RefCell::default(),
         }
     }
 
@@ -970,6 +976,19 @@ impl StoreSource {
         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         if thread.join().is_err() {
             eprintln!("glister: the shrinking thread panicked");
+        }
+    }
+
+    /// Stops the check for files changed outside Glister, if it runs, and
+    /// waits for it: it stops between two files. Called once the
+    /// application has quit.
+    pub fn stop_checking(&self) {
+        let Some((cancel, thread)) = self.checking.take() else {
+            return;
+        };
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        if thread.join().is_err() {
+            eprintln!("glister: the check for changed files panicked");
         }
     }
 
@@ -2459,6 +2478,59 @@ impl LibrarySource for StoreSource {
                 started.elapsed().as_secs_f64() * 1000.0
             );
             Ok(missing.into_iter().map(item_id).collect())
+        })
+    }
+
+    fn changed_files(&self) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let started = Instant::now();
+        let (library, cache) = (self.library.clone(), self.cache.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancel);
+        let (checking, thread) = on_joinable_thread("glister-changed", move || {
+            // Only when nothing else wants the processor or the disk.
+            if let Err(error) = glister_faces::priority::make_current_thread_idle() {
+                eprintln!("glister: the check for changed files runs at normal priority: {error}");
+            }
+            changed::check(&library, &cache, &stop)
+        });
+        if let Some(thread) = thread {
+            self.checking.replace(Some((cancel, thread)));
+        }
+        let (library, changed, indexer, scanner) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.indexer.clone(),
+            self.scanner.borrow().clone(),
+        );
+        Box::pin(async move {
+            let report = checking
+                .recv()
+                .await
+                .map_err(|_| "Cannot look for changed files.".to_owned())??;
+            if !report.changed.is_empty() {
+                replaced(&library, &changed, &indexer, &scanner);
+            }
+            glister_profiler::profile!(
+                "changed: {} files changed outside Glister{}, looked for in {:.1}ms",
+                report.changed.len(),
+                if report.cancelled { " (stopped)" } else { "" },
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            Ok(report.changed.into_iter().map(item_id).collect())
+        })
+    }
+
+    fn rebuild_thumbnails(&self, items: Vec<ItemId>) -> LocalFuture<Result<(), String>> {
+        let (items, cache) = (media_items(&items), self.cache.clone());
+        // Off the main loop: removing them waits on the disk.
+        let forgetting = on_thread("glister-thumbnails", move || {
+            replace::forget_thumbnails(&cache, &items);
+        });
+        Box::pin(async move {
+            forgetting
+                .recv()
+                .await
+                .map_err(|_| "Cannot rebuild the thumbnails.".to_owned())
         })
     }
 

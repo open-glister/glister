@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+mod changed;
 mod details;
 pub mod devices;
 mod duplicates;
