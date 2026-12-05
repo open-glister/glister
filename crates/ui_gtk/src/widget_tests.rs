@@ -3009,7 +3009,6 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Move to Trash",
             "Print…",
             "Rebuild thumbnails",
-            "Remove location",
             "Select all",
             "Select none",
             "Send by email…",
@@ -3046,7 +3045,6 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Open with…",
             "Print…",
             "Rebuild thumbnails",
-            "Remove location",
             "Replace with…",
             "Select all",
             "Select none",
@@ -3055,6 +3053,7 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Shift+Ctrl+A",
             "Shift+Ctrl+D",
             "Shift+Ctrl+E",
+            "Show in folder",
             "Slideshow"
         ]
     );

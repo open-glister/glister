@@ -2390,6 +2390,11 @@ impl Navigation {
                     self.replace_with(item);
                 }
             }
+            Action::ShowInFolder => {
+                if let Some((_, item)) = view.single_selected() {
+                    self.show_in_folder(&item);
+                }
+            }
             Action::Export => self.export(view.selected_items()),
             Action::Print => self.print(view.selected_items()),
             Action::Share(share) => self.share(
@@ -2907,7 +2912,7 @@ fn follow_selection(view: &TimelineView, host: &gtk::Box, navigation: &Rc<Naviga
             return;
         };
         let menu = gtk::PopoverMenu::from_model(Some(&navigation.selection.menu));
-        navigation.selection.add_location_check(&menu);
+        navigation.selection.remove_location_again();
         menu.set_has_arrow(false);
         menu.set_halign(gtk::Align::Start);
         menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(

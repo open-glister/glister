@@ -68,6 +68,14 @@ impl Desktop for RecordingDesktop {
         self.record("open with", vec![file])
     }
 
+    fn show_in_folder(
+        &self,
+        _parent: Option<gtk::Window>,
+        file: PathBuf,
+    ) -> LocalFuture<Result<(), String>> {
+        self.record("show in folder", vec![file])
+    }
+
     fn set_wallpaper(
         &self,
         _parent: Option<gtk::Window>,

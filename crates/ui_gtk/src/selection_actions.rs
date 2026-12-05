@@ -39,6 +39,8 @@ pub const GROUP: &str = "selection";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Open,
+    /// The file manager, on the picture's file.
+    ShowInFolder,
     Faces,
     Slideshow,
     ChangeDate,
@@ -122,8 +124,9 @@ pub struct Selected {
 
 impl Action {
     /// Every action, in the menu's order; the header keeps it.
-    pub const ALL: [Action; 29] = [
+    pub const ALL: [Action; 30] = [
         Action::Open,
+        Action::ShowInFolder,
         Action::Faces,
         Action::Slideshow,
         Action::ChangeDate,
@@ -157,6 +160,7 @@ impl Action {
     pub fn name(self) -> &'static str {
         match self {
             Action::Open => "open",
+            Action::ShowInFolder => "show-in-folder",
             Action::Faces => "faces",
             Action::Slideshow => "slideshow",
             Action::ChangeDate => "change-date",
@@ -188,6 +192,7 @@ impl Action {
     pub fn label(self) -> &'static str {
         match self {
             Action::Open => "Open",
+            Action::ShowInFolder => "Show in folder",
             Action::Faces => "Faces in this photo…",
             Action::Slideshow => "Slideshow",
             Action::ChangeDate => "Change date…",
@@ -232,6 +237,7 @@ impl Action {
     fn section(self) -> u8 {
         match self {
             Action::Open
+            | Action::ShowInFolder
             | Action::Faces
             | Action::Slideshow
             | Action::ChangeDate
@@ -286,6 +292,7 @@ impl Action {
             // The header stays uncrowded: the menu offers them.
             Action::Hide
             | Action::Unhide
+            | Action::ShowInFolder
             | Action::SetEventCover
             | Action::MoveToNewEvent
             | Action::ReplaceWith
@@ -324,6 +331,8 @@ impl Action {
         let trashed = selected.count > 0 && selected.trash;
         match self {
             Action::Open => selected.single.is_some(),
+            // One file, there to be shown; the Trash keeps files in place.
+            Action::ShowInFolder => selected.single.is_some() && selected.originals_missing == 0,
             Action::Faces => {
                 selected.people
                     && !selected.trash
@@ -424,9 +433,9 @@ impl SelectionActions {
                 menu.append_section(None, &section);
                 section = gio::Menu::new();
             }
-            // "Remove location" heads the ways to share it applies to.
+            // "Remove location" heads the ways to share it applies to, in
+            // the header's Share menu only.
             if action == Action::Share(Share::Email) {
-                section.append_item(&crate::share::location_item());
                 without_location.append_item(&crate::share::location_item());
             }
             let item = gio::MenuItem::new(Some(action.label()), Some(&detailed));
@@ -496,11 +505,11 @@ impl SelectionActions {
         }
     }
 
-    /// Adds the "Remove location" check, on, to `menu`, built from
-    /// [`Self::menu`] or the header's Share menu.
-    pub fn add_location_check(&self, menu: &gtk::PopoverMenu) {
-        let shown = self.is_enabled(Action::Share(Share::Email));
-        crate::share::add_location_check(menu, &self.remove_location, shown);
+    /// Called as the context menu opens: it has no "Remove location"
+    /// check, so what it shares goes without location, the check's
+    /// state as a Share menu opens.
+    pub fn remove_location_again(&self) {
+        self.remove_location.set(true);
     }
 
     /// Whether "Remove location" is on in the menu last opened.
@@ -647,6 +656,7 @@ mod tests {
             applying(&selected(1, photo.clone(), true)),
             [
                 Open,
+                ShowInFolder,
                 Faces,
                 Slideshow,
                 ChangeDate,
@@ -672,6 +682,7 @@ mod tests {
             applying(&selected(1, photo.clone(), false)),
             [
                 Open,
+                ShowInFolder,
                 Slideshow,
                 ChangeDate,
                 ReplaceWith,
@@ -695,6 +706,7 @@ mod tests {
             applying(&selected(1, video, true)),
             [
                 Open,
+                ShowInFolder,
                 Slideshow,
                 ChangeDate,
                 Export,
@@ -755,7 +767,14 @@ mod tests {
                 trash: true,
                 ..selected(1, photo, true)
             }),
-            [Open, Restore, DeleteForGood, SelectAll, SelectNone]
+            [
+                Open,
+                ShowInFolder,
+                Restore,
+                DeleteForGood,
+                SelectAll,
+                SelectNone
+            ]
         );
         assert_eq!(
             applying(&Selected {

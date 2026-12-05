@@ -149,6 +149,14 @@ pub trait Desktop {
         file: PathBuf,
     ) -> LocalFuture<Result<(), String>>;
 
+    /// Opens the folder holding `file` in the file manager, `file`
+    /// selected.
+    fn show_in_folder(
+        &self,
+        parent: Option<gtk::Window>,
+        file: PathBuf,
+    ) -> LocalFuture<Result<(), String>>;
+
     /// Offers `file` as the desktop's wallpaper, with a preview to
     /// confirm.
     fn set_wallpaper(
@@ -237,6 +245,31 @@ impl Desktop for Portals {
                 glib::Variant::tuple_from_iter(["".to_variant(), options.end()])
             },
         )
+    }
+
+    fn show_in_folder(
+        &self,
+        parent: Option<gtk::Window>,
+        file: PathBuf,
+    ) -> LocalFuture<Result<(), String>> {
+        // The OpenURI portal, or the file manager's `ShowItems` without it.
+        let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(file)));
+        Box::pin(async move {
+            match launcher
+                .open_containing_folder_future(parent.as_ref())
+                .await
+            {
+                Ok(()) => Ok(()),
+                Err(error)
+                    if error.matches(gtk::DialogError::Dismissed)
+                        || error.matches(gtk::DialogError::Cancelled)
+                        || error.matches(gio::IOErrorEnum::Cancelled) =>
+                {
+                    Ok(())
+                }
+                Err(error) => Err(error.message().to_owned()),
+            }
+        })
     }
 
     fn open_with(

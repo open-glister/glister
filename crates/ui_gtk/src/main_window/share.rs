@@ -78,6 +78,25 @@ impl Navigation {
         self.hand_over(share, files, || {});
     }
 
+    /// Opens the folder of `item`'s original in the file manager.
+    pub(super) fn show_in_folder(self: &Rc<Self>, item: &TimelineItem) {
+        let Some(files) = self.originals(std::slice::from_ref(item)) else {
+            return;
+        };
+        let parent = self.stack.root().and_downcast::<gtk::Window>();
+        let asked = self.desktop.show_in_folder(parent, files[0].clone());
+        let navigation = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            if let Err(error) = asked.await
+                && let Some(navigation) = navigation.upgrade()
+            {
+                navigation
+                    .notifications
+                    .show(&format!("Cannot show its folder: {error}"));
+            }
+        });
+    }
+
     /// Hands `files` to the desktop as `share` says; if it refuses them,
     /// notes why and runs `refused`.
     fn hand_over(
