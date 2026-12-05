@@ -1275,7 +1275,15 @@
   rotation of a copy moved that the user rotated in Glister or Shotwell, unless rotated itself
   (not undone with the move, as merged tags are not). Dated photos look for copies by capture
   time instead of by bins, which keeps grouping near its earlier time.
-- 2026-12-05: face crops of a photo rotated or edited are cut from the picture as shown.
+- 2026-12-05: face crops of a photo rotated or edited are cut from the picture as shown; the
+  mapping runs on the crop thread, and People's avatars are cut again after a rotation.
+- 2026-12-05: Empty Trash is in the danger colour and says what emptying frees ("Empty Trash
+  (4.2 GB)…"), the sum of the trashed files' sizes.
+- 2026-12-05: Duplicates no longer hold back a copy with named faces: the faces the user named or
+  corrected move to the photo kept, turned as its file shows the picture, with their ids, names
+  and rejections; the kept photo's own unnamed detection of the same face goes, one the user named
+  there wins. The copy is scanned again if restored (not undone with the move, as merged tags are
+  not).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
