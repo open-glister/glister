@@ -4,7 +4,8 @@
 //! What can be done with the selection of the timeline shown: one list,
 //! [`Action::ALL`], which feeds both the header (while something is
 //! selected) and the pictures' context menu: open, play a slideshow,
-//! change the date, replace a photo's file (the menu only), export copies, share (send by email, open with, copy
+//! change the date, replace a photo's file (the menu only), export copies, print the photos (the
+//! menu only), share (send by email, open with, copy
 //! the originals, set as wallpaper: [`crate::share`]), mark as favourites,
 //! hide or show again, make the cover of the event shown or move to a new
 //! event (the menu only), add to an album
@@ -43,6 +44,7 @@ pub enum Action {
     ChangeDate,
     ReplaceWith,
     Export,
+    Print,
     Share(Share),
     AddFavourite,
     RemoveFavourite,
@@ -88,6 +90,8 @@ const SELECTION_SECTION: u8 = 5;
 pub struct Selected {
     /// How many items are selected.
     pub count: usize,
+    /// How many of the selected items are photos.
+    pub photos: usize,
     /// How many items the timeline shows.
     pub total: usize,
     /// The selected item, while exactly one is.
@@ -118,13 +122,14 @@ pub struct Selected {
 
 impl Action {
     /// Every action, in the menu's order; the header keeps it.
-    pub const ALL: [Action; 28] = [
+    pub const ALL: [Action; 29] = [
         Action::Open,
         Action::Faces,
         Action::Slideshow,
         Action::ChangeDate,
         Action::ReplaceWith,
         Action::Export,
+        Action::Print,
         Action::Share(Share::Email),
         Action::Share(Share::OpenWith),
         Action::Share(Share::Copy),
@@ -157,6 +162,7 @@ impl Action {
             Action::ChangeDate => "change-date",
             Action::ReplaceWith => "replace-with",
             Action::Export => "export",
+            Action::Print => "print",
             Action::Share(share) => share.name(),
             Action::AddFavourite => "add-favourite",
             Action::RemoveFavourite => "remove-favourite",
@@ -187,6 +193,7 @@ impl Action {
             Action::ChangeDate => "Change date…",
             Action::ReplaceWith => "Replace with…",
             Action::Export => "Export…",
+            Action::Print => "Print…",
             Action::Share(share) => share.label(),
             Action::AddFavourite => "Add to favourites",
             Action::RemoveFavourite => "Remove from favourites",
@@ -229,7 +236,8 @@ impl Action {
             | Action::Slideshow
             | Action::ChangeDate
             | Action::ReplaceWith
-            | Action::Export => 0,
+            | Action::Export
+            | Action::Print => 0,
             Action::Share(share) if share.may_remove_location() => 1,
             Action::Share(_) => 2,
             Action::AddFavourite
@@ -281,6 +289,7 @@ impl Action {
             | Action::SetEventCover
             | Action::MoveToNewEvent
             | Action::ReplaceWith
+            | Action::Print
             | Action::RebuildThumbnails => InHeader::No,
             Action::SelectNone => InHeader::Icon("window-close-symbolic"),
             Action::Share(_) => InHeader::Share,
@@ -293,6 +302,7 @@ impl Action {
             Action::Slideshow => Command::Slideshow,
             Action::ChangeDate => Command::ChangeDate,
             Action::Export => Command::Export,
+            Action::Print => Command::Print,
             Action::Share(Share::Copy) => Command::Copy,
             Action::AddFavourite | Action::RemoveFavourite => Command::Favourite,
             Action::AddTag => Command::AddTag,
@@ -307,8 +317,8 @@ impl Action {
     /// Whether the action applies to `selected`. In the Trash, a picture
     /// can only be opened, restored or deleted for good. A slideshow plays
     /// the selection, or the whole view when one item at most is selected,
-    /// so it applies without a selection. Sharing needs every selected
-    /// item's original.
+    /// so it applies without a selection. Sharing and printing need every
+    /// selected item's original; printing, a photo among them.
     pub fn applies(self, selected: &Selected) -> bool {
         let organised = selected.count > 0 && !selected.trash;
         let trashed = selected.count > 0 && selected.trash;
@@ -324,6 +334,7 @@ impl Action {
             }
             Action::Slideshow => selected.total > 0 && !selected.trash,
             Action::ChangeDate | Action::Export => organised,
+            Action::Print => organised && selected.photos > 0 && selected.originals_missing == 0,
             // A photo's file, there to be replaced.
             Action::ReplaceWith => {
                 !selected.trash
@@ -584,8 +595,13 @@ mod tests {
     use crate::demo::generate_items;
 
     fn selected(count: usize, single: Option<TimelineItem>, people: bool) -> Selected {
+        let photos = match &single {
+            Some(item) => usize::from(item.kind == MediaKind::Photo),
+            None => count,
+        };
         Selected {
             count,
+            photos,
             total: 10,
             single,
             favourites: 0,
@@ -636,6 +652,7 @@ mod tests {
                 ChangeDate,
                 ReplaceWith,
                 Export,
+                Print,
                 email,
                 open_with,
                 copy,
@@ -659,6 +676,7 @@ mod tests {
                 ChangeDate,
                 ReplaceWith,
                 Export,
+                Print,
                 email,
                 open_with,
                 copy,
@@ -699,6 +717,7 @@ mod tests {
                 Slideshow,
                 ChangeDate,
                 Export,
+                Print,
                 email,
                 copy,
                 AddFavourite,
@@ -717,6 +736,7 @@ mod tests {
                 Slideshow,
                 ChangeDate,
                 Export,
+                Print,
                 email,
                 copy,
                 AddFavourite,
@@ -744,6 +764,36 @@ mod tests {
             }),
             [SelectAll]
         );
+    }
+
+    #[test]
+    fn printing_needs_a_photo_selected_with_its_original() {
+        let offered = |selected: Selected| applying(&selected).contains(&Action::Print);
+        // Nothing selected.
+        assert!(!offered(selected(0, None, false)));
+        // Only videos.
+        assert!(!offered(Selected {
+            photos: 0,
+            ..selected(3, None, false)
+        }));
+        // Videos and a photo: the photo is printed.
+        assert!(offered(Selected {
+            photos: 1,
+            ..selected(3, None, false)
+        }));
+        // Neither an original missing nor the Trash.
+        assert!(!offered(Selected {
+            originals_missing: 1,
+            ..selected(3, None, false)
+        }));
+        assert!(!offered(Selected {
+            trash: true,
+            ..selected(3, None, false)
+        }));
+        // The menu only, with Ctrl+P.
+        assert!(matches!(Action::Print.in_header(), InHeader::No));
+        assert_eq!(Action::Print.label(), "Print…");
+        assert_eq!(Action::Print.accel(), Some("<Control>p"));
     }
 
     #[test]

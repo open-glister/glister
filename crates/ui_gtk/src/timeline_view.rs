@@ -1588,6 +1588,16 @@ impl TimelineView {
             .count()
     }
 
+    /// How many of the selected items are photos.
+    pub fn selected_photos(&self) -> usize {
+        let state = self.imp().state.borrow();
+        state
+            .items
+            .iter()
+            .filter(|item| item.kind == MediaKind::Photo && state.selection.contains(item.id))
+            .count()
+    }
+
     /// How many of the selected items are favourites.
     pub fn selected_favourites(&self) -> usize {
         let state = self.imp().state.borrow();

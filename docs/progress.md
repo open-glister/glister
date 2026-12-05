@@ -1082,6 +1082,22 @@
   at 1.5x text the 210 px sidebar ellipsizes "Heavy pictures", "Recently imported" and "No device
   connected"; most GNOME accents give 3.4-4.4:1 with white text, lower at 82 % over the glass in
   light; the theme's placeholder text (55 %) stays under 4.5:1 on the glass.
+- 2026-12-05: Print (#36, branch `print`), no migration, no layout change. "Print…" in the
+  pictures' context menu (section of Export) and Ctrl+P, on the selection or the photo viewed;
+  enabled while a photo is selected, out of the Trash, no original missing. GTK's print dialog
+  (`gtk::PrintOperation`, async) with the paper size and orientation embedded, plus a "Picture"
+  tab: Fit (default; the whole picture, centred in the printable area, margins kept) or Fill (the
+  printable area covered, cropped about the centre). One photo per page, videos left out, no
+  automatic rotation (the page's orientation is the user's). Each page decodes its picture through
+  `LibrarySource::picture` (full size, orientation and Shotwell edits applied) only when GTK draws
+  it (`set_defer_drawing`), converts it to a Cairo image off the main loop, and drops it once
+  drawn: one picture in memory at a time. A picture that cannot be read cancels the job (nothing
+  printed) with a note. Colour is left to GTK and Cairo. Fit or fill, the print settings and the
+  page setup stay for the session after a print. Landmarks: "print: dialog opened for N photos",
+  "print: page N drawn in X ms". Tested: the geometry, video skipping, the action's sensitivity,
+  the menu entry and Ctrl+P, and a real run to PDF through GTK's Export action (one page per photo,
+  one decode at a time). Not tested: the dialog itself (showing it would query the system's CUPS);
+  full-size images make large spool files (no downscaling to the printer's resolution).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

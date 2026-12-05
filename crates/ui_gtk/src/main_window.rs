@@ -107,6 +107,7 @@ use crate::{
     notifications::{NOTE_RADIUS, Notifications},
     people_pages::{FaceGrid, PeopleContext, PeoplePages},
     people_source::{GroupId, PeopleSource, PersonId},
+    print,
     scrubber::YearScrubber,
     search_field::SearchField,
     selection_actions::{self, Action, Selected, SelectionActions},
@@ -338,6 +339,8 @@ struct Navigation {
     date_mode: Rc<Cell<date_dialog::Mode>>,
     /// The size, quality and folder "Export…" last used.
     export_choices: Rc<RefCell<export_dialog::Choices>>,
+    /// Fit or fill, the print settings and the page setup last printed.
+    print_choices: Rc<print::Choices>,
     /// The changes Ctrl+Z undoes and Ctrl+Shift+Z redoes.
     undo_history: RefCell<History>,
     /// Those changes, and undo and redo, one at a time in the order asked.
@@ -2085,6 +2088,7 @@ impl Navigation {
     fn update_selection(&self) {
         let selected = self.shown_timeline().map(|view| Selected {
             count: view.selection_count(),
+            photos: view.selected_photos(),
             total: view.item_count(),
             single: view.single_selected().map(|(_, item)| item),
             favourites: view.selected_favourites(),
@@ -2213,6 +2217,14 @@ impl Navigation {
                 }
                 None => self.selection.activate(Action::Export),
             },
+            Command::Print => match viewed {
+                Some(item) if item.kind == MediaKind::Photo => {
+                    self.print(vec![item]);
+                    true
+                }
+                Some(_) => false,
+                None => self.selection.activate(Action::Print),
+            },
             Command::Favourite if viewing => self.viewer.toggle_favourite(),
             Command::Favourite => {
                 self.selection.activate(Action::AddFavourite)
@@ -2274,6 +2286,7 @@ impl Navigation {
                 }
             }
             Action::Export => self.export(view.selected_items()),
+            Action::Print => self.print(view.selected_items()),
             Action::Share(share) => self.share(
                 share,
                 view.selected_items(),
@@ -2342,6 +2355,26 @@ impl Navigation {
             &self.notifications,
             items,
             Rc::clone(&self.export_choices),
+        );
+    }
+
+    /// Opens the print dialog for the photos among `items`, in timeline
+    /// order.
+    fn print(self: &Rc<Self>, items: Vec<TimelineItem>) {
+        let Some(window) = self.stack.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let photos = print::photos(&items);
+        if photos.is_empty() {
+            return;
+        }
+        let source = Rc::clone(&self.source);
+        print::print(
+            &window,
+            photos,
+            move |id| source.picture(id),
+            Rc::clone(&self.print_choices),
+            self.notifications.clone(),
         );
     }
 
@@ -2950,6 +2983,7 @@ pub fn build_with(
         notifications: notifications.clone(),
         date_mode: Rc::default(),
         export_choices: Rc::default(),
+        print_choices: Rc::default(),
         undo_history: RefCell::default(),
         writes: Rc::default(),
         desktop: sharing.desktop,

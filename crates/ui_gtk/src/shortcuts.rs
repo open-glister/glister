@@ -39,6 +39,7 @@ pub enum Command {
     Copy,
     ChangeDate,
     Export,
+    Print,
     Favourite,
     AddTag,
     Delete,
@@ -147,6 +148,7 @@ pub const SECTIONS: &[Section] = &[
             row(Command::Copy, "Copy the original files", &["<Control>c"]),
             row(Command::ChangeDate, "Change date", &["<Shift><Control>d"]),
             row(Command::Export, "Export", &["<Shift><Control>e"]),
+            row(Command::Print, "Print", &["<Control>p"]),
             row(
                 Command::Favourite,
                 "Add to or remove from favourites",
