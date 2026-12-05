@@ -9,9 +9,10 @@
 //! that small faces in group photos stay sharp, then kept in a cache of its
 //! own (`$XDG_CACHE_HOME/glister/faces`), which "Delete all face data"
 //! removes whole. A photo rotated in Glister or edited in Shotwell is cut
-//! from the picture as shown ([`Edited`]), its box moved there by the
-//! caller. A crop is keyed by the face, its box and the photo's edits: a
-//! box that moves, or a photo turned, gets a new crop.
+//! from the picture as shown ([`Edited`]), its box moved there on the
+//! crop's thread, which reads the file's frames. A crop is keyed by the
+//! face, its box and the photo's edits: a box that moves, or a photo
+//! turned, gets a new crop.
 //!
 //! Requests are served in order by two threads; one nobody waits for any
 //! more (its view went away) is skipped. A crop made from a request older
@@ -24,7 +25,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use fast_image_resize as resize;
-use glister_media::{Edited, SourceFingerprint, Thumbnail, ThumbnailCache, ThumbnailError};
+use glister_media::{
+    Edited, Fractions, SourceFingerprint, Thumbnail, ThumbnailCache, ThumbnailError,
+};
 
 /// Rendering threads: decodes take tens of milliseconds each.
 const THREADS: usize = 2;
@@ -55,7 +58,7 @@ struct Request {
     /// The crop's key in the cache.
     key: String,
     bounds: Region,
-    /// The edits the photo is shown with, which `bounds` are in.
+    /// The edits the photo is shown with.
     edited: Option<Arc<Edited>>,
     /// How many erasures preceded the request.
     erasures: u64,
@@ -108,10 +111,10 @@ impl FaceCrops {
         Self { shared }
     }
 
-    /// The crop around the face in `bounds` of the photo at `path`, as
-    /// shown with `edited` when given (`bounds` are then in the edited
-    /// picture); the reply comes on the returned channel, which drops it
-    /// unread if dropped first.
+    /// The crop around the face in `bounds` (in the photo as its file
+    /// shows it, where faces are stored) of the photo at `path`, as shown
+    /// with `edited` when given; the reply comes on the returned channel,
+    /// which drops it unread if dropped first.
     pub fn face(
         &self,
         path: PathBuf,
@@ -237,12 +240,28 @@ impl Shared {
 }
 
 /// The square crop around the face in `bounds` of the photo at `path`,
-/// as shown with `edited` when given.
+/// as shown with `edited` when given and the face is still in it once
+/// moved there; else as its file shows it.
 fn render(path: &std::path::Path, bounds: Region, edited: Option<&Edited>) -> Option<Thumbnail> {
     let cancellable = gtk::gio::Cancellable::new();
-    let decoded = match edited {
-        Some(edited) => edited.decode_copy(path, &cancellable, None),
-        None => glister_media::decode_photo(path, &cancellable),
+    let shown = edited.and_then(|edited| {
+        let moved = edited.face_frames(path)?.to_edited(Fractions {
+            x: bounds.x,
+            y: bounds.y,
+            width: bounds.width,
+            height: bounds.height,
+        })?;
+        let bounds = Region {
+            x: moved.x,
+            y: moved.y,
+            width: moved.width,
+            height: moved.height,
+        };
+        Some((edited, bounds))
+    });
+    let (decoded, bounds) = match shown {
+        Some((edited, bounds)) => (edited.decode_copy(path, &cancellable, None), bounds),
+        None => (glister_media::decode_photo(path, &cancellable), bounds),
     };
     let image = match decoded {
         Ok(image) => image,
@@ -456,12 +475,13 @@ mod tests {
         let jpeg = synthetic::jpeg(&pixels, 64, 48, &metadata, None).expect("jpeg");
         std::fs::write(&photo, jpeg).expect("write");
         // Turned right: the white top is on the right, the picture 48 × 64.
+        // The face, as stored, fills the file's middle columns.
         let turned = Edited::turned(Orientation::Rotate90);
         let whole = Region {
-            x: 0.0,
-            y: 0.25,
-            width: 1.0,
-            height: 0.5,
+            x: 0.25,
+            y: 0.0,
+            width: 0.5,
+            height: 1.0,
         };
         let crop = render(&photo, whole, Some(&turned)).expect("crop");
         let brightness = |x: u32| {

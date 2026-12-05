@@ -22,6 +22,8 @@ mod imp {
     pub struct FaceAvatar {
         pub(super) picture: gtk::Picture,
         pub(super) face: Cell<Option<FaceRef>>,
+        /// The [`super::forget_all`] generation the crop was asked in.
+        pub(super) generation: Cell<u64>,
         pub(super) task: RefCell<Option<glib::JoinHandle<()>>>,
     }
 
@@ -68,6 +70,16 @@ mod imp {
     }
 }
 
+thread_local! {
+    static GENERATION: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The crops shown may be out of date (a photo turned): the next
+/// [`FaceAvatar::show`] asks for its crop again, even for the same face.
+pub fn forget_all() {
+    GENERATION.with(|generation| generation.set(generation.get() + 1));
+}
+
 glib::wrapper! {
     pub struct FaceAvatar(ObjectSubclass<imp::FaceAvatar>)
         @extends gtk::Widget,
@@ -84,10 +96,11 @@ impl FaceAvatar {
     }
 
     /// Shows `face`, or nothing. Asks `source` for its crop only when the
-    /// face changed.
+    /// face changed, or since [`forget_all`].
     pub fn show(&self, source: &Rc<dyn PeopleSource>, face: Option<FaceRef>) {
         let imp = self.imp();
-        if imp.face.get() == face {
+        let generation = GENERATION.with(Cell::get);
+        if imp.face.get() == face && imp.generation.replace(generation) == generation {
             return;
         }
         if let Some(task) = imp.task.take() {

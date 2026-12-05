@@ -2239,6 +2239,8 @@ impl Navigation {
     fn turned(self: &Rc<Self>, ids: &[ItemId]) {
         let ids: HashSet<ItemId> = ids.iter().copied().collect();
         crate::thumbnails::forget_all();
+        // Their faces' crops turn too, from the next People page shown.
+        crate::face_avatar::forget_all();
         self.viewer.turned(&ids);
         if let Some(people) = &self.people {
             let person = &people.person.timeline;
