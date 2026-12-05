@@ -434,13 +434,22 @@ impl PeopleSource for StorePeople {
         let Some(path) = self.path(face.item) else {
             return Box::pin(std::future::ready(None));
         };
-        let bounds = Region {
-            x: face.bounds.x,
-            y: face.bounds.y,
-            width: face.bounds.width,
-            height: face.bounds.height,
+        // Shown rotated or edited: cut from the picture as shown, where
+        // the edits moved the face; from the file if they left it out.
+        let (bounds, edited) = match self.edited(face.item) {
+            Some(file) => match file.moved(face.bounds, true) {
+                Some(bounds) => (bounds, Some(file.edited)),
+                None => (face.bounds, None),
+            },
+            None => (face.bounds, None),
         };
-        let crop = self.crops.face(path, face.id.0, bounds);
+        let bounds = Region {
+            x: bounds.x,
+            y: bounds.y,
+            width: bounds.width,
+            height: bounds.height,
+        };
+        let crop = self.crops.face(path, face.id.0, bounds, edited);
         Box::pin(async move { crop.recv().await.ok().flatten().map(texture) })
     }
 

@@ -8,8 +8,10 @@
 //! decode (the thumbnails' own decoder, [`glister_media::decode_photo`]) so
 //! that small faces in group photos stay sharp, then kept in a cache of its
 //! own (`$XDG_CACHE_HOME/glister/faces`), which "Delete all face data"
-//! removes whole. A crop is keyed by the face and its box: a box that moves
-//! gets a new crop.
+//! removes whole. A photo rotated in Glister or edited in Shotwell is cut
+//! from the picture as shown ([`Edited`]), its box moved there by the
+//! caller. A crop is keyed by the face, its box and the photo's edits: a
+//! box that moves, or a photo turned, gets a new crop.
 //!
 //! Requests are served in order by two threads; one nobody waits for any
 //! more (its view went away) is skipped. A crop made from a request older
@@ -22,7 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use fast_image_resize as resize;
-use glister_media::{SourceFingerprint, Thumbnail, ThumbnailCache, ThumbnailError};
+use glister_media::{Edited, SourceFingerprint, Thumbnail, ThumbnailCache, ThumbnailError};
 
 /// Rendering threads: decodes take tens of milliseconds each.
 const THREADS: usize = 2;
@@ -53,6 +55,8 @@ struct Request {
     /// The crop's key in the cache.
     key: String,
     bounds: Region,
+    /// The edits the photo is shown with, which `bounds` are in.
+    edited: Option<Arc<Edited>>,
     /// How many erasures preceded the request.
     erasures: u64,
     reply: async_channel::Sender<Option<Thumbnail>>,
@@ -104,20 +108,25 @@ impl FaceCrops {
         Self { shared }
     }
 
-    /// The crop around the face in `bounds` of the photo at `path`; the
-    /// reply comes on the returned channel, which drops it unread if
-    /// dropped first.
+    /// The crop around the face in `bounds` of the photo at `path`, as
+    /// shown with `edited` when given (`bounds` are then in the edited
+    /// picture); the reply comes on the returned channel, which drops it
+    /// unread if dropped first.
     pub fn face(
         &self,
         path: PathBuf,
         face: u64,
         bounds: Region,
+        edited: Option<Arc<Edited>>,
     ) -> async_channel::Receiver<Option<Thumbnail>> {
-        let key = format!(
+        let mut key = format!(
             "face-{face}-{:.5}-{:.5}-{:.5}-{:.5}",
             bounds.x, bounds.y, bounds.width, bounds.height
         );
-        self.request(path, key, bounds)
+        if let Some(edited) = &edited {
+            key.push_str(&format!("-{:x}", edited.digest()));
+        }
+        self.request(path, key, bounds, edited)
     }
 
     /// A handle that erases the cache, for another thread.
@@ -132,6 +141,7 @@ impl FaceCrops {
         path: PathBuf,
         key: String,
         bounds: Region,
+        edited: Option<Arc<Edited>>,
     ) -> async_channel::Receiver<Option<Thumbnail>> {
         let (reply, receiver) = async_channel::bounded(1);
         let erasures = self.shared.erasures.load(Ordering::SeqCst);
@@ -144,6 +154,7 @@ impl FaceCrops {
                 path,
                 key,
                 bounds,
+                edited,
                 erasures,
                 reply,
             });
@@ -199,7 +210,7 @@ impl Shared {
         if let Some(cached) = self.cache.load(&request.key, fingerprint) {
             return Some(cached);
         }
-        let crop = render(&request.path, request.bounds)?;
+        let crop = render(&request.path, request.bounds, request.edited.as_deref())?;
         let _writing = self.writing.lock().expect("crop writing");
         // A crop that cannot be cached is made again next time.
         if self.erasures.load(Ordering::SeqCst) == request.erasures {
@@ -225,9 +236,15 @@ impl Shared {
     }
 }
 
-/// The square crop around the face in `bounds` of the photo at `path`.
-fn render(path: &std::path::Path, bounds: Region) -> Option<Thumbnail> {
-    let image = match glister_media::decode_photo(path, &gtk::gio::Cancellable::new()) {
+/// The square crop around the face in `bounds` of the photo at `path`,
+/// as shown with `edited` when given.
+fn render(path: &std::path::Path, bounds: Region, edited: Option<&Edited>) -> Option<Thumbnail> {
+    let cancellable = gtk::gio::Cancellable::new();
+    let decoded = match edited {
+        Some(edited) => edited.decode_copy(path, &cancellable, None),
+        None => glister_media::decode_photo(path, &cancellable),
+    };
+    let image = match decoded {
         Ok(image) => image,
         Err(ThumbnailError::Cancelled) => return None,
         Err(error) => {
@@ -384,6 +401,7 @@ mod tests {
                     width: 0.5,
                     height: 0.5,
                 },
+                edited: None,
                 erasures: shared.erasures.load(Ordering::SeqCst),
                 reply,
             }
@@ -401,6 +419,57 @@ mod tests {
         );
         assert!(shared.render(&after).is_some());
         assert!(shared.cache.load("face-2", fingerprint).is_some());
+    }
+
+    #[test]
+    fn a_photo_rotated_in_glister_gives_crops_turned_as_it_is_shown() {
+        use glister_media::{
+            metadata::{CaptureModes, ImageFormat, Orientation, PhotoMetadata},
+            synthetic,
+        };
+        let folder = tempfile::tempdir().expect("folder");
+        let photo = folder.path().join("photo.jpg");
+        let metadata = PhotoMetadata {
+            format: ImageFormat::Jpeg,
+            width: 64,
+            height: 48,
+            orientation: Orientation::Normal,
+            captured: None,
+            camera_make: None,
+            camera_model: None,
+            lens: None,
+            f_number: None,
+            exposure_time: None,
+            iso: None,
+            focal_length_mm: None,
+            focal_length_35mm: None,
+            gps: None,
+            title: None,
+            comment: None,
+            image_description: None,
+            capture_modes: CaptureModes::default(),
+        };
+        // White above, black below.
+        let pixels: Vec<u8> = (0..64 * 48)
+            .flat_map(|index| [if index / 64 < 24 { 255 } else { 0 }; 3])
+            .collect();
+        let jpeg = synthetic::jpeg(&pixels, 64, 48, &metadata, None).expect("jpeg");
+        std::fs::write(&photo, jpeg).expect("write");
+        // Turned right: the white top is on the right, the picture 48 × 64.
+        let turned = Edited::turned(Orientation::Rotate90);
+        let whole = Region {
+            x: 0.0,
+            y: 0.25,
+            width: 1.0,
+            height: 0.5,
+        };
+        let crop = render(&photo, whole, Some(&turned)).expect("crop");
+        let brightness = |x: u32| {
+            let at = ((crop.height / 2) * crop.width + x) as usize * 3;
+            crop.pixels[at]
+        };
+        assert!(brightness(2) < 40, "black on the left");
+        assert!(brightness(crop.width - 3) > 215, "white on the right");
     }
 
     #[test]

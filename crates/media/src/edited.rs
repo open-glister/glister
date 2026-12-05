@@ -123,7 +123,7 @@ impl Edited {
     }
 
     /// Identifies what is rendered: another digest means another picture.
-    pub(crate) fn digest(&self) -> u64 {
+    pub fn digest(&self) -> u64 {
         self.edits.fingerprint().rotate_left(8) ^ u64::from(self.orientation.exif_value())
     }
 
