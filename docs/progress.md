@@ -1270,6 +1270,12 @@
   similarity of 0.7 or more, most alike first (up to 200; the tag needs three photos);
   "Add to tag" tags the selection, undoably, and the suggestions follow. Only what the user
   tagged teaches it: a skipped suggestion is not remembered. Videos are not described.
+- 2026-12-05: Duplicates find copies turned otherwise than their picture (signatures compared
+  in the four quarter turns, shapes as long side over short side), and the photo kept takes the
+  rotation of a copy moved that the user rotated in Glister or Shotwell, unless rotated itself
+  (not undone with the move, as merged tags are not). Dated photos look for copies by capture
+  time instead of by bins, which keeps grouping near its earlier time.
+- 2026-12-05: face crops of a photo rotated or edited are cut from the picture as shown.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
