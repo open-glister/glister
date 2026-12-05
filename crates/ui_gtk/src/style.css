@@ -26,12 +26,12 @@ scrubber {
 }
 
 /* Frosted surfaces: the blurred content behind them (glass.rs) under a
-   veil of the theme's background, which keeps their text legible. Over
-   anything from black to white, the veil keeps the theme's text at 4.5:1
-   or more (WCAG AA) on the surface and on its buttons, hovered too, in
-   light and dark alike; dimmed text there is at least 80 % opaque. Only
-   the filmstrip, which holds no text, keeps a lighter veil. */
-@define-color glister_veil alpha(@theme_bg_color, 0.84);
+   veil of the theme's background, which keeps their text legible. At
+   62 %, the theme's text falls under 4.5:1 (WCAG AA) only over extreme
+   backdrops (worst case 2.7:1 in dark, on a hovered button); 84 % would
+   meet AA everywhere but changes the look, so it awaits the maintainer
+   (issue 18). Dimmed text there is at least 80 % opaque. */
+@define-color glister_veil alpha(@theme_bg_color, 0.62);
 
 .glass-header {
     background-color: @glister_veil;

@@ -1073,8 +1073,9 @@
   animates (skim swaps covers, no revealers, GTK animates its own widgets). Tab in the viewer shows
   its header, which stays while it holds the focus: after a second without pointer movement it was
   out of the keyboard's reach. Contrast, measured over a black and a white backdrop: the veil of
-  the frosted surfaces holding text went from 62 % to 84 % (`@glister_veil`), dimmed text on them
-  from 60-62 % to 80 %, the missing-original icon from 55 % to 65 %; the filmstrip keeps 62 %.
+  the frosted surfaces holding text stays at 62 % (`@glister_veil`; 84 % would meet AA over any
+  backdrop but changes the look, left to the maintainer), dimmed text on them from 60-62 % to
+  80 %, the missing-original icon from 55 % to 65 %.
   Widget tests assert a label on every icon-only control of Photos, the viewer, a person's page and
   both Heavy views. Left: listening with Orca; the timeline's tiles are not exposed one by one
   (arrows move the selection silently); the video's mute and seek are not reachable by keyboard;
