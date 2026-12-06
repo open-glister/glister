@@ -1397,6 +1397,9 @@
   Six website claims made exact (cached thumbnails, a nearby town, events of dated photos,
   lossless JPEG XL not downsized, sending keeps full size, a re-import adds). Declined: a tag
   moved between the two architectures' checkouts.
+  The first run of `v0.1.0-alpha.1` built arm64, then stopped at the version check: a container
+  job runs its steps with `sh` (dash), which has no `${VAR/a/b}`. The workflow now runs them with
+  bash, and one architecture's failure no longer cancels the other's build.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

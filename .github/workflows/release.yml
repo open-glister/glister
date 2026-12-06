@@ -16,6 +16,11 @@ env:
 
 permissions: {}
 
+# A container job would otherwise run its steps with `sh`, dash on Debian.
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -27,6 +32,7 @@ jobs:
   deb:
     name: Build .deb (debian-testing / ${{ matrix.arch }})
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: amd64
