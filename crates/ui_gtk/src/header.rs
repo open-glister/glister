@@ -144,14 +144,17 @@ pub fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
     button
 }
 
-/// The two buttons that rotate photos a quarter turn, left then right:
-/// the main header's act on the selection, the viewer's on the picture
-/// shown. They never take the focus from the pictures.
+/// The two buttons that rotate photos a quarter turn, left then right,
+/// and the one that crops and straightens a photo: the main header's act
+/// on the selection, the viewer's on the picture shown. They never take
+/// the focus from the pictures.
 #[derive(Clone)]
 pub struct RotateButtons {
     pub widget: gtk::Box,
     pub left: gtk::Button,
     pub right: gtk::Button,
+    /// Opens the crop mode on one photo.
+    pub crop: gtk::Button,
 }
 
 impl Default for RotateButtons {
@@ -171,14 +174,18 @@ impl Default for RotateButtons {
             "Rotate right",
             Command::RotateRight,
         );
+        let crop = icon_button("glister-crop-symbolic", "Crop and straighten");
+        crop.set_focus_on_click(false);
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         widget.set_valign(gtk::Align::Center);
         widget.append(&left);
         widget.append(&right);
+        widget.append(&crop);
         Self {
             widget,
             left,
             right,
+            crop,
         }
     }
 }
@@ -188,6 +195,11 @@ impl RotateButtons {
     pub fn set_sensitive(&self, sensitive: bool) {
         self.left.set_sensitive(sensitive);
         self.right.set_sensitive(sensitive);
+    }
+
+    /// Calls `crop` when the crop button is clicked.
+    pub fn connect_crop(&self, crop: impl Fn() + 'static) {
+        self.crop.connect_clicked(move |_| crop());
     }
 
     /// Calls `rotate` with the way a button clicked turns.

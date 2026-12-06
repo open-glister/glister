@@ -116,7 +116,7 @@ use crate::{
     shortcuts::{self, Command, Scope},
     sidebar::{Destination, Sidebar},
     source::{
-        Album, AlbumId, Colours, DeletedTag, Event, EventId, HeavyKind, ImportFrom, ItemId,
+        Album, AlbumId, Colours, Crop, DeletedTag, Event, EventId, HeavyKind, ImportFrom, ItemId,
         LibraryChange, LibrarySource, LocalFuture, MediaKind, Tag, TagId, TimelineItem, Turn,
     },
     timeline_view::TimelineView,
@@ -144,6 +144,8 @@ const PEOPLE_READ_PAUSE: Duration = Duration::from_millis(500);
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Edit {
     Colours(Colours),
+    /// Straightens and crops.
+    Crop(Crop),
     /// Clears every edit.
     Revert,
 }
@@ -2185,15 +2187,43 @@ impl Navigation {
             people: self.enabled.get(),
         });
         // Photos only: a video plays as its file says. Not in the Trash.
-        self.rotate.set_sensitive(
-            selected.as_ref().is_some_and(|selected| {
-                selected.photos > 0 && !selected.trash && !selected.missing
-            }),
+        let editable =
+            |selected: &Selected| selected.photos > 0 && !selected.trash && !selected.missing;
+        self.rotate
+            .set_sensitive(selected.as_ref().is_some_and(editable));
+        // One photo at a time.
+        self.rotate.crop.set_sensitive(
+            selected
+                .as_ref()
+                .is_some_and(|selected| editable(selected) && selected.count == 1),
         );
         self.collection
             .accept_suggestions
             .set_sensitive(selected.as_ref().is_some_and(|selected| selected.count > 0));
         self.selection.update(selected.as_ref());
+    }
+
+    /// Opens the crop mode on the photo the viewer shows, else on the one
+    /// photo selected in the timeline shown, in the viewer.
+    fn crop_shown(self: &Rc<Self>) {
+        if self.viewer.is_open() {
+            self.viewer.crop_shown();
+            return;
+        }
+        if self.current.get() == Page::Trash {
+            return;
+        }
+        let Some(view) = self.shown_timeline() else {
+            return;
+        };
+        let Some((index, item)) = view.single_selected() else {
+            return;
+        };
+        if item.kind != MediaKind::Photo || self.missing.borrow().contains(&item.id) {
+            return;
+        }
+        self.open(view.items(), index as usize, Some(&view), Opening::Item);
+        self.viewer.crop_shown();
     }
 
     /// Rotates the photo the viewer shows, else the photos selected in
@@ -2275,6 +2305,7 @@ impl Navigation {
         self.write(async move {
             let (changed, what) = match edit {
                 Edit::Colours(colours) => (source.set_colours(id, colours).await, "edited a photo"),
+                Edit::Crop(crop) => (source.set_crop(id, crop).await, "cropped a photo"),
                 Edit::Revert => (source.revert_edits(id).await, "reverted a photo"),
             };
             let Some(navigation) = navigation.upgrade() else {
@@ -3586,6 +3617,18 @@ pub fn build_with(
     header.rotate.connect_clicked(move |turn| {
         if let Some(navigation) = weak.upgrade() {
             navigation.rotate_shown(turn);
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
+    header.rotate.connect_crop(move || {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.crop_shown();
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
+    viewer.connect_crop(move |id, crop| {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.edit(id, Edit::Crop(crop));
         }
     });
     let weak = Rc::downgrade(&navigation);

@@ -3,6 +3,7 @@
      theme (style.rs), recoloured like the theme's symbolic icons. -->
 <gresources>
   <gresource prefix="/io/github/open_glister/glister">
+    <file>icons/scalable/actions/glister-crop-symbolic.svg</file>
     <file>icons/scalable/actions/glister-heart-filled-symbolic.svg</file>
     <file>icons/scalable/actions/glister-heart-outline-symbolic.svg</file>
     <file>icons/scalable/actions/glister-sparkles-symbolic.svg</file>

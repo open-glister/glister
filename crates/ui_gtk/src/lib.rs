@@ -13,6 +13,7 @@ mod albums;
 mod background_settings;
 mod collection_page;
 mod column;
+mod crop_mode;
 mod date_dialog;
 mod days;
 pub mod demo;

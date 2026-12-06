@@ -18,9 +18,11 @@ use std::{
     sync::{Arc, Condvar, Mutex},
 };
 
-use glister_media::{EditingPhoto, Thumbnail, ThumbnailError, metadata::Orientation};
-use glister_shotwell_edits::{Adjustments, Edits, RgbImage};
-use glister_ui_gtk::source::{Colours, LocalFuture, PhotoEditor};
+use glister_media::{
+    EditingPhoto, Thumbnail, ThumbnailError, metadata::Orientation, to_stored, to_upright,
+};
+use glister_shotwell_edits::{Adjustments, CropBox, Edits, RedEye, RgbImage};
+use glister_ui_gtk::source::{Colours, Crop, CropFrame, FractionRect, LocalFuture, PhotoEditor};
 use gtk::{gdk, gio, prelude::*};
 
 use crate::source::texture;
@@ -33,6 +35,9 @@ pub(crate) struct Editor {
     histogram: [u64; 256],
     auto: Colours,
     original: gdk::Texture,
+    /// The photo's stored size, and the orientation it is shown in.
+    stored: (u32, u32),
+    orientation: Orientation,
     session: Session,
 }
 
@@ -41,11 +46,23 @@ struct Opened {
     histogram: [u64; 256],
     auto: Adjustments,
     original: Thumbnail,
+    stored: (u32, u32),
+    orientation: Orientation,
+}
+
+/// What a preview shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Picture {
+    /// The photo with every edit.
+    Edited,
+    /// The photo straightened, uncropped, with its red-eye and colours.
+    Straightened,
 }
 
 /// A preview to render.
 struct Request {
     edits: Edits,
+    picture: Picture,
     reply: async_channel::Sender<RgbImage>,
 }
 
@@ -121,13 +138,21 @@ impl Editor {
                         histogram: glister_shotwell_edits::intensities(&shown.image),
                         auto: Adjustments::auto_enhance(&shown.image),
                         original: photo.original(long_edge),
+                        stored: photo.stored_size(),
+                        orientation: photo.orientation(),
                     };
                     if opened.send_blocking(Ok(ready)).is_err() {
                         return;
                     }
                     drop(opened);
+                    let mut scaled = Scaled::default();
                     while let Some(request) = renderer.next() {
-                        let preview = shown.render(&photo, request.edits);
+                        let preview = match request.picture {
+                            Picture::Edited => shown.render(&photo, request.edits),
+                            Picture::Straightened => {
+                                scaled.render(&photo, &request.edits, long_edge)
+                            }
+                        };
                         let _ = request.reply.try_send(preview);
                     }
                 })
@@ -150,6 +175,8 @@ impl Editor {
                 histogram: opened.histogram,
                 auto: colours(&opened.auto),
                 original: texture(opened.original),
+                stored: opened.stored,
+                orientation: opened.orientation,
                 session,
             });
             Ok(editor)
@@ -177,9 +204,40 @@ impl PhotoEditor for Editor {
     }
 
     fn preview(&self, colours: Colours) -> LocalFuture<Option<gdk::Texture>> {
-        let Some(edits) = (self.edits)() else {
-            return Box::pin(std::future::ready(None));
-        };
+        match (self.edits)() {
+            Some(edits) => self.render(with_colours(edits, colours), Picture::Edited),
+            None => Box::pin(std::future::ready(None)),
+        }
+    }
+
+    fn crop(&self) -> Crop {
+        crop_of(
+            &(self.edits)().unwrap_or_default(),
+            self.stored,
+            self.orientation,
+        )
+    }
+
+    fn crop_frame(&self, degrees: f64) -> CropFrame {
+        crop_frame(self.stored, self.orientation, degrees)
+    }
+
+    fn straightened(&self, degrees: f64) -> LocalFuture<Option<gdk::Texture>> {
+        match (self.edits)() {
+            Some(mut edits) => {
+                edits.straighten_degrees = Some(degrees);
+                edits.crop = None;
+                self.render(edits, Picture::Straightened)
+            }
+            None => Box::pin(std::future::ready(None)),
+        }
+    }
+}
+
+impl Editor {
+    /// Asks the thread for `picture` with `edits`, in place of any picture
+    /// it has not started yet.
+    fn render(&self, edits: Edits, picture: Picture) -> LocalFuture<Option<gdk::Texture>> {
         let (reply, receiver) = async_channel::bounded(1);
         self.session
             .renderer
@@ -187,7 +245,8 @@ impl PhotoEditor for Editor {
             .lock()
             .expect("editor slot")
             .request = Some(Request {
-            edits: with_colours(edits, colours),
+            edits,
+            picture,
             reply,
         });
         self.session.renderer.ready.notify_one();
@@ -248,6 +307,157 @@ impl Shown {
         image
     }
 }
+
+/// The photo scaled with its red-eye made, which the crop mode turns by
+/// each angle it is set to.
+#[derive(Default)]
+struct Scaled {
+    made: Option<(Vec<RedEye>, RgbImage)>,
+}
+
+impl Scaled {
+    /// The photo straightened by `edits`, uncropped, with their red-eye
+    /// and colours.
+    fn render(&mut self, photo: &EditingPhoto, edits: &Edits, long_edge: u32) -> RgbImage {
+        if self
+            .made
+            .as_ref()
+            .is_none_or(|(red_eyes, _)| *red_eyes != edits.red_eyes)
+        {
+            self.made = Some((edits.red_eyes.clone(), photo.scaled(edits, long_edge)));
+        }
+        let (_, scaled) = self.made.as_ref().expect("made just above");
+        let mut image = photo.straightened(scaled, edits.straighten_degrees.unwrap_or(0.0));
+        edits.apply_adjustments(&mut image);
+        image
+    }
+}
+
+/// The picture `degrees` straightens a photo stored `stored` large into,
+/// in the stored pixels' frame.
+fn canvas(stored: (u32, u32), degrees: f64) -> (u32, u32) {
+    Edits {
+        straighten_degrees: Some(degrees),
+        ..Edits::default()
+    }
+    .geometry_size(stored.0, stored.1)
+}
+
+/// `size`, in the stored pixels' frame, as `orientation` shows it.
+fn shown_size(orientation: Orientation, (width, height): (u32, u32)) -> (f64, f64) {
+    let (width, height) = (f64::from(width), f64::from(height));
+    if orientation.swaps_dimensions() {
+        (height, width)
+    } else {
+        (width, height)
+    }
+}
+
+/// The straightening and crop of `edits`, for a photo stored `stored`
+/// large and shown in `orientation`.
+pub(crate) fn crop_of(edits: &Edits, stored: (u32, u32), orientation: Orientation) -> Crop {
+    let degrees = edits.straighten_degrees.unwrap_or(0.0);
+    let canvas = canvas(stored, degrees);
+    let (shown_width, shown_height) = shown_size(orientation, canvas);
+    let rect = edits
+        .crop
+        .and_then(|crop| crop.region(canvas.0, canvas.1))
+        .map(|(left, top, width, height)| {
+            let corners = [
+                (f64::from(left), f64::from(top)),
+                (f64::from(left + width), f64::from(top + height)),
+            ]
+            .map(|point| to_upright(orientation, canvas.0, canvas.1, point));
+            let (x0, x1) = min_max(corners[0].0, corners[1].0);
+            let (y0, y1) = min_max(corners[0].1, corners[1].1);
+            FractionRect {
+                x: x0 / shown_width,
+                y: y0 / shown_height,
+                width: (x1 - x0) / shown_width,
+                height: (y1 - y0) / shown_height,
+            }
+        });
+    Crop {
+        degrees,
+        rect,
+        stored,
+    }
+}
+
+/// `crop`, for a photo shown in `orientation`, as Shotwell stores it: the
+/// straightening, and the crop box in the straightened stored pixels.
+pub(crate) fn crop_box(crop: &Crop, orientation: Orientation) -> (Option<f64>, Option<CropBox>) {
+    let degrees = if crop.degrees.is_finite() {
+        crop.degrees.clamp(-MAX_STRAIGHTEN, MAX_STRAIGHTEN)
+    } else {
+        0.0
+    };
+    let canvas = canvas(crop.stored, degrees);
+    let (shown_width, shown_height) = shown_size(orientation, canvas);
+    let whole = |rect: &FractionRect| {
+        rect.x <= 0.0 && rect.y <= 0.0 && rect.x + rect.width >= 1.0 && rect.y + rect.height >= 1.0
+    };
+    let box_of = |rect: FractionRect| {
+        let corners = [
+            (rect.x * shown_width, rect.y * shown_height),
+            (
+                (rect.x + rect.width) * shown_width,
+                (rect.y + rect.height) * shown_height,
+            ),
+        ]
+        .map(|point| to_stored(orientation, canvas.0, canvas.1, point));
+        let (x0, x1) = min_max(corners[0].0, corners[1].0);
+        let (y0, y1) = min_max(corners[0].1, corners[1].1);
+        let side = |value: f64, extent: u32| value.round().clamp(0.0, f64::from(extent)) as i32;
+        // The right and bottom are the last pixels kept.
+        CropBox::new(
+            side(x0, canvas.0),
+            side(y0, canvas.1),
+            side(x1, canvas.0) - 1,
+            side(y1, canvas.1) - 1,
+        )
+    };
+    let crop_box = crop
+        .rect
+        .filter(|rect| degrees != 0.0 || !whole(rect))
+        .map(box_of);
+    ((degrees != 0.0).then_some(degrees), crop_box)
+}
+
+/// The photo stored `stored` large, shown in `orientation`, straightened
+/// by `degrees`.
+pub(crate) fn crop_frame(stored: (u32, u32), orientation: Orientation, degrees: f64) -> CropFrame {
+    let canvas = canvas(stored, degrees);
+    let (shown_width, shown_height) = shown_size(orientation, canvas);
+    let straighten = Edits {
+        straighten_degrees: Some(degrees),
+        ..Edits::default()
+    };
+    let (width, height) = (f64::from(stored.0), f64::from(stored.1));
+    let corners = [(0.0, 0.0), (width, 0.0), (width, height), (0.0, height)].map(|point| {
+        let (x, y) = to_upright(
+            orientation,
+            canvas.0,
+            canvas.1,
+            straighten.point_to_geometry(stored.0, stored.1, point),
+        );
+        (x / shown_width, y / shown_height)
+    });
+    let (original_width, original_height) = shown_size(orientation, stored);
+    CropFrame {
+        aspect: shown_width / shown_height.max(1.0),
+        corners,
+        original_aspect: original_width / original_height.max(1.0),
+        pixel_height: shown_height,
+    }
+}
+
+fn min_max(a: f64, b: f64) -> (f64, f64) {
+    (a.min(b), a.max(b))
+}
+
+/// Shotwell's straightening range, in degrees either way.
+const MAX_STRAIGHTEN: f64 = 15.0;
 
 fn without_colours(mut edits: Edits) -> Edits {
     edits.adjustments = None;
@@ -338,6 +548,78 @@ mod tests {
             super::colours(&edits.adjustments.expect("adjustments")),
             colours
         );
+    }
+
+    #[test]
+    fn a_crop_goes_to_shotwell_and_back_in_every_orientation() {
+        let rect = FractionRect {
+            x: 0.1,
+            y: 0.2,
+            width: 0.5,
+            height: 0.6,
+        };
+        for orientation in [
+            Orientation::Normal,
+            Orientation::Rotate90,
+            Orientation::Rotate180,
+            Orientation::Rotate270,
+            Orientation::FlipHorizontal,
+            Orientation::Transpose,
+        ] {
+            for degrees in [0.0, 7.5, -12.0] {
+                let crop = Crop {
+                    degrees,
+                    rect: Some(rect),
+                    stored: (4000, 3000),
+                };
+                let (straighten, crop_box) = crop_box(&crop, orientation);
+                let edits = Edits {
+                    straighten_degrees: straighten,
+                    crop: crop_box,
+                    ..Edits::default()
+                };
+                let back = crop_of(&edits, (4000, 3000), orientation);
+                assert_eq!(back.degrees, degrees);
+                let shown = back.rect.expect("cropped");
+                // A pixel at most, either way.
+                for (got, wanted) in [
+                    (shown.x, rect.x),
+                    (shown.y, rect.y),
+                    (shown.width, rect.width),
+                    (shown.height, rect.height),
+                ] {
+                    assert!(
+                        (got - wanted).abs() < 1.0 / 2500.0,
+                        "{orientation:?} {degrees}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_whole_photo_unturned_is_no_crop() {
+        let crop = Crop {
+            degrees: 0.0,
+            rect: Some(FractionRect::WHOLE),
+            stored: (640, 480),
+        };
+        assert_eq!(crop_box(&crop, Orientation::Rotate90), (None, None));
+    }
+
+    #[test]
+    fn a_straightened_photo_fits_its_frame_by_its_corners() {
+        let frame = crop_frame((4000, 3000), Orientation::Rotate90, 10.0);
+        // Shown upright: taller than wide, before and after turning.
+        assert!((frame.original_aspect - 0.75).abs() < 1e-9);
+        assert!(frame.aspect < 1.0);
+        // Each corner touches one side of the frame.
+        for (x, y) in frame.corners {
+            let on_side = [x, y, 1.0 - x, 1.0 - y]
+                .iter()
+                .any(|distance| distance.abs() < 1e-3);
+            assert!(on_side, "{x} {y}");
+        }
     }
 
     #[test]

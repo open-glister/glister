@@ -328,6 +328,9 @@ mod imp {
         pub(super) video: RefCell<Option<(gdk::Paintable, [glib::SignalHandlerId; 2])>>,
         /// Whether the video is a photo's clip, drawn over the texture.
         pub(super) clip: Cell<bool>,
+        /// Where a fitted picture is fitted: the crop mode leaves room for
+        /// its bars. `None` for the whole view.
+        pub(super) area: Cell<Option<graphene::Rect>>,
     }
 
     #[glib::object_subclass]
@@ -797,12 +800,40 @@ impl PictureView {
     pub fn picture_rect(&self) -> graphene::Rect {
         let imp = self.imp();
         imp.zoomed.get().unwrap_or_else(|| {
+            let area = imp.area.get().unwrap_or_else(|| {
+                graphene::Rect::new(0.0, 0.0, self.width() as f32, self.height() as f32)
+            });
             fitted(
-                self.width().max(1) as f32,
-                self.height().max(1) as f32,
+                area.width().max(1.0),
+                area.height().max(1.0),
                 imp.aspect.get().max(0.01),
             )
+            .offset_r(area.x(), area.y())
         })
+    }
+
+    /// Fits the picture within `area` of the view; `None` within the
+    /// whole view.
+    pub fn set_area(&self, area: Option<graphene::Rect>) {
+        let imp = self.imp();
+        if imp.area.get() == area {
+            return;
+        }
+        imp.area.set(area);
+        imp.zoomed.set(None);
+        self.queue_allocate();
+        self.queue_draw();
+    }
+
+    /// Shows the picture exactly `aspect` wide over high, fitted, as the
+    /// crop mode lays its box over it: [`Self::sharpen`] keeps a shape
+    /// within a hundredth.
+    pub fn set_aspect(&self, aspect: f32) {
+        let imp = self.imp();
+        imp.aspect.set(aspect.max(0.01));
+        imp.zoomed.set(None);
+        self.queue_allocate();
+        self.queue_draw();
     }
 
     /// Whether the picture is zoomed in.

@@ -520,8 +520,57 @@ pub struct EditsChanged {
     pub after: StoredEdits,
 }
 
-/// A photo open in the Edit card. Its pictures are rendered off the GTK
-/// thread.
+/// A rectangle as fractions of a picture's width and height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FractionRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl FractionRect {
+    /// The whole picture.
+    pub const WHOLE: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+    };
+}
+
+/// A photo's straightening and crop, on the photo as it is shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Crop {
+    /// The straightening, clockwise, -15 to 15 degrees.
+    pub degrees: f64,
+    /// What is kept of the photo straightened by `degrees`, before any
+    /// crop; `None` for all of it.
+    pub rect: Option<FractionRect>,
+    /// The size of the photo's stored pixels, which the library reads:
+    /// the interface hands it back untouched.
+    pub stored: (u32, u32),
+}
+
+/// The photo straightened by an angle, before any crop, as the crop mode
+/// lays its box over it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CropFrame {
+    /// Its width over its height: the photo's bounding box once turned.
+    pub aspect: f64,
+    /// The photo's corners in it, in order around, as fractions of its
+    /// width and height: a crop stays inside them.
+    pub corners: [(f64, f64); 4],
+    /// The photo's width over its height, neither straightened nor
+    /// cropped: the "Original" ratio.
+    pub original_aspect: f64,
+    /// Its height in the photo's pixels: how far a crop box may be off
+    /// the corners once rounded to whole pixels.
+    pub pixel_height: f64,
+}
+
+/// A photo open in the Edit card or the crop mode. Its pictures are
+/// rendered off the GTK thread.
 pub trait PhotoEditor {
     /// The photo's colour adjustments, as the library holds them now.
     fn colours(&self) -> Colours;
@@ -536,6 +585,14 @@ pub trait PhotoEditor {
     /// Only the newest preview asked for is rendered: an older one still
     /// waiting completes with `None`.
     fn preview(&self, colours: Colours) -> LocalFuture<Option<gdk::Texture>>;
+    /// The photo's straightening and crop, as the library holds them now.
+    fn crop(&self) -> Crop;
+    /// The photo straightened by `degrees`, as the crop mode frames it.
+    fn crop_frame(&self, degrees: f64) -> CropFrame;
+    /// The photo straightened by `degrees`, uncropped, with its colours:
+    /// what the crop mode shows. Only the newest picture asked for is
+    /// rendered, as with [`PhotoEditor::preview`].
+    fn straightened(&self, degrees: f64) -> LocalFuture<Option<gdk::Texture>>;
 }
 
 /// One photo or video on the timeline.
@@ -1155,6 +1212,10 @@ pub trait LibrarySource {
         id: ItemId,
         colours: Colours,
     ) -> LocalFuture<Result<EditsChanged, String>>;
+
+    /// Gives the photo `id` the straightening and crop `crop`, as
+    /// [`LibrarySource::set_colours`] stores colours.
+    fn set_crop(&self, id: ItemId, crop: Crop) -> LocalFuture<Result<EditsChanged, String>>;
 
     /// Clears every edit of the photo `id`, Shotwell's included, as
     /// [`LibrarySource::set_colours`] stores an edit.

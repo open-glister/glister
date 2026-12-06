@@ -235,6 +235,63 @@ impl EditingPhoto {
         jpeg::orient(image, self.orientation)
     }
 
+    /// The size of the photo's stored pixels.
+    pub fn stored_size(&self) -> (u32, u32) {
+        (self.stored.width, self.stored.height)
+    }
+
+    /// The orientation the photo is shown in.
+    pub fn orientation(&self) -> Orientation {
+        self.orientation
+    }
+
+    /// The stored pixels with the red-eye of `edits` made, scaled so that
+    /// the photo shown is at most `long_edge` long, not turned: what
+    /// [`Self::straightened`] turns, as the angle is set.
+    pub fn scaled(&self, edits: &Edits, long_edge: u32) -> RgbImage {
+        let red_eyes = Edits {
+            red_eyes: edits.red_eyes.clone(),
+            ..Edits::default()
+        };
+        let (width, height) = fitted_size(
+            self.stored.width,
+            self.stored.height,
+            self.orientation,
+            Fit::LongEdge(long_edge),
+        );
+        let image = if red_eyes.is_empty() {
+            thumbnail::downscale(&self.stored, width, height)
+        } else {
+            let image = red_eyes.apply_geometry(rgb(self.stored.clone()));
+            thumbnail::downscale(
+                &Thumbnail {
+                    width: image.width,
+                    height: image.height,
+                    pixels: image.pixels,
+                },
+                width,
+                height,
+            )
+        };
+        rgb(image)
+    }
+
+    /// `scaled` ([`Self::scaled`]) straightened by `degrees`, uncropped,
+    /// and turned as the photo is shown.
+    pub fn straightened(&self, scaled: &RgbImage, degrees: f64) -> RgbImage {
+        let straightened = Edits {
+            straighten_degrees: Some(degrees),
+            ..Edits::default()
+        }
+        .apply_geometry(scaled.clone());
+        let image = Thumbnail {
+            width: straightened.width,
+            height: straightened.height,
+            pixels: straightened.pixels,
+        };
+        rgb(jpeg::orient(image, self.orientation))
+    }
+
     /// The photo with the red-eye, straightening and crop of `edits`, in
     /// its orientation, its long edge at most `long_edge`: the picture the
     /// colour adjustments are then made on ([`Edits::apply_adjustments`]).
@@ -397,8 +454,13 @@ fn upright_size(orientation: Orientation, width: u32, height: u32) -> (u32, u32)
 
 /// The point of `width` × `height` stored pixels that `orientation` shows
 /// at (`x`, `y`), in coordinates whose unit is a pixel's side: the
-/// mapping [`jpeg::orient`] copies pixels by.
-fn to_stored(orientation: Orientation, width: u32, height: u32, (x, y): (f64, f64)) -> (f64, f64) {
+/// mapping the JPEG reader's `orient` copies pixels by.
+pub fn to_stored(
+    orientation: Orientation,
+    width: u32,
+    height: u32,
+    (x, y): (f64, f64),
+) -> (f64, f64) {
     let (width, height) = (f64::from(width), f64::from(height));
     match orientation {
         Orientation::Normal => (x, y),
@@ -413,7 +475,12 @@ fn to_stored(orientation: Orientation, width: u32, height: u32, (x, y): (f64, f6
 }
 
 /// [`to_stored`], backwards: where `orientation` shows the stored point.
-fn to_upright(orientation: Orientation, width: u32, height: u32, (x, y): (f64, f64)) -> (f64, f64) {
+pub fn to_upright(
+    orientation: Orientation,
+    width: u32,
+    height: u32,
+    (x, y): (f64, f64),
+) -> (f64, f64) {
     let (width, height) = (f64::from(width), f64::from(height));
     match orientation {
         Orientation::Normal => (x, y),

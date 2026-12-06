@@ -748,8 +748,10 @@ eventcover {
     border: 1px solid alpha(@theme_fg_color, 0.10);
 }
 
-/* The viewer's Edit card (edit_card.rs), as frosted as the inspector. */
-.edit-card {
+/* The viewer's Edit card (edit_card.rs) and the crop mode's bar
+   (crop_mode.rs), as frosted as the inspector. */
+.edit-card,
+.crop-bar {
     padding: 12px 16px;
     border-radius: 14px;
     background-color: @glister_veil;

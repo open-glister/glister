@@ -34,7 +34,7 @@ use glister_media::{
 };
 use glister_shotwell_import::{ImportOptions, import_shotwell, survey_shotwell};
 use glister_ui_gtk::source::{
-    Album, AlbumId, Colours, DateChange, DatesChanged, DeletedTag, DuplicateGroup,
+    Album, AlbumId, Colours, Crop, DateChange, DatesChanged, DeletedTag, DuplicateGroup,
     DuplicateRemoval, EditsChanged, EmbeddedVideo, Event, EventId, EventPlacement, EventsChanged,
     ExportFailure, ExportMetadata, ExportProgress, ExportReport, ExportSettings, FolderFailure,
     FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, HeavyItem, ImportFrom,
@@ -1317,7 +1317,12 @@ impl StoreSource {
     fn store_edits(
         &self,
         id: ItemId,
-        change: impl FnOnce(glister_shotwell_edits::Edits) -> glister_shotwell_edits::Edits,
+        change: impl FnOnce(
+            glister_shotwell_edits::Edits,
+            glister_media::metadata::Orientation,
+        ) -> glister_shotwell_edits::Edits
+        + Send
+        + 'static,
     ) -> LocalFuture<Result<EditsChanged, String>> {
         let gone = || -> LocalFuture<Result<EditsChanged, String>> {
             Box::pin(std::future::ready(Err(
@@ -1335,7 +1340,6 @@ impl StoreSource {
             .get(&id)
             .and_then(|file| file.edited.as_ref().map(|edited| edited.edits().clone()))
             .unwrap_or_default();
-        let transformations = change(edits).to_shotwell();
         let started = Instant::now();
         let write = self.library.run(move |opened| {
             // A photo shown as its file says is edited that way.
@@ -1347,6 +1351,7 @@ impl StoreSource {
                         .orientation
                 }
             };
+            let transformations = change(edits, shown).to_shotwell();
             let shown = glister_domain::Orientation::from_exif(shown.exif_value())
                 .ok_or_else(|| "its orientation is not one".to_owned())?;
             let changed = opened
@@ -1986,11 +1991,18 @@ impl LibrarySource for StoreSource {
         id: ItemId,
         colours: Colours,
     ) -> LocalFuture<Result<EditsChanged, String>> {
-        self.store_edits(id, |edits| editor::with_colours(edits, colours))
+        self.store_edits(id, move |edits, _| editor::with_colours(edits, colours))
     }
 
     fn revert_edits(&self, id: ItemId) -> LocalFuture<Result<EditsChanged, String>> {
-        self.store_edits(id, |_| glister_shotwell_edits::Edits::default())
+        self.store_edits(id, |_, _| glister_shotwell_edits::Edits::default())
+    }
+
+    fn set_crop(&self, id: ItemId, crop: Crop) -> LocalFuture<Result<EditsChanged, String>> {
+        self.store_edits(id, move |mut edits, shown| {
+            (edits.straighten_degrees, edits.crop) = editor::crop_box(&crop, shown);
+            edits
+        })
     }
 
     fn restore_edits(&self, edits: Vec<StoredEdits>) -> LocalFuture<Result<Vec<ItemId>, String>> {

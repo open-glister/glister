@@ -61,7 +61,7 @@ impl CropBox {
     /// picture: left, top, width and height, the box kept inside the
     /// picture and at least 2 × 2. `None` for a picture too small for that,
     /// which Shotwell cannot crop either.
-    pub(crate) fn region(&self, width: u32, height: u32) -> Option<(u32, u32, u32, u32)> {
+    pub fn region(&self, width: u32, height: u32) -> Option<(u32, u32, u32, u32)> {
         let (width, height) = (i64::from(width), i64::from(height));
         let left = clamp(i64::from(self.left), 0, width - 2);
         let top = clamp(i64::from(self.top), 0, height - 2);

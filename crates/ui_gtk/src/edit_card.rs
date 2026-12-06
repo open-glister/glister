@@ -325,6 +325,16 @@ impl EditCard {
         self.state.borrow().item
     }
 
+    /// The photo's editor, once open: the crop mode uses it too.
+    pub fn editor(&self) -> Option<Rc<dyn PhotoEditor>> {
+        self.state.borrow().editor.clone()
+    }
+
+    /// Shows the colours of the card again, as after the crop mode.
+    pub fn refresh(self: &Rc<Self>) {
+        self.render();
+    }
+
     /// Opens the card on the photo `id`, which `editor` opens.
     pub fn open(
         self: &Rc<Self>,

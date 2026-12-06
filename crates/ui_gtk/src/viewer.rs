@@ -31,6 +31,11 @@
 //! once, at the size of the screen, and its full picture is decoded again
 //! once the card closes. The card follows ← and → to the next photo.
 //!
+//! The ⌗ button beside the rotate buttons opens the crop mode
+//! ([`crate::crop_mode`]) on a photo: the header keeps only its title and
+//! the window's buttons, and ← and → stay on the photo until Apply,
+//! Enter, Cancel or Esc; the Edit card, if open, comes back after.
+//!
 //! A video plays as it is shown, under its controls, which come and go
 //! with the header ([`crate::video_player`]); leaving it stops it. A
 //! Motion Photo plays its clip over the photo from its badge, Space, or
@@ -58,6 +63,7 @@ use std::{
 use gtk::{gdk, gio, glib, graphene, prelude::*};
 
 use crate::{
+    crop_mode::{self, Closed, CropMode},
     edit_card::EditCard,
     faces_mode::FacesMode,
     format, frame_profile,
@@ -79,7 +85,8 @@ use crate::{
     shortcuts::{self, Command, Scope},
     slideshow::{self, Controls, Slideshow},
     source::{
-        Colours, ItemId, LibrarySource, LocalDateTime, MediaKind, NoThumbnail, TimelineItem, Turn,
+        Colours, Crop, ItemId, LibrarySource, LocalDateTime, LocalFuture, MediaKind, NoThumbnail,
+        PhotoEditor, TimelineItem, Turn,
     },
     thumbnails::{self, ThumbnailCache},
     tile::Tile,
@@ -236,6 +243,11 @@ pub struct Viewer {
     /// Opens the Edit card, and the card.
     edit_button: gtk::Button,
     edit_card: Rc<EditCard>,
+    /// The crop mode, and what the header hides while it is open.
+    crop_mode: Rc<CropMode>,
+    back_button: gtk::Button,
+    header_actions: HeaderActions,
+    header_controls: gtk::Box,
     filmstrip: RefCell<Filmstrip>,
     inspector: gtk::Box,
     facts: ItemFacts,
@@ -317,6 +329,7 @@ impl Viewer {
         controls.append(&rotate.widget);
         controls.append(&faces_button);
         controls.append(&info_button);
+        let header_controls = controls.clone();
         let heart = gtk::Button::from_icon_name("glister-heart-outline-symbolic");
         heart.add_css_class("flat");
         heart.set_focus_on_click(false);
@@ -389,6 +402,7 @@ impl Viewer {
 
         let controls = Controls::default();
         let edit_card = EditCard::new(&picture, notifications);
+        let crop_mode = CropMode::new(&picture, notifications);
 
         let widget = GlassFrame::new(&picture);
         widget.add_css_class("viewer");
@@ -417,6 +431,14 @@ impl Viewer {
                 },
             );
         }
+        // Over every other pane but its bar, below the header.
+        widget.add_pane(&crop_mode.area, Pane::Clear);
+        widget.add_pane(
+            &crop_mode.bar,
+            Pane::Frosted {
+                corner_radius: crop_mode::BAR_RADIUS,
+            },
+        );
         widget.set_visible(false);
 
         let viewer = Rc::new(Self {
@@ -434,6 +456,10 @@ impl Viewer {
             heart,
             edit_button,
             edit_card,
+            crop_mode,
+            back_button: back.clone(),
+            header_actions: actions,
+            header_controls,
             filmstrip: RefCell::new(Filmstrip {
                 widget: strip,
                 slots: Vec::new(),
@@ -463,6 +489,7 @@ impl Viewer {
         viewer.connect_sharing();
         viewer.connect_controls(&back);
         viewer.connect_editing();
+        viewer.connect_cropping();
         let weak = Rc::downgrade(&viewer);
         viewer.rotate.connect_clicked(move |turn| {
             if let Some(viewer) = weak.upgrade()
@@ -574,6 +601,9 @@ impl Viewer {
     /// The photo shown, if it may be rotated: not a video, which plays
     /// as its file says, nor a photo whose original is missing.
     pub fn to_rotate(&self) -> Option<TimelineItem> {
+        if self.crop_mode.item().is_some() {
+            return None;
+        }
         let state = self.state.borrow();
         state
             .items
@@ -625,13 +655,145 @@ impl Viewer {
         }
         self.faces_button.set_active(false);
         self.set_filmstrip(false);
-        let long_edge = self
-            .picture
-            .screen_size()
-            .map_or(EDIT_EDGE, |(width, height)| width.max(height));
         self.edit_card
-            .open(item.id, self.source.edit(item.id, long_edge));
+            .open(item.id, self.source.edit(item.id, self.edit_edge()));
         true
+    }
+
+    /// The long edge of the pictures an edit shows: the screen's.
+    fn edit_edge(&self) -> u32 {
+        self.picture
+            .screen_size()
+            .map_or(EDIT_EDGE, |(width, height)| width.max(height))
+    }
+
+    /// Sets what stores a photo's straightening and crop, as the crop
+    /// mode applies them: one step to undo.
+    pub fn connect_crop(&self, apply: impl Fn(ItemId, Crop) + 'static) {
+        self.crop_mode.connect_apply(apply);
+    }
+
+    /// Opens the crop mode on the photo shown, if it may be edited, as it
+    /// may be rotated: whether it is open.
+    pub fn crop_shown(self: &Rc<Self>) -> bool {
+        if self.crop_mode.item().is_some() {
+            return true;
+        }
+        let Some(item) = self.to_rotate() else {
+            return false;
+        };
+        // The Edit card's photo is decoded already.
+        self.edit_card.flush();
+        let editor: LocalFuture<Result<Rc<dyn PhotoEditor>, String>> = match self
+            .edit_card
+            .editor()
+            .filter(|_| self.edit_card.item() == Some(item.id))
+        {
+            Some(editor) => Box::pin(std::future::ready(Ok(editor))),
+            None => self.source.edit(item.id, self.edit_edge()),
+        };
+        self.edit_card.widget.set_visible(false);
+        self.faces_button.set_active(false);
+        self.info_button.set_active(false);
+        self.set_filmstrip(false);
+        self.motion.reveal(false);
+        self.set_cropping(true);
+        self.crop_mode.open(item.id, editor);
+        true
+    }
+
+    /// The header keeps only its title and the window's buttons while
+    /// cropping.
+    fn set_cropping(&self, cropping: bool) {
+        for widget in [
+            self.back_button.upcast_ref::<gtk::Widget>(),
+            self.header_actions.upcast_ref(),
+            self.header_controls.upcast_ref(),
+        ] {
+            widget.set_visible(!cropping);
+        }
+        if cropping {
+            self.title.set_label("Crop and straighten");
+        } else if let Some(item) = self.current() {
+            self.show_title(&item);
+        }
+    }
+
+    fn connect_cropping(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.rotate.connect_crop(move || {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.crop_shown();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.crop_mode.connect_closed(move |id, closed| {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.crop_closed(id, closed);
+            }
+        });
+        // Enter applies, unless a control of the bar takes it.
+        let keys = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            if matches!(
+                key,
+                gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
+            ) && !modifiers.intersects(
+                gdk::ModifierType::CONTROL_MASK
+                    | gdk::ModifierType::ALT_MASK
+                    | gdk::ModifierType::SHIFT_MASK,
+            ) && let Some(viewer) = weak.upgrade()
+                && viewer.crop_mode.item().is_some()
+            {
+                viewer.crop_mode.apply();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.widget.add_controller(keys);
+    }
+
+    /// The crop mode closed on the photo `id`: the viewer shows it as
+    /// cropped, or as it was, and the Edit card comes back if it was open.
+    fn crop_closed(self: &Rc<Self>, id: ItemId, closed: Closed) {
+        self.set_cropping(false);
+        if !self.is_open() || self.current().is_none_or(|item| item.id != id) {
+            return;
+        }
+        let editing = self.edit_card.item() == Some(id);
+        self.edit_card.widget.set_visible(editing);
+        match closed.picture {
+            // Until the photo is rendered cropped, as the library now has it.
+            Some(picture) => {
+                let aspect = picture.width() as f32 / picture.height().max(1) as f32;
+                if let Some(item) = self
+                    .state
+                    .borrow_mut()
+                    .items
+                    .iter_mut()
+                    .find(|item| item.id == id)
+                {
+                    item.aspect_ratio = aspect;
+                }
+                self.picture.set_aspect(aspect);
+                self.picture.sharpen(picture, None);
+                if let Some(item) = self.current() {
+                    self.show_kind(&item);
+                }
+            }
+            None => {
+                self.show_current(
+                    Instant::now(),
+                    "viewer: crop closed, full resolution",
+                    false,
+                );
+                if editing && !closed.applied {
+                    self.edit_card.refresh();
+                }
+            }
+        }
+        self.show_header();
     }
 
     fn connect_editing(self: &Rc<Self>) {
@@ -660,6 +822,9 @@ impl Viewer {
         if self.edit_card.item().is_some_and(|id| ids.contains(&id)) {
             self.edit_card.reload(by_card);
         }
+        if self.crop_mode.item().is_some_and(|id| ids.contains(&id)) {
+            self.crop_mode.refresh();
+        }
         self.redraw(ids, "viewer: edited, full resolution");
     }
 
@@ -686,10 +851,9 @@ impl Viewer {
     }
 
     /// The pictures of `ids` changed: those decoded are made again, the
-    /// picture shown first, unless the Edit card shows it; `what` is
-    /// reported under --profile once it is.
+    /// picture shown first, unless the Edit card or the crop mode shows
+    /// it; `what` is reported under --profile once it is.
     fn redraw(self: &Rc<Self>, ids: &HashSet<ItemId>, what: &'static str) {
-        let editing = self.edit_card.item();
         let shown = {
             let mut guard = self.state.borrow_mut();
             let state = &mut *guard;
@@ -712,11 +876,11 @@ impl Viewer {
                 }
                 keep
             });
-            // The Edit card shows its own previews.
+            // The Edit card and the crop mode show their own previews.
             let shown = state
                 .items
                 .get(state.index)
-                .filter(|item| ids.contains(&item.id) && Some(item.id) != editing)
+                .filter(|item| ids.contains(&item.id) && !self.previews(item.id))
                 .cloned();
             state.turned = shown.as_ref().map(|item| item.id);
             if shown.is_some() {
@@ -756,6 +920,12 @@ impl Viewer {
 
     pub fn is_open(&self) -> bool {
         self.state.borrow().open
+    }
+
+    /// Whether the Edit card or the crop mode shows its own pictures of
+    /// `id`.
+    fn previews(&self, id: ItemId) -> bool {
+        self.edit_card.item() == Some(id) || self.crop_mode.item() == Some(id)
     }
 
     /// Asks to mark the item shown as a favourite, or no longer. Whether an
@@ -812,6 +982,9 @@ impl Viewer {
     /// slideshow waiting for the next item's picture waits for the new
     /// next one's instead.
     pub fn remove(self: &Rc<Self>, ids: &HashSet<ItemId>) {
+        if self.crop_mode.item().is_some_and(|id| ids.contains(&id)) {
+            self.crop_mode.cancel();
+        }
         let (shown_left, none_left, due) = {
             let mut state = self.state.borrow_mut();
             if !state.open {
@@ -1117,6 +1290,7 @@ impl Viewer {
             state.direction = 1;
             state.items.len()
         };
+        self.crop_mode.cancel();
         self.edit_card.close();
         self.faces_button.set_active(false);
         self.info_button.set_active(false);
@@ -1221,7 +1395,9 @@ impl Viewer {
         if !open {
             return false;
         }
-        if self.edit_card.item().is_some() {
+        if self.crop_mode.item().is_some() {
+            self.crop_mode.cancel();
+        } else if self.edit_card.item().is_some() {
             self.edit_card.close();
         } else if slideshow_alone == Some(false) {
             self.end_slideshow();
@@ -1250,6 +1426,7 @@ impl Viewer {
             (id, state.origin.take().and_then(|origin| origin.upgrade()))
         };
         // Stores what it has not yet; the viewer, closing, decodes nothing.
+        self.crop_mode.cancel();
         self.edit_card.close();
         // Out of full screen, the tile's place is not known yet: the
         // picture fades out in place.
@@ -1381,6 +1558,10 @@ impl Viewer {
         {
             let mut state = self.state.borrow_mut();
             if !state.open || index >= state.items.len() || index == state.index {
+                return;
+            }
+            // The crop mode stays on its photo.
+            if self.crop_mode.item().is_some() {
                 return;
             }
             if state.direction == 0 {
@@ -1594,7 +1775,7 @@ impl Viewer {
             return;
         }
         if let Some(decoded) = decoded
-            && self.edit_card.item() != Some(id)
+            && !self.previews(id)
         {
             self.picture.sharpen(decoded.full, decoded.screen);
             if let Some(pending) = self.state.borrow_mut().pending.take() {
@@ -1714,6 +1895,7 @@ impl Viewer {
             && missing.is_none()
             && item.is_some_and(|item| item.kind == MediaKind::Photo);
         self.rotate.set_sensitive(editable);
+        self.rotate.crop.set_sensitive(editable);
         self.edit_button.set_sensitive(editable);
     }
 
@@ -1743,7 +1925,7 @@ impl Viewer {
                 .picture
                 .texture()
                 .is_none_or(|shown| shown.width() < texture.width());
-        if current && !decoded && larger && self.edit_card.item() != Some(id) {
+        if current && !decoded && larger && !self.previews(id) {
             self.picture.sharpen(texture.clone(), None);
         }
         if current && (turned || !self.picture.has_fill()) {
@@ -1759,6 +1941,7 @@ impl Viewer {
     /// Turns the faces mode on or off.
     fn set_faces(self: &Rc<Self>, on: bool) {
         if on {
+            self.crop_mode.cancel();
             self.edit_card.close();
         }
         self.motion.set_enabled(!on);
@@ -1840,7 +2023,7 @@ impl Viewer {
         }
         let near_bottom = y > f64::from(self.widget.height()) - FILMSTRIP_ZONE;
         let playing = self.state.borrow().slideshow.is_some();
-        let editing = self.edit_card.item().is_some();
+        let editing = self.edit_card.item().is_some() || self.crop_mode.item().is_some();
         self.set_filmstrip(near_bottom && !self.faces_button.is_active() && !playing && !editing);
     }
 
@@ -1850,9 +2033,10 @@ impl Viewer {
     /// keyboard's focus.
     fn show_header(self: &Rc<Self>) {
         let playing = self.state.borrow().slideshow.is_some();
+        let cropping = self.crop_mode.item().is_some();
         self.header.set_visible(!playing);
         self.video.reveal(!playing);
-        self.motion.reveal(!playing);
+        self.motion.reveal(!playing && !cropping);
         self.controls.widget.set_visible(playing);
         self.widget.set_cursor(None);
         self.end_hide_timer();
@@ -1874,7 +2058,10 @@ impl Viewer {
                             bounds.contains_point(&graphene::Point::new(x as f32, y as f32))
                         })
             };
-            let resting = if viewer.controls.widget.is_visible() {
+            // The crop mode keeps its header, and the pointer.
+            let resting = if viewer.crop_mode.item().is_some() {
+                true
+            } else if viewer.controls.widget.is_visible() {
                 over(viewer.controls.widget.upcast_ref())
             } else {
                 pointer.is_some_and(|(_, y)| y < f64::from(HEADER_HEIGHT))

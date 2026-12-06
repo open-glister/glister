@@ -25,14 +25,14 @@ use std::{
 use gtk::{gdk, glib, prelude::*};
 
 use crate::source::{
-    Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, Colours, DateChange, DatesChanged,
-    DeletedTag, DuplicateGroup, DuplicateRemoval, EditsChanged, EmbeddedVideo, Event, EventId,
-    EventsChanged, ExportProgress, ExportReport, ExportSettings, FolderProgress, FolderReport,
-    FolderScan, FolderScanStep, FoundFiles, HeavyItem, ImportBatch, ImportFrom, ImportReport,
-    ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture,
-    MediaKind, OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling, RemovedDuplicates,
-    Rotated, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits,
-    StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoRescaling,
+    Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, Colours, Crop, DateChange,
+    DatesChanged, DeletedTag, DuplicateGroup, DuplicateRemoval, EditsChanged, EmbeddedVideo, Event,
+    EventId, EventsChanged, ExportProgress, ExportReport, ExportSettings, FolderProgress,
+    FolderReport, FolderScan, FolderScanStep, FoundFiles, HeavyItem, ImportBatch, ImportFrom,
+    ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime,
+    LocalFuture, MediaKind, OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling,
+    RemovedDuplicates, Rotated, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate,
+    StoredEdits, StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoRescaling,
 };
 
 mod memory_events;
@@ -1013,6 +1013,12 @@ impl LibrarySource for DemoSource {
         _id: ItemId,
         _colours: Colours,
     ) -> LocalFuture<Result<EditsChanged, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library's pictures cannot be edited.".to_owned(),
+        )))
+    }
+
+    fn set_crop(&self, _id: ItemId, _crop: Crop) -> LocalFuture<Result<EditsChanged, String>> {
         Box::pin(std::future::ready(Err(
             "The demo library's pictures cannot be edited.".to_owned(),
         )))

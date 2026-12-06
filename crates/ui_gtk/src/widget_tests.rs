@@ -29,15 +29,15 @@ use crate::{
     },
     shortcuts::{self, Scope},
     source::{
-        Album, AlbumId, Colours, DateChange, DatesChanged, DeletedTag, DuplicateGroup,
-        DuplicateRemoval, EditsChanged, EmbeddedVideo, Event, EventId, EventsChanged,
-        ExportFailure, ExportMetadata, ExportProgress, ExportReport, ExportSettings, FolderFailure,
-        FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, HeavyItem,
-        ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange,
-        LibrarySource, LocalDateTime, LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport,
-        PhotoEditor, PhotoRescaling, RemovedDuplicates, Rotated, ScannedFile, ShotwellLibrary,
-        ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredOrientation,
-        Tag, TagId, TimelineItem, Turn, VideoRescaling,
+        Album, AlbumId, Colours, Crop, CropFrame, DateChange, DatesChanged, DeletedTag,
+        DuplicateGroup, DuplicateRemoval, EditsChanged, EmbeddedVideo, Event, EventId,
+        EventsChanged, ExportFailure, ExportMetadata, ExportProgress, ExportReport, ExportSettings,
+        FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles,
+        HeavyItem, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId,
+        LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail, OrganiseProgress,
+        OrganiseReport, PhotoEditor, PhotoRescaling, RemovedDuplicates, Rotated, ScannedFile,
+        ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits,
+        StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoRescaling,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -45,6 +45,7 @@ use crate::{
 
 mod accessibility;
 mod changed;
+mod crop;
 mod duplicates;
 mod edit;
 mod events;
@@ -174,8 +175,11 @@ struct SmallLibrary {
     edits_stored: RefCell<Vec<(ItemId, Option<Colours>)>>,
     /// Every set of edits put back, in order.
     restored_edits: RefCell<Vec<Vec<StoredEdits>>>,
-    /// The photos opened in the Edit card, in order.
+    /// The photos opened in the Edit card or the crop mode, in order.
     editors: RefCell<Vec<ItemId>>,
+    /// Each photo's crop, and every crop stored, in order.
+    crops: Rc<RefCell<std::collections::HashMap<ItemId, Crop>>>,
+    crops_stored: RefCell<Vec<(ItemId, Crop)>>,
     /// How many full-size pictures were asked for.
     picture_requests: Cell<usize>,
     /// The groups of copies, the kept photo first; those the user said
@@ -258,6 +262,8 @@ impl SmallLibrary {
             edits_stored: RefCell::default(),
             restored_edits: RefCell::default(),
             editors: RefCell::default(),
+            crops: Rc::default(),
+            crops_stored: RefCell::default(),
             motion_videos: RefCell::default(),
             picture_requests: Cell::default(),
             duplicates: RefCell::default(),
@@ -418,12 +424,17 @@ fn stored_colours(stored: &StoredEdits) -> Option<Colours> {
     })
 }
 
-/// A photo of the test library open in the Edit card: plain pictures.
+/// A photo of the test library open in the Edit card or the crop mode:
+/// plain pictures, 4 × 3, which straightening does not turn.
 struct TestEditor {
     id: ItemId,
     colours: Rc<RefCell<std::collections::HashMap<ItemId, Colours>>>,
+    crops: Rc<RefCell<std::collections::HashMap<ItemId, Crop>>>,
     histogram: [u64; 256],
 }
+
+/// The size of the test editor's photos' pixels.
+const EDITED_SIZE: (u32, u32) = (400, 300);
 
 /// A plain 4 × 3 picture.
 fn plain_texture(level: u8) -> gdk::Texture {
@@ -460,6 +471,27 @@ impl PhotoEditor for TestEditor {
 
     fn preview(&self, _colours: Colours) -> LocalFuture<Option<gdk::Texture>> {
         ready(Some(plain_texture(200)))
+    }
+
+    fn crop(&self) -> Crop {
+        self.crops.borrow().get(&self.id).copied().unwrap_or(Crop {
+            degrees: 0.0,
+            rect: None,
+            stored: EDITED_SIZE,
+        })
+    }
+
+    fn crop_frame(&self, _degrees: f64) -> CropFrame {
+        CropFrame {
+            aspect: 4.0 / 3.0,
+            corners: [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+            original_aspect: 4.0 / 3.0,
+            pixel_height: 300.0,
+        }
+    }
+
+    fn straightened(&self, _degrees: f64) -> LocalFuture<Option<gdk::Texture>> {
+        ready(Some(plain_texture(120)))
     }
 }
 
@@ -742,6 +774,7 @@ impl LibrarySource for SmallLibrary {
         let editor: Rc<dyn PhotoEditor> = Rc::new(TestEditor {
             id,
             colours: Rc::clone(&self.colours),
+            crops: Rc::clone(&self.crops),
             histogram: std::array::from_fn(|level| (level % 50) as u64),
         });
         ready(Ok(editor))
@@ -757,6 +790,16 @@ impl LibrarySource for SmallLibrary {
 
     fn revert_edits(&self, id: ItemId) -> LocalFuture<Result<EditsChanged, String>> {
         ready(Ok(self.store_colours(id, None)))
+    }
+
+    fn set_crop(&self, id: ItemId, crop: Crop) -> LocalFuture<Result<EditsChanged, String>> {
+        self.crops_stored.borrow_mut().push((id, crop));
+        self.crops.borrow_mut().insert(id, crop);
+        let colours = self.colours.borrow().get(&id).copied();
+        ready(Ok(EditsChanged {
+            before: stored_edits(id, colours),
+            after: stored_edits(id, colours),
+        }))
     }
 
     fn restore_edits(&self, edits: Vec<StoredEdits>) -> LocalFuture<Result<Vec<ItemId>, String>> {
@@ -3125,6 +3168,10 @@ fn ctrl_a_selects_all_and_esc_clears_the_selection_before_going_back() {
 #[gtk::test]
 fn the_card_shows_only_over_a_selected_picture() {
     let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(20, 7))));
+    // Wide enough that the selection's actions do not widen the window,
+    // which would move the pictures from under the pointer.
+    window.set_default_size(1100, 700);
+    run_for(Duration::from_millis(200));
     let view = shown_timeline(&root);
     let card = descendants::<gtk::Popover>(view.upcast_ref())
         .into_iter()
@@ -3158,6 +3205,9 @@ fn place_named(root: &gtk::Widget) -> bool {
 #[gtk::test]
 fn the_card_and_the_inspector_name_the_place_when_there_is_one() {
     let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(20, 7))));
+    // As wide as the selection's actions need: see above.
+    window.set_default_size(1100, 700);
+    run_for(Duration::from_millis(200));
     let view = shown_timeline(&root);
     let items = view.items();
     let with_place = |wanted: bool| {
@@ -6728,8 +6778,8 @@ fn a_narrow_header_opens_the_search_field_under_its_button_or_shows_nothing() {
     let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
     let (window, root) = small_window(Rc::clone(&library));
     // Wide enough for the selection's actions beside the header's
-    // controls, the two rotate buttons included.
-    window.set_default_size(1060, 700);
+    // controls, the rotate and crop buttons included.
+    window.set_default_size(1100, 700);
     run_for(Duration::from_millis(300));
     let view = shown_timeline(&root);
     let (slot, button) = search_slot(&root);
@@ -6754,7 +6804,7 @@ fn a_narrow_header_opens_the_search_field_under_its_button_or_shows_nothing() {
         "the selection does not widen the window"
     );
 
-    // At 1,060 px, the closed field shows only its button.
+    // At 1,100 px, the closed field shows only its button.
     let field = search_field(&root);
     assert!(!field.is_drawable() && button.is_drawable());
     // At the narrowest, the selection's actions leave too little: nothing
@@ -6762,7 +6812,7 @@ fn a_narrow_header_opens_the_search_field_under_its_button_or_shows_nothing() {
     window.set_default_size(960, 700);
     run_for(Duration::from_millis(300));
     assert!(!field.is_drawable() && !button.is_drawable());
-    window.set_default_size(1060, 700);
+    window.set_default_size(1100, 700);
     run_for(Duration::from_millis(300));
     assert!(!field.is_drawable() && button.is_drawable());
 
@@ -6793,7 +6843,7 @@ fn a_narrow_header_opens_the_search_field_under_its_button_or_shows_nothing() {
     assert!(press_escape_in(&field));
 
     // Wide enough, it opens in place, beside its button.
-    window.set_default_size(1200, 700);
+    window.set_default_size(1240, 700);
     run_for(Duration::from_millis(300));
     assert!(press_shortcut(&window, "<Control>f"));
     run_for(Duration::from_millis(300));
