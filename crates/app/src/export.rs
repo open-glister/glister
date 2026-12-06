@@ -48,7 +48,7 @@ use jiff::{Timestamp, tz::Offset};
 use crate::{
     folder_import::{Storage, candidate_name},
     library::Library,
-    shotwell_edits,
+    photo_edits,
 };
 
 #[cfg(test)]
@@ -193,8 +193,7 @@ pub fn originals(library: &Library, ids: Vec<MediaItemId>) -> Result<Vec<Origina
                 .map(|(index, id)| (*id, index))
                 .collect();
             items.sort_by_key(|(id, _)| order.get(id).copied());
-            let mut edited =
-                shotwell_edits::read(&opened.store).map_err(|error| error.to_string())?;
+            let mut edited = photo_edits::read(&opened.store).map_err(|error| error.to_string())?;
             let mut tags = if opened
                 .store
                 .export_tags()

@@ -92,51 +92,68 @@ fn edits_state(transaction: &Transaction<'_>, id: MediaItemId) -> StoreResult<Op
     }))
 }
 
+/// The photos shown edited, `filter` added to each part: Shotwell's
+/// edits where Glister holds none, then Glister's, then the photos only
+/// rotated. The last part repeats the condition of the partial index
+/// `media_items_turned` (`EditedFacts::ORIENTATION`), so it reads the
+/// rotated photos only.
+fn edited_sql(filter: &str) -> String {
+    format!(
+        "SELECT m.id, s.transformations, m.orientation, m.width, m.height, \
+                m.edited & 32 <> 0 \
+         FROM shotwell_items s JOIN media_items m ON m.id = s.item_id \
+         WHERE s.shotwell_kind = 0 AND trim(s.transformations, char(32, 9, 10, 13)) <> '' \
+           AND NOT EXISTS (SELECT 1 FROM photo_edits g \
+                           WHERE g.item_id = m.id AND g.transformations IS NOT NULL) {filter} \
+         UNION ALL \
+         SELECT m.id, g.transformations, m.orientation, m.width, m.height, 1 \
+         FROM photo_edits g JOIN media_items m ON m.id = g.item_id \
+         WHERE m.kind = 0 AND g.transformations IS NOT NULL {filter} \
+         UNION ALL \
+         SELECT m.id, '', m.orientation, m.width, m.height, 1 \
+         FROM media_items m \
+         WHERE m.edited & 32 <> 0 AND m.kind = 0 \
+           AND NOT EXISTS (SELECT 1 FROM photo_edits g \
+                           WHERE g.item_id = m.id AND g.transformations IS NOT NULL) \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM shotwell_items s \
+               WHERE s.item_id = m.id AND s.shotwell_kind = 0 \
+                 AND trim(s.transformations, char(32, 9, 10, 13)) <> '') {filter}"
+    )
+}
+
+/// A row of [`edited_sql`].
+fn edited_photo(row: &rusqlite::Row<'_>) -> rusqlite::Result<EditedPhoto> {
+    Ok(EditedPhoto {
+        item: id_from_db(row, 0, MediaItemId::new)?,
+        transformations: row.get(1)?,
+        orientation: orientation_from_db(row, 2)?,
+        pixel_size: pixel_size_from_db(row, 3)?,
+        turned: row.get(5)?,
+    })
+}
+
 impl LibraryStore {
     /// Every library photo with edits made in Shotwell or Glister, or
     /// rotated in Glister, trashed or not, in one query and in no
     /// particular order. Shotwell's last import holds its edits: each
     /// import replaces them with Shotwell's current ones.
     pub fn edited_photos(&self) -> StoreResult<Vec<EditedPhoto>> {
-        // Shotwell's edits where Glister holds none, then Glister's, then
-        // the photos only rotated. The last part repeats the condition of
-        // the partial index `media_items_turned`
-        // (`EditedFacts::ORIENTATION`), so it reads the rotated photos
-        // only.
-        let mut statement = self.connection.prepare_cached(
-            "SELECT m.id, s.transformations, m.orientation, m.width, m.height, \
-                    m.edited & 32 <> 0 \
-             FROM shotwell_items s JOIN media_items m ON m.id = s.item_id \
-             WHERE s.shotwell_kind = 0 AND trim(s.transformations, char(32, 9, 10, 13)) <> '' \
-               AND NOT EXISTS (SELECT 1 FROM photo_edits g \
-                               WHERE g.item_id = m.id AND g.transformations IS NOT NULL) \
-             UNION ALL \
-             SELECT m.id, g.transformations, m.orientation, m.width, m.height, 1 \
-             FROM photo_edits g JOIN media_items m ON m.id = g.item_id \
-             WHERE m.kind = 0 AND g.transformations IS NOT NULL \
-             UNION ALL \
-             SELECT m.id, '', m.orientation, m.width, m.height, 1 \
-             FROM media_items m \
-             WHERE m.edited & 32 <> 0 AND m.kind = 0 \
-               AND NOT EXISTS (SELECT 1 FROM photo_edits g \
-                               WHERE g.item_id = m.id AND g.transformations IS NOT NULL) \
-               AND NOT EXISTS ( \
-                   SELECT 1 FROM shotwell_items s \
-                   WHERE s.item_id = m.id AND s.shotwell_kind = 0 \
-                     AND trim(s.transformations, char(32, 9, 10, 13)) <> '')",
-        )?;
+        let mut statement = self.connection.prepare_cached(&edited_sql(""))?;
         let edits = statement
-            .query_map([], |row| {
-                Ok(EditedPhoto {
-                    item: id_from_db(row, 0, MediaItemId::new)?,
-                    transformations: row.get(1)?,
-                    orientation: orientation_from_db(row, 2)?,
-                    pixel_size: pixel_size_from_db(row, 3)?,
-                    turned: row.get(5)?,
-                })
-            })?
+            .query_map([], edited_photo)?
             .collect::<rusqlite::Result<_>>()?;
         Ok(edits)
+    }
+
+    /// [`Self::edited_photos`] for the photo `id` alone: `None` when it is
+    /// shown as its file says, or is not a photo of the library.
+    pub fn edited_photo(&self, id: MediaItemId) -> StoreResult<Option<EditedPhoto>> {
+        Ok(self
+            .connection
+            .prepare_cached(&edited_sql("AND m.id = ?1"))?
+            .query_row([id.get()], edited_photo)
+            .optional()?)
     }
 
     /// Gives the photo `id` the edits `transformations` (Shotwell's form;
@@ -254,12 +271,17 @@ mod tests {
     /// What `edited_photos` says of `id`: its edits and whether it is
     /// listed turned; `None` when not listed.
     fn shown(store: &LibraryStore, id: MediaItemId) -> Option<(String, bool)> {
-        store
+        let listed = store
             .edited_photos()
             .expect("edits")
             .into_iter()
-            .find(|photo| photo.item == id)
-            .map(|photo| (photo.transformations, photo.turned))
+            .find(|photo| photo.item == id);
+        assert_eq!(
+            store.edited_photo(id).expect("edit"),
+            listed,
+            "alone, the same"
+        );
+        listed.map(|photo| (photo.transformations, photo.turned))
     }
 
     #[test]

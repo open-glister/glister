@@ -116,8 +116,8 @@ use crate::{
     shortcuts::{self, Command, Scope},
     sidebar::{Destination, Sidebar},
     source::{
-        Album, AlbumId, DeletedTag, Event, EventId, HeavyKind, ImportFrom, ItemId, LibraryChange,
-        LibrarySource, LocalFuture, MediaKind, Tag, TagId, TimelineItem, Turn,
+        Album, AlbumId, Colours, DeletedTag, Event, EventId, HeavyKind, ImportFrom, ItemId,
+        LibraryChange, LibrarySource, LocalFuture, MediaKind, Tag, TagId, TimelineItem, Turn,
     },
     timeline_view::TimelineView,
     trash,
@@ -140,6 +140,14 @@ const DEFAULT_HEIGHT: i32 = 900;
 const PEOPLE_READ_PAUSE: Duration = Duration::from_millis(500);
 
 /// What the window shows.
+/// An edit of a photo the Edit card asks for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Edit {
+    Colours(Colours),
+    /// Clears every edit.
+    Revert,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Photos,
@@ -2259,6 +2267,52 @@ impl Navigation {
         true
     }
 
+    /// Stores `edit` of the photo `id`, once the changes asked before are
+    /// stored, as one step to undo; every view then shows it.
+    fn edit(self: &Rc<Self>, id: ItemId, edit: Edit) {
+        let source = self.source.clone();
+        let navigation = Rc::downgrade(self);
+        self.write(async move {
+            let (changed, what) = match edit {
+                Edit::Colours(colours) => (source.set_colours(id, colours).await, "edited a photo"),
+                Edit::Revert => (source.revert_edits(id).await, "reverted a photo"),
+            };
+            let Some(navigation) = navigation.upgrade() else {
+                return;
+            };
+            match changed {
+                Ok(changed) => {
+                    // The card set the colours it shows; a revert clears them.
+                    navigation.edited(&[id], matches!(edit, Edit::Colours(_)));
+                    navigation.record(
+                        Entry {
+                            what: what.to_owned(),
+                            undo: Step::Edits(vec![changed.before]),
+                            redo: Step::Edits(vec![changed.after]),
+                            items: vec![id],
+                        },
+                        false,
+                    );
+                }
+                Err(error) => {
+                    navigation.notifications.show(&error);
+                    // The card shows what the library holds, not what failed.
+                    navigation.edited(&[id], false);
+                }
+            }
+        });
+    }
+
+    /// The photos `ids` are shown with other edits: their thumbnails are
+    /// made again, and the viewer shows them, and the Edit card their
+    /// edits unless they are its own (`by_card`).
+    fn edited(self: &Rc<Self>, ids: &[ItemId], by_card: bool) {
+        let ids: HashSet<ItemId> = ids.iter().copied().collect();
+        crate::thumbnails::forget_all();
+        crate::face_avatar::forget_all();
+        self.viewer.edited(&ids, by_card);
+    }
+
     /// The photos `ids` are now shown a quarter turn away: their
     /// thumbnails are made again, and the viewer shows them turned. The
     /// timeline is read again with their new shapes; a person's photos,
@@ -2657,6 +2711,8 @@ impl Navigation {
         direction: Direction,
         take: impl FnOnce(&mut History) -> Option<Taken> + 'static,
     ) {
+        // What the Edit card shows is an action of its own, first.
+        self.viewer.store_edits();
         let navigation = Rc::downgrade(self);
         self.write(async move {
             let started = Instant::now();
@@ -2717,6 +2773,11 @@ impl Navigation {
                     let result = source.restore_orientations(photos).await;
                     let navigation = navigation.upgrade()?;
                     Some(result.map(|turned| navigation.turned(&turned)))
+                }
+                Step::Edits(photos) => {
+                    let result = source.restore_edits(photos).await;
+                    let navigation = navigation.upgrade()?;
+                    Some(result.map(|edited| navigation.edited(&edited, false)))
                 }
             }
         })
@@ -3533,6 +3594,19 @@ pub fn build_with(
             navigation.rotate(vec![item], turn);
         }
     });
+    let (stored, reverted) = (Rc::downgrade(&navigation), Rc::downgrade(&navigation));
+    viewer.connect_edit(
+        move |id, colours| {
+            if let Some(navigation) = stored.upgrade() {
+                navigation.edit(id, Edit::Colours(colours));
+            }
+        },
+        move |id| {
+            if let Some(navigation) = reverted.upgrade() {
+                navigation.edit(id, Edit::Revert);
+            }
+        },
+    );
     let weak = Rc::downgrade(&navigation);
     viewer.connect_change_date(move |item| {
         if let Some(navigation) = weak.upgrade() {

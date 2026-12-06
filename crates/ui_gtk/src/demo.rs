@@ -16,6 +16,7 @@ use std::{
     collections::HashSet,
     f32::consts::TAU,
     path::PathBuf,
+    rc::Rc,
     sync::{Arc, Condvar, Mutex, OnceLock, atomic::AtomicBool},
     thread,
     time::Duration,
@@ -24,13 +25,14 @@ use std::{
 use gtk::{gdk, glib, prelude::*};
 
 use crate::source::{
-    Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, DateChange, DatesChanged, DeletedTag,
-    DuplicateGroup, DuplicateRemoval, EmbeddedVideo, Event, EventId, EventsChanged, ExportProgress,
-    ExportReport, ExportSettings, FolderProgress, FolderReport, FolderScan, FolderScanStep,
-    FoundFiles, HeavyItem, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId,
-    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, MediaKind, OrganiseProgress,
-    OrganiseReport, PhotoRescaling, RemovedDuplicates, Rotated, ShotwellSearch, ShrinkProgress,
-    ShrinkReport, StoredDate, StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoRescaling,
+    Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, Colours, DateChange, DatesChanged,
+    DeletedTag, DuplicateGroup, DuplicateRemoval, EditsChanged, EmbeddedVideo, Event, EventId,
+    EventsChanged, ExportProgress, ExportReport, ExportSettings, FolderProgress, FolderReport,
+    FolderScan, FolderScanStep, FoundFiles, HeavyItem, ImportBatch, ImportFrom, ImportReport,
+    ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture,
+    MediaKind, OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling, RemovedDuplicates,
+    Rotated, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits,
+    StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoRescaling,
 };
 
 mod memory_events;
@@ -993,6 +995,38 @@ impl LibrarySource for DemoSource {
     ) -> LocalFuture<Result<Vec<ItemId>, String>> {
         Box::pin(std::future::ready(Err(
             "The demo library's pictures cannot be rotated.".to_owned(),
+        )))
+    }
+
+    fn edit(
+        &self,
+        _id: ItemId,
+        _long_edge: u32,
+    ) -> LocalFuture<Result<Rc<dyn PhotoEditor>, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library's pictures cannot be edited.".to_owned(),
+        )))
+    }
+
+    fn set_colours(
+        &self,
+        _id: ItemId,
+        _colours: Colours,
+    ) -> LocalFuture<Result<EditsChanged, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library's pictures cannot be edited.".to_owned(),
+        )))
+    }
+
+    fn revert_edits(&self, _id: ItemId) -> LocalFuture<Result<EditsChanged, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library's pictures cannot be edited.".to_owned(),
+        )))
+    }
+
+    fn restore_edits(&self, _edits: Vec<StoredEdits>) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library's pictures cannot be edited.".to_owned(),
         )))
     }
 

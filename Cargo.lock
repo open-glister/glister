@@ -986,6 +986,7 @@ dependencies = [
  "glister-metadata-writer",
  "glister-places",
  "glister-profiler",
+ "glister-shotwell-edits",
  "glister-shotwell-import",
  "glister-ui-gtk",
  "gtk4",

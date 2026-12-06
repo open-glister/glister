@@ -29,14 +29,15 @@ use crate::{
     },
     shortcuts::{self, Scope},
     source::{
-        Album, AlbumId, DateChange, DatesChanged, DeletedTag, DuplicateGroup, DuplicateRemoval,
-        EmbeddedVideo, Event, EventId, EventsChanged, ExportFailure, ExportMetadata,
-        ExportProgress, ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport,
-        FolderScan, FolderScanStep, FoundFiles, HeavyItem, ImportBatch, ImportFrom, ImportReport,
-        ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture,
-        NoThumbnail, OrganiseProgress, OrganiseReport, PhotoRescaling, RemovedDuplicates, Rotated,
-        ScannedFile, ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate,
-        StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoRescaling,
+        Album, AlbumId, Colours, DateChange, DatesChanged, DeletedTag, DuplicateGroup,
+        DuplicateRemoval, EditsChanged, EmbeddedVideo, Event, EventId, EventsChanged,
+        ExportFailure, ExportMetadata, ExportProgress, ExportReport, ExportSettings, FolderFailure,
+        FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, HeavyItem,
+        ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange,
+        LibrarySource, LocalDateTime, LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport,
+        PhotoEditor, PhotoRescaling, RemovedDuplicates, Rotated, ScannedFile, ShotwellLibrary,
+        ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredOrientation,
+        Tag, TagId, TimelineItem, Turn, VideoRescaling,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -45,6 +46,7 @@ use crate::{
 mod accessibility;
 mod changed;
 mod duplicates;
+mod edit;
 mod events;
 mod header;
 mod heavy;
@@ -166,6 +168,14 @@ struct SmallLibrary {
     motion_videos: RefCell<std::collections::HashMap<ItemId, EmbeddedVideo>>,
     /// The items shown otherwise than their file says.
     edited: RefCell<std::collections::HashSet<ItemId>>,
+    /// Each photo's colour adjustments, as its edits leave them.
+    colours: Rc<RefCell<std::collections::HashMap<ItemId, Colours>>>,
+    /// Every edit stored, in order: its colours, `None` for a revert.
+    edits_stored: RefCell<Vec<(ItemId, Option<Colours>)>>,
+    /// Every set of edits put back, in order.
+    restored_edits: RefCell<Vec<Vec<StoredEdits>>>,
+    /// The photos opened in the Edit card, in order.
+    editors: RefCell<Vec<ItemId>>,
     /// How many full-size pictures were asked for.
     picture_requests: Cell<usize>,
     /// The groups of copies, the kept photo first; those the user said
@@ -244,6 +254,10 @@ impl SmallLibrary {
             picture_gate: RefCell::default(),
             video_files: RefCell::default(),
             edited: RefCell::default(),
+            colours: Rc::default(),
+            edits_stored: RefCell::default(),
+            restored_edits: RefCell::default(),
+            editors: RefCell::default(),
             motion_videos: RefCell::default(),
             picture_requests: Cell::default(),
             duplicates: RefCell::default(),
@@ -323,6 +337,129 @@ impl SmallLibrary {
                 ..ShrinkReport::default()
             })
         })
+    }
+}
+
+impl SmallLibrary {
+    /// Gives `id` the colours `after`, `None` for none, as one edit.
+    fn store_colours(&self, id: ItemId, after: Option<Colours>) -> EditsChanged {
+        self.edits_stored.borrow_mut().push((id, after));
+        let before = self.colours.borrow().get(&id).copied();
+        let mut colours = self.colours.borrow_mut();
+        match after {
+            Some(after) => colours.insert(id, after),
+            None => colours.remove(&id),
+        };
+        EditsChanged {
+            before: stored_edits(id, before),
+            after: stored_edits(id, after),
+        }
+    }
+}
+
+/// The colours the test editor's ✦ Auto sets.
+const AUTO_COLOURS: Colours = Colours {
+    black: 8,
+    white: 230,
+    exposure: 0.0,
+    contrast: 0.0,
+    highlights: 0.0,
+    shadows: 6.0,
+    temperature: 0.0,
+    tint: 0.0,
+    saturation: 0.0,
+};
+
+/// `colours` of `id` as the test library stores them: their debug form.
+fn stored_edits(id: ItemId, colours: Option<Colours>) -> StoredEdits {
+    StoredEdits {
+        id,
+        edits: colours.map(|colours| {
+            [
+                f32::from(colours.black),
+                f32::from(colours.white),
+                colours.exposure,
+                colours.contrast,
+                colours.highlights,
+                colours.shadows,
+                colours.temperature,
+                colours.tint,
+                colours.saturation,
+            ]
+            .map(|value| value.to_string())
+            .join(" ")
+        }),
+        orientation: StoredOrientation {
+            id,
+            orientation: 1,
+            marks: 0,
+        },
+    }
+}
+
+/// [`stored_edits`], read back.
+fn stored_colours(stored: &StoredEdits) -> Option<Colours> {
+    let values: Vec<f32> = stored
+        .edits
+        .as_deref()?
+        .split(' ')
+        .map(|value| value.parse().expect("a value"))
+        .collect();
+    Some(Colours {
+        black: values[0] as u8,
+        white: values[1] as u8,
+        exposure: values[2],
+        contrast: values[3],
+        highlights: values[4],
+        shadows: values[5],
+        temperature: values[6],
+        tint: values[7],
+        saturation: values[8],
+    })
+}
+
+/// A photo of the test library open in the Edit card: plain pictures.
+struct TestEditor {
+    id: ItemId,
+    colours: Rc<RefCell<std::collections::HashMap<ItemId, Colours>>>,
+    histogram: [u64; 256],
+}
+
+/// A plain 4 × 3 picture.
+fn plain_texture(level: u8) -> gdk::Texture {
+    gdk::MemoryTexture::new(
+        4,
+        3,
+        gdk::MemoryFormat::R8g8b8,
+        &glib::Bytes::from_owned(vec![level; 4 * 3 * 3]),
+        4 * 3,
+    )
+    .upcast()
+}
+
+impl PhotoEditor for TestEditor {
+    fn colours(&self) -> Colours {
+        self.colours
+            .borrow()
+            .get(&self.id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn histogram(&self) -> &[u64; 256] {
+        &self.histogram
+    }
+
+    fn auto(&self) -> Colours {
+        AUTO_COLOURS
+    }
+
+    fn original(&self) -> gdk::Texture {
+        plain_texture(0)
+    }
+
+    fn preview(&self, _colours: Colours) -> LocalFuture<Option<gdk::Texture>> {
+        ready(Some(plain_texture(200)))
     }
 }
 
@@ -594,6 +731,44 @@ impl LibrarySource for SmallLibrary {
         }
         self.reload(items);
         ready(Ok(rotated))
+    }
+
+    fn edit(
+        &self,
+        id: ItemId,
+        _long_edge: u32,
+    ) -> LocalFuture<Result<Rc<dyn PhotoEditor>, String>> {
+        self.editors.borrow_mut().push(id);
+        let editor: Rc<dyn PhotoEditor> = Rc::new(TestEditor {
+            id,
+            colours: Rc::clone(&self.colours),
+            histogram: std::array::from_fn(|level| (level % 50) as u64),
+        });
+        ready(Ok(editor))
+    }
+
+    fn set_colours(
+        &self,
+        id: ItemId,
+        colours: Colours,
+    ) -> LocalFuture<Result<EditsChanged, String>> {
+        ready(Ok(self.store_colours(id, Some(colours))))
+    }
+
+    fn revert_edits(&self, id: ItemId) -> LocalFuture<Result<EditsChanged, String>> {
+        ready(Ok(self.store_colours(id, None)))
+    }
+
+    fn restore_edits(&self, edits: Vec<StoredEdits>) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        self.restored_edits.borrow_mut().push(edits.clone());
+        let mut colours = self.colours.borrow_mut();
+        for stored in &edits {
+            match stored_colours(stored) {
+                Some(shown) => colours.insert(stored.id, shown),
+                None => colours.remove(&stored.id),
+            };
+        }
+        ready(Ok(edits.iter().map(|stored| stored.id).collect()))
     }
 
     fn restore_orientations(

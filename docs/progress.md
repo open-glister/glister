@@ -1431,6 +1431,22 @@
   the caller gives the orientation shown (exact, from memory) rather than an SQL guess. Declined:
   undo after a re-import that turned the photo in Shotwell, and undo after a replaced original
   was deleted for good (both a visible, undoable wrong edit).
+- 2026-12-06: the Edit card (#28, `docs/editing.html` mockup B; `edit_card.rs`, `app/editor.rs`).
+  ✎ Edit in the viewer's header opens a frosted card in place of the filmstrip, Light (levels on
+  the photo's histogram, exposure, contrast, highlights, shadows) and Colour (temperature, tint,
+  saturation), with Shotwell's ranges. A thread of its own decodes the photo once and renders each
+  change at the screen's size, newest only (about 7 ms for 2880x1800, release); the change is
+  stored once the slider rests 0.5 s, as one undo step (`Step::Edits`), and before any undo. ✦ Auto
+  ports Shotwell's Enhance (`Adjustments::auto_enhance`), Compare shows the photo without any
+  edit while held, Revert… clears every edit after a confirmation, undoably. Done and Esc close
+  the card, which follows ← and → and closes for faces and slideshows; the full picture is
+  decoded again once it closes. Checked on the synthetic library in an isolated session.
+  Reviewed by Claude Fable 5.2 medium: fixed an editor thread left waiting (with its photo) when
+  its opening was dropped once decoded, a failed store leaving the card on unstored values, and a
+  card reopened before its last change was stored showing the colours before it. Declined: a change
+  made in the last 0.5 s before closing the window (the write queue is abandoned at quit, as for
+  every action), and the timeline read again after each stored change (as after a rotation; at
+  most twice a second, on the library thread, previews unaffected).
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

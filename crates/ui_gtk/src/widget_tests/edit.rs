@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! The viewer's Edit card: each change shows at once and is stored once
+//! the slider rests, as one step that Ctrl+Z undoes; ✦ Auto is a step
+//! too. Esc closes the card before the viewer, and the card follows the
+//! viewer to the next photo.
+
+use std::{rc::Rc, time::Duration};
+
+use gtk::prelude::*;
+
+use super::{
+    AUTO_COLOURS, SmallLibrary, button_labelled, descendants, generate_items, header_button,
+    label_shown, open_first_photo, own_shortcuts, press_escape, press_own_shortcut, press_shortcut,
+    run_for, small_window, viewer_shown,
+};
+use crate::source::{Colours, MediaKind};
+
+/// The card's slider named `name`.
+fn slider(root: &gtk::Widget, name: &str) -> gtk::Scale {
+    let label = descendants::<gtk::Label>(root)
+        .into_iter()
+        .find(|label| label.label() == name && label.is_drawable())
+        .expect(name);
+    let grid = label.parent().and_downcast::<gtk::Grid>().expect("a row");
+    let (_, row, _, _) = grid.query_child(&label);
+    grid.child_at(1, row)
+        .and_downcast::<gtk::Scale>()
+        .expect("its slider")
+}
+
+/// Opens the viewer on the first photo, then the Edit card on it.
+fn open_card(root: &gtk::Widget) {
+    open_first_photo(root);
+    header_button(root, "Edit").expect("Edit").emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert!(button_labelled(root, "Done").is_some());
+}
+
+#[gtk::test]
+fn a_drag_is_one_step_stored_once_the_slider_rests() {
+    let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
+    let (window, root) = small_window(Rc::clone(&library));
+    open_card(&root);
+    let photo = library.editors.borrow()[0];
+
+    let exposure = slider(&root, "Exposure");
+    exposure.set_value(3.0);
+    run_for(Duration::from_millis(100));
+    exposure.set_value(5.0);
+    run_for(Duration::from_millis(100));
+    // Still moving: nothing stored yet.
+    assert!(library.edits_stored.borrow().is_empty());
+    run_for(Duration::from_millis(600));
+    let five = Colours {
+        exposure: 5.0,
+        ..Colours::default()
+    };
+    assert_eq!(*library.edits_stored.borrow(), [(photo, Some(five))]);
+
+    assert!(press_shortcut(&window, "<Control>z"));
+    assert!(label_shown(&root, "Undid: edited a photo."));
+    assert_eq!(library.restored_edits.borrow().len(), 1);
+    // The card shows the photo as it is again.
+    assert_eq!(exposure.value(), 0.0);
+    assert!(press_shortcut(&window, "<Shift><Control>z"));
+    assert_eq!(exposure.value(), 5.0);
+    // Redone, not stored again.
+    assert_eq!(library.edits_stored.borrow().len(), 1);
+
+    // Esc closes the card, then the viewer.
+    press_escape(&window);
+    assert!(button_labelled(&root, "Done").is_none());
+    assert!(viewer_shown(&root));
+    press_escape(&window);
+    assert!(!viewer_shown(&root));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn auto_is_a_step_and_an_undo_stores_the_change_still_moving_first() {
+    let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
+    let (window, root) = small_window(Rc::clone(&library));
+    open_card(&root);
+    let photo = library.editors.borrow()[0];
+
+    button_labelled(&root, "✦ Auto")
+        .expect("Auto")
+        .emit_clicked();
+    run_for(Duration::from_millis(50));
+    assert_eq!(
+        *library.edits_stored.borrow(),
+        [(photo, Some(AUTO_COLOURS))]
+    );
+    assert_eq!(slider(&root, "Shadows").value(), 6.0);
+
+    // Ctrl+Z right after a change undoes that change, stored first.
+    let contrast = slider(&root, "Contrast");
+    contrast.set_value(-4.0);
+    assert!(press_shortcut(&window, "<Control>z"));
+    let stored = library.edits_stored.borrow().clone();
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[1].1.map(|colours| colours.contrast), Some(-4.0));
+    assert_eq!(contrast.value(), 0.0);
+    assert_eq!(slider(&root, "Shadows").value(), 6.0);
+    // Nothing left to store once the slider rests.
+    run_for(Duration::from_millis(600));
+    assert_eq!(library.edits_stored.borrow().len(), 2);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn the_card_follows_to_the_next_photo() {
+    let mut items = generate_items(20, 7);
+    for item in &mut items {
+        item.kind = MediaKind::Photo;
+    }
+    let library = Rc::new(SmallLibrary::new(items));
+    let (window, root) = small_window(Rc::clone(&library));
+    open_card(&root);
+    let frame = descendants::<crate::glass::GlassFrame>(&root)
+        .into_iter()
+        .find(|frame| !own_shortcuts(frame.upcast_ref()).is_empty())
+        .expect("the viewer")
+        .upcast::<gtk::Widget>();
+    // A change still moving is stored for its photo before moving on.
+    slider(&root, "Contrast").set_value(2.0);
+    assert!(press_own_shortcut(&frame, "Right|Page_Down"));
+    run_for(Duration::from_millis(100));
+    let editors = library.editors.borrow().clone();
+    assert_eq!(editors.len(), 2);
+    assert_ne!(editors[0], editors[1]);
+    assert_eq!(
+        library.edits_stored.borrow().first().map(|(id, _)| *id),
+        Some(editors[0])
+    );
+    // The next photo's own colours.
+    assert_eq!(slider(&root, "Contrast").value(), 0.0);
+    assert!(button_labelled(&root, "Done").is_some());
+    window.close();
+    run_for(Duration::from_millis(50));
+}

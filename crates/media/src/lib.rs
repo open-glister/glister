@@ -41,7 +41,7 @@ pub mod synthetic;
 mod tests;
 
 pub use cache::{SourceFingerprint, ThumbnailCache};
-pub use edited::{Edited, FaceFrames, Fractions};
+pub use edited::{Edited, EditingPhoto, FaceFrames, Fractions};
 pub use perceptual::{
     MAX_CELL_DIFFERENCE, SIGNATURE_BYTES, Signature, picture_signature, signature_of,
     signatures_match,

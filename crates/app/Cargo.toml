@@ -61,6 +61,7 @@ glister-media = { path = "../media" }
 glister-metadata-writer = { path = "../metadata_writer" }
 glister-places = { path = "../places" }
 glister-profiler = { path = "../profiler" }
+glister-shotwell-edits = { path = "../shotwell_edits" }
 glister-shotwell-import = { path = "../shotwell_import" }
 glister-ui-gtk = { path = "../ui_gtk" }
 gtk.workspace = true

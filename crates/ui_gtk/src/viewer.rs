@@ -26,6 +26,11 @@
 //! Delete moves the item to the Trash (the main window does it); the
 //! viewer then shows the next one.
 //!
+//! ✎ Edit opens the Edit card over the bottom of a photo, in place of the
+//! filmstrip ([`crate::edit_card`]): the picture shows each change at
+//! once, at the size of the screen, and its full picture is decoded again
+//! once the card closes. The card follows ← and → to the next photo.
+//!
 //! A video plays as it is shown, under its controls, which come and go
 //! with the header ([`crate::video_player`]); leaving it stops it. A
 //! Motion Photo plays its clip over the photo from its badge, Space, or
@@ -53,6 +58,7 @@ use std::{
 use gtk::{gdk, gio, glib, graphene, prelude::*};
 
 use crate::{
+    edit_card::EditCard,
     faces_mode::FacesMode,
     format, frame_profile,
     glass::{GlassFrame, Pane},
@@ -72,7 +78,9 @@ use crate::{
     share::{Share, ShareMenu},
     shortcuts::{self, Command, Scope},
     slideshow::{self, Controls, Slideshow},
-    source::{ItemId, LibrarySource, LocalDateTime, MediaKind, NoThumbnail, TimelineItem, Turn},
+    source::{
+        Colours, ItemId, LibrarySource, LocalDateTime, MediaKind, NoThumbnail, TimelineItem, Turn,
+    },
     thumbnails::{self, ThumbnailCache},
     tile::Tile,
     timeline_view::TimelineView,
@@ -95,6 +103,10 @@ const MAX_SLOTS: usize = 21;
 
 /// The thumbnail shown until the full picture is decoded: the largest.
 const PREVIEW_EDGE: u32 = 512;
+
+/// The long edge of the Edit card's previews when the screen's size is
+/// not known.
+const EDIT_EDGE: u32 = 2048;
 
 /// A video's controls, above the filmstrip: they do not move when it
 /// comes up.
@@ -221,6 +233,9 @@ pub struct Viewer {
     rotate_item: RefCell<Option<RotateItem>>,
     /// Marks the item shown as a favourite, or not.
     heart: gtk::Button,
+    /// Opens the Edit card, and the card.
+    edit_button: gtk::Button,
+    edit_card: Rc<EditCard>,
     filmstrip: RefCell<Filmstrip>,
     inspector: gtk::Box,
     facts: ItemFacts,
@@ -312,10 +327,13 @@ impl Viewer {
             crate::header_actions::icon_button("media-playback-start-symbolic", "Slideshow");
         slideshow_button.set_tooltip_text(Some("Slideshow (F5)"));
         slideshow_button.set_focus_on_click(false);
+        let edit_button = crate::header_actions::icon_button("document-edit-symbolic", "Edit");
+        edit_button.set_focus_on_click(false);
         let share = ShareMenu::default();
         let actions = HeaderActions::default();
         actions.set_items(vec![
             HeaderItem::Pinned(heart.clone().upcast()),
+            HeaderItem::Button(edit_button.clone()),
             HeaderItem::Button(change_date.clone()),
             HeaderItem::Button(share.button.clone()),
             HeaderItem::Button(slideshow_button.clone()),
@@ -370,6 +388,7 @@ impl Viewer {
         motion.widget.set_margin_bottom(VIDEO_CONTROLS_MARGIN);
 
         let controls = Controls::default();
+        let edit_card = EditCard::new(&picture, notifications);
 
         let widget = GlassFrame::new(&picture);
         widget.add_css_class("viewer");
@@ -389,6 +408,7 @@ impl Viewer {
             (video.widget.upcast_ref(), slideshow::CONTROLS_RADIUS),
             (motion.widget.upcast_ref(), motion_photo::BADGE_RADIUS),
             (controls.widget.upcast_ref(), slideshow::CONTROLS_RADIUS),
+            (edit_card.widget.upcast_ref(), INSPECTOR_RADIUS),
         ] {
             widget.add_pane(
                 pane,
@@ -412,6 +432,8 @@ impl Viewer {
             rotatable: Cell::new(true),
             rotate_item: RefCell::default(),
             heart,
+            edit_button,
+            edit_card,
             filmstrip: RefCell::new(Filmstrip {
                 widget: strip,
                 slots: Vec::new(),
@@ -440,6 +462,7 @@ impl Viewer {
         });
         viewer.connect_sharing();
         viewer.connect_controls(&back);
+        viewer.connect_editing();
         let weak = Rc::downgrade(&viewer);
         viewer.rotate.connect_clicked(move |turn| {
             if let Some(viewer) = weak.upgrade()
@@ -564,13 +587,88 @@ impl Viewer {
             .cloned()
     }
 
+    /// Sets what stores a photo's colours and what clears its edits, as
+    /// the Edit card asks: each is one step to undo.
+    pub fn connect_edit(
+        &self,
+        store: impl Fn(ItemId, Colours) + 'static,
+        revert: impl Fn(ItemId) + 'static,
+    ) {
+        self.edit_card.connect_store(store);
+        self.edit_card.connect_revert(revert);
+    }
+
+    /// Stores what the Edit card shows and has not stored yet, before an
+    /// undo.
+    pub fn store_edits(&self) {
+        self.edit_card.flush();
+    }
+
+    /// Opens the Edit card on the photo shown, or closes it. Whether the
+    /// photo may be edited.
+    pub fn toggle_editing(self: &Rc<Self>) -> bool {
+        if self.edit_card.item().is_some() {
+            self.edit_card.close();
+            return true;
+        }
+        self.edit_shown()
+    }
+
+    /// Opens the Edit card on the photo shown, if it may be edited, as it
+    /// may be rotated: whether it was.
+    fn edit_shown(self: &Rc<Self>) -> bool {
+        let Some(item) = self.to_rotate() else {
+            return false;
+        };
+        if self.edit_card.item() == Some(item.id) {
+            return true;
+        }
+        self.faces_button.set_active(false);
+        self.set_filmstrip(false);
+        let long_edge = self
+            .picture
+            .screen_size()
+            .map_or(EDIT_EDGE, |(width, height)| width.max(height));
+        self.edit_card
+            .open(item.id, self.source.edit(item.id, long_edge));
+        true
+    }
+
+    fn connect_editing(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.edit_button.connect_clicked(move |_| {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.toggle_editing();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.edit_card.connect_closed(move |id| {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.redraw(&HashSet::from([id]), "viewer: edited, full resolution");
+            }
+        });
+    }
+
+    /// The photos `ids` were edited: the viewer shows them with their
+    /// edits, and the Edit card the edits of its photo; its own
+    /// (`by_card`) only while it has no change of its own waiting, as
+    /// when it opened before they were stored.
+    pub fn edited(self: &Rc<Self>, ids: &HashSet<ItemId>, by_card: bool) {
+        if !self.is_open() {
+            return;
+        }
+        if self.edit_card.item().is_some_and(|id| ids.contains(&id)) {
+            self.edit_card.reload(by_card);
+        }
+        self.redraw(ids, "viewer: edited, full resolution");
+    }
+
     /// The photos `ids` were rotated: the viewer shows them turned. The
     /// picture shown stays until its turned one is decoded, then is
-    /// fitted afresh.
+    /// fitted afresh. The Edit card opens again on its photo, turned.
     pub fn turned(self: &Rc<Self>, ids: &HashSet<ItemId>) {
-        let shown = {
-            let mut guard = self.state.borrow_mut();
-            let state = &mut *guard;
+        {
+            let mut state = self.state.borrow_mut();
             if !state.open {
                 return;
             }
@@ -578,6 +676,25 @@ impl Viewer {
                 if ids.contains(&item.id) {
                     item.aspect_ratio = 1.0 / item.aspect_ratio.max(f32::MIN_POSITIVE);
                 }
+            }
+        }
+        if self.edit_card.item().is_some_and(|id| ids.contains(&id)) {
+            self.edit_card.close();
+            self.edit_shown();
+        }
+        self.redraw(ids, "viewer: rotated, full resolution");
+    }
+
+    /// The pictures of `ids` changed: those decoded are made again, the
+    /// picture shown first, unless the Edit card shows it; `what` is
+    /// reported under --profile once it is.
+    fn redraw(self: &Rc<Self>, ids: &HashSet<ItemId>, what: &'static str) {
+        let editing = self.edit_card.item();
+        let shown = {
+            let mut guard = self.state.borrow_mut();
+            let state = &mut *guard;
+            if !state.open {
+                return;
             }
             // What was decoded, or is being, shows them as they were.
             state.pictures.retain(|id, _| !ids.contains(id));
@@ -595,16 +712,17 @@ impl Viewer {
                 }
                 keep
             });
+            // The Edit card shows its own previews.
             let shown = state
                 .items
                 .get(state.index)
-                .filter(|item| ids.contains(&item.id))
+                .filter(|item| ids.contains(&item.id) && Some(item.id) != editing)
                 .cloned();
             state.turned = shown.as_ref().map(|item| item.id);
             if shown.is_some() {
                 state.pending = Some(Pending {
                     started: Instant::now(),
-                    what: "viewer: rotated, full resolution",
+                    what,
                 });
             }
             shown
@@ -999,6 +1117,7 @@ impl Viewer {
             state.direction = 1;
             state.items.len()
         };
+        self.edit_card.close();
         self.faces_button.set_active(false);
         self.info_button.set_active(false);
         self.set_filmstrip(false);
@@ -1102,7 +1221,9 @@ impl Viewer {
         if !open {
             return false;
         }
-        if slideshow_alone == Some(false) {
+        if self.edit_card.item().is_some() {
+            self.edit_card.close();
+        } else if slideshow_alone == Some(false) {
             self.end_slideshow();
             self.show_header();
             if let Some(item) = self.current() {
@@ -1128,6 +1249,8 @@ impl Viewer {
             let id = state.items.get(state.index).map(|item| item.id);
             (id, state.origin.take().and_then(|origin| origin.upgrade()))
         };
+        // Stores what it has not yet; the viewer, closing, decodes nothing.
+        self.edit_card.close();
         // Out of full screen, the tile's place is not known yet: the
         // picture fades out in place.
         let in_place = self.end_slideshow();
@@ -1284,6 +1407,10 @@ impl Viewer {
         self.show_favourite(item.favourite);
         self.update_faces_button();
         self.show_missing(item.id);
+        // The Edit card follows to the next photo, if it may be edited.
+        if self.edit_card.item().is_some_and(|id| id != item.id) && !self.edit_shown() {
+            self.edit_card.close();
+        }
 
         let playing = self.state.borrow().slideshow.is_some();
         let show = |aspect: f32, texture: Option<gdk::Texture>, screen: Option<gdk::Texture>| {
@@ -1466,7 +1593,9 @@ impl Viewer {
         if !current {
             return;
         }
-        if let Some(decoded) = decoded {
+        if let Some(decoded) = decoded
+            && self.edit_card.item() != Some(id)
+        {
             self.picture.sharpen(decoded.full, decoded.screen);
             if let Some(pending) = self.state.borrow_mut().pending.take() {
                 frame_profile::next_paint(&self.picture, pending.started, pending.what.to_owned());
@@ -1581,11 +1710,11 @@ impl Viewer {
         let item = state.items.get(state.index).filter(|item| item.id == id);
         self.share
             .update(item, self.shareable.get() && missing.is_none());
-        self.rotate.set_sensitive(
-            self.rotatable.get()
-                && missing.is_none()
-                && item.is_some_and(|item| item.kind == MediaKind::Photo),
-        );
+        let editable = self.rotatable.get()
+            && missing.is_none()
+            && item.is_some_and(|item| item.kind == MediaKind::Photo);
+        self.rotate.set_sensitive(editable);
+        self.edit_button.set_sensitive(editable);
     }
 
     fn thumbnail_arrived(&self, id: ItemId, edge: u32, texture: Option<gdk::Texture>) {
@@ -1614,7 +1743,7 @@ impl Viewer {
                 .picture
                 .texture()
                 .is_none_or(|shown| shown.width() < texture.width());
-        if current && !decoded && larger {
+        if current && !decoded && larger && self.edit_card.item() != Some(id) {
             self.picture.sharpen(texture.clone(), None);
         }
         if current && (turned || !self.picture.has_fill()) {
@@ -1629,6 +1758,9 @@ impl Viewer {
 
     /// Turns the faces mode on or off.
     fn set_faces(self: &Rc<Self>, on: bool) {
+        if on {
+            self.edit_card.close();
+        }
         self.motion.set_enabled(!on);
         let Some(faces) = &self.faces else {
             return;
@@ -1708,7 +1840,8 @@ impl Viewer {
         }
         let near_bottom = y > f64::from(self.widget.height()) - FILMSTRIP_ZONE;
         let playing = self.state.borrow().slideshow.is_some();
-        self.set_filmstrip(near_bottom && !self.faces_button.is_active() && !playing);
+        let editing = self.edit_card.item().is_some();
+        self.set_filmstrip(near_bottom && !self.faces_button.is_active() && !playing && !editing);
     }
 
     /// Shows the header and a video's controls, or a slideshow's

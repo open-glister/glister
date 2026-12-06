@@ -25,7 +25,7 @@ use glister_domain::{CaptureTime, MediaItemId, MediaKind, QuarterTurn, RelativeP
 use glister_face_scanner::Scanner;
 use glister_library_store::DeletedTag as StoreDeletedTag;
 use glister_library_store::{
-    CaptureTimeChange, CaptureTimeState, EditedFacts, LibraryStore, OrientationChanged,
+    CaptureTimeChange, CaptureTimeState, EditedFacts, EditsState, LibraryStore, OrientationChanged,
     OrientationState, StoreResult, TimelineEntry,
 };
 use glister_media::{
@@ -34,31 +34,34 @@ use glister_media::{
 };
 use glister_shotwell_import::{ImportOptions, import_shotwell, survey_shotwell};
 use glister_ui_gtk::source::{
-    Album, AlbumId, DateChange, DatesChanged, DeletedTag, DuplicateGroup, DuplicateRemoval,
-    EmbeddedVideo, Event, EventId, EventPlacement, EventsChanged, ExportFailure, ExportMetadata,
-    ExportProgress, ExportReport, ExportSettings, FolderFailure, FolderProgress, FolderReport,
-    FolderScan, FolderScanStep, FoundFiles, HeavyItem, ImportFrom, ImportReport, ImportStep,
-    ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
-    OrganiseProgress, OrganiseReport, PhotoEncoding, PhotoRescaling, Relinked, RemovedDuplicates,
-    Rotated, ScannedFile, ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport,
-    StoredDate, StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoCodec, VideoRescaling,
+    Album, AlbumId, Colours, DateChange, DatesChanged, DeletedTag, DuplicateGroup,
+    DuplicateRemoval, EditsChanged, EmbeddedVideo, Event, EventId, EventPlacement, EventsChanged,
+    ExportFailure, ExportMetadata, ExportProgress, ExportReport, ExportSettings, FolderFailure,
+    FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, HeavyItem, ImportFrom,
+    ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime,
+    LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport, PhotoEditor, PhotoEncoding,
+    PhotoRescaling, Relinked, RemovedDuplicates, Rotated, ScannedFile, ShotwellLibrary,
+    ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredOrientation, Tag,
+    TagId, TimelineItem, Turn, VideoCodec, VideoRescaling,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
 use crate::{
     changed,
     details::{item_details, timeline_item},
-    duplicates, export,
+    duplicates,
+    editor::{self, Editor},
+    export,
     folder_import::{self, Failure, ImportError},
     heavy, heavy_videos, import,
     library::{Indexer, Library, Opened},
     missing, now_unix, organise,
     people_source::StorePeople,
+    photo_edits::{self, EditedPhoto},
     pictures::Pictures,
     places::{self, Namer},
     replace,
     scanned_thumbnails::ScannedThumbnails,
-    shotwell_edits::{self, EditedPhoto},
     sidecars::SidecarWriter,
     themes::{self, Describer},
     trash,
@@ -295,7 +298,7 @@ fn read_timeline(opened: &mut Opened) -> TimelineRead {
         .store
         .timeline()
         .map_err(|error| format!("Cannot read the timeline: {error}"))?;
-    let edited = shotwell_edits::read(&opened.store)
+    let edited = photo_edits::read(&opened.store)
         .map_err(|error| format!("Cannot read the edits made in Shotwell: {error}"))?;
     let queried_ms = started.elapsed().as_secs_f64() * 1000.0;
     let read = with_files(&entries, &root, edited);
@@ -314,7 +317,7 @@ fn read_trash(opened: &mut Opened) -> TimelineRead {
         .store
         .trash()
         .map_err(|error| format!("Cannot read the Trash: {error}"))?;
-    let edited = shotwell_edits::read(&opened.store)
+    let edited = photo_edits::read(&opened.store)
         .map_err(|error| format!("Cannot read the edits made in Shotwell: {error}"))?;
     let replaced: HashSet<ItemId> = opened
         .store
@@ -922,6 +925,50 @@ fn show_turned(files: &RefCell<HashMap<ItemId, ThumbnailFile>>, changes: &[Orien
     }
 }
 
+/// `state` as the interface holds it.
+fn stored_edits(state: EditsState) -> StoredEdits {
+    StoredEdits {
+        id: item_id(state.id),
+        edits: state.transformations,
+        orientation: stored_orientation(state.orientation),
+    }
+}
+
+/// `stored` as the store holds it; `None` for one it never gave.
+fn edits_state(stored: StoredEdits) -> Option<EditsState> {
+    Some(EditsState {
+        id: MediaItemId::new(i64::try_from(stored.id.0).ok()?)?,
+        transformations: stored.edits,
+        orientation: orientation_state(stored.orientation)?,
+    })
+}
+
+/// A photo as the library now shows it, read once it was edited: `None`
+/// when shown as its file says.
+type ShownPhoto = (MediaItemId, Option<EditedPhoto>);
+
+/// Makes the thumbnails and pictures of `photos` as the library now
+/// shows them, from the next one asked for, before the timeline is read
+/// again.
+fn show_edited(files: &RefCell<HashMap<ItemId, ThumbnailFile>>, photos: Vec<ShownPhoto>) {
+    let mut files = files.borrow_mut();
+    for (id, photo) in photos {
+        let Some(file) = files.get_mut(&item_id(id)) else {
+            continue;
+        };
+        if let Some(aspect_ratio) = photo.as_ref().and_then(|photo| photo.aspect_ratio) {
+            file.aspect_ratio = aspect_ratio;
+        }
+        file.edited = photo.map(|photo| photo.edited);
+    }
+}
+
+/// `id` as the library now shows it.
+fn shown_photo(store: &LibraryStore, id: MediaItemId) -> StoreResult<ShownPhoto> {
+    let photo = store.edited_photo(id)?;
+    Ok((id, photo.as_ref().and_then(photo_edits::shown)))
+}
+
 /// The store's id of `event`; `None` for one it never gave.
 fn store_event(event: EventId) -> Option<glister_domain::EventId> {
     glister_domain::EventId::new(i64::try_from(event.0).ok()?)
@@ -1245,6 +1292,95 @@ fn stored_video_rescaling(rescaling: VideoRescaling) -> glister_domain::VideoRes
         },
         quality: rescaling.quality,
         max_short_side: rescaling.max_short_side,
+    }
+}
+
+impl StoreSource {
+    /// The file of the photo `id` and the orientation it is shown in,
+    /// when it is not its file's; `None` unless it is a photo.
+    fn photo_file(
+        &self,
+        id: ItemId,
+    ) -> Option<(PathBuf, Option<glister_media::metadata::Orientation>)> {
+        let files = self.files.borrow();
+        let file = files
+            .get(&id)
+            .filter(|file| file.kind == glister_media::MediaKind::Photo)?;
+        Some((
+            file.path.clone(),
+            file.edited.as_ref().map(|edited| edited.orientation()),
+        ))
+    }
+
+    /// Gives the photo `id` the edits `change` makes of those it shows,
+    /// in the orientation it is shown in, and shows it with them.
+    fn store_edits(
+        &self,
+        id: ItemId,
+        change: impl FnOnce(glister_shotwell_edits::Edits) -> glister_shotwell_edits::Edits,
+    ) -> LocalFuture<Result<EditsChanged, String>> {
+        let gone = || -> LocalFuture<Result<EditsChanged, String>> {
+            Box::pin(std::future::ready(Err(
+                "The photo is no longer in the library.".to_owned(),
+            )))
+        };
+        let (Some((path, orientation)), Some(media)) =
+            (self.photo_file(id), media_items(&[id]).first().copied())
+        else {
+            return gone();
+        };
+        let edits = self
+            .files
+            .borrow()
+            .get(&id)
+            .and_then(|file| file.edited.as_ref().map(|edited| edited.edits().clone()))
+            .unwrap_or_default();
+        let transformations = change(edits).to_shotwell();
+        let started = Instant::now();
+        let write = self.library.run(move |opened| {
+            // A photo shown as its file says is edited that way.
+            let shown = match orientation {
+                Some(orientation) => orientation,
+                None => {
+                    glister_media::metadata::read_photo_metadata(&path)
+                        .map_err(|error| error.to_string())?
+                        .orientation
+                }
+            };
+            let shown = glister_domain::Orientation::from_exif(shown.exif_value())
+                .ok_or_else(|| "its orientation is not one".to_owned())?;
+            let changed = opened
+                .store
+                .set_edits(media, &transformations, shown)
+                .map_err(|error| error.to_string())?;
+            let photo = shown_photo(&opened.store, media).map_err(|error| error.to_string())?;
+            Ok::<_, String>(changed.map(|changed| (changed, photo)))
+        });
+        let (library, changed, sidecars, files) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.sidecars.clone(),
+            Rc::clone(&self.files),
+        );
+        Box::pin(async move {
+            let (change, photo) = write
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot edit the photo: {error}"))?
+                .ok_or_else(|| "The photo is no longer in the library.".to_owned())?;
+            glister_profiler::profile!(
+                "edit: stored in {:.1}ms",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            show_edited(&files, vec![photo]);
+            let _ = changed.try_send(Reload::Now);
+            sidecars.request(&library);
+            Ok(EditsChanged {
+                before: stored_edits(change.before),
+                after: stored_edits(change.after),
+            })
+        })
     }
 }
 
@@ -1821,6 +1957,72 @@ impl LibrarySource for StoreSource {
                 .iter()
                 .map(|change| item_id(change.after.id))
                 .collect())
+        })
+    }
+
+    fn edit(&self, id: ItemId, long_edge: u32) -> LocalFuture<Result<Rc<dyn PhotoEditor>, String>> {
+        let Some((path, orientation)) = self.photo_file(id) else {
+            return Box::pin(std::future::ready(Err(
+                "Only a photo can be edited.".to_owned()
+            )));
+        };
+        let files = Rc::downgrade(&self.files);
+        let edits = Box::new(move || {
+            let files = files.upgrade()?;
+            let files = files.borrow();
+            let file = files.get(&id)?;
+            Some(
+                file.edited
+                    .as_ref()
+                    .map(|edited| edited.edits().clone())
+                    .unwrap_or_default(),
+            )
+        });
+        Editor::open(path, orientation, edits, long_edge)
+    }
+
+    fn set_colours(
+        &self,
+        id: ItemId,
+        colours: Colours,
+    ) -> LocalFuture<Result<EditsChanged, String>> {
+        self.store_edits(id, |edits| editor::with_colours(edits, colours))
+    }
+
+    fn revert_edits(&self, id: ItemId) -> LocalFuture<Result<EditsChanged, String>> {
+        self.store_edits(id, |_| glister_shotwell_edits::Edits::default())
+    }
+
+    fn restore_edits(&self, edits: Vec<StoredEdits>) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let states: Vec<EditsState> = edits.into_iter().filter_map(edits_state).collect();
+        let write = self.library.run(move |opened| {
+            let mut shown = Vec::with_capacity(states.len());
+            for state in &states {
+                if let Some(change) = opened.store.restore_edits(state)?
+                    && change.before != change.after
+                {
+                    shown.push(shown_photo(&opened.store, state.id)?);
+                }
+            }
+            StoreResult::Ok(shown)
+        });
+        let (library, changed, sidecars, files) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.sidecars.clone(),
+            Rc::clone(&self.files),
+        );
+        Box::pin(async move {
+            let shown = write
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot put the edits back: {error}"))?;
+            let ids = shown.iter().map(|(id, _)| item_id(*id)).collect();
+            show_edited(&files, shown);
+            let _ = changed.try_send(Reload::Now);
+            sidecars.request(&library);
+            Ok(ids)
         })
     }
 
@@ -3284,6 +3486,97 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 assert!(!sidecar.exists());
+                assert_eq!(
+                    std::fs::read(dir.path().join("a.jpg")).expect("picture"),
+                    bytes
+                );
+            })
+            .expect("thread default context");
+    }
+
+    #[test]
+    fn an_edit_shows_at_once_and_undoing_it_puts_the_photo_back() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let database = dir.path().join("library.db");
+        {
+            let mut store = glister_library_store::LibraryStore::open(&database).expect("store");
+            store.set_library_root(dir.path()).expect("root");
+            let item = glister_domain::MediaItem {
+                pixel_size: glister_domain::PixelSize::new(64, 48),
+                ..photo("a.jpg", NOON)
+            };
+            store.insert_items(&[item]).expect("items");
+        }
+        let bytes = crate::folder_import::tests::photo((2012, 3, 12), 120);
+        std::fs::write(dir.path().join("a.jpg"), &bytes).expect("picture");
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let source = StoreSource::open(
+                    database,
+                    ThumbnailCache::new(dir.path().join("cache")),
+                    Vec::new(),
+                );
+                let first = context.block_on(source.timeline()).expect("timeline");
+                let id = first[0].id;
+                let edits = |source: &StoreSource| {
+                    let files = source.files.borrow();
+                    files[&id]
+                        .edited
+                        .as_ref()
+                        .map(|edited| edited.edits().clone())
+                };
+                assert_eq!(edits(&source), None);
+
+                let editor = context
+                    .block_on(source.edit(id, 32))
+                    .expect("the photo opens");
+                assert_eq!(editor.colours(), Colours::default());
+                // The picture at the size asked, every pixel counted.
+                let original = editor.original();
+                assert_eq!((original.width(), original.height()), (32, 24));
+                assert_eq!(editor.histogram().iter().sum::<u64>(), 32 * 24);
+                let brighter = Colours {
+                    exposure: 4.0,
+                    ..Colours::default()
+                };
+                let preview = context
+                    .block_on(editor.preview(brighter))
+                    .expect("a preview");
+                assert_eq!((preview.width(), preview.height()), (32, 24));
+
+                let changed = context
+                    .block_on(source.set_colours(id, brighter))
+                    .expect("stored");
+                assert_eq!(changed.before.edits, None);
+                assert!(changed.after.edits.is_some());
+                // Shown with it from now on, and read by the editor.
+                assert_eq!(
+                    edits(&source)
+                        .and_then(|edits| edits.adjustments)
+                        .map(|a| a.exposure),
+                    Some(4.0)
+                );
+                assert_eq!(editor.colours(), brighter);
+
+                let reverted = context.block_on(source.revert_edits(id)).expect("reverted");
+                assert_eq!(reverted.after.edits.as_deref(), Some(""));
+                assert!(edits(&source).is_some_and(|edits| edits.is_empty()));
+                assert_eq!(editor.colours(), Colours::default());
+
+                // Undone twice: as its file says again.
+                let restored = context
+                    .block_on(source.restore_edits(vec![reverted.before]))
+                    .expect("restored");
+                assert_eq!(restored, [id]);
+                assert_eq!(editor.colours(), brighter);
+                context
+                    .block_on(source.restore_edits(vec![changed.before]))
+                    .expect("restored");
+                assert_eq!(edits(&source), None);
+                assert_eq!(editor.colours(), Colours::default());
+                let reloaded = context.block_on(source.timeline()).expect("timeline");
+                assert!(reloaded[0].aspect_ratio > 1.0);
                 assert_eq!(
                     std::fs::read(dir.path().join("a.jpg")).expect("picture"),
                     bytes

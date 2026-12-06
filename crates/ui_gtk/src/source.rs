@@ -19,6 +19,7 @@ use std::{
     future::Future,
     path::PathBuf,
     pin::Pin,
+    rc::Rc,
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
@@ -456,6 +457,85 @@ pub struct Rotated {
     pub before: Vec<StoredOrientation>,
     /// The rotated photos as the rotation left them: what redoes it.
     pub after: Vec<StoredOrientation>,
+}
+
+/// A photo's colour adjustments, as the Edit card sets them: the values
+/// of Shotwell's sliders, every one at rest by default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Colours {
+    /// The levels: the black point and the white point, 0 to 255.
+    pub black: u8,
+    pub white: u8,
+    /// -16 to 16.
+    pub exposure: f32,
+    /// -16 to 16.
+    pub contrast: f32,
+    /// -32 to 0.
+    pub highlights: f32,
+    /// 0 to 32.
+    pub shadows: f32,
+    /// -16 to 16.
+    pub temperature: f32,
+    /// -16 to 16.
+    pub tint: f32,
+    /// -16 to 16.
+    pub saturation: f32,
+}
+
+impl Default for Colours {
+    fn default() -> Self {
+        Self {
+            black: 0,
+            white: 255,
+            exposure: 0.0,
+            contrast: 0.0,
+            highlights: 0.0,
+            shadows: 0.0,
+            temperature: 0.0,
+            tint: 0.0,
+            saturation: 0.0,
+        }
+    }
+}
+
+/// A photo's edits made in Glister, exactly as the library stores them:
+/// what undoing or redoing an edit puts back. The interface reads only
+/// `id`; it hands the rest back to the library untouched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredEdits {
+    pub id: ItemId,
+    /// The edits, in the library's own form; `None` for none made in
+    /// Glister.
+    pub edits: Option<String>,
+    /// The orientation they are shown in.
+    pub orientation: StoredOrientation,
+}
+
+/// What an edit did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditsChanged {
+    /// The photo as it was: what undoes the edit.
+    pub before: StoredEdits,
+    /// The photo as the edit left it: what redoes it.
+    pub after: StoredEdits,
+}
+
+/// A photo open in the Edit card. Its pictures are rendered off the GTK
+/// thread.
+pub trait PhotoEditor {
+    /// The photo's colour adjustments, as the library holds them now.
+    fn colours(&self) -> Colours;
+    /// How many pixels have each intensity, 0 to 255, in the photo
+    /// before its colour adjustments: what the levels are set on.
+    fn histogram(&self) -> &[u64; 256];
+    /// Shotwell's "Enhance" for the photo: what ✦ Auto sets.
+    fn auto(&self) -> Colours;
+    /// The photo without any edit, as Compare shows it.
+    fn original(&self) -> gdk::Texture;
+    /// The photo with `colours`, as large as the editor was opened for.
+    /// Only the newest preview asked for is rendered: an older one still
+    /// waiting completes with `None`.
+    fn preview(&self, colours: Colours) -> LocalFuture<Option<gdk::Texture>>;
 }
 
 /// One photo or video on the timeline.
@@ -1061,6 +1141,29 @@ pub trait LibrarySource {
         &self,
         orientations: Vec<StoredOrientation>,
     ) -> LocalFuture<Result<Vec<ItemId>, String>>;
+
+    /// Opens the photo `id` in the Edit card, its pictures no longer
+    /// than `long_edge`: its file is decoded once, off the GTK thread.
+    fn edit(&self, id: ItemId, long_edge: u32) -> LocalFuture<Result<Rc<dyn PhotoEditor>, String>>;
+
+    /// Gives the photo `id` the colour adjustments `colours`; its other
+    /// edits stay. Only how the library shows it changes: its file stays
+    /// as it is. Completes once stored: its pictures and thumbnails are
+    /// made with them from then on, and the timeline changes at once.
+    fn set_colours(
+        &self,
+        id: ItemId,
+        colours: Colours,
+    ) -> LocalFuture<Result<EditsChanged, String>>;
+
+    /// Clears every edit of the photo `id`, Shotwell's included, as
+    /// [`LibrarySource::set_colours`] stores an edit.
+    fn revert_edits(&self, id: ItemId) -> LocalFuture<Result<EditsChanged, String>>;
+
+    /// Puts back `edits` exactly, as an edit reported them, for the
+    /// photos that still exist: what undoes or redoes an edit. Completes
+    /// with each photo put back, as [`LibrarySource::set_colours`] does.
+    fn restore_edits(&self, edits: Vec<StoredEdits>) -> LocalFuture<Result<Vec<ItemId>, String>>;
 
     /// Imports the Shotwell library [`LibrarySource::shotwell`] found,
     /// reading it only; `step` is told each step as it starts. The

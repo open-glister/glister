@@ -2,7 +2,8 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! The session's undo history: favourites, events, albums, tags, the
-//! Trash, dates, originals found elsewhere and replaced files.
+//! Trash, dates, rotations, edits, originals found elsewhere and replaced
+//! files.
 //! Ctrl+Z undoes the last action, Ctrl+Shift+Z redoes the last one undone,
 //! and the note after an action offers to undo it (`main_window`).
 //!
@@ -29,7 +30,9 @@ use std::{
 
 use gtk::glib;
 
-use crate::source::{ItemId, LibraryChange, LocalFuture, StoredDate, StoredOrientation};
+use crate::source::{
+    ItemId, LibraryChange, LocalFuture, StoredDate, StoredEdits, StoredOrientation,
+};
 
 /// A change to the library that undoes or redoes an action.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +42,8 @@ pub enum Step {
     Dates(Vec<StoredDate>),
     /// Shows these photos turned this way again.
     Orientations(Vec<StoredOrientation>),
+    /// Gives these photos these edits again.
+    Edits(Vec<StoredEdits>),
 }
 
 impl Step {
@@ -83,6 +88,7 @@ impl Step {
             ) => {}
             Step::Dates(dates) => dates.retain(|date| kept(&date.id)),
             Step::Orientations(photos) => photos.retain(|photo| kept(&photo.id)),
+            Step::Edits(photos) => photos.retain(|photo| kept(&photo.id)),
         }
     }
 }

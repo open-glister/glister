@@ -18,6 +18,7 @@ mod days;
 pub mod demo;
 pub mod device_source;
 mod duplicates_page;
+mod edit_card;
 mod events_page;
 mod export_dialog;
 mod face_avatar;

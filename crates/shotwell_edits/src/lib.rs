@@ -25,6 +25,7 @@
 //! a photo whose edits were made in an external editor is rendered by
 //! Shotwell from that editor's copy, which this does not read.
 
+mod auto;
 mod color;
 mod geometry;
 mod keyfile;
@@ -59,6 +60,21 @@ pub struct Edits {
 /// Bumped when the rendering of the same edits changes, so that what was
 /// rendered before is rendered again.
 const RENDERING_VERSION: u8 = 1;
+
+impl Adjustments {
+    /// Shotwell's "Enhance" for `image`, the picture as shown before any
+    /// colour adjustment: lifted shadows or expanded levels, every other
+    /// slider at rest.
+    pub fn auto_enhance(image: &RgbImage) -> Self {
+        auto::auto_enhance(image)
+    }
+}
+
+/// How many pixels of `image` have each intensity (the HSV value, the
+/// largest of the three channels): the histogram the levels are set on.
+pub fn intensities(image: &RgbImage) -> [u64; 256] {
+    auto::intensities(image)
+}
 
 impl Edits {
     /// The edits in Shotwell's `transformations` text, and a description

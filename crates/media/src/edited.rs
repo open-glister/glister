@@ -80,6 +80,11 @@ impl Edited {
         self.orientation
     }
 
+    /// The edits rendered.
+    pub fn edits(&self) -> &Edits {
+        &self.edits
+    }
+
     /// The displayed size of a photo whose stored pixels are `width` ×
     /// `height`: once edited and oriented.
     pub fn displayed_size(&self, width: u32, height: u32) -> (u32, u32) {
@@ -180,39 +185,111 @@ impl Edited {
         if cancellable.is_cancelled() {
             return Err(ThumbnailError::Cancelled);
         }
-        let mut image = Thumbnail {
+        let image = Thumbnail {
             width: edited.width,
             height: edited.height,
             pixels: edited.pixels,
         };
-        if let Some(fit) = fit {
-            let swaps = self.orientation.swaps_dimensions();
-            let (width, height) = if swaps {
-                fit.size(image.height, image.width)
-            } else {
-                fit.size(image.width, image.height)
-            };
-            let (width, height) = if swaps {
-                (height, width)
-            } else {
-                (width, height)
-            };
-            if (width, height) != (image.width, image.height) {
-                image = thumbnail::downscale(&image, width, height);
-            }
-        }
-        let image = jpeg::orient(image, self.orientation);
-        let mut image = RgbImage {
-            width: image.width,
-            height: image.height,
-            pixels: image.pixels,
-        };
+        let mut image = rgb(shown(image, self.orientation, fit));
         self.edits.apply_adjustments(&mut image);
         Ok(Thumbnail {
             width: image.width,
             height: image.height,
             pixels: image.pixels,
         })
+    }
+}
+
+/// A photo open in the editor: its stored pixels, decoded once, from
+/// which each change is rendered again, at the size of the screen, while
+/// the change is being made.
+pub struct EditingPhoto {
+    stored: Thumbnail,
+    orientation: Orientation,
+}
+
+impl EditingPhoto {
+    /// The photo at `path`, to be shown in `orientation`.
+    pub fn open(
+        path: &Path,
+        orientation: Orientation,
+        cancellable: &gio::Cancellable,
+    ) -> Result<Self, ThumbnailError> {
+        Ok(Self {
+            stored: thumbnail::decode_stored(path, cancellable)?,
+            orientation,
+        })
+    }
+
+    /// The photo without any edit, in its orientation, its long edge at
+    /// most `long_edge`.
+    pub fn original(&self, long_edge: u32) -> Thumbnail {
+        let fit = Fit::LongEdge(long_edge);
+        let (width, height) =
+            fitted_size(self.stored.width, self.stored.height, self.orientation, fit);
+        let image = if (width, height) == (self.stored.width, self.stored.height) {
+            self.stored.clone()
+        } else {
+            thumbnail::downscale(&self.stored, width, height)
+        };
+        jpeg::orient(image, self.orientation)
+    }
+
+    /// The photo with the red-eye, straightening and crop of `edits`, in
+    /// its orientation, its long edge at most `long_edge`: the picture the
+    /// colour adjustments are then made on ([`Edits::apply_adjustments`]).
+    pub fn geometry(&self, edits: &Edits, long_edge: u32) -> RgbImage {
+        let edited = edits.apply_geometry(RgbImage {
+            width: self.stored.width,
+            height: self.stored.height,
+            pixels: self.stored.pixels.clone(),
+        });
+        let image = Thumbnail {
+            width: edited.width,
+            height: edited.height,
+            pixels: edited.pixels,
+        };
+        rgb(shown(
+            image,
+            self.orientation,
+            Some(Fit::LongEdge(long_edge)),
+        ))
+    }
+}
+
+/// The size `width` × `height` stored pixels are scaled to so that, once
+/// shown in `orientation`, they fit as `fit` says.
+fn fitted_size(width: u32, height: u32, orientation: Orientation, fit: Fit) -> (u32, u32) {
+    if orientation.swaps_dimensions() {
+        let (width, height) = fit.size(height, width);
+        (height, width)
+    } else {
+        fit.size(width, height)
+    }
+}
+
+/// `image`, stored pixels, scaled as `fit` says when given, then shown in
+/// `orientation`: scaled first, to turn the smaller picture.
+fn shown(image: Thumbnail, orientation: Orientation, fit: Option<Fit>) -> Thumbnail {
+    let image = match fit {
+        Some(fit) => {
+            let (width, height) = fitted_size(image.width, image.height, orientation, fit);
+            if (width, height) == (image.width, image.height) {
+                image
+            } else {
+                thumbnail::downscale(&image, width, height)
+            }
+        }
+        None => image,
+    };
+    jpeg::orient(image, orientation)
+}
+
+fn rgb(image: Thumbnail) -> RgbImage {
+    RgbImage {
+        width: image.width,
+        height: image.height,
+        pixels: image.pixels,
     }
 }
 
