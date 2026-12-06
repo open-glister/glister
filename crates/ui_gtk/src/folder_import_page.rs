@@ -2,19 +2,21 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! Importing a folder or a device: a phone, a camera, an SD card, a USB
-//! drive or any folder. The page reads it and says what is new, what the
-//! library holds already and what Glister does not import, and shows the
-//! new photos and videos, newest first, as Import All copies them; or the
-//! user selects some as in the timeline (click, Ctrl+click, Shift+click, a
-//! rubber band, Ctrl+A) for Import Selected. Their thumbnails come from the
-//! folder or the device as they scroll into view. Then it copies them into
-//! the library folder, with their progress, and says what it did. Its actions sit in the header's centre
+//! drive or any folder. The page reads it, then shows its new photos and
+//! videos and nothing else, newest first, their thumbnails read from the
+//! folder or the device as they scroll into view. The header's title
+//! counts the photos and videos it holds; its one button imports them all,
+//! or those selected as in the timeline (click, Ctrl+click, Shift+click, a
+//! rubber band, Ctrl+A), and says how many and what they take. Then the
+//! page copies them into the library folder, with their progress, and says
+//! what it did. While reading, when nothing is new and once done, the page
+//! says so in text. Its actions sit in the header's centre
 //! ([`FolderImportPage::header_items`]); errors go to the notifications.
 //!
 //! From a device, the user may also have the files imported deleted from
-//! it: off each time a device is read, and confirmed with their number
-//! before the import starts. Each file is deleted only once its copy is
-//! verified and stored.
+//! it, with a check box in the header: off each time a device is read, and
+//! confirmed with their number before the import starts. Each file is
+//! deleted only once its copy is verified and stored.
 //!
 //! Reading and copying run on the source's threads. Leaving the page
 //! stops neither: it shows where they are when opened again. Cancel stops
@@ -22,7 +24,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::Rc,
     sync::{
         Arc,
@@ -42,7 +44,8 @@ use crate::{
     sidebar::thousands,
     source::{
         FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep, ImportBatch,
-        ImportFrom, ItemId, LibrarySource, LocalDateTime, LocalFuture, TimelineItem,
+        ImportFrom, ItemId, LibrarySource, LocalDateTime, LocalFuture, MediaKind, ScannedFile,
+        TimelineItem,
     },
     timeline_view::TimelineView,
 };
@@ -62,36 +65,33 @@ enum State {
     Done,
 }
 
+/// Told the page's title when it changes.
+type Retitled = Box<dyn Fn(&str)>;
+
 pub struct FolderImportPage {
     pub widget: gtk::Box,
-    /// The text, above the grid.
+    /// The text, in place of the grid.
     info: gtk::ScrolledWindow,
     /// The new files, to choose from, once the folder is read.
     grid: gtk::ScrolledWindow,
     files: TimelineView,
-    /// How many of them are chosen, and what they take.
-    chosen: gtk::Label,
     /// What the scan found.
     scan: RefCell<FolderScan>,
     /// Scans so far: the number of the last one.
     scans: Cell<u32>,
     source: Rc<dyn LibrarySource>,
     notifications: Notifications,
-    /// The folder's name.
-    heading: gtk::Label,
+    /// The folder's or the device's name, as the title shows it.
+    name: RefCell<String>,
     /// Its path.
     folder: gtk::Label,
     summary: gtk::Label,
     details: gtk::Label,
-    /// Where the copies go, said plainly.
-    destination: gtk::Box,
-    destination_text: gtk::Label,
     progress: gtk::ProgressBar,
-    /// "Delete from the device…": only for a device, off each time one is
+    /// "Delete after import": only for a device, off each time one is
     /// read.
     delete: gtk::CheckButton,
-    /// "Import All", and "Import Selected" once some are.
-    import_all: gtk::Button,
+    /// "Import All (…)", or "Import Selected (…)" once some are.
     import: gtk::Button,
     cancel: gtk::Button,
     show_imported: gtk::Button,
@@ -102,6 +102,8 @@ pub struct FolderImportPage {
     stop: RefCell<Arc<AtomicBool>>,
     /// Told when the user asks to see what was imported.
     imported: RefCell<Option<Box<dyn Fn()>>>,
+    /// Told the title when it changes.
+    retitled: RefCell<Option<Retitled>>,
 }
 
 fn paragraph(classes: &[&str]) -> gtk::Label {
@@ -134,17 +136,36 @@ fn summary_text(scan: &FolderScan) -> String {
     )
 }
 
-/// How to choose, or "12 of 248 selected, 40 MB.".
-fn chosen_text(chosen: usize, new: usize, bytes: u64) -> String {
-    match chosen {
-        0 => "Import them all, or select those to import: click, Ctrl+click, Shift+click or \
-              drag over them."
-            .to_owned(),
+/// "Import All (58 photos and 2 videos, 5.3 GB)", or "Import Selected
+/// (…)" once some are, counting the `files` it imports.
+fn import_text<'a>(files: impl Iterator<Item = &'a ScannedFile>, selected: bool) -> String {
+    let (mut photos, mut videos, mut bytes) = (0, 0, 0);
+    for file in files {
+        match file.kind {
+            MediaKind::Photo => photos += 1,
+            MediaKind::Video { .. } => videos += 1,
+        }
+        bytes += file.bytes;
+    }
+    format!(
+        "Import {} ({}, {})",
+        if selected { "Selected" } else { "All" },
+        format::photos_and_videos(photos, videos),
+        format::file_size(bytes)
+    )
+}
+
+/// "Pixel 9 Pro (2,169 photos and videos)": the photos and videos `name`
+/// holds, new or not, once `scan` read them.
+fn title_text(name: &str, scan: Option<&FolderScan>) -> String {
+    let held = scan.map_or(0, |scan| {
+        scan.files.len() as u32 + scan.in_library + scan.repeated
+    });
+    match held {
+        0 => name.to_owned(),
         _ => format!(
-            "{} of {} selected, {}.",
-            thousands(chosen),
-            thousands(new),
-            format::file_size(bytes)
+            "{name} ({})",
+            counted(held, "photo or video", "photos and videos")
         ),
     }
 }
@@ -312,54 +333,33 @@ impl FolderImportPage {
         notifications: &Notifications,
         top_inset: i32,
     ) -> Rc<Self> {
-        let heading = gtk::Label::new(None);
-        heading.add_css_class("people-heading");
-        heading.set_xalign(0.0);
         let folder = paragraph(&["card-subtitle"]);
         folder.set_selectable(true);
         let summary = paragraph(&["settings-title"]);
         let details = paragraph(&["card-subtitle"]);
 
-        let destination = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        destination.add_css_class("settings-card");
-        destination.append(&{
-            let title = paragraph(&["settings-title"]);
-            title.set_label("Copied into your library");
-            title
-        });
-        let destination_text = paragraph(&["card-subtitle"]);
-        destination.append(&destination_text);
-
-        let delete = gtk::CheckButton::with_label(
-            "Delete each file from the device once its copy is verified",
-        );
+        let delete = gtk::CheckButton::with_label("Delete after import");
         delete.set_tooltip_text(Some(
-            "Only the files copied by this import are deleted, each after its copy in the \
-             library is read back and matches",
+            "Delete each file imported from the device once its copy in the library is read \
+             back and matches; the other files stay",
         ));
 
         let progress = gtk::ProgressBar::new();
         progress.set_show_text(true);
         progress.update_property(&[gtk::accessible::Property::Label("Import progress")]);
 
-        let chosen = paragraph(&["card-subtitle"]);
-
         let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
         content.add_css_class("settings-page");
         content.set_margin_top(top_inset);
         content.set_size_request(560, -1);
         content.set_halign(gtk::Align::Center);
-        content.append(&heading);
         content.append(&folder);
         content.append(&summary);
         content.append(&details);
-        content.append(&destination);
-        content.append(&delete);
         content.append(&progress);
-        content.append(&chosen);
         let info = gtk::ScrolledWindow::new();
         info.set_hscrollbar_policy(gtk::PolicyType::Never);
-        info.set_propagate_natural_height(true);
+        info.set_vexpand(true);
         info.set_child(Some(&content));
 
         // The thumbnails are read from the folder or the device itself.
@@ -367,7 +367,7 @@ impl FolderImportPage {
             let source = Rc::clone(&source);
             Rc::new(move |id: ItemId, edge| source.scanned_thumbnail(scan_index(id), edge))
         };
-        let files = TimelineView::with_thumbnails(thumbnails, 0.0, None);
+        let files = TimelineView::with_thumbnails(thumbnails, top_inset as f32, None);
         files.set_style(TileStyle::Square);
         let grid = gtk::ScrolledWindow::new();
         grid.set_hscrollbar_policy(gtk::PolicyType::Never);
@@ -379,14 +379,10 @@ impl FolderImportPage {
         widget.append(&info);
         widget.append(&grid);
 
-        let import_all = gtk::Button::with_label("Import All");
-        import_all.add_css_class("suggested-action");
-        import_all.set_tooltip_text(Some(
-            "Copy every new photo and video into the library folder",
-        ));
-        let import = gtk::Button::with_label("Import Selected");
+        let import = gtk::Button::new();
+        import.add_css_class("suggested-action");
         import.set_tooltip_text(Some(
-            "Copy the selected photos and videos into the library folder",
+            "Copy the new photos and videos, or those selected, into the library folder",
         ));
         let cancel = gtk::Button::with_label("Cancel");
         let show_imported = gtk::Button::with_label("Show Imported");
@@ -396,20 +392,16 @@ impl FolderImportPage {
             info,
             grid,
             files,
-            chosen,
             scan: RefCell::default(),
             scans: Cell::new(0),
             source,
             notifications: notifications.clone(),
-            heading,
+            name: RefCell::default(),
             folder,
             summary,
             details,
-            destination,
-            destination_text,
             progress,
             delete,
-            import_all,
             import,
             cancel,
             show_imported,
@@ -417,6 +409,7 @@ impl FolderImportPage {
             device: RefCell::default(),
             stop: RefCell::default(),
             imported: RefCell::default(),
+            retitled: RefCell::default(),
         });
         page.show_state(State::Idle);
         let weak = Rc::downgrade(&page);
@@ -426,16 +419,13 @@ impl FolderImportPage {
             }
         });
         let weak = Rc::downgrade(&page);
-        page.import_all.connect_clicked(move |_| {
-            if let Some(page) = weak.upgrade() {
-                let all = (0..page.scan.borrow().files.len() as u32).collect();
-                page.confirm_and_start(all);
-            }
-        });
-        let weak = Rc::downgrade(&page);
         page.import.connect_clicked(move |_| {
             if let Some(page) = weak.upgrade() {
-                page.confirm_and_start(page.chosen_files());
+                let mut chosen = page.chosen_files();
+                if chosen.is_empty() {
+                    chosen = (0..page.scan.borrow().files.len() as u32).collect();
+                }
+                page.confirm_and_start(chosen);
             }
         });
         let weak = Rc::downgrade(&page);
@@ -455,13 +445,13 @@ impl FolderImportPage {
         page
     }
 
-    /// The header's actions on this page: Import Selected and Import All
-    /// once the folder is read, Cancel while it is read or imported, then
-    /// Show Imported. Hidden ones take no place.
+    /// The header's actions on this page: Delete after import, for a
+    /// device, and the import once the folder is read, Cancel while it is
+    /// read or imported, then Show Imported. Hidden ones take no place.
     pub fn header_items(&self) -> Vec<HeaderItem> {
         vec![
+            HeaderItem::Pinned(self.delete.clone().upcast()),
             HeaderItem::Button(self.import.clone()),
-            HeaderItem::Button(self.import_all.clone()),
             HeaderItem::Button(self.cancel.clone()),
             HeaderItem::Button(self.show_imported.clone()),
         ]
@@ -472,12 +462,20 @@ impl FolderImportPage {
         self.imported.replace(Some(Box::new(imported)));
     }
 
-    /// The header's title: the device's name, or "Import from Folder".
+    /// `retitled` is told the header's title when it changes.
+    pub fn connect_retitled(&self, retitled: impl Fn(&str) + 'static) {
+        self.retitled.replace(Some(Box::new(retitled)));
+    }
+
+    /// The header's title: the folder's or the device's name, with the
+    /// photos and videos it holds once read.
     pub fn title(&self) -> String {
-        self.device
-            .borrow()
-            .clone()
-            .unwrap_or_else(|| "Import from Folder".to_owned())
+        let name = self.name.borrow();
+        if name.is_empty() {
+            return "Import from Folder".to_owned();
+        }
+        let scan = self.scan.borrow();
+        title_text(&name, (self.state.get() == State::Ready).then_some(&*scan))
     }
 
     /// Whether a folder is being read or imported.
@@ -488,9 +486,7 @@ impl FolderImportPage {
     fn show_state(&self, state: State) {
         self.state.set(state);
         let new = !self.scan.borrow().files.is_empty();
-        self.import_all.set_visible(state == State::Ready);
-        self.import_all.set_sensitive(new);
-        self.import.set_visible(false);
+        self.import.set_visible(state == State::Ready && new);
         self.cancel.set_visible(self.busy());
         self.cancel.set_sensitive(true);
         self.show_imported.set_visible(false);
@@ -498,32 +494,37 @@ impl FolderImportPage {
         self.details.set_visible(
             matches!(state, State::Ready | State::Done) && !self.details.label().is_empty(),
         );
-        self.destination
-            .set_visible(matches!(state, State::Ready | State::Importing));
         self.delete.set_visible(
-            self.device.borrow().is_some() && matches!(state, State::Ready | State::Importing),
+            self.device.borrow().is_some()
+                && new
+                && matches!(state, State::Ready | State::Importing),
         );
         self.delete.set_sensitive(state == State::Ready);
+        // Photos first: the new ones alone, else the text.
         let choosing = state == State::Ready && new;
         self.grid.set_visible(choosing);
-        self.chosen.set_visible(choosing);
-        // Alone, the text takes the page; above the grid, what it needs.
-        self.info.set_vexpand(!choosing);
+        self.info.set_visible(!choosing);
+        if let Some(retitled) = self.retitled.borrow().as_ref() {
+            retitled(&self.title());
+        }
     }
 
-    /// Says how many files are selected; Import Selected needs one.
+    /// Names on the import button the files it imports: all of them, or
+    /// those selected.
     fn show_chosen(&self) {
         let scan = self.scan.borrow();
         let chosen = self.chosen_files();
-        let bytes = chosen
-            .iter()
-            .filter_map(|index| scan.files.get(*index as usize))
-            .map(|file| file.bytes)
-            .sum();
-        self.chosen
-            .set_label(&chosen_text(chosen.len(), scan.files.len(), bytes));
-        self.import
-            .set_visible(self.state.get() == State::Ready && !chosen.is_empty());
+        let label = if chosen.is_empty() {
+            import_text(scan.files.iter(), false)
+        } else {
+            import_text(
+                chosen
+                    .iter()
+                    .filter_map(|index| scan.files.get(*index as usize)),
+                true,
+            )
+        };
+        self.import.set_label(&label);
     }
 
     /// The numbers of the files chosen in the grid.
@@ -560,7 +561,7 @@ impl FolderImportPage {
                 .show("Another import is under way. Wait for it, or cancel it.");
             return false;
         }
-        let (heading, location, device) = match &from {
+        let (name, location, device) = match &from {
             ImportFrom::Folder(folder) => (
                 folder.file_name().map_or_else(
                     || folder.display().to_string(),
@@ -580,7 +581,7 @@ impl FolderImportPage {
         };
         let on_device = device.is_some();
         self.device.replace(device);
-        self.heading.set_label(&heading);
+        self.name.replace(name);
         self.folder.set_label(&location);
         self.summary.set_label(reading);
         self.details.set_label("");
@@ -617,27 +618,26 @@ impl FolderImportPage {
             }),
             stop,
         );
-        let destination = self.source.library_folder();
         let page = Rc::clone(self);
         glib::spawn_future_local(async move {
-            if let Ok(Some(root)) = destination.await {
-                page.destination_text
-                    .set_label(&destination_text(&root, on_device));
-            }
             let scan = scan.await;
             listing.set(false);
             match scan {
                 Ok(Some(scan)) => {
                     page.summary.set_label(&summary_text(&scan));
                     page.details.set_label(&details_text(&scan));
-                    let new = !scan.files.is_empty();
+                    if scan.unreadable > 0 {
+                        page.notifications.show(&format!(
+                            "{} on {} could not be read.",
+                            counted(scan.unreadable, "file", "files"),
+                            page.name.borrow()
+                        ));
+                    }
                     page.scans.set(page.scans.get().wrapping_add(1));
                     page.files.set_items(grid_items(page.scans.get(), &scan));
                     page.scan.replace(scan);
-                    page.show_state(State::Ready);
                     page.show_chosen();
-                    page.destination.set_visible(new);
-                    page.delete.set_visible(on_device && new);
+                    page.show_state(State::Ready);
                 }
                 Ok(None) => {
                     page.summary.set_label("Cancelled.");
@@ -727,7 +727,6 @@ impl FolderImportPage {
                 Err(error) => {
                     // Nothing was copied: the user may make room and retry.
                     page.show_state(State::Ready);
-                    page.show_chosen();
                     page.notifications.show(&error);
                 }
             }
@@ -812,21 +811,6 @@ fn location_text(uri: &str) -> String {
         .unwrap_or_else(|| uri.to_owned())
 }
 
-/// Where the copies go, and that what is imported from stays as it is,
-/// unless asked otherwise on a `device`.
-fn destination_text(root: &Path, device: bool) -> String {
-    format!(
-        "Glister copies the new photos and videos into {}, in Year/Month/Day folders, and \
-         checks each copy against the original. {}",
-        root.display(),
-        if device {
-            "The device stays as it is, unless you choose below to delete the files copied."
-        } else {
-            "The folder you import from stays as it is."
-        }
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -867,8 +851,23 @@ mod tests {
             format!("1,248 new photos and videos, {}.", size(1_248_000_000))
         );
         assert_eq!(
-            chosen_text(12, 1_248, 40_000_000),
-            format!("12 of 1,248 selected, {}.", size(40_000_000))
+            title_text("Pixel 9 Pro", Some(&scan)),
+            "Pixel 9 Pro (1,260 photos and videos)"
+        );
+        assert_eq!(title_text("Pixel 9 Pro", None), "Pixel 9 Pro");
+        let video = ScannedFile {
+            kind: MediaKind::Video {
+                duration: Duration::ZERO,
+            },
+            ..photo
+        };
+        assert_eq!(
+            import_text([photo, photo, video].iter(), false),
+            format!("Import All (2 photos and 1 video, {})", size(3_000_000))
+        );
+        assert_eq!(
+            import_text([video].iter(), true),
+            format!("Import Selected (1 video, {})", size(1_000_000))
         );
         assert_eq!(
             details_text(&scan),

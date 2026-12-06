@@ -389,8 +389,18 @@ impl Tile {
             TileStyle::Whole => bounds.contain(aspect_ratio),
             TileStyle::Mosaic => bounds,
             // Fill the square: the larger of the two scales, centred and
-            // clipped by the tile.
+            // clipped by the tile. By the thumbnail's own shape once shown:
+            // a file not in the library yet, as a phone's, comes without
+            // its item's.
             TileStyle::Square => {
+                let aspect_ratio = self
+                    .imp()
+                    .texture
+                    .borrow()
+                    .as_ref()
+                    .map_or(aspect_ratio, |texture| {
+                        texture.width() as f32 / texture.height().max(1) as f32
+                    });
                 let (cover_width, cover_height) = if aspect_ratio >= width / height.max(1.0) {
                     (height * aspect_ratio, height)
                 } else {

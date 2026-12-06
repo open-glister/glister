@@ -63,6 +63,26 @@ fn button(root: &gtk::Widget, text: &str) -> Option<gtk::Button> {
         .find(|button| button.is_drawable() && button.label().as_deref() == Some(text))
 }
 
+/// The button that imports both new photos, all of them, if shown.
+fn import_all(root: &gtk::Widget) -> Option<gtk::Button> {
+    descendants::<gtk::Button>(root).into_iter().find(|button| {
+        button.is_drawable()
+            && button
+                .label()
+                .is_some_and(|label| label.starts_with("Import All (2 photos, "))
+    })
+}
+
+/// The header's title.
+fn title(root: &gtk::Widget) -> String {
+    descendants::<gtk::Label>(root)
+        .into_iter()
+        .find(|label| label.has_css_class("header-title"))
+        .expect("the header's title")
+        .label()
+        .to_string()
+}
+
 /// A small JPEG of one grey `shade`, without a capture time.
 fn write_photo(path: &Path, shade: u8) {
     let metadata = PhotoMetadata {
@@ -151,14 +171,15 @@ fn a_folder_is_imported_through_the_window_and_left_as_it_was() {
     )
     .expect("the import of a given folder");
     run_until(Duration::from_secs(10), "the folder read", || {
-        button(&root, "Import All").is_some()
+        import_all(&root).is_some()
     });
-    assert!(label_starting(&root, "2 new photos and videos, ").is_some());
-    assert!(label_starting(&root, "1 repeated in the folder, imported once.").is_some());
+    assert!(
+        title(&root).ends_with(" (3 photos and videos)"),
+        "the two new photos and the repeat: {}",
+        title(&root)
+    );
 
-    button(&root, "Import All")
-        .expect("Import All")
-        .emit_clicked();
+    import_all(&root).expect("Import All").emit_clicked();
     run_until(Duration::from_secs(30), "the import", || {
         button(&root, "Show Imported").is_some()
     });

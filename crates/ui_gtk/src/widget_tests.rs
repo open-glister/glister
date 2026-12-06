@@ -3396,8 +3396,8 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
         ]
     );
 
-    // The folder is read, then what it holds is said, with where the
-    // copies go.
+    // The folder is read, then its new photos show and nothing else: the
+    // title counts those it holds, the import button those it imports.
     WidgetExt::activate_action(
         &window,
         "win.import-from",
@@ -3405,32 +3405,30 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
     )
     .expect("the import of a given folder");
     run_for(Duration::from_millis(100));
-    assert_eq!(header_title(&root), "Import from Folder");
+    assert_eq!(header_title(&root), "DCIM (6 photos and videos)");
     assert_eq!(
         *library.scanned.borrow(),
         [PathBuf::from("/media/user/CARD/DCIM")]
     );
-    assert!(label_shown(&root, "DCIM"));
-    let size = |bytes| crate::format::file_size(bytes);
-    assert!(label_shown(
-        &root,
-        &format!("4 new photos and videos, {}.", size(8_000_000))
-    ));
-    assert!(label_shown(
+    assert_eq!(shown_timeline(&root).items().len(), 4);
+    assert!(!label_shown(
         &root,
         "2 already in the library.\n1 file Glister does not import."
     ));
-    let destination = label_starting(&root, "Glister copies the new photos and videos into")
-        .expect("where the copies go");
+    assert!(label_starting(&root, "/media/user/CARD/DCIM").is_none());
     assert!(
-        destination.contains("/home/user/Pictures, in Year/Month/Day folders"),
-        "{destination}"
+        descendants::<gtk::CheckButton>(&root)
+            .iter()
+            .all(|check| !check.is_drawable()),
+        "no deletion from a folder"
     );
     assert!(header_button(&root, "Cancel").is_none());
 
     // While it copies, its progress shows, and Cancel stops it after the
     // current file.
-    header_button(&root, "Import All")
+    let size = |bytes| crate::format::file_size(bytes);
+    let import_all = format!("Import All (4 photos, {})", size(8_000_000));
+    header_button(&root, &import_all)
         .expect("Import All, centred in the header")
         .emit_clicked();
     run_for(Duration::from_millis(100));
@@ -3440,7 +3438,8 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
         Some(format!("2 of 4 · {} of {}", size(4_000_000), size(8_000_000)).as_str())
     );
     assert!((progress.fraction() - 0.5).abs() < 1e-9);
-    assert!(header_button(&root, "Import All").is_none());
+    assert!(header_button(&root, &import_all).is_none());
+    assert_eq!(header_title(&root), "DCIM");
     let cancel = header_button(&root, "Cancel").expect("Cancel");
     cancel.emit_clicked();
     assert_eq!(
@@ -3505,7 +3504,7 @@ fn the_new_files_show_and_import_all_or_only_those_selected() {
     read();
 
     // Newest first, each numbered as the scan numbers it, none selected:
-    // Import All is the way.
+    // the button imports them all.
     let grid = shown_timeline(&root);
     let numbers =
         |grid: &TimelineView| -> Vec<u64> { grid.items().iter().map(|item| item.id.0).collect() };
@@ -3513,39 +3512,47 @@ fn the_new_files_show_and_import_all_or_only_those_selected() {
     let indices: Vec<u32> = first.iter().map(|id| *id as u32).collect();
     assert_eq!(indices, [3, 2, 1, 0]);
     assert!(selected(&grid).is_empty());
-    assert!(label_starting(&root, "Import them all, or select those to import").is_some());
-    assert!(header_button(&root, "Import All").is_some());
-    assert!(header_button(&root, "Import Selected").is_none());
+    let size = |bytes| crate::format::file_size(bytes);
+    let import_all = format!("Import All (3 photos and 1 video, {})", size(8_000_000));
+    assert!(header_button(&root, &import_all).is_some());
 
-    // Two selected show their size, and Import Selected copies them.
+    // Two selected: the button imports those, and says so.
     click(&grid, 0, NONE);
     click(&grid, 2, CTRL);
-    let size = |bytes| crate::format::file_size(bytes);
-    assert!(label_shown(
+    assert!(header_button(&root, &import_all).is_none());
+    header_button(
         &root,
-        &format!("2 of 4 selected, {}.", size(4_000_000))
-    ));
-    header_button(&root, "Import Selected")
-        .expect("Import Selected")
-        .emit_clicked();
+        &format!("Import Selected (1 photo and 1 video, {})", size(4_000_000)),
+    )
+    .expect("Import Selected")
+    .emit_clicked();
     run_for(Duration::from_millis(100));
     let mut chosen = library.chosen.borrow()[0].clone();
     chosen.sort_unstable();
     assert_eq!(chosen, [1, 3]);
 
     // Read again, its tiles are its own: none takes a thumbnail kept of
-    // the last scan's file of the same number. Ctrl+A selects them all;
-    // Import All takes every one.
+    // the last scan's file of the same number. Ctrl+A selects them all,
+    // and the button takes every one.
     read();
     let second = numbers(&shown_timeline(&root));
     assert!(second.iter().all(|id| !first.contains(id)));
+    assert!(header_button(&root, &import_all).is_some());
     assert!(press_shortcut(&window, "<Control>a"));
     assert_eq!(selected(&shown_timeline(&root)).len(), 4);
-    header_button(&root, "Import All")
-        .expect("Import All")
-        .emit_clicked();
+    header_button(
+        &root,
+        &format!(
+            "Import Selected (3 photos and 1 video, {})",
+            size(8_000_000)
+        ),
+    )
+    .expect("Import Selected")
+    .emit_clicked();
     run_for(Duration::from_millis(100));
-    assert_eq!(library.chosen.borrow()[1], [0, 1, 2, 3]);
+    let mut chosen = library.chosen.borrow()[1].clone();
+    chosen.sort_unstable();
+    assert_eq!(chosen, [0, 1, 2, 3]);
     window.close();
 }
 

@@ -1326,6 +1326,13 @@
   on one thread as tiles scroll into view; a photo without one is read whole and decoded in the
   sandbox; videos show a placeholder for now. The grid's items are files, never the library's:
   the selection actions do not see it.
+- 2026-12-06: the import page shows the new photos and videos and nothing else once read. The
+  header's title counts what the folder or the device holds ("Pixel 9 Pro (… photos and
+  videos)"); one button imports them all or the selection, saying how many and what they take
+  ("Import All (58 photos and 2 videos, 5.3 GB)", "Import Selected (…)"); "Delete after import"
+  sits in the header for a device. Files that could not be read go to the notifications. Square
+  tiles crop a thumbnail by its own shape instead of squashing it into the item's, which a file
+  not yet imported does not have.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

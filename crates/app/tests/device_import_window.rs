@@ -68,6 +68,26 @@ fn button(root: &gtk::Widget, text: &str) -> Option<gtk::Button> {
         .find(|button| button.is_drawable() && button.label().as_deref() == Some(text))
 }
 
+/// The button that imports both new photos, all of them, if shown.
+fn import_all(root: &gtk::Widget) -> Option<gtk::Button> {
+    descendants::<gtk::Button>(root).into_iter().find(|button| {
+        button.is_drawable()
+            && button
+                .label()
+                .is_some_and(|label| label.starts_with("Import All (2 photos, "))
+    })
+}
+
+/// The header's title.
+fn title(root: &gtk::Widget) -> String {
+    descendants::<gtk::Label>(root)
+        .into_iter()
+        .find(|label| label.has_css_class("header-title"))
+        .expect("the header's title")
+        .label()
+        .to_string()
+}
+
 /// The sidebar row named `name`, if shown.
 fn sidebar_row(root: &gtk::Widget, name: &str) -> Option<gtk::ListBoxRow> {
     descendants::<gtk::ListBoxRow>(root)
@@ -248,10 +268,9 @@ fn a_device_row_imports_its_dcim_and_deletes_only_what_was_verified() {
     // The phone's row reads its DCIM folder.
     choose(&root, "Pixel 9 Pro");
     run_until(Duration::from_secs(10), "the phone read", || {
-        button(&root, "Import All").is_some()
+        import_all(&root).is_some()
     });
-    assert!(label_starting(&root, "2 new photos and videos, ").is_some());
-    assert!(label_starting(&root, "1 repeated in the folder, imported once.").is_some());
+    assert_eq!(title(&root), "Pixel 9 Pro (3 photos and videos)");
     let row = sidebar_row(&root, "Pixel 9 Pro").expect("the row");
     assert!(row.is_selected());
     let delete = descendants::<gtk::CheckButton>(&root)
@@ -262,9 +281,7 @@ fn a_device_row_imports_its_dcim_and_deletes_only_what_was_verified() {
     delete.set_active(true);
 
     // Cancelled at its confirmation, nothing starts.
-    button(&root, "Import All")
-        .expect("Import All")
-        .emit_clicked();
+    import_all(&root).expect("Import All").emit_clicked();
     run_until(Duration::from_secs(5), "the confirmation", || {
         gtk::Window::list_toplevels()
             .iter()
@@ -276,13 +293,11 @@ fn a_device_row_imports_its_dcim_and_deletes_only_what_was_verified() {
             .iter()
             .any(|window| label_starting(window, "Delete 2 Files").is_some())
     });
-    assert!(button(&root, "Import All").is_some());
+    assert!(import_all(&root).is_some());
     assert_eq!(files(&pictures), Vec::<String>::new());
 
     // Confirmed: the two files copied go, every other one stays.
-    button(&root, "Import All")
-        .expect("Import All")
-        .emit_clicked();
+    import_all(&root).expect("Import All").emit_clicked();
     run_until(Duration::from_secs(5), "the confirmation", || {
         gtk::Window::list_toplevels()
             .iter()

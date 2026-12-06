@@ -3394,6 +3394,17 @@ pub fn build_with(
         }
     });
     let weak = Rc::downgrade(&navigation);
+    folder_import.connect_retitled(move |title| {
+        if let Some(navigation) = weak.upgrade()
+            && matches!(
+                navigation.current.get(),
+                Page::FolderImport | Page::DeviceImport(_)
+            )
+        {
+            navigation.title.set_label(title);
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
     folder_import.connect_show_imported(move || {
         if let Some(navigation) = weak.upgrade() {
             navigation.go_top(Page::RecentlyImported);
