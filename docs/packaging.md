@@ -2,7 +2,7 @@
 
 ## Debian package
 
-`tools/build-deb` builds `target/debian/glister_<version>_amd64.deb` with
+`tools/build-deb` builds `target/debian/glister_<version>_<arch>.deb` with
 [cargo-deb](https://github.com/kornelski/cargo-deb) (`cargo install cargo-deb`), from the
 `[package.metadata.deb]` table of `crates/app/Cargo.toml`. Install it with
 `apt install ./target/debian/glister_*.deb`, which also installs what it depends on.
@@ -21,7 +21,8 @@ One package holds everything:
 
 A build from a Git checkout adds the commit's date and hash to the version
 (`0.1.0~alpha.1+202612051030.abc1234`), so each build installs over the previous one and
-`apt policy glister` says which commit is installed.
+`apt policy glister` says which commit is installed. A build of a commit tagged
+`v<version>`, the workspace's version, is that release and keeps the plain version.
 
 Dependencies `cargo-deb` cannot find by itself are listed by hand in `depends`:
 `libonnxruntime1.23` (loaded with `dlopen`), `glycin-loaders` and the GStreamer plugins.
@@ -30,6 +31,26 @@ When Debian moves to another ONNX runtime, change both this and the `ort` featur
 
 The package is for personal installs. It does not follow Debian policy for an archive
 upload (no `debian/` directory, vendored crates, models built elsewhere).
+
+## Releases
+
+The [release workflow](../.github/workflows/release.yml) builds the package for amd64 and
+arm64 in Debian testing, on GitHub's runner of each architecture. Debian stable (trixie) cannot
+build it: it has neither ONNX runtime 1.23 nor glycin 2. The workflow then installs each package
+in Debian testing and Ubuntu 26.04, and attaches both to the tag's GitHub release, as a
+pre-release for an alpha or beta.
+
+To release, run the full gate on the commit, then tag it with the workspace's version and push the
+tag:
+
+```sh
+git tag v0.1.0-alpha.1
+git push origin v0.1.0-alpha.1
+```
+
+The workflow refuses a tag that is not the workspace's version. Dispatched by hand on a branch,
+it builds and checks the packages, keeps them as the run's artifacts, and publishes nothing.
+Dispatched on a tag, it publishes again a release whose run failed.
 
 ## Flatpak
 

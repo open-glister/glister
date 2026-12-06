@@ -21,11 +21,14 @@ done
 
 cargo build --release --locked -p glister-app -p glister-faces --bins
 
-# A development build says which commit it is, and installs over the last.
+# A release, built from its tag `v<version>`, has the plain version. Any other
+# build says which commit it is, and installs over the last.
 version=$(cargo metadata --no-deps --format-version 1 --locked |
     sed -n 's/.*"name":"glister-app","version":"\([^"]*\)".*/\1/p')
+tag="v$version"
 version=${version/-/\~}
-if commit=$(git rev-parse --short HEAD 2>/dev/null); then
+if commit=$(git rev-parse --short HEAD 2>/dev/null) &&
+    ! git tag --points-at HEAD | grep -qxF "$tag"; then
     version+="+$(git log -1 --format=%cd --date=format:%Y%m%d%H%M).$commit"
 fi
 

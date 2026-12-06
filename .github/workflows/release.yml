@@ -1,0 +1,183 @@
+name: Release
+
+# Builds the Debian package for amd64 and arm64, checks that each installs,
+# and attaches both to the GitHub release of the tag (`docs/packaging.md`).
+# A run dispatched on a branch builds and checks, but publishes nothing.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Tag or ref to build (e.g. v0.1.0-alpha.1)
+        required: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+permissions: {}
+
+concurrency:
+  group: release-${{ inputs.ref || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Built in Debian testing: Glister needs its ONNX runtime 1.23 and glycin 2,
+  # which Debian stable (trixie) does not have. Both architectures pull the
+  # same multi-arch image, on GitHub's runner of that architecture.
+  deb:
+    name: Build .deb (debian-testing / ${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: debian:testing-slim
+    permissions:
+      contents: read
+    steps:
+      - name: Install prerequisites
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl unzip git build-essential pkg-config \
+            libgtk-4-dev \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            libseccomp-dev \
+            libfontconfig-dev
+
+      # `fetch-tags` so that tools/build-deb sees the release tag on the commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-tags: true
+          persist-credentials: false
+
+      # The checkout belongs to the runner's user, not to the container's root.
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+        with:
+          tool: cargo-deb
+
+      # Pinned downloads, each checked against its SHA-256.
+      - name: Fetch the models and the place index
+        run: |
+          cargo xtask fetch-models
+          cargo xtask fetch-places
+
+      - name: Build the .deb
+        run: tools/build-deb
+
+      - name: Locate artifact
+        id: artifact
+        run: |
+          set -euo pipefail
+          DEB=$(find target/debian -name 'glister_*.deb' -print -quit)
+          test -n "${DEB}"
+          # A tag that is not `v` and the workspace's version would build a
+          # development version, which is not to be published as the release.
+          case "${{ inputs.ref || github.ref_name }}" in
+            v*) case "${DEB}" in
+                  *+*) echo "${DEB}: the tag is not v and the workspace's version"; exit 1 ;;
+                esac ;;
+          esac
+          echo "path=${DEB}" >> "$GITHUB_OUTPUT"
+          echo "name=$(basename "${DEB}")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: ${{ steps.artifact.outputs.path }}
+          if-no-files-found: error
+
+  # `apt-get install ./glister.deb` resolves every dependency against the
+  # target's archive, and the library check finds any the binaries link but
+  # the package does not bring.
+  verify-install:
+    name: Verify install (${{ matrix.distro }} / ${{ matrix.arch }})
+    needs: deb
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        distro: ['debian:testing', 'ubuntu:26.04']
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ${{ matrix.distro }}
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+
+      - name: Install the .deb
+        run: |
+          set -euo pipefail
+          apt-get update
+          # Each artifact is a directory named as its .deb: match files only.
+          DEB=$(find artifacts -type f -name "glister_*_${{ matrix.arch }}.deb" -print -quit)
+          test -n "${DEB}"
+          apt-get install -y --no-install-recommends "./${DEB}"
+
+      - name: Verify the installed files
+        run: |
+          set -euo pipefail
+          test -x /usr/bin/glister
+          test -x /usr/bin/glister-faces-worker
+          test -f /usr/share/applications/io.github.open_glister.glister.desktop
+          test -f /usr/share/icons/hicolor/scalable/apps/io.github.open_glister.glister.svg
+          test -f /usr/share/glister/places.bin
+          ls /usr/share/glister/models/*.onnx
+          if ldd /usr/bin/glister /usr/bin/glister-faces-worker | grep 'not found'; then
+            exit 1
+          fi
+          # Loaded at run time, so not seen by ldd.
+          ldconfig -p | grep -q 'libonnxruntime\.so'
+          dpkg -s glister | grep -E '^(Package|Version|Architecture|Status):'
+
+  # The only job that may write: it attaches the .deb files once every
+  # install check has passed, and only for a tag.
+  publish-release:
+    name: Attach the .deb files to the GitHub release
+    needs: verify-install
+    if: startsWith(inputs.ref || github.ref_name, 'v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+
+      - name: Collect the release files
+        run: |
+          set -euo pipefail
+          mkdir release-files
+          find artifacts -type f -name '*.deb' -exec cp -v {} release-files/ \;
+
+      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
+        with:
+          files: release-files/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          tag_name: ${{ inputs.ref || github.ref_name }}
+          # An alpha or beta (vX.Y.Z-alpha.N) is a pre-release.
+          prerelease: ${{ contains(inputs.ref || github.ref_name, '-') }}
