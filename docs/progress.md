@@ -1299,6 +1299,9 @@
   Export, on by default; schema v33) instead of a check in each Share menu and in the export
   dialog, which says what becomes of the location. Copy originals, a drag and the wallpaper hand
   the originals, as before.
+- 2026-12-06: Settings: the library folder shows in a read-only path field with Change Folder…
+  beside it; the photo and video rescaling cards warn in the warning colour that the originals
+  go to the Trash for 30 days; People's texts say the scan runs locally.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
