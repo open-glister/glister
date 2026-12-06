@@ -1297,6 +1297,11 @@ impl TimelineView {
                 let view = self.downgrade();
                 let task = glib::spawn_future_local(async move {
                     let thumbnail = thumbnail.await;
+                    // Asked before the thumbnails were forgotten: it may
+                    // show the picture as it was.
+                    if thumbnails::generation() != generation {
+                        return;
+                    }
                     if let Some(view) = view.upgrade() {
                         view.thumbnail_arrived(id, edge, thumbnail);
                     }

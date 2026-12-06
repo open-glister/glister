@@ -144,7 +144,14 @@ impl DeviceSource for VolumeDevices {
             // Says which application holds the device, if one does.
             let operation = gtk::MountOperation::new(None::<&gtk::Window>);
             let mount = volume.get_mount();
-            if volume.can_eject() {
+            let drive = volume.drive();
+            // The whole drive, with each of its volumes, where it can be.
+            if let Some(drive) = drive.as_ref().filter(|drive| drive.can_eject()) {
+                drive
+                    .eject_with_operation_future(gio::MountUnmountFlags::NONE, Some(&operation))
+                    .await
+                    .map_err(failed)
+            } else if volume.can_eject() {
                 volume
                     .eject_with_operation_future(gio::MountUnmountFlags::NONE, Some(&operation))
                     .await
@@ -153,7 +160,22 @@ impl DeviceSource for VolumeDevices {
                 mount
                     .unmount_with_operation_future(gio::MountUnmountFlags::NONE, Some(&operation))
                     .await
-                    .map_err(failed)
+                    .map_err(failed)?;
+                // Another volume of the drive may still be written to.
+                let others = drive.is_some_and(|drive| {
+                    drive
+                        .volumes()
+                        .iter()
+                        .any(|other| other != &volume && other.get_mount().is_some())
+                });
+                if others {
+                    return Err(format!(
+                        "{} is unmounted, but another volume of its drive is still in use: do \
+                         not unplug it yet.",
+                        volume.name()
+                    ));
+                }
+                Ok(())
             } else if volume.get_mount().is_none() {
                 // Nothing of it is in use.
                 Ok(())

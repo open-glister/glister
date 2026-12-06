@@ -1362,6 +1362,13 @@
   phone by its serial number), a card's by its volume UUID and path; a folder listed with an
   error keeps its mark, a mark later than now is none, and cameras over gphoto2 and cards
   without a UUID have none. New files are imported oldest first.
+- 2026-12-06: review (gpt-6.2-astra high) of the import page, #78 and the cut-off: fixed a file
+  repeated on the device holding no mark back (its twin could go before an import), the eject
+  of a drive with several volumes (the whole drive ejects; an unmount alone says when another
+  volume is still in use), and thumbnail replies asked before `forget_all` landing after it.
+  Declined: an old file copied onto a card later hides behind the mark (the design Julien chose;
+  Check All Files recovers it), ejecting a card while a folder on it is imported (the copies
+  fail and are reported; nothing is lost), the title's count when a file cannot be compared.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

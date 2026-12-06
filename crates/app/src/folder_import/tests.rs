@@ -1500,3 +1500,21 @@ fn a_device_folder_mark_stays_before_the_files_left() {
     assert_eq!(scan.imported_before, 0);
     assert_eq!(new_names(&scan), ["2.jpg"]);
 }
+
+#[test]
+fn a_repeated_file_holds_its_folder_mark_back() {
+    let fixture = Fixture::new();
+    let dcim = fixture.card.join("DCIM");
+    // The same bytes twice; the newer is the one offered.
+    photo_of_day(&dcim.join("a.jpg"), 10, 10);
+    photo_of_day(&dcim.join("z.jpg"), 10, 1);
+    let scan = fixture.scan_marked(false);
+    assert_eq!((scan.repeated, new_names(&scan).len()), (1, 1));
+
+    // The one offered goes from the device before any import.
+    let offered = scan.new[0].path.clone();
+    fs::remove_file(fixture.card.join(&offered)).expect("remove");
+    let scan = fixture.scan_marked(false);
+    assert_eq!(scan.imported_before, 0);
+    assert_eq!(new_names(&scan).len(), 1);
+}

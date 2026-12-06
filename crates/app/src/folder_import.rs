@@ -882,7 +882,14 @@ fn sort_file<K: Copy + Eq + std::hash::Hash>(
     });
     match key {
         _ if held => scan.in_library += 1,
-        Some(key) if !seen.insert(key) => scan.repeated += 1,
+        Some(key) if !seen.insert(key) => {
+            scan.repeated += 1;
+            // Its copy may go from the device before it is imported: it
+            // holds its folder's mark back until the library holds it.
+            if let Some(folder) = file.folder {
+                scan.folders[folder].leave(file.modified);
+            }
+        }
         _ => scan.new.push(file),
     }
 }
