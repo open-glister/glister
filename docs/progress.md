@@ -1369,6 +1369,13 @@
   Declined: an old file copied onto a card later hides behind the mark (the design Julien chose;
   Check All Files recovers it), ejecting a card while a folder on it is imported (the copies
   fail and are reported; nothing is lost), the title's count when a file cannot be compared.
+- 2026-12-06: the 35 migrations of the alpha are squashed into one, version 1, while the
+  maintainer's library is the only one: its SQL is the schema they built, reformatted with the
+  comments the migrations gave each table and added column; a fresh v1 library and the
+  maintainer's (schema 35, then set to 1 by hand) hold the same 54 tables, indexes and trigger,
+  comments and spaces aside. The migration machinery stays (copy before an upgrade, one
+  transaction each, refusal of a newer or unversioned database); the next schema change is
+  version 2, and brings back a test of an upgrade from version 1.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
