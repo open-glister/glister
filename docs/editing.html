@@ -224,7 +224,8 @@ th{font-weight:600;background:var(--head)}
 <h2>3. Decisions</h2>
 <p class="muted">Decided (2026-12-06): crop and straighten has its own icon, always available on a viewed photo or a single selection. The other edits sit behind ✎ Edit, in the card at the bottom (B). Red-eye works as in D. Compare shows the original while held.</p>
 <ol>
-<li><b>Where edits live:</b> in the library, as Shotwell's do now, and mirrored into the XMP sidecar where a standard exists (crop and orientation; Camera Raw's <code>crs:</code> keys for the rest, which darktable and digiKam read only in part). Or the library only.</li>
+<li><b>Where edits live</b> (decided in N2, <code>plan.html</code>): in the library, the source of truth, and in the XMP sidecar, as dates, tags and rotations already are. Proposed for the sidecar: crop and straighten under the standard Camera Raw keys (<code>crs:CropTop</code>…<code>crs:CropAngle</code>), whose meaning matches ours exactly. The colour adjustments and red-eye would go under a Glister namespace, holding the exact values, because Shotwell's arithmetic is not Camera Raw's: written as <code>crs:Exposure2012</code> and the like, darktable or digiKam would render a different photo. A rebuild of the library then restores every edit exactly.</li>
+<li><b>Flatten</b> (decided in N2, milestone M3): writes the photo's edits into the file and keeps only the result, through a temporary file and a safe replace. It is proposed as "Flatten…" in the Edit card, with a confirmation.</li>
 <li><b>Batch:</b> "Copy edits" and "Paste edits" on a selection, later or with the first version.</li>
 <li><b>Auto:</b> port Shotwell's auto-enhance, which keeps results identical to an edit made there, or write our own.</li>
 </ol>
