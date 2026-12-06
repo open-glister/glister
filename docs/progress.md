@@ -1288,6 +1288,17 @@
   timeline no longer aborts when the tile under the pointer is recycled (GTK's leave event came
   while the layout held the state). Tagged photos are described first, so every tag can be
   matched long before the whole library is.
+- 2026-12-06: header icons: a calendar before Change date, a minus before Remove tag and
+  Remove from album, the Trash before Delete tag and Delete album, sparkles before Find
+  suggestions. The sidebar's first heading sits 16 px below the header, as far as from its left
+  edge. Settings keep to a centred column at most 640 px wide (#76): in a scroller, GTK sized the
+  page's width for its height at full width, which wrapped text answers with the window's width.
+- 2026-12-06: Share is a menu with an icon, in the header and the viewer: Export to a folder,
+  Send by email, Copy originals, then Open with and Set as wallpaper; Export is no longer a
+  button of its own (Ctrl+Shift+E still opens it). "Remove location" is a setting (Settings →
+  Export, on by default; schema v33) instead of a check in each Share menu and in the export
+  dialog, which says what becomes of the location. Copy originals, a drag and the wallpaper hand
+  the originals, as before.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
