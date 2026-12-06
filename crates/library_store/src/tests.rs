@@ -93,6 +93,14 @@ fn tags_stay_out_of_exports_until_turned_on() {
 }
 
 #[test]
+fn shared_copies_leave_without_location_until_turned_off() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    assert_eq!(store.remove_location(), Ok(true));
+    store.set_remove_location(false).expect("stored");
+    assert_eq!(store.remove_location(), Ok(false));
+}
+
+#[test]
 fn videos_play_on_hover_until_turned_off() {
     let mut store = LibraryStore::open_in_memory().expect("store");
     assert_eq!(store.play_videos_on_hover(), Ok(true));

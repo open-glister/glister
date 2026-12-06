@@ -7,9 +7,9 @@
 //! than the original), the JPEG quality, the metadata kept and the folder;
 //! then the progress, with Cancel, and what was exported.
 //!
-//! "Remove location" is on each time the dialog opens; "Remove all
-//! metadata" includes it. The size, the quality and the folder stay as
-//! last used in the session; the folder starts as Downloads. Videos are
+//! The location goes as Settings say ("Remove location", on until turned
+//! off); "Remove all metadata" removes it too. The size, the quality and
+//! the folder stay as last used in the session; the folder starts as Downloads. Videos are
 //! left out. Closing the dialog while it exports stops the export after
 //! the current photo, as Cancel does.
 
@@ -51,7 +51,8 @@ const DEFAULT_CUSTOM_EDGE: u32 = 1600;
 const DEFAULT_QUALITY: u8 = 90;
 
 /// The choices the dialog keeps for the session. The metadata is not
-/// among them: the location is removed by default, every time.
+/// among them: all of it stays unless asked each time, and the location
+/// goes as Settings say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choices {
     /// The entry chosen in the size list: one of [`SIZES`], or custom.
@@ -91,8 +92,8 @@ impl Choices {
     }
 }
 
-/// The metadata the two boxes keep: removing all of it removes the
-/// location too.
+/// The metadata kept, as Settings say of the location and the box of the
+/// rest: removing all of it removes the location too.
 pub fn metadata(remove_location: bool, remove_all: bool) -> ExportMetadata {
     match (remove_location, remove_all) {
         (_, true) => ExportMetadata::Nothing,
@@ -191,6 +192,16 @@ fn paragraph() -> gtk::Label {
     label
 }
 
+/// What becomes of the location, as Settings say: removed when
+/// `removed`.
+pub fn location_text(removed: bool) -> &'static str {
+    if removed {
+        "The location is removed, as set in Settings."
+    } else {
+        "The location is kept, as set in Settings."
+    }
+}
+
 /// The folder's name, for its button.
 fn folder_label(folder: &Path) -> String {
     folder.file_name().map_or_else(
@@ -207,8 +218,11 @@ struct Dialog {
     sizes: gtk::DropDown,
     custom_edge: gtk::SpinButton,
     quality: gtk::Scale,
-    remove_location: gtk::CheckButton,
+    /// Whether Settings remove the location.
+    remove_location: bool,
     remove_all: gtk::CheckButton,
+    /// What becomes of the location, as Settings say.
+    location: gtk::Label,
     folder: gtk::Button,
     error: gtk::Label,
     pages: gtk::Stack,
@@ -224,14 +238,16 @@ struct Dialog {
 }
 
 /// Opens the dialog over `parent` for `items`, in timeline order. Exports
-/// through `source`; `choices` are the session's, and keep the new ones.
-/// The outcome is also noted through `notifications`.
+/// through `source`; `choices` are the session's, and keep the new ones;
+/// the copies leave without location when `remove_location`. The outcome
+/// is also noted through `notifications`.
 pub fn open(
     parent: &gtk::Window,
     source: Rc<dyn LibrarySource>,
     notifications: &Notifications,
     items: Vec<TimelineItem>,
     choices: Rc<RefCell<Choices>>,
+    remove_location: bool,
 ) {
     let photos = items
         .iter()
@@ -246,7 +262,12 @@ pub fn open(
         .destroy_with_parent(true)
         .resizable(false)
         .build();
-    let dialog = Rc::new(Dialog::new(&window, videos, &choices.borrow()));
+    let dialog = Rc::new(Dialog::new(
+        &window,
+        videos,
+        &choices.borrow(),
+        remove_location,
+    ));
     dialog.export.set_sensitive(photos > 0);
 
     let weak = Rc::downgrade(&dialog);
@@ -270,13 +291,8 @@ pub fn open(
     let weak = Rc::downgrade(&dialog);
     dialog.remove_all.connect_toggled(move |remove_all| {
         if let Some(dialog) = weak.upgrade() {
-            // Removing everything removes the location: the box shows it.
-            dialog
-                .remove_location
-                .set_sensitive(!remove_all.is_active());
-            if remove_all.is_active() {
-                dialog.remove_location.set_active(true);
-            }
+            // Removing everything removes the location: nothing to say.
+            dialog.location.set_visible(!remove_all.is_active());
         }
     });
     let weak = Rc::downgrade(&dialog);
@@ -338,7 +354,7 @@ pub fn open(
 
 impl Dialog {
     /// The dialog's content, in `window`.
-    fn new(window: &gtk::Window, videos: u32, choices: &Choices) -> Self {
+    fn new(window: &gtk::Window, videos: u32, choices: &Choices, remove_location: bool) -> Self {
         let cancel = gtk::Button::with_label("Cancel");
         let export = gtk::Button::with_label("Export");
         export.add_css_class("suggested-action");
@@ -372,16 +388,16 @@ impl Dialog {
         quality.set_hexpand(true);
         quality.update_property(&[gtk::accessible::Property::Label("JPEG quality")]);
 
-        let remove_location = gtk::CheckButton::with_label("Remove location");
-        remove_location.set_active(true);
-        remove_location.set_tooltip_text(Some("GPS position and place names"));
         let remove_all = gtk::CheckButton::with_label("Remove all metadata");
         remove_all.set_tooltip_text(Some(
-            "Also the date, the camera, the title, the comment and the tags",
+            "The location, the date, the camera, the title, the comment and the tags",
         ));
+        let location = gtk::Label::new(Some(location_text(remove_location)));
+        location.add_css_class("dim-label");
+        location.set_xalign(0.0);
         let metadata = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        metadata.append(&remove_location);
         metadata.append(&remove_all);
+        metadata.append(&location);
 
         let folder_name = gtk::Label::new(Some(&folder_label(&choices.folder())));
         folder_name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
@@ -454,6 +470,7 @@ impl Dialog {
             quality,
             remove_location,
             remove_all,
+            location,
             folder,
             error,
             pages,
@@ -530,10 +547,7 @@ impl Dialog {
         let settings = ExportSettings {
             long_edge: choices.long_edge(),
             quality: choices.quality,
-            metadata: metadata(
-                self.remove_location.is_active(),
-                self.remove_all.is_active(),
-            ),
+            metadata: metadata(self.remove_location, self.remove_all.is_active()),
             folder: folder.clone(),
         };
         let stop = Arc::new(AtomicBool::new(false));

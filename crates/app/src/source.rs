@@ -1415,6 +1415,29 @@ impl LibrarySource for StoreSource {
         })
     }
 
+    fn remove_location(&self) -> LocalFuture<Result<bool, String>> {
+        let read = self.library.run(|opened| opened.store.remove_location());
+        Box::pin(async move {
+            read.recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot read the settings: {error}"))
+        })
+    }
+
+    fn set_remove_location(&self, on: bool) -> LocalFuture<Result<(), String>> {
+        let write = self
+            .library
+            .run(move |opened| opened.store.set_remove_location(on));
+        Box::pin(async move {
+            write
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot store the setting: {error}"))
+        })
+    }
+
     fn play_videos_on_hover(&self) -> LocalFuture<Result<bool, String>> {
         let read = self
             .library

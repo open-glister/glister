@@ -957,6 +957,12 @@ pub trait LibrarySource {
 
     fn set_export_tags(&self, on: bool) -> LocalFuture<Result<(), String>>;
 
+    /// Whether exported copies, and those sent by e-mail or opened in
+    /// another application, leave without their location.
+    fn remove_location(&self) -> LocalFuture<Result<bool, String>>;
+
+    fn set_remove_location(&self, on: bool) -> LocalFuture<Result<(), String>>;
+
     /// Whether a video in the timeline plays in its thumbnail, muted,
     /// while the pointer rests on it.
     fn play_videos_on_hover(&self) -> LocalFuture<Result<bool, String>>;

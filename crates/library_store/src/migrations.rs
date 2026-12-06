@@ -18,7 +18,7 @@ use crate::{
         SCHEMA_V17_SQL, SCHEMA_V18_SQL, SCHEMA_V19_SQL, SCHEMA_V20_SQL, SCHEMA_V21_SQL,
         SCHEMA_V22_SQL, SCHEMA_V23_SQL, SCHEMA_V24_SQL, SCHEMA_V25_SQL, SCHEMA_V26_SQL,
         SCHEMA_V27_SQL, SCHEMA_V28_SQL, SCHEMA_V29_SQL, SCHEMA_V30_SQL, SCHEMA_V31_SQL,
-        SCHEMA_V32_SQL,
+        SCHEMA_V32_SQL, SCHEMA_V33_SQL,
     },
     shotwell::shotwell_levels,
 };
@@ -225,9 +225,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V32_SQL,
         then: None,
     },
+    Migration {
+        version: 33,
+        description: "preferences: whether shared copies leave without their location",
+        sql: SCHEMA_V33_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 32;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 33;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -655,6 +661,21 @@ mod tests {
             .query_row("SELECT export_tags FROM preferences", [], |row| row.get(0))
             .expect("the preference");
         assert!(!on);
+    }
+
+    #[test]
+    fn a_version_32_library_upgrades_with_the_location_removed_from_copies() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 32).expect("version 32");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let on: bool = connection
+            .query_row("SELECT remove_location FROM preferences", [], |row| {
+                row.get(0)
+            })
+            .expect("the preference");
+        assert!(on);
     }
 
     #[test]

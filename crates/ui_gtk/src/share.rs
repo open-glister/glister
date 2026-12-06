@@ -4,6 +4,8 @@
 //! Sharing pictures with the rest of the desktop, without any service of
 //! our own: no upload, no sync, no public link.
 //!
+//! - "Export to a folder…" opens "Export…" ([`crate::export_dialog`]):
+//!   JPEG copies in a folder.
 //! - "Send by email…" opens a new message in the user's mail client with
 //!   the pictures attached, through the Email portal.
 //! - "Open with…" asks which application to open the picture with, every
@@ -16,9 +18,9 @@
 //! - "Set as wallpaper…" hands a photo's original to the Wallpaper portal,
 //!   which shows a preview to confirm; it stays on this computer.
 //!
-//! The Share menus' "Remove location" check, on each time a menu opens,
-//! applies to e-mail and "Open with…": those then get copies made as
-//! "Export…" makes them ([`COPY_QUALITY`], full size, the edits made in
+//! The "Remove location" setting, on until turned off in Settings,
+//! applies to exports, e-mail and "Open with…": e-mail and "Open with…"
+//! then get copies made as "Export…" makes them ([`COPY_QUALITY`], full size, the edits made in
 //! Shotwell rendered, no GPS position nor place name), in a folder of
 //! their own under [`copies_root`]. Glister cannot take the location
 //! alone out of a file, so the copies are re-encoded; built from the
@@ -26,9 +28,9 @@
 //! original's metadata (maker notes, previews, a Motion Photo's clip).
 //! Videos are left out, with a note: Glister cannot take their location
 //! out. A drag, Ctrl+C and the wallpaper hand
-//! the originals, location included, and sit apart in the menus: a drag
-//! must name its files as it starts, before a copy could be made. Items in
-//! the Trash, and those whose original is missing, cannot be shared.
+//! the originals, location included: a drag must name its files as it
+//! starts, before a copy could be made. Items in the Trash, and those
+//! whose original is missing, cannot be shared.
 //!
 //! The application that receives copies reads them when it likes: a mail
 //! client may attach them only once the message is sent. So they stay
@@ -39,7 +41,7 @@
 //! reach a real one. Printing is #36.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     fs, io,
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
@@ -58,6 +60,7 @@ use crate::{
 /// A way to share pictures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Share {
+    Export,
     Copy,
     Email,
     OpenWith,
@@ -65,12 +68,19 @@ pub enum Share {
 }
 
 impl Share {
-    /// Every way, in the menus' order: those that may remove the location
+    /// Every way, in the menus' order: those that send pictures away
     /// first.
-    pub const ALL: [Share; 4] = [Share::Email, Share::OpenWith, Share::Copy, Share::Wallpaper];
+    pub const ALL: [Share; 5] = [
+        Share::Export,
+        Share::Email,
+        Share::Copy,
+        Share::OpenWith,
+        Share::Wallpaper,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
+            Share::Export => "export",
             Share::Copy => "copy",
             Share::Email => "email",
             Share::OpenWith => "open-with",
@@ -80,6 +90,7 @@ impl Share {
 
     pub fn label(self) -> &'static str {
         match self {
+            Share::Export => "Export to a folder…",
             Share::Copy => "Copy originals",
             Share::Email => "Send by email…",
             Share::OpenWith => "Open with…",
@@ -87,11 +98,30 @@ impl Share {
         }
     }
 
-    /// Whether "Remove location" applies to it: whether it hands files to
-    /// another application, which may send them on. Copying hands the
-    /// originals, as a drag does; the wallpaper stays on this computer.
+    /// Whether "Remove location" makes it hand copies made without the
+    /// location: whether it hands files to another application, which may
+    /// send them on. Copying hands the originals, as a drag does; the
+    /// wallpaper stays on this computer; exporting makes copies of its own.
     pub fn may_remove_location(self) -> bool {
         matches!(self, Share::Email | Share::OpenWith)
+    }
+
+    /// The menus' section: the ways to send pictures away, then those to
+    /// open them elsewhere on this computer.
+    pub fn section(self) -> u8 {
+        match self {
+            Share::Export | Share::Email | Share::Copy => 0,
+            Share::OpenWith | Share::Wallpaper => 1,
+        }
+    }
+
+    /// The window's shortcut for it, which the menus show.
+    pub fn accel(self) -> Option<&'static str> {
+        match self {
+            Share::Export => shortcuts::accel(Command::Export),
+            Share::Copy => shortcuts::accel(Command::Copy),
+            Share::Email | Share::OpenWith | Share::Wallpaper => None,
+        }
     }
 
     /// Whether it applies to `count` items, `single` the item while there
@@ -100,7 +130,7 @@ impl Share {
     /// photo.
     pub fn applies(self, count: usize, single: Option<&TimelineItem>) -> bool {
         match self {
-            Share::Copy | Share::Email => count > 0,
+            Share::Export | Share::Copy | Share::Email => count > 0,
             Share::OpenWith => single.is_some(),
             Share::Wallpaper => single.is_some_and(|item| item.kind == MediaKind::Photo),
         }
@@ -468,34 +498,6 @@ pub fn remove_set(folder: &Path) {
     let _ = fs::remove_dir(folder);
 }
 
-/// The id of the "Remove location" check in a Share menu's model.
-const LOCATION_CHECK: &str = "remove-location";
-
-/// The place of the "Remove location" check in a Share menu: a widget
-/// added once the menu is built ([`add_location_check`]), since toggling
-/// one of the menu's own check items would close the menu.
-pub fn location_item() -> gio::MenuItem {
-    let item = gio::MenuItem::new(None, None);
-    item.set_attribute_value("custom", Some(&LOCATION_CHECK.to_variant()));
-    item
-}
-
-/// Adds the "Remove location" check to `menu`, on, as each time a menu
-/// opens; `remove` keeps its state. Shown while `shown`: while e-mail
-/// applies.
-pub fn add_location_check(menu: &gtk::PopoverMenu, remove: &Rc<Cell<bool>>, shown: bool) {
-    remove.set(true);
-    let check = gtk::CheckButton::with_label("Remove location");
-    check.set_active(true);
-    check.set_tooltip_text(Some(
-        "E-mail and Open with… get copies without the GPS position and place names",
-    ));
-    check.set_visible(shown);
-    let remove = Rc::clone(remove);
-    check.connect_toggled(move |check| remove.set(check.is_active()));
-    menu.add_child(&check, LOCATION_CHECK);
-}
-
 /// Called with the way to share chosen.
 type ShareCallback = Box<dyn Fn(Share)>;
 
@@ -504,6 +506,14 @@ pub const VIEWER_GROUP: &str = "viewer-share";
 
 /// The label of the header's button that opens a Share menu.
 pub const SHARE_LABEL: &str = "Share";
+
+/// The icon before it.
+pub const SHARE_ICON: &str = "send-to-symbolic";
+
+/// The header's button that opens a Share menu.
+pub fn share_button() -> gtk::Button {
+    header_actions::menu_button(Some(SHARE_ICON), SHARE_LABEL)
+}
 
 /// Opens `menu` under the header's `button`, or under "More actions"
 /// while the button is folded into it; the menu goes once closed.
@@ -527,8 +537,6 @@ pub struct ShareMenu {
     actions: Vec<(Share, gio::SimpleAction)>,
     /// What its entries run, once connected.
     act: Rc<RefCell<Option<ShareCallback>>>,
-    /// The "Remove location" check's state.
-    remove_location: Rc<Cell<bool>>,
 }
 
 impl Default for ShareMenu {
@@ -536,9 +544,7 @@ impl Default for ShareMenu {
         let act: Rc<RefCell<Option<ShareCallback>>> = Rc::default();
         let group = gio::SimpleActionGroup::new();
         let menu = gio::Menu::new();
-        let without_location = gio::Menu::new();
-        without_location.append_item(&location_item());
-        let originals = gio::Menu::new();
+        let sections = [gio::Menu::new(), gio::Menu::new()];
         let mut actions = Vec::new();
         for share in Share::ALL {
             let action = gio::SimpleAction::new(share.name(), None);
@@ -555,21 +561,16 @@ impl Default for ShareMenu {
                 Some(&format!("{VIEWER_GROUP}.{}", share.name())),
             );
             item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
-            if share == Share::Copy
-                && let Some(accel) = shortcuts::accel(Command::Copy)
-            {
+            if let Some(accel) = share.accel() {
                 item.set_attribute_value("accel", Some(&accel.to_variant()));
             }
-            if share.may_remove_location() {
-                without_location.append_item(&item);
-            } else {
-                originals.append_item(&item);
-            }
+            sections[usize::from(share.section())].append_item(&item);
             actions.push((share, action));
         }
-        menu.append_section(None, &without_location);
-        menu.append_section(None, &originals);
-        let button = gtk::Button::with_label(SHARE_LABEL);
+        for section in &sections {
+            menu.append_section(None, section);
+        }
+        let button = share_button();
         button.set_focus_on_click(false);
         button.set_visible(false);
         Self {
@@ -578,23 +579,16 @@ impl Default for ShareMenu {
             group,
             actions,
             act,
-            remove_location: Rc::new(Cell::new(true)),
         }
     }
 }
 
 impl ShareMenu {
-    /// Opens the menu under its button, "Remove location" on.
+    /// Opens the menu under its button.
     pub fn popup(&self) -> gtk::PopoverMenu {
         let popover = popup_menu(self.menu.upcast_ref(), &self.button);
         popover.insert_action_group(VIEWER_GROUP, Some(&self.group));
-        add_location_check(&popover, &self.remove_location, self.applies(Share::Email));
         popover
-    }
-
-    /// Whether "Remove location" is on.
-    pub fn remove_location(&self) -> bool {
-        self.remove_location.get()
     }
 
     /// `act` runs with the entry chosen.

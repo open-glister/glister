@@ -833,6 +833,16 @@ ALTER TABLE preferences ADD COLUMN background_usage INTEGER NOT NULL DEFAULT 1
     CHECK (background_usage IN (0, 1, 2));
 "#;
 
+/// Migration 33: whether shared and exported copies leave without their
+/// location.
+pub(crate) const SCHEMA_V33_SQL: &str = r#"
+-- 1 (the default) when exported copies, and the copies sent by e-mail or
+-- opened in another application, carry no GPS position nor place name; 0
+-- when they carry the original's.
+ALTER TABLE preferences ADD COLUMN remove_location INTEGER NOT NULL DEFAULT 1
+    CHECK (remove_location IN (0, 1));
+"#;
+
 /// Migration 32: what each photo shows, for tag suggestions.
 pub(crate) const SCHEMA_V32_SQL: &str = r#"
 -- A photo's theme vector (glister_faces::theme): 384 little-endian f32 of

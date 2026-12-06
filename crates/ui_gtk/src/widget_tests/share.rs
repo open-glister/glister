@@ -5,8 +5,9 @@
 //! originals and leaves the selection as it was; Ctrl+C copies them, from
 //! the timeline or the viewer; "Send by email…", "Open with…" and "Set as
 //! wallpaper…" ask the desktop, here a stand-in that only records, the
-//! first two with copies without location while "Remove location" is on;
-//! and nothing in the Trash or whose original is missing is shared.
+//! first two with copies without location while "Remove location" is on
+//! in Settings; and nothing in the Trash or whose original is missing is
+//! shared.
 
 use std::{
     cell::{Cell, RefCell},
@@ -19,8 +20,8 @@ use gtk::{gdk, gio, glib, prelude::*};
 
 use super::{
     CTRL, NONE, SmallLibrary, choose_in_sidebar, click, controller, descendants, generate_items,
-    header_button, label_shown, open_first_photo, photos, press_shortcut, run_for, selected,
-    shown_timeline, test_application, tile_centre, viewer_widget,
+    header_button, label_shown, menu_entry, open_first_photo, photos, press_shortcut, run_for,
+    selected, set_remove_location, shown_timeline, test_application, tile_centre, viewer_widget,
 };
 use crate::{
     share::{COPY_QUALITY, Desktop, Sharing},
@@ -187,7 +188,12 @@ fn share_button(root: &gtk::Widget) -> Option<gtk::Button> {
 fn viewer_share(root: &gtk::Widget) -> Option<gtk::Button> {
     descendants::<gtk::Button>(&viewer_widget(root))
         .into_iter()
-        .find(|button| button.is_visible() && button.label().as_deref() == Some("Share"))
+        .find(|button| {
+            button.is_visible()
+                && descendants::<gtk::Label>(button.upcast_ref())
+                    .iter()
+                    .any(|label| label.label() == "Share")
+        })
 }
 
 #[gtk::test]
@@ -328,14 +334,6 @@ fn note_says(root: &gtk::Widget, text: &str) -> bool {
         .any(|label| label.is_drawable() && label.label().starts_with(text))
 }
 
-/// The "Remove location" check of `menu`.
-fn location_check(menu: &gtk::PopoverMenu) -> gtk::CheckButton {
-    descendants::<gtk::CheckButton>(menu.upcast_ref())
-        .into_iter()
-        .find(|check| check.label().as_deref() == Some("Remove location"))
-        .expect("the Remove location check")
-}
-
 /// Closes `menu`, as a click elsewhere does.
 fn close_menu(menu: &gtk::PopoverMenu) {
     menu.popdown();
@@ -376,12 +374,17 @@ fn the_share_actions_ask_the_desktop_for_what_they_suit() {
     };
     let asked = || desktop.asked.borrow_mut().drain(..).collect::<Vec<_>>();
 
-    // "Remove location" is on as the menu opens: e-mail and "Open with…"
-    // get full-size copies without it, the wallpaper the original.
+    // The Share menu holds the ways to send pictures away, exporting
+    // among them, and no "Remove location": Settings have it, on until
+    // turned off. E-mail and "Open with…" then get full-size copies
+    // without it, the wallpaper the original.
     assert!(share_button(&root).is_none(), "nothing selected");
     click(&view, photo, NONE);
     let menu = open_menu(&root, &share_button(&root).expect("the Share button"));
-    assert!(location_check(&menu).is_active());
+    for entry in ["Export to a folder…", "Send by email…", "Copy originals"] {
+        assert!(menu_entry(&menu, entry).is_drawable(), "{entry}");
+    }
+    assert!(descendants::<gtk::CheckButton>(menu.upcast_ref()).is_empty());
     close_menu(&menu);
     for name in ["email", "open-with", "set-wallpaper"] {
         act(name);
@@ -424,15 +427,13 @@ fn the_share_actions_ask_the_desktop_for_what_they_suit() {
     assert!(label_shown(
         &root,
         "1 video left out: Glister cannot remove a video's location. Turn off Remove location \
-         to send it."
+         in Settings to send it."
     ));
 
-    // Turned off, the originals go, videos included; the next menu has it
-    // on again.
+    // Turned off, the originals go, videos included; turned on again,
+    // the photo's copy alone.
     click(&view, photo, CTRL);
-    let menu = open_menu(&root, &share_button(&root).expect("the Share button"));
-    location_check(&menu).set_active(false);
-    close_menu(&menu);
+    set_remove_location(&root, false);
     act("email");
     let (first, second) = (photo.min(video), photo.max(video));
     assert_eq!(
@@ -442,9 +443,7 @@ fn the_share_actions_ask_the_desktop_for_what_they_suit() {
             vec![original(&items[first]), original(&items[second])]
         )]
     );
-    let menu = open_menu(&root, &share_button(&root).expect("the Share button"));
-    assert!(location_check(&menu).is_active());
-    close_menu(&menu);
+    set_remove_location(&root, true);
     act("email");
     assert_eq!(asked()[0].1.len(), 1, "the photo's copy alone");
 
@@ -456,7 +455,6 @@ fn the_share_actions_ask_the_desktop_for_what_they_suit() {
         &viewer,
         &viewer_share(&root).expect("the viewer's Share button"),
     );
-    assert!(location_check(&menu).is_active());
     WidgetExt::activate_action(&menu, "viewer-share.set-wallpaper", None).expect("wallpaper");
     close_menu(&menu);
     let menu = open_menu(

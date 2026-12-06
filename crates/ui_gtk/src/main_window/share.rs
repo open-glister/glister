@@ -3,9 +3,9 @@
 
 //! Sharing the selection or the picture viewed ([`crate::share`]): what
 //! the selection's actions, the viewer's Share menu, Ctrl+C and a drag out
-//! of a timeline do. Each hands the originals the library knows, but
-//! e-mail and "Open with…" with "Remove location" on, which hand copies
-//! made without it. Whether sharing applies (out of the Trash, no original
+//! of a timeline do. "Export to a folder…" opens "Export…"; the others
+//! hand the originals the library knows, but e-mail and "Open with…" with
+//! "Remove location" on in Settings, which hand copies made without it. Whether sharing applies (out of the Trash, no original
 //! missing) is decided before, where the actions are enabled.
 
 use std::{
@@ -46,16 +46,15 @@ impl Navigation {
             .map(|files| share::content(&files))
     }
 
-    /// Shares `items` as `share` says: e-mail and "Open with…" hand copies
-    /// without location when `remove_location`, the others the originals.
-    /// The note says what went wrong.
-    pub(super) fn share(
-        self: &Rc<Self>,
-        share: Share,
-        items: Vec<TimelineItem>,
-        remove_location: bool,
-    ) {
-        if remove_location && share.may_remove_location() {
+    /// Shares `items` as `share` says: exporting opens "Export…"; e-mail
+    /// and "Open with…" hand copies without location while Settings say
+    /// so, the others the originals. The note says what went wrong.
+    pub(super) fn share(self: &Rc<Self>, share: Share, items: Vec<TimelineItem>) {
+        if share == Share::Export {
+            self.export(items);
+            return;
+        }
+        if self.remove_location.get() && share.may_remove_location() {
             self.share_copies(share, items);
             return;
         }
@@ -114,7 +113,7 @@ impl Navigation {
                 self.desktop.set_wallpaper(parent, first),
                 "Cannot set the wallpaper",
             ),
-            Share::Copy => return,
+            Share::Copy | Share::Export => return,
         };
         let navigation = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -147,7 +146,7 @@ impl Navigation {
         if photos.is_empty() {
             let them = if videos == 1 { "it" } else { "them" };
             self.notifications.show(&format!(
-                "{left_out} Turn off Remove location to send {them}."
+                "{left_out} Turn off Remove location in Settings to send {them}."
             ));
             return;
         }

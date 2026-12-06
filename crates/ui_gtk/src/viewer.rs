@@ -245,8 +245,6 @@ pub struct Viewer {
     back: RefCell<Option<Box<dyn Fn()>>>,
     /// Opens "Change date…" for the item shown.
     change_date: RefCell<Option<ItemCallback>>,
-    /// Opens "Export…" for the item shown.
-    export: RefCell<Option<ItemCallback>>,
     /// The header's Share menu, and whether the items shown may be
     /// shared: not in the Trash.
     share: ShareMenu,
@@ -258,7 +256,7 @@ pub struct Viewer {
 }
 
 /// Shares an item as asked.
-type ShareItem = Box<dyn Fn(TimelineItem, Share, bool)>;
+type ShareItem = Box<dyn Fn(TimelineItem, Share)>;
 
 /// Marks an item as a favourite, or no longer.
 type FavouriteCallback = Box<dyn Fn(ItemId, bool)>;
@@ -305,8 +303,6 @@ impl Viewer {
         let change_date =
             crate::header_actions::icon_button("x-office-calendar-symbolic", "Change date…");
         change_date.set_focus_on_click(false);
-        let export = gtk::Button::with_label("Export…");
-        export.set_focus_on_click(false);
         let slideshow_button = gtk::Button::with_label("Slideshow");
         slideshow_button.set_tooltip_text(Some("Slideshow (F5)"));
         slideshow_button.set_focus_on_click(false);
@@ -315,7 +311,6 @@ impl Viewer {
         actions.set_items(vec![
             HeaderItem::Pinned(heart.clone().upcast()),
             HeaderItem::Button(change_date.clone()),
-            HeaderItem::Button(export.clone()),
             HeaderItem::Button(share.button.clone()),
             HeaderItem::Button(slideshow_button.clone()),
         ]);
@@ -431,7 +426,6 @@ impl Viewer {
             closing: RefCell::default(),
             back: RefCell::default(),
             change_date: RefCell::default(),
-            export: RefCell::default(),
             share,
             shareable: Cell::new(true),
             share_item: RefCell::default(),
@@ -457,15 +451,6 @@ impl Viewer {
                 change_date(item);
             }
         });
-        let weak = Rc::downgrade(&viewer);
-        export.connect_clicked(move |_| {
-            if let Some(viewer) = weak.upgrade()
-                && let Some(item) = viewer.current()
-                && let Some(export) = viewer.export.borrow().as_ref()
-            {
-                export(item);
-            }
-        });
         viewer
     }
 
@@ -484,14 +469,9 @@ impl Viewer {
         self.change_date.replace(Some(Box::new(callback)));
     }
 
-    /// `callback` opens "Export…" for the item shown.
-    pub fn connect_export(&self, callback: impl Fn(TimelineItem) + 'static) {
-        self.export.replace(Some(Box::new(callback)));
-    }
-
-    /// `callback` shares the item shown, as its Share menu or Ctrl+C
-    /// asks, and whether its "Remove location" is on.
-    pub fn connect_share(&self, callback: impl Fn(TimelineItem, Share, bool) + 'static) {
+    /// `callback` shares the item shown, as its Share menu or a shortcut
+    /// asks.
+    pub fn connect_share(&self, callback: impl Fn(TimelineItem, Share) + 'static) {
         self.share_item.replace(Some(Box::new(callback)));
     }
 
@@ -504,7 +484,7 @@ impl Viewer {
                 && let Some(item) = viewer.shown()
                 && let Some(share_item) = viewer.share_item.borrow().as_ref()
             {
-                share_item(item, share, viewer.share.remove_location());
+                share_item(item, share);
             }
         });
         let weak = Rc::downgrade(self);

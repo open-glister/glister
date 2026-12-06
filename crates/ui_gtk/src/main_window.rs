@@ -353,6 +353,9 @@ struct Navigation {
     date_mode: Rc<Cell<date_dialog::Mode>>,
     /// The size, quality and folder "Export…" last used.
     export_choices: Rc<RefCell<export_dialog::Choices>>,
+    /// Whether exports, e-mail and "Open with…" leave without the
+    /// location, as Settings say; on until read.
+    remove_location: Cell<bool>,
     /// Fit or fill, the print settings and the page setup last printed.
     print_choices: Rc<print::Choices>,
     /// The changes Ctrl+Z undoes and Ctrl+Shift+Z redoes.
@@ -2375,13 +2378,8 @@ impl Navigation {
                 }
                 None => self.selection.activate(Action::ChangeDate),
             },
-            Command::Export => match viewed {
-                Some(item) => {
-                    self.export(vec![item]);
-                    true
-                }
-                None => self.selection.activate(Action::Export),
-            },
+            Command::Export if viewing => self.viewer.share(Share::Export),
+            Command::Export => self.selection.activate(Action::Share(Share::Export)),
             Command::Print => match viewed {
                 Some(item) if item.kind == MediaKind::Photo => {
                     self.print(vec![item]);
@@ -2457,13 +2455,8 @@ impl Navigation {
                     self.show_in_folder(&item);
                 }
             }
-            Action::Export => self.export(view.selected_items()),
             Action::Print => self.print(view.selected_items()),
-            Action::Share(share) => self.share(
-                share,
-                view.selected_items(),
-                self.selection.remove_location(),
-            ),
+            Action::Share(share) => self.share(share, view.selected_items()),
             Action::SelectAll => view.select_all(),
             Action::SelectNone => {
                 view.clear_selection();
@@ -2528,6 +2521,7 @@ impl Navigation {
             &self.notifications,
             items,
             Rc::clone(&self.export_choices),
+            self.remove_location.get(),
         );
     }
 
@@ -2975,7 +2969,6 @@ fn follow_selection(view: &TimelineView, host: &gtk::Box, navigation: &Rc<Naviga
             return;
         };
         let menu = gtk::PopoverMenu::from_model(Some(&navigation.selection.menu));
-        navigation.selection.remove_location_again();
         menu.set_has_arrow(false);
         menu.set_halign(gtk::Align::Start);
         menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
@@ -3163,6 +3156,7 @@ pub fn build_with(
         notifications: notifications.clone(),
         date_mode: Rc::default(),
         export_choices: Rc::default(),
+        remove_location: Cell::new(true),
         print_choices: Rc::default(),
         undo_history: RefCell::default(),
         writes: Rc::default(),
@@ -3295,6 +3289,14 @@ pub fn build_with(
             move || {
                 if let Some(navigation) = weak.upgrade() {
                     navigation.look_for_heavy();
+                }
+            }
+        },
+        {
+            let weak = Rc::downgrade(&navigation);
+            move |on| {
+                if let Some(navigation) = weak.upgrade() {
+                    navigation.remove_location.set(on);
                 }
             }
         },
@@ -3454,15 +3456,9 @@ pub fn build_with(
         }
     });
     let weak = Rc::downgrade(&navigation);
-    viewer.connect_export(move |item| {
+    viewer.connect_share(move |item, share| {
         if let Some(navigation) = weak.upgrade() {
-            navigation.export(vec![item]);
-        }
-    });
-    let weak = Rc::downgrade(&navigation);
-    viewer.connect_share(move |item, share, remove_location| {
-        if let Some(navigation) = weak.upgrade() {
-            navigation.share(share, vec![item], remove_location);
+            navigation.share(share, vec![item]);
         }
     });
     let weak = Rc::downgrade(&navigation);

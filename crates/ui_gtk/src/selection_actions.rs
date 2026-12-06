@@ -4,9 +4,10 @@
 //! What can be done with the selection of the timeline shown: one list,
 //! [`Action::ALL`], which feeds both the header (while something is
 //! selected) and the pictures' context menu: open, play a slideshow,
-//! change the date, replace a photo's file (the menu only), export copies, print the photos (the
-//! menu only), share (send by email, open with, copy
-//! the originals, set as wallpaper: [`crate::share`]), mark as favourites,
+//! change the date, replace a photo's file (the menu only), print the
+//! photos (the menu only), share (export copies to a folder, send by
+//! email, copy the originals, open with, set as wallpaper:
+//! [`crate::share`]), mark as favourites,
 //! hide or show again, make the cover of the event shown or move to a new
 //! event (the menu only), add to an album
 //! or take out of the album shown, tag or take the tag shown off, move to
@@ -22,7 +23,7 @@
 //! in the header and when it applies, then what it does in the main
 //! window (`Navigation::act`).
 
-use std::{cell::Cell, rc::Rc};
+use std::rc::Rc;
 
 use gtk::{gio, glib, prelude::*};
 
@@ -45,7 +46,6 @@ pub enum Action {
     Slideshow,
     ChangeDate,
     ReplaceWith,
-    Export,
     Print,
     Share(Share),
     AddFavourite,
@@ -134,11 +134,11 @@ impl Action {
         Action::Slideshow,
         Action::ChangeDate,
         Action::ReplaceWith,
-        Action::Export,
         Action::Print,
+        Action::Share(Share::Export),
         Action::Share(Share::Email),
-        Action::Share(Share::OpenWith),
         Action::Share(Share::Copy),
+        Action::Share(Share::OpenWith),
         Action::Share(Share::Wallpaper),
         Action::AddFavourite,
         Action::RemoveFavourite,
@@ -168,7 +168,6 @@ impl Action {
             Action::Slideshow => "slideshow",
             Action::ChangeDate => "change-date",
             Action::ReplaceWith => "replace-with",
-            Action::Export => "export",
             Action::Print => "print",
             Action::Share(share) => share.name(),
             Action::AddFavourite => "add-favourite",
@@ -200,7 +199,6 @@ impl Action {
             Action::Slideshow => "Slideshow",
             Action::ChangeDate => "Change date…",
             Action::ReplaceWith => "Replace with…",
-            Action::Export => "Export…",
             Action::Print => "Print…",
             Action::Share(share) => share.label(),
             Action::AddFavourite => "Add to favourites",
@@ -234,9 +232,9 @@ impl Action {
         }
     }
 
-    /// The menu's section: opening the pictures, sharing them (under
-    /// "Remove location", then as they are), organising them, the Trash,
-    /// then the selection itself.
+    /// The menu's section: opening the pictures, sharing them (sending
+    /// them away, then opening them elsewhere), organising them, the
+    /// Trash, then the selection itself.
     fn section(self) -> u8 {
         match self {
             Action::Open
@@ -245,10 +243,8 @@ impl Action {
             | Action::Slideshow
             | Action::ChangeDate
             | Action::ReplaceWith
-            | Action::Export
             | Action::Print => 0,
-            Action::Share(share) if share.may_remove_location() => 1,
-            Action::Share(_) => 2,
+            Action::Share(share) => 1 + share.section(),
             Action::AddFavourite
             | Action::RemoveFavourite
             | Action::Hide
@@ -296,7 +292,6 @@ impl Action {
     fn in_header(self) -> InHeader {
         match self {
             Action::ChangeDate
-            | Action::Export
             | Action::RemoveFromAlbum
             | Action::RemoveTag
             | Action::Restore
@@ -333,9 +328,8 @@ impl Action {
         let command = match self {
             Action::Slideshow => Command::Slideshow,
             Action::ChangeDate => Command::ChangeDate,
-            Action::Export => Command::Export,
             Action::Print => Command::Print,
-            Action::Share(Share::Copy) => Command::Copy,
+            Action::Share(share) => return share.accel(),
             Action::AddFavourite | Action::RemoveFavourite => Command::Favourite,
             Action::AddTag => Command::AddTag,
             Action::MoveToTrash | Action::DeleteForGood => Command::Delete,
@@ -367,7 +361,7 @@ impl Action {
                         .is_some_and(|item| item.kind == MediaKind::Photo)
             }
             Action::Slideshow => selected.total > 0 && !selected.trash,
-            Action::ChangeDate | Action::Export => organised,
+            Action::ChangeDate => organised,
             Action::Print => organised && selected.photos > 0 && selected.originals_missing == 0,
             // A photo's file, there to be replaced.
             Action::ReplaceWith => {
@@ -418,8 +412,6 @@ pub struct SelectionActions {
     count: gtk::Label,
     /// The header's buttons, by action; the Share menu's is copying's.
     buttons: Vec<(Action, gtk::Button)>,
-    /// The "Remove location" check's state, in the menu last opened.
-    remove_location: Rc<Cell<bool>>,
 }
 
 impl SelectionActions {
@@ -431,12 +423,12 @@ impl SelectionActions {
         let mut section = gio::Menu::new();
         let mut actions = Vec::new();
         let mut buttons = Vec::new();
-        let remove_location = Rc::new(Cell::new(true));
         // The header's Share menu: its two sections, as in the menu.
         let share_menu = gio::Menu::new();
-        let (without_location, originals) = (gio::Menu::new(), gio::Menu::new());
-        share_menu.append_section(None, &without_location);
-        share_menu.append_section(None, &originals);
+        let share_sections = [gio::Menu::new(), gio::Menu::new()];
+        for share_section in &share_sections {
+            share_menu.append_section(None, share_section);
+        }
         // The header's Add menu, and its button.
         let add_menu = gio::Menu::new();
         let add = crate::header_actions::menu_button(None, "Add");
@@ -458,11 +450,6 @@ impl SelectionActions {
                 menu.append_section(None, &section);
                 section = gio::Menu::new();
             }
-            // "Remove location" heads the ways to share it applies to, in
-            // the header's Share menu only.
-            if action == Action::Share(Share::Email) {
-                without_location.append_item(&crate::share::location_item());
-            }
             let item = gio::MenuItem::new(Some(action.label()), Some(&detailed));
             item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
             if let Some(accel) = action.accel() {
@@ -473,23 +460,16 @@ impl SelectionActions {
             let button = match action.in_header() {
                 InHeader::No => continue,
                 InHeader::Share => {
-                    match action {
-                        Action::Share(share) if share.may_remove_location() => {
-                            without_location.append_item(&item);
-                        }
-                        _ => originals.append_item(&item),
+                    if let Action::Share(share) = action {
+                        share_sections[usize::from(share.section())].append_item(&item);
                     }
                     if action != Action::Share(Share::Copy) {
                         continue;
                     }
-                    let button = gtk::Button::with_label(crate::share::SHARE_LABEL);
+                    let button = crate::share::share_button();
                     let menu = share_menu.clone();
-                    let remove = Rc::clone(&remove_location);
-                    let email = group.lookup_action(Share::Email.name());
                     button.connect_clicked(move |button| {
-                        let popover = crate::share::popup_menu(menu.upcast_ref(), button);
-                        let shown = email.as_ref().is_some_and(|email| email.is_enabled());
-                        crate::share::add_location_check(&popover, &remove, shown);
+                        crate::share::popup_menu(menu.upcast_ref(), button);
                     });
                     button.set_visible(false);
                     buttons.push((action, button));
@@ -535,20 +515,7 @@ impl SelectionActions {
             actions,
             count,
             buttons,
-            remove_location,
         }
-    }
-
-    /// Called as the context menu opens: it has no "Remove location"
-    /// check, so what it shares goes without location, the check's
-    /// state as a Share menu opens.
-    pub fn remove_location_again(&self) {
-        self.remove_location.set(true);
-    }
-
-    /// Whether "Remove location" is on in the menu last opened.
-    pub fn remove_location(&self) -> bool {
-        self.remove_location.get()
     }
 
     /// The header's items: the count and its icon (clearing it), the
@@ -677,7 +644,8 @@ mod tests {
     #[test]
     fn each_action_applies_to_the_selection_it_suits() {
         use Action::*;
-        let (copy, email, open_with, wallpaper) = (
+        let (export, copy, email, open_with, wallpaper) = (
+            Share(crate::share::Share::Export),
             Share(crate::share::Share::Copy),
             Share(crate::share::Share::Email),
             Share(crate::share::Share::OpenWith),
@@ -702,11 +670,11 @@ mod tests {
                 Slideshow,
                 ChangeDate,
                 ReplaceWith,
-                Export,
                 Print,
+                export,
                 email,
-                open_with,
                 copy,
+                open_with,
                 wallpaper,
                 AddFavourite,
                 Hide,
@@ -727,11 +695,11 @@ mod tests {
                 Slideshow,
                 ChangeDate,
                 ReplaceWith,
-                Export,
                 Print,
+                export,
                 email,
-                open_with,
                 copy,
+                open_with,
                 wallpaper,
                 AddFavourite,
                 Hide,
@@ -750,10 +718,10 @@ mod tests {
                 ShowInFolder,
                 Slideshow,
                 ChangeDate,
-                Export,
+                export,
                 email,
-                open_with,
                 copy,
+                open_with,
                 AddFavourite,
                 Hide,
                 AddToAlbum,
@@ -769,8 +737,8 @@ mod tests {
             [
                 Slideshow,
                 ChangeDate,
-                Export,
                 Print,
+                export,
                 email,
                 copy,
                 AddFavourite,
@@ -788,8 +756,8 @@ mod tests {
             [
                 Slideshow,
                 ChangeDate,
-                Export,
                 Print,
+                export,
                 email,
                 copy,
                 AddFavourite,

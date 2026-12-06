@@ -3,7 +3,8 @@
 
 //! Settings: the library folder and whether its files are kept organised
 //! (`library_settings`); whether videos play on hover; the viewer's
-//! blurred fill; whether exported copies list tags; how heavy pictures are
+//! blurred fill; whether shared copies leave without their location, and
+//! whether exported copies list tags; how heavy pictures are
 //! shrunk (`rescaling_settings`) and heavy videos re-encoded
 //! (`video_rescaling_settings`); how many processors background work
 //! uses (`background_settings`); People on or off, the scan's progress,
@@ -175,6 +176,36 @@ fn viewer_card(
     )
 }
 
+/// The location card: whether exported copies, and those sent by e-mail
+/// or opened in another application, leave without their location;
+/// `changed` is told its value once read, and each time it changes.
+fn location_card(
+    source: &Rc<dyn LibrarySource>,
+    notifications: &Notifications,
+    changed: impl Fn(bool) + 'static,
+) -> gtk::Box {
+    let source = Rc::clone(source);
+    setting_card(
+        "Remove location",
+        "Exported copies, and pictures sent by email or opened in another \
+         application, leave without their GPS position and place names. Videos \
+         are then left out of emails: Glister cannot remove their location. \
+         Copy originals and dragging hand the files as they are.",
+        source.remove_location(),
+        // Unread, the location stays out, as in a new library.
+        true,
+        move |on| {
+            glister_profiler::profile!(
+                "settings: remove location {}",
+                if on { "on" } else { "off" }
+            );
+            source.set_remove_location(on)
+        },
+        notifications,
+        changed,
+    )
+}
+
 /// The export card: whether exported copies list their pictures' tags.
 fn export_card(source: &Rc<dyn LibrarySource>, notifications: &Notifications) -> gtk::Box {
     let source = Rc::clone(source);
@@ -211,8 +242,9 @@ impl SettingsPage {
     /// `play` is told whether videos play on hover and `blurred` whether
     /// the viewer's fill is blurred, once read and on each change;
     /// `enabled` when People is turned on or off, or deleted; `rescaled`
-    /// once how heavy pictures or videos are shrunk changed. Without
-    /// `people`, the page has no People section.
+    /// once how heavy pictures or videos are shrunk changed; `location`
+    /// whether shared copies leave without their location, once read and
+    /// on each change. Without `people`, the page has no People section.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         source: Rc<dyn LibrarySource>,
@@ -223,6 +255,7 @@ impl SettingsPage {
         blurred: impl Fn(bool) + 'static,
         enabled: impl Fn(bool) + 'static,
         rescaled: impl Fn() + 'static,
+        location: impl Fn(bool) + 'static,
     ) -> Rc<Self> {
         let (row, switch) = switch_row("Recognise people");
         let status = gtk::Label::new(None);
@@ -252,6 +285,7 @@ impl SettingsPage {
         content.append(&heading("Viewer"));
         content.append(&viewer_card(&source, notifications, blurred));
         content.append(&heading("Export"));
+        content.append(&location_card(&source, notifications, location));
         content.append(&export_card(&source, notifications));
         content.append(&heading("Rescaling"));
         let rescaled = Rc::new(rescaled);

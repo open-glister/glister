@@ -333,6 +333,23 @@ impl LibraryStore {
         Ok(())
     }
 
+    /// Whether exported copies, and those sent by e-mail or opened in
+    /// another application, leave without their location. On in a new
+    /// library.
+    pub fn remove_location(&self) -> StoreResult<bool> {
+        Ok(self
+            .connection
+            .query_row("SELECT remove_location FROM preferences", [], |row| {
+                row.get(0)
+            })?)
+    }
+
+    pub fn set_remove_location(&mut self, on: bool) -> StoreResult<()> {
+        self.connection
+            .execute("UPDATE preferences SET remove_location = ?1", [on])?;
+        Ok(())
+    }
+
     /// Whether a video in the timeline plays in its thumbnail, muted,
     /// while the pointer rests on it. On in a new library.
     pub fn play_videos_on_hover(&self) -> StoreResult<bool> {
