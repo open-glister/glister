@@ -1398,6 +1398,14 @@ impl LibrarySource for StoreSource {
             .collect()
     }
 
+    fn edited(&self, ids: &[ItemId]) -> HashSet<ItemId> {
+        let files = self.files.borrow();
+        ids.iter()
+            .filter(|id| files.get(id).is_some_and(|file| file.edited.is_some()))
+            .copied()
+            .collect()
+    }
+
     fn viewer_blurred_fill(&self) -> LocalFuture<Result<bool, String>> {
         let read = self
             .library

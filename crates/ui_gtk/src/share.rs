@@ -11,26 +11,32 @@
 //! - "Open with…" asks which application to open the picture with, every
 //!   time, through GTK's [`gtk::FileLauncher`] (the OpenURI portal).
 //! - Dragging a selected picture out of a timeline, or the picture out of
-//!   the viewer, and "Copy originals" (Ctrl+C) offer the originals as a
-//!   list of files (`text/uri-list`): Files copies them, a browser or a
-//!   mail client attaches them. Only a copy is offered, never a move, so a
-//!   drop never takes a file out of the library.
-//! - "Set as wallpaper…" hands a photo's original to the Wallpaper portal,
-//!   which shows a preview to confirm; it stays on this computer.
+//!   the viewer, and "Copy" (Ctrl+C) offer the pictures as a list of
+//!   files (`text/uri-list`): Files copies them, a browser or a mail
+//!   client attaches them. Only a copy is offered, never a move, so a drop
+//!   never takes a file out of the library.
+//! - "Set as wallpaper…" hands a photo to the Wallpaper portal, which
+//!   shows a preview to confirm; it stays on this computer.
+//!
+//! Every way hands the pictures as they are shown. A picture shown as its
+//! file says leaves as its original. A photo shown otherwise (edited in
+//! Shotwell, rotated in Glister) leaves as a copy made as "Export…" makes
+//! it ([`COPY_QUALITY`], full size, the edits rendered, its metadata
+//! kept), in a folder of its own under [`copies_root`]. A drag and a copy
+//! must offer their files as they start, before a copy could be made: they
+//! offer a list whose copies are made when another application first
+//! reads it ([`content_later`]).
 //!
 //! The "Remove location" setting, on until turned off in Settings,
-//! applies to exports, e-mail and "Open with…": e-mail and "Open with…"
-//! then get copies made as "Export…" makes them ([`COPY_QUALITY`], full size, the edits made in
-//! Shotwell rendered, no GPS position nor place name), in a folder of
-//! their own under [`copies_root`]. Glister cannot take the location
-//! alone out of a file, so the copies are re-encoded; built from the
-//! library's values, as Export's are, they carry nothing else of the
-//! original's metadata (maker notes, previews, a Motion Photo's clip).
-//! Videos are left out, with a note: Glister cannot take their location
-//! out. A drag, Ctrl+C and the wallpaper hand
-//! the originals, location included: a drag must name its files as it
-//! starts, before a copy could be made. Items in the Trash, and those
-//! whose original is missing, cannot be shared.
+//! applies to exports, e-mail and "Open with…": these then get such a
+//! copy of every photo, without GPS position nor place name. Glister
+//! cannot take the location alone out of a file, so the copies are
+//! re-encoded; built from the library's values, as Export's are, they
+//! carry nothing else of the original's metadata (maker notes, previews,
+//! a Motion Photo's clip). Videos are left out, with a note: Glister
+//! cannot take their location out. A drag, Ctrl+C and the wallpaper keep
+//! the location. Items in the Trash, and those whose original is missing,
+//! cannot be shared.
 //!
 //! The application that receives copies reads them when it likes: a mail
 //! client may attach them only once the message is sent. So they stay
@@ -49,7 +55,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use gtk::{gdk, gio, glib, prelude::*};
+use gtk::{gdk, gio, glib, prelude::*, subclass::prelude::ObjectSubclassIsExt};
 
 use crate::{
     header_actions,
@@ -91,7 +97,7 @@ impl Share {
     pub fn label(self) -> &'static str {
         match self {
             Share::Export => "Export to a folder…",
-            Share::Copy => "Copy originals",
+            Share::Copy => "Copy",
             Share::Email => "Send by email…",
             Share::OpenWith => "Open with…",
             Share::Wallpaper => "Set as wallpaper…",
@@ -141,8 +147,172 @@ impl Share {
 /// file list, which GTK offers as `text/uri-list` (and to sandboxed
 /// applications through the file transfer portal).
 pub fn content(files: &[PathBuf]) -> gdk::ContentProvider {
+    gdk::ContentProvider::for_value(&file_list(files).to_value())
+}
+
+/// `files` as a file list; there must be one at least.
+fn file_list(files: &[PathBuf]) -> gdk::FileList {
     let files: Vec<gio::File> = files.iter().map(gio::File::for_path).collect();
-    gdk::ContentProvider::for_value(&gdk::FileList::from_array(&files).to_value())
+    gdk::FileList::from_array(&files)
+}
+
+/// Makes the copies a drag or a copy offers, once read: their files, in
+/// order, or why none was made.
+pub type MakeCopies = Box<dyn FnOnce() -> LocalFuture<Result<Vec<PathBuf>, String>>>;
+
+/// What a drag or a copy offers for `originals` and the copies `make`
+/// makes: the same file list as [`content`], with the originals first,
+/// whose copies are made only when another application first reads it,
+/// then handed to every reader. A drag must offer its content as it
+/// starts, before a copy could be made.
+pub fn content_later(originals: Vec<PathBuf>, make: MakeCopies) -> gdk::ContentProvider {
+    let later: FilesLater = glib::Object::new();
+    later.imp().originals.replace(originals);
+    later
+        .imp()
+        .copies
+        .replace(Some(later::Copies::Wanted(make)));
+    later.upcast()
+}
+
+glib::wrapper! {
+    /// The content of [`content_later`].
+    pub struct FilesLater(ObjectSubclass<later::FilesLater>) @extends gdk::ContentProvider;
+}
+
+impl FilesLater {
+    /// The file list, once the copies are made: at once when they are,
+    /// else when they will be. The copies are made the first time.
+    fn files(&self) -> async_channel::Receiver<Result<gdk::FileList, String>> {
+        let (sender, receiver) = async_channel::bounded(1);
+        let mut copies = self.imp().copies.borrow_mut();
+        match copies.take() {
+            Some(later::Copies::Made(made)) => {
+                let _ = sender.try_send(made.clone());
+                *copies = Some(later::Copies::Made(made));
+            }
+            Some(later::Copies::Making(mut waiting)) => {
+                waiting.push(sender);
+                *copies = Some(later::Copies::Making(waiting));
+            }
+            Some(later::Copies::Wanted(make)) => {
+                *copies = Some(later::Copies::Making(vec![sender]));
+                let making = make();
+                let weak = self.downgrade();
+                glib::spawn_future_local(async move {
+                    let made = making.await;
+                    let Some(later) = weak.upgrade() else {
+                        return;
+                    };
+                    let made = made.and_then(|copies| {
+                        let mut files = later.imp().originals.borrow().clone();
+                        files.extend(copies);
+                        if files.is_empty() {
+                            return Err("No copy was made.".to_owned());
+                        }
+                        Ok(file_list(&files))
+                    });
+                    let waiting = later
+                        .imp()
+                        .copies
+                        .replace(Some(later::Copies::Made(made.clone())));
+                    if let Some(later::Copies::Making(waiting)) = waiting {
+                        for sender in waiting {
+                            let _ = sender.try_send(made.clone());
+                        }
+                    }
+                });
+            }
+            None => {
+                let _ = sender.try_send(Err("Nothing to offer.".to_owned()));
+            }
+        }
+        receiver
+    }
+}
+
+mod later {
+    use std::{cell::RefCell, future::Future, path::PathBuf, pin::Pin};
+
+    use gtk::{gdk, gio, glib, prelude::*, subclass::prelude::*};
+
+    use super::MakeCopies;
+
+    /// Where the copies of a [`super::FilesLater`] are.
+    pub(super) enum Copies {
+        /// Not read yet: how to make them.
+        Wanted(MakeCopies),
+        /// Being made, for these readers.
+        Making(Vec<async_channel::Sender<Result<gdk::FileList, String>>>),
+        /// Made, as a file list with the originals; or why not.
+        Made(Result<gdk::FileList, String>),
+    }
+
+    #[derive(Default)]
+    pub struct FilesLater {
+        pub(super) originals: RefCell<Vec<PathBuf>>,
+        pub(super) copies: RefCell<Option<Copies>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for FilesLater {
+        const NAME: &'static str = "GlisterFilesLater";
+        type Type = super::FilesLater;
+        type ParentType = gdk::ContentProvider;
+    }
+
+    impl ObjectImpl for FilesLater {}
+
+    impl gdk::subclass::prelude::ContentProviderImpl for FilesLater {
+        /// The types a file list is written as (`text/uri-list`, the file
+        /// transfer portal's), not the list itself: read in this process,
+        /// it would be wanted at once, before the copies are made.
+        fn formats(&self) -> gdk::ContentFormats {
+            let list = gdk::ContentFormats::for_type(gdk::FileList::static_type())
+                .union_serialize_mime_types();
+            list.mime_types()
+                .iter()
+                .fold(gdk::ContentFormatsBuilder::new(), |formats, mime_type| {
+                    formats.add_mime_type(mime_type)
+                })
+                .build()
+        }
+
+        fn write_mime_type_future(
+            &self,
+            mime_type: &str,
+            stream: &gio::OutputStream,
+            io_priority: glib::Priority,
+        ) -> Pin<Box<dyn Future<Output = Result<(), glib::Error>> + 'static>> {
+            let files = self.obj().files();
+            let mime_type = mime_type.to_owned();
+            let stream = stream.clone();
+            Box::pin(async move {
+                let files = files
+                    .recv()
+                    .await
+                    .unwrap_or_else(|_| Err("The window is closed.".to_owned()))
+                    .map_err(|error| glib::Error::new(gio::IOErrorEnum::Failed, &error))?;
+                gdk::content_serialize_future(&stream, &mime_type, &files.to_value(), io_priority)
+                    .await
+            })
+        }
+
+        /// The file list, once the copies are made. Otherwise "not
+        /// supported", on which GTK reads it, in this process too, through
+        /// [`Self::write_mime_type_future`], which waits for them.
+        fn value(&self, type_: glib::Type) -> Result<glib::Value, glib::Error> {
+            match &*self.copies.borrow() {
+                Some(Copies::Made(Ok(files))) if type_ == gdk::FileList::static_type() => {
+                    Ok(files.to_value())
+                }
+                _ => Err(glib::Error::new(
+                    gio::IOErrorEnum::NotSupported,
+                    "The copies are not made yet, or not wanted as this type.",
+                )),
+            }
+        }
+    }
 }
 
 /// The longer edge of a drag's picture, in pixels.

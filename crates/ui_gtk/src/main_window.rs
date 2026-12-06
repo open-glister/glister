@@ -3546,6 +3546,8 @@ pub fn build_with(
         }
     });
     let weak = Rc::downgrade(&navigation);
+    viewer.connect_drag(move |item| weak.upgrade()?.content(&[item]));
+    let weak = Rc::downgrade(&navigation);
     viewer.connect_closing(move || {
         if let Some(navigation) = weak.upgrade() {
             navigation.viewer_closing();

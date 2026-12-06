@@ -15,6 +15,7 @@
 //! so the user interface never waits on it.
 
 use std::{
+    collections::HashSet,
     future::Future,
     path::PathBuf,
     pin::Pin,
@@ -971,6 +972,12 @@ pub trait LibrarySource {
     /// what the source holds in memory, without touching the disk, so that
     /// a drag can ask as it starts: the one method that returns no future.
     fn originals(&self, ids: &[ItemId]) -> Vec<PathBuf>;
+
+    /// Those of `ids` shown otherwise than their file says: edited in
+    /// Shotwell, or rotated in Glister. Shared, they leave as copies made
+    /// as Export makes them, so that what leaves is what is shown.
+    /// Answered from memory, as [`Self::originals`] is.
+    fn edited(&self, ids: &[ItemId]) -> HashSet<ItemId>;
 
     /// Whether the library holds no item, not even in the Trash: a new
     /// one, which opens on the Shotwell import.

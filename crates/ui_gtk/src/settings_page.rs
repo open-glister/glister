@@ -206,7 +206,7 @@ fn location_card(
         "Exported copies, and pictures sent by email or opened in another \
          application, leave without their GPS position and place names. Videos \
          are then left out of emails: Glister cannot remove their location. \
-         Copy originals and dragging hand the files as they are.",
+         Copying, dragging and the wallpaper keep it.",
         source.remove_location(),
         // Unread, the location stays out, as in a new library.
         true,

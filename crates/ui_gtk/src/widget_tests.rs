@@ -164,6 +164,8 @@ struct SmallLibrary {
     video_files: RefCell<std::collections::HashMap<ItemId, PathBuf>>,
     /// Where the clips of the Motion Photos are.
     motion_videos: RefCell<std::collections::HashMap<ItemId, EmbeddedVideo>>,
+    /// The items shown otherwise than their file says.
+    edited: RefCell<std::collections::HashSet<ItemId>>,
     /// How many full-size pictures were asked for.
     picture_requests: Cell<usize>,
     /// The groups of copies, the kept photo first; those the user said
@@ -241,6 +243,7 @@ impl SmallLibrary {
             export_gate: None,
             picture_gate: RefCell::default(),
             video_files: RefCell::default(),
+            edited: RefCell::default(),
             motion_videos: RefCell::default(),
             picture_requests: Cell::default(),
             duplicates: RefCell::default(),
@@ -395,6 +398,14 @@ impl LibrarySource for SmallLibrary {
     fn originals(&self, ids: &[ItemId]) -> Vec<PathBuf> {
         ids.iter()
             .map(|id| PathBuf::from(format!("/home/user/Pictures/{}.jpg", id.0)))
+            .collect()
+    }
+
+    fn edited(&self, ids: &[ItemId]) -> std::collections::HashSet<ItemId> {
+        let edited = self.edited.borrow();
+        ids.iter()
+            .filter(|id| edited.contains(id))
+            .copied()
             .collect()
     }
 
@@ -3122,7 +3133,7 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Add to album…",
             "Add to favourites",
             "Change date…",
-            "Copy originals",
+            "Copy",
             "Ctrl+A",
             "Ctrl+C",
             "Ctrl+D",
@@ -3155,7 +3166,7 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Add to album…",
             "Add to favourites",
             "Change date…",
-            "Copy originals",
+            "Copy",
             "Ctrl+A",
             "Ctrl+C",
             "Ctrl+D",

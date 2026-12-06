@@ -6,8 +6,8 @@
 //! the timeline or the viewer; "Send by email…", "Open with…" and "Set as
 //! wallpaper…" ask the desktop, here a stand-in that only records, the
 //! first two with copies without location while "Remove location" is on
-//! in Settings; and nothing in the Trash or whose original is missing is
-//! shared.
+//! in Settings; every way hands an edited photo as a copy, as shown; and
+//! nothing in the Trash or whose original is missing is shared.
 
 use std::{
     cell::{Cell, RefCell},
@@ -154,6 +154,39 @@ fn uris(content: &gdk::ContentProvider) -> Vec<String> {
         .iter()
         .map(|file| file.uri().to_string())
         .collect()
+}
+
+/// The URIs `content` writes as `text/uri-list` for another application,
+/// once it has.
+fn read_uris(content: &gdk::ContentProvider) -> Vec<String> {
+    let stream = gio::MemoryOutputStream::new_resizable();
+    let written = Rc::new(RefCell::new(None));
+    glib::spawn_future_local({
+        let (content, stream, written) = (content.clone(), stream.clone(), Rc::clone(&written));
+        async move {
+            let result = content
+                .write_mime_type_future("text/uri-list", &stream, glib::Priority::DEFAULT)
+                .await;
+            written.replace(Some(result));
+        }
+    });
+    run_for(Duration::from_millis(200));
+    written
+        .take()
+        .expect("written by now")
+        .expect("a file list");
+    stream.close(gio::Cancellable::NONE).expect("closed");
+    String::from_utf8(stream.steal_as_bytes().to_vec())
+        .expect("text")
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The file at `uri`.
+fn path_of(uri: &str) -> PathBuf {
+    gio::File::for_uri(uri).path().expect("a local file")
 }
 
 /// The URIs the clipboard holds, if files.
@@ -381,7 +414,7 @@ fn the_share_actions_ask_the_desktop_for_what_they_suit() {
     assert!(share_button(&root).is_none(), "nothing selected");
     click(&view, photo, NONE);
     let menu = open_menu(&root, &share_button(&root).expect("the Share button"));
-    for entry in ["Export to a folder…", "Send by email…", "Copy originals"] {
+    for entry in ["Export to a folder…", "Send by email…", "Copy"] {
         assert!(menu_entry(&menu, entry).is_drawable(), "{entry}");
     }
     assert!(descendants::<gtk::CheckButton>(menu.upcast_ref()).is_empty());
@@ -536,7 +569,7 @@ fn nothing_missing_or_in_the_trash_is_shared() {
             })
     };
     assert!(shown("Export to a folder…"));
-    assert!(!shown("Send by email…") && !shown("Copy originals"));
+    assert!(!shown("Send by email…") && !shown("Copy"));
     close_menu(&menu);
     assert!(!press_shortcut(&window, "<Control>c"));
     press(&view, gone);
@@ -565,6 +598,70 @@ fn nothing_missing_or_in_the_trash_is_shared() {
     assert!(viewer_share(&root).is_none());
     assert!(!press_shortcut(&window, "<Control>c"));
     assert!(desktop.asked.borrow().is_empty());
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn an_edited_photo_leaves_as_it_is_shown() {
+    let items = generate_items(20, 7);
+    let library = Rc::new(SmallLibrary::new(items));
+    let (window, root, desktop) = share_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let items = view.items();
+    let photos = photos(&view);
+    let (edited, plain) = (photos[0] as usize, photos[1] as usize);
+    library.edited.borrow_mut().insert(items[edited].id);
+    let asked = || desktop.asked.borrow_mut().drain(..).collect::<Vec<_>>();
+    let exports = || library.exports.borrow_mut().drain(..).collect::<Vec<_>>();
+    switch_setting(&root, "Remove location", false);
+
+    // E-mail: the plain photo's original, then the edited one's copy,
+    // its metadata kept.
+    click(&view, edited, NONE);
+    click(&view, plain, CTRL);
+    WidgetExt::activate_action(&window, "selection.email", None).expect("email");
+    run_for(Duration::from_millis(200));
+    let asked_now = asked();
+    assert_eq!(asked_now.len(), 1);
+    assert_eq!(asked_now[0].1[0], original(&items[plain]));
+    assert_copy_of(&library, &asked_now[0].1[1], &items[edited]);
+    let made = exports();
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].0, [items[edited].id]);
+    assert_eq!(
+        (made[0].1.long_edge, made[0].1.quality, made[0].1.metadata),
+        (None, COPY_QUALITY, ExportMetadata::Everything)
+    );
+
+    // Ctrl+C offers the files at once, and makes the copy when they are
+    // first read, once for every reader.
+    assert!(press_shortcut(&window, "<Control>c"));
+    let content = window.clipboard().content().expect("the files");
+    assert!(exports().is_empty(), "nothing read yet");
+    let read = read_uris(&content);
+    assert_eq!(read[0], uri(&items[plain]));
+    assert_copy_of(&library, &path_of(&read[1]), &items[edited]);
+    assert_eq!(read_uris(&content), read);
+    assert_eq!(uris(&content), read);
+    assert_eq!(exports().len(), 1);
+
+    // A drag from the edited photo, alone selected, too.
+    click(&view, edited, NONE);
+    let gesture = press(&view, edited);
+    let content = drag_from(&view, edited).expect("a drag");
+    gesture.emit_by_name::<()>("cancel", &[&None::<gdk::EventSequence>]);
+    release(&view, &gesture, edited);
+    let read = read_uris(&content);
+    assert_eq!(read.len(), 1);
+    assert_copy_of(&library, &path_of(&read[0]), &items[edited]);
+
+    // The wallpaper: a copy.
+    WidgetExt::activate_action(&window, "selection.set-wallpaper", None).expect("wallpaper");
+    run_for(Duration::from_millis(200));
+    let asked_now = asked();
+    assert_eq!(asked_now[0].0, "wallpaper");
+    assert_copy_of(&library, &asked_now[0].1[0], &items[edited]);
     window.close();
     run_for(Duration::from_millis(50));
 }

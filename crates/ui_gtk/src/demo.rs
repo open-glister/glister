@@ -870,6 +870,10 @@ impl LibrarySource for DemoSource {
         Vec::new()
     }
 
+    fn edited(&self, _ids: &[ItemId]) -> std::collections::HashSet<ItemId> {
+        std::collections::HashSet::new()
+    }
+
     fn is_empty(&self) -> LocalFuture<Result<bool, String>> {
         Box::pin(std::future::ready(Ok(false)))
     }

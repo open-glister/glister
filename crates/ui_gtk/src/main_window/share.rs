@@ -2,11 +2,14 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! Sharing the selection or the picture viewed ([`crate::share`]): what
-//! the selection's actions, the viewer's Share menu, Ctrl+C and a drag out
-//! of a timeline do. "Export to a folder…" opens "Export…"; the others
-//! hand the originals the library knows, but e-mail and "Open with…" with
-//! "Remove location" on in Settings, which hand copies made without it. Whether sharing applies (out of the Trash, no original
-//! missing) is decided before, where the actions are enabled.
+//! the selection's actions, the viewer's Share menu, Ctrl+C and a drag do.
+//! "Export to a folder…" opens "Export…". The others hand what is shown:
+//! an item shown as its file says leaves as its original, and a photo
+//! shown otherwise (edited in Shotwell, rotated in Glister) as a copy made
+//! as Export makes it. With "Remove location" on in Settings, e-mail and
+//! "Open with…" hand copies of every photo, without location. Whether
+//! sharing applies (out of the Trash, no original missing) is decided
+//! before, where the actions are enabled.
 
 use std::{
     path::PathBuf,
@@ -23,9 +26,27 @@ use crate::{
     import_page::counted,
     selection_actions::Action,
     share::{self, Share},
-    source::{ExportMetadata, ExportSettings, ItemId, MediaKind, TimelineItem},
+    source::{ExportMetadata, ExportSettings, ItemId, LocalFuture, MediaKind, TimelineItem},
     timeline_view::TimelineView,
 };
+
+/// How pictures leave for one way of sharing them.
+struct Leaving {
+    /// Handed as they are: items shown as their file says.
+    originals: Vec<PathBuf>,
+    /// Photos copied first, as Export copies them.
+    copied: Vec<ItemId>,
+    /// What the copies keep.
+    metadata: ExportMetadata,
+    /// Videos left out: Glister cannot remove their location.
+    videos_left_out: u32,
+}
+
+/// Copies made for a share, in a folder of their own.
+struct Copies {
+    folder: PathBuf,
+    files: Vec<PathBuf>,
+}
 
 impl Navigation {
     /// The originals of `items`, in their order; `None` unless the library
@@ -36,45 +57,136 @@ impl Navigation {
         (!files.is_empty() && files.len() == ids.len()).then_some(files)
     }
 
-    /// What a drag of the selection out of `view` offers: its originals,
-    /// while the selection can be shared.
-    pub(super) fn drag_content(&self, view: &TimelineView) -> Option<gdk::ContentProvider> {
+    /// How `items` leave for `share`: as their originals, but the photos
+    /// shown otherwise than their file says, which are copied with their
+    /// metadata; and, without location while Settings say so, every photo
+    /// copied and the videos left out. `None` unless the library knows the
+    /// file of each.
+    fn leaving(&self, share: Share, items: &[TimelineItem]) -> Option<Leaving> {
+        let originals = self.originals(items)?;
+        let ids: Vec<ItemId> = items.iter().map(|item| item.id).collect();
+        let edited = self.source.edited(&ids);
+        let without_location = self.remove_location.get() && share.may_remove_location();
+        let mut leaving = Leaving {
+            originals: Vec::new(),
+            copied: Vec::new(),
+            metadata: if without_location {
+                ExportMetadata::WithoutLocation
+            } else {
+                ExportMetadata::Everything
+            },
+            videos_left_out: 0,
+        };
+        for (item, original) in items.iter().zip(originals) {
+            if item.kind == MediaKind::Photo && (without_location || edited.contains(&item.id)) {
+                leaving.copied.push(item.id);
+            } else if without_location {
+                leaving.videos_left_out += 1;
+            } else {
+                leaving.originals.push(original);
+            }
+        }
+        Some(leaving)
+    }
+
+    /// What a drag of the selection out of `view` offers, while the
+    /// selection can be shared.
+    pub(super) fn drag_content(
+        self: &Rc<Self>,
+        view: &TimelineView,
+    ) -> Option<gdk::ContentProvider> {
         if !self.selection.is_enabled(Action::Share(Share::Copy)) {
             return None;
         }
-        self.originals(&view.selected_items())
-            .map(|files| share::content(&files))
+        self.content(&view.selected_items())
     }
 
-    /// Shares `items` as `share` says: exporting opens "Export…"; e-mail
-    /// and "Open with…" hand copies without location while Settings say
-    /// so, the others the originals. The note says what went wrong.
+    /// What a drag or a copy of `items` offers: their files as a file
+    /// list, the copies of those shown otherwise made only once another
+    /// application reads it. `None` unless the library knows the file of
+    /// each.
+    pub(super) fn content(self: &Rc<Self>, items: &[TimelineItem]) -> Option<gdk::ContentProvider> {
+        let leaving = self.leaving(Share::Copy, items)?;
+        if leaving.copied.is_empty() {
+            return Some(share::content(&leaving.originals));
+        }
+        let navigation = Rc::downgrade(self);
+        let make = move || -> LocalFuture<Result<Vec<PathBuf>, String>> {
+            let Some(navigation) = navigation.upgrade() else {
+                return Box::pin(std::future::ready(Err("The window is closed.".to_owned())));
+            };
+            let copying = navigation.make_copies(leaving.copied, leaving.metadata, None);
+            Box::pin(async move { copying.await.map(|copies| copies.files) })
+        };
+        Some(share::content_later(leaving.originals, Box::new(make)))
+    }
+
+    /// Shares `items` as `share` says: exporting opens "Export…", the
+    /// others hand what [`Self::leaving`] says. The note says what went
+    /// wrong.
     pub(super) fn share(self: &Rc<Self>, share: Share, items: Vec<TimelineItem>) {
         if share == Share::Export {
             self.export(items);
             return;
         }
-        if self.remove_location.get() && share.may_remove_location() {
-            self.share_copies(share, items);
-            return;
-        }
-        let Some(files) = self.originals(&items) else {
+        let Some(leaving) = self.leaving(share, &items) else {
             self.notifications
                 .show("The library does not know the files of these pictures.");
             return;
         };
-        glister_profiler::profile!("share: {} for {} items", share.name(), items.len());
+        glister_profiler::profile!(
+            "share: {} for {} items, {} copied",
+            share.name(),
+            items.len(),
+            leaving.copied.len()
+        );
         if share == Share::Copy {
-            let copied = share::content(&files);
+            let Some(copied) = self.content(&items) else {
+                return;
+            };
             match self.stack.clipboard().set_content(Some(&copied)) {
                 Ok(()) => self
                     .notifications
-                    .show(&format!("Copied the originals of {}.", items_text(&items))),
+                    .show(&format!("Copied {}.", items_text(&items))),
                 Err(error) => self.notifications.show(&format!("Cannot copy: {error}")),
             }
             return;
         }
-        self.hand_over(share, files, || {});
+        let videos = leaving.videos_left_out;
+        let left_out = format!(
+            "{} left out: Glister cannot remove a video's location.",
+            counted(videos, "video", "videos")
+        );
+        if leaving.copied.is_empty() && leaving.originals.is_empty() {
+            let them = if videos == 1 { "it" } else { "them" };
+            self.notifications.show(&format!(
+                "{left_out} Turn off Remove location in Settings to send {them}."
+            ));
+            return;
+        }
+        if leaving.copied.is_empty() {
+            self.hand_over(share, leaving.originals, || {});
+            return;
+        }
+        let also = (videos > 0).then_some(left_out);
+        let copying = self.make_copies(leaving.copied, leaving.metadata, also);
+        let mut files = leaving.originals;
+        let navigation = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let copies = copying.await;
+            let Some(navigation) = navigation.upgrade() else {
+                if let Ok(copies) = copies {
+                    discard(copies.folder);
+                }
+                return;
+            };
+            let Ok(copies) = copies else {
+                return;
+            };
+            files.extend(copies.files);
+            let folder = copies.folder;
+            navigation.hand_over(share, files, move || discard(folder));
+        });
     }
 
     /// Opens the folder of `item`'s original in the file manager.
@@ -128,54 +240,52 @@ impl Navigation {
         });
     }
 
-    /// Makes copies of the photos among `items` without their location,
-    /// off the main loop and in a new folder of their own, saying how far
-    /// it is, then hands them over as `share` says. Videos are left out:
-    /// their location cannot be removed.
-    fn share_copies(self: &Rc<Self>, share: Share, items: Vec<TimelineItem>) {
-        let photos: Vec<ItemId> = items
-            .iter()
-            .filter(|item| item.kind == MediaKind::Photo)
-            .map(|item| item.id)
-            .collect();
-        let videos = (items.len() - photos.len()) as u32;
-        let left_out = format!(
-            "{} left out: Glister cannot remove a video's location.",
-            counted(videos, "video", "videos")
-        );
-        if photos.is_empty() {
-            let them = if videos == 1 { "it" } else { "them" };
-            self.notifications.show(&format!(
-                "{left_out} Turn off Remove location in Settings to send {them}."
-            ));
-            return;
-        }
-        glister_profiler::profile!(
-            "share: {} for {} photos, without location",
-            share.name(),
-            photos.len()
-        );
-        self.notifications.show("Removing the location…");
+    /// Makes copies of the `photos` as Export makes them, at full size,
+    /// keeping what `metadata` says, off the main loop and in a new folder
+    /// of their own, saying how far it is and what went wrong, `also` after
+    /// the copies made. Resolves to the copies made, in the photos' order,
+    /// or to why none was.
+    fn make_copies(
+        self: &Rc<Self>,
+        photos: Vec<ItemId>,
+        metadata: ExportMetadata,
+        also: Option<String>,
+    ) -> LocalFuture<Result<Copies, String>> {
+        let (making, made, cannot) = if metadata == ExportMetadata::WithoutLocation {
+            (
+                "Removing the location",
+                "without location",
+                "Cannot make copies without location",
+            )
+        } else {
+            (
+                "Copying the edited photos",
+                "as shown",
+                "Cannot copy the edited photos",
+            )
+        };
+        self.notifications.show(&format!("{making}…"));
         let navigation = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let Some(root) = navigation.upgrade().map(|strong| strong.copies.clone()) else {
-                return;
+        Box::pin(async move {
+            let fail = |navigation: &Navigation, error: String| {
+                let error = format!("{cannot}: {error}");
+                navigation.notifications.show(&error);
+                Err(error)
             };
-            let made =
+            let root = navigation
+                .upgrade()
+                .map(|strong| strong.copies.clone())
+                .ok_or_else(|| "The window is closed.".to_owned())?;
+            let folder =
                 gio::spawn_blocking(move || share::new_copies_folder(&root, share::oldest_kept()))
                     .await;
-            let Some(strong) = navigation.upgrade() else {
-                return;
-            };
-            let folder = match made {
+            let strong = navigation
+                .upgrade()
+                .ok_or_else(|| "The window is closed.".to_owned())?;
+            let folder = match folder {
                 Ok(Ok(folder)) => folder,
-                Ok(Err(error)) => {
-                    strong
-                        .notifications
-                        .show(&format!("Cannot make copies without location: {error}"));
-                    return;
-                }
-                Err(_) => return,
+                Ok(Err(error)) => return fail(&strong, error.to_string()),
+                Err(_) => return fail(&strong, "the copy stopped.".to_owned()),
             };
             let notifications = strong.notifications.clone();
             let copying = strong.source.export(
@@ -183,11 +293,11 @@ impl Navigation {
                 ExportSettings {
                     long_edge: None,
                     quality: share::COPY_QUALITY,
-                    metadata: ExportMetadata::WithoutLocation,
+                    metadata,
                     folder: folder.clone(),
                 },
                 Box::new(move |done| {
-                    notifications.show(&format!("Removing the location: {}…", progress_text(done)));
+                    notifications.show(&format!("{making}: {}…", progress_text(done)));
                 }),
                 Arc::new(AtomicBool::new(false)),
             );
@@ -195,37 +305,37 @@ impl Navigation {
             let report = copying.await;
             let Some(navigation) = navigation.upgrade() else {
                 discard(folder);
-                return;
+                return Err("The window is closed.".to_owned());
             };
             match report {
                 Ok(report) if !report.copies.is_empty() => {
-                    let made = counted(report.copies.len() as u32, "copy", "copies");
-                    let mut note = format!("Made {made} without location.");
-                    if videos > 0 {
-                        note = format!("{note} {left_out}");
+                    let mut note = format!(
+                        "Made {} {made}.",
+                        counted(report.copies.len() as u32, "copy", "copies")
+                    );
+                    if let Some(also) = also {
+                        note = format!("{note} {also}");
                     }
                     let details = report_details(&report);
                     if !details.is_empty() {
                         note = format!("{note} {}", details.replace('\n', " "));
                     }
                     navigation.notifications.show(&note);
-                    navigation.hand_over(share, report.copies, move || discard(folder));
+                    Ok(Copies {
+                        folder,
+                        files: report.copies,
+                    })
                 }
                 Ok(report) => {
                     discard(folder);
-                    navigation.notifications.show(&format!(
-                        "Cannot make copies without location. {}",
-                        report_details(&report)
-                    ));
+                    fail(&navigation, report_details(&report))
                 }
                 Err(error) => {
                     discard(folder);
-                    navigation
-                        .notifications
-                        .show(&format!("Cannot make copies without location: {error}"));
+                    fail(&navigation, error)
                 }
             }
-        });
+        })
     }
 }
 

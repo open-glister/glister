@@ -69,7 +69,7 @@ use crate::{
     people_pages::PeopleContext,
     picture_view::PictureView,
     screen_copy::screen_copy_job,
-    share::{self, Share, ShareMenu},
+    share::{Share, ShareMenu},
     shortcuts::{self, Command, Scope},
     slideshow::{self, Controls, Slideshow},
     source::{ItemId, LibrarySource, LocalDateTime, MediaKind, NoThumbnail, TimelineItem, Turn},
@@ -251,12 +251,17 @@ pub struct Viewer {
     shareable: Cell<bool>,
     /// Shares the item shown.
     share_item: RefCell<Option<ShareItem>>,
+    /// What a drag of the picture offers for the item shown.
+    drag_item: RefCell<Option<DragItem>>,
     /// Marks an item as a favourite, or not.
     favourite: RefCell<Option<FavouriteCallback>>,
 }
 
 /// Shares an item as asked.
 type ShareItem = Box<dyn Fn(TimelineItem, Share)>;
+
+/// What a drag offers for an item, if anything.
+type DragItem = Box<dyn Fn(TimelineItem) -> Option<gdk::ContentProvider>>;
 
 /// Marks an item as a favourite, or no longer.
 type FavouriteCallback = Box<dyn Fn(ItemId, bool)>;
@@ -430,6 +435,7 @@ impl Viewer {
             share,
             shareable: Cell::new(true),
             share_item: RefCell::default(),
+            drag_item: RefCell::default(),
             favourite: RefCell::default(),
         });
         viewer.connect_sharing();
@@ -476,6 +482,15 @@ impl Viewer {
         self.share_item.replace(Some(Box::new(callback)));
     }
 
+    /// `callback` gives what a drag of the picture offers for the item
+    /// shown, as it is shown.
+    pub fn connect_drag(
+        &self,
+        callback: impl Fn(TimelineItem) -> Option<gdk::ContentProvider> + 'static,
+    ) {
+        self.drag_item.replace(Some(Box::new(callback)));
+    }
+
     /// Wires the Share menu and the picture's drag to the item shown; the
     /// menu keeps the header up while open.
     fn connect_sharing(self: &Rc<Self>) {
@@ -501,8 +516,7 @@ impl Viewer {
             let item = viewer
                 .shown()
                 .filter(|_| viewer.share.applies(Share::Copy))?;
-            let files = viewer.source.originals(&[item.id]);
-            (!files.is_empty()).then(|| share::content(&files))
+            viewer.drag_item.borrow().as_ref()?(item)
         });
     }
 

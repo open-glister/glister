@@ -1400,6 +1400,22 @@
   The first run of `v0.1.0-alpha.1` built arm64, then stopped at the version check: a container
   job runs its steps with `sh` (dash), which has no `${VAR/a/b}`. The workflow now runs them with
   bash, and one architecture's failure no longer cancels the other's build.
+- 2026-12-06: sharing hands what is shown (`main_window/share.rs`, `share.rs`). A photo edited in
+  Shotwell or rotated in Glister leaves as a copy made as Export makes it (full size,
+  `COPY_QUALITY`, the edits rendered, metadata kept, or without location while "Remove location"
+  is on), whatever the way: e-mail, "Open with…", the wallpaper, Ctrl+C and a drag, from the
+  timeline or the viewer. Other pictures leave as their originals, as before. A drag and Ctrl+C
+  must offer their files as they start, so they offer a file list (`share::content_later`) whose
+  copies are made when another application first reads it, once for all its readers; its formats
+  are the list's MIME types only, as a value read in this process would be wanted at once.
+  "Copy originals" is "Copy" again. Answered from memory (`LibrarySource::edited`, the store's
+  edited photos). Test: an edited and a plain photo by e-mail, Ctrl+C read twice, a drag and the
+  wallpaper.
+  Reviewed by gpt-6.2-sol high: fixed the list read in this process, which must answer "not
+  supported" for GTK to fall back to the written list. Declined: a later edit rendered in a copy
+  read after it (the clipboard is read as shown then), the originals of a mixed selection held
+  back when its copy fails (as with Remove location on), a clipboard kept 24 h past the copies'
+  pruning, and the copies of a drop abandoned mid-read left to that pruning.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
