@@ -23,9 +23,11 @@ Picture first: frosted glass chrome, a fast timeline over tens of thousands of
 photos, imports from your phone that never freeze the window, and your files
 left where they are unless you ask Glister to keep them organised.
 
-Status: early development. The timeline, the viewer, People (face recognition, on
-your machine only) and the Shotwell import work; editing, albums and phone import
-do not yet. The screenshots show an early build. See [the plan](docs/plan.html).
+Status: early alpha. The timeline, the viewer, People (face recognition, on your
+machine only), tags and their suggestions, events, albums, search, duplicates, phone
+and Shotwell imports work; camera raw files and a Flatpak do not yet. Debian packages
+for amd64 and arm64 are on the [releases page](https://github.com/open-glister/glister/releases).
+See [the plan](docs/plan.html).
 
 ## Formats
 

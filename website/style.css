@@ -140,6 +140,24 @@ h1 {
   text-wrap: pretty;
 }
 
+.trust-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: .5rem;
+  margin: 1.4rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.trust-strip li {
+  padding: .3rem .85rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: .85rem;
+  font-weight: 600;
+}
+
 .actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.65rem; }
 .hero .actions { justify-content: center; }
 
@@ -223,7 +241,12 @@ h2 { font-size: clamp(2.2rem, 4.2vw, 3.9rem); text-wrap: balance; }
 .feature-grid h3 { font-size: 1.23rem; letter-spacing: -.024em; line-height: 1.15; }
 .screenshots { border-top: 1px solid var(--line); padding-block: clamp(2.6rem, 6vw, 4.2rem); }
 .screenshot-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: clamp(1.3rem, 3vw, 2.2rem); }
-.app-shot .screenshot-link { display: block; }
+.app-shot .screenshot-link {
+  display: block;
+  border-radius: clamp(.4rem, .9vw, .75rem);
+  overflow: clip;
+  box-shadow: 0 10px 40px #100b1440;
+}
 .people-shot { grid-column: 1 / -1; width: min(100%, 55rem); }
 .migration {
   display: grid;
@@ -244,6 +267,18 @@ h2 { font-size: clamp(2.2rem, 4.2vw, 3.9rem); text-wrap: balance; }
   padding: clamp(1.45rem, 5vw, 3.5rem);
 }
 .alpha-panel p { max-width: 40em; margin-top: .95rem; }
+.alpha-panel h3 { margin-top: 1.8rem; font-size: 1.23rem; letter-spacing: -.024em; }
+.muted { color: var(--muted); font-weight: 400; }
+code { font-family: ui-monospace, "DejaVu Sans Mono", monospace; font-size: .92em; }
+pre {
+  max-width: 40rem;
+  margin: 1rem 0 0;
+  padding: 1rem 1.1rem;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: .6rem;
+  background: var(--bg);
+}
 .site-footer { padding-block: 1.2rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .9rem; }
 
 @media (max-width: 52rem) {
