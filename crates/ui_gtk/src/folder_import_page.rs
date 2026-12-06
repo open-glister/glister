@@ -105,9 +105,14 @@ pub struct FolderImportPage {
     import: gtk::Button,
     cancel: gtk::Button,
     show_imported: gtk::Button,
+    /// "Check All Files": reads the device again with the files older than
+    /// how far it was imported.
+    check_all: gtk::Button,
     state: Cell<State>,
     /// The device read, by name, or `None` for a folder.
     device: RefCell<Option<String>>,
+    /// What was read last.
+    from: RefCell<Option<ImportFrom>>,
     /// Set to stop the reading or the import under way.
     stop: RefCell<Arc<AtomicBool>>,
     /// Told when the user asks to see what was imported.
@@ -170,7 +175,7 @@ fn import_text<'a>(files: impl Iterator<Item = &'a ScannedFile>, selected: bool)
 /// holds, new or not, once `scan` read them.
 fn title_text(name: &str, scan: Option<&FolderScan>) -> String {
     let held = scan.map_or(0, |scan| {
-        scan.files.len() as u32 + scan.in_library + scan.repeated
+        scan.files.len() as u32 + scan.in_library + scan.repeated + scan.imported_before
     });
     match held {
         0 => name.to_owned(),
@@ -223,6 +228,12 @@ fn details_text(scan: &FolderScan) -> String {
         lines.push(format!(
             "{} already in the library.",
             thousands(scan.in_library as usize)
+        ));
+    }
+    if scan.imported_before > 0 {
+        lines.push(format!(
+            "{} imported before, left unread.",
+            thousands(scan.imported_before as usize)
         ));
     }
     if scan.repeated > 0 {
@@ -288,6 +299,7 @@ fn report_stats(report: &FolderReport, device: bool) -> Vec<(u32, &'static str)>
     };
     [
         (report.in_library, "already in the library"),
+        (report.imported_before, "imported before"),
         (report.repeated, repeated),
         (report.deleted, "deleted from the device"),
     ]
@@ -508,6 +520,11 @@ impl FolderImportPage {
         copying.update_property(&[gtk::accessible::Property::Label("Import progress")]);
         let cancel = gtk::Button::with_label("Cancel");
         let show_imported = gtk::Button::with_label("Show Imported");
+        let check_all = gtk::Button::with_label("Check All Files");
+        check_all.set_tooltip_text(Some(
+            "Also compare the files older than the last import from this device, which are \
+             left unread: after its clock was reset, say",
+        ));
 
         let page = Rc::new(Self {
             widget,
@@ -528,8 +545,10 @@ impl FolderImportPage {
             import,
             cancel,
             show_imported,
+            check_all,
             state: Cell::new(State::Idle),
             device: RefCell::default(),
+            from: RefCell::default(),
             stop: RefCell::default(),
             imported: RefCell::default(),
             changed: RefCell::default(),
@@ -558,6 +577,19 @@ impl FolderImportPage {
             }
         });
         let weak = Rc::downgrade(&page);
+        page.check_all.connect_clicked(move |_| {
+            if let Some(page) = weak.upgrade() {
+                let from = page.from.borrow().clone();
+                if let Some(ImportFrom::Device { name, uri, .. }) = from {
+                    page.scan(ImportFrom::Device {
+                        name,
+                        uri,
+                        all: true,
+                    });
+                }
+            }
+        });
+        let weak = Rc::downgrade(&page);
         page.show_imported.connect_clicked(move |_| {
             if let Some(page) = weak.upgrade()
                 && let Some(imported) = page.imported.borrow().as_ref()
@@ -568,12 +600,14 @@ impl FolderImportPage {
         page
     }
 
-    /// The header's actions on this page: the import once the folder is
-    /// read, then Delete after import, for a device; while it is read or
-    /// imported, how far the copy is and Cancel; then Show Imported.
-    /// Hidden ones take no place.
+    /// The header's actions on this page: once the folder is read, Check
+    /// All Files for a device that left files unread, the import, then
+    /// Delete after import, for a device; while it is read or imported,
+    /// how far the copy is and Cancel; then Show Imported. Hidden ones
+    /// take no place.
     pub fn header_items(&self) -> Vec<HeaderItem> {
         vec![
+            HeaderItem::Button(self.check_all.clone()),
             HeaderItem::Button(self.import.clone()),
             HeaderItem::Pinned(self.delete.clone().upcast()),
             HeaderItem::Pinned(self.copying.clone().upcast()),
@@ -621,6 +655,8 @@ impl FolderImportPage {
         self.import.set_visible(ready && new);
         self.delete
             .set_visible(ready && new && self.device.borrow().is_some());
+        self.check_all
+            .set_visible(ready && self.scan.borrow().imported_before > 0);
         self.cancel.set_visible(self.busy());
         self.cancel.set_sensitive(true);
         self.show_imported.set_visible(false);
@@ -709,6 +745,7 @@ impl FolderImportPage {
             "Reading the folder…"
         });
         self.device.replace(device);
+        self.from.replace(Some(from.clone()));
         self.name.replace(name);
         self.details.set_label("");
         self.progress.set_fraction(0.0);
@@ -951,12 +988,13 @@ mod tests {
             repeated: 0,
             unsupported: 1,
             unreadable: 0,
+            imported_before: 3,
         };
         // Sizes as the locale writes them.
         let size = format::file_size;
         assert_eq!(
             title_text("Pixel 9 Pro", Some(&scan)),
-            "Pixel 9 Pro (1,260 photos and videos)"
+            "Pixel 9 Pro (1,263 photos and videos)"
         );
         assert_eq!(title_text("Pixel 9 Pro", None), "Pixel 9 Pro");
         let video = ScannedFile {
@@ -975,7 +1013,8 @@ mod tests {
         );
         assert_eq!(
             details_text(&scan),
-            "12 already in the library.\n1 file Glister does not import."
+            "12 already in the library.\n3 imported before, left unread.\n1 file Glister does \
+             not import."
         );
         assert_eq!(
             summary_text(&FolderScan::default()),
@@ -1012,18 +1051,20 @@ mod tests {
                 reason: "could not be deleted from the device".to_owned(),
                 error: Some("Operation not supported".to_owned()),
             }),
+            imported_before: 1_200,
         };
         assert_eq!(imported_caption(245), "photos and videos imported");
         assert_eq!(
             report_stats(&report, true),
             [
                 (3, "already in the library"),
+                (1_200, "imported before"),
                 (2, "repeated on the device"),
                 (240, "deleted from the device")
             ]
         );
         assert_eq!(
-            report_stats(&report, false)[1],
+            report_stats(&report, false)[2],
             (2, "repeated in the folder")
         );
         assert_eq!(elapsed_text(&report), "Copied in 12.3 s.");

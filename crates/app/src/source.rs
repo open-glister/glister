@@ -565,6 +565,7 @@ fn folder_scan(scan: &folder_import::Scan) -> FolderScan {
         repeated: count(scan.repeated),
         unsupported: count(scan.unsupported),
         unreadable: count(scan.unreadable),
+        imported_before: count(scan.imported_before),
     }
 }
 
@@ -621,6 +622,7 @@ fn folder_report(
             reason: "could not be deleted from the device".to_owned(),
             error: Some(error.clone()),
         }),
+        imported_before: count(scan.imported_before),
     }
 }
 
@@ -2039,11 +2041,11 @@ impl LibrarySource for StoreSource {
         // `steps` goes with the job: the channel closes once it is done.
         let scan = on_thread("glister-import", move || {
             // Made here: even naming a device's file may ask its daemon.
-            let (source, device) = match from {
-                ImportFrom::Folder(folder) => (gio::File::for_path(folder), false),
-                ImportFrom::Device { uri, .. } => (gio::File::for_uri(&uri), true),
+            let (source, device, all) = match from {
+                ImportFrom::Folder(folder) => (gio::File::for_path(folder), false, false),
+                ImportFrom::Device { uri, all, .. } => (gio::File::for_uri(&uri), true, all),
             };
-            folder_import::scan(&library, &source, device, &cancel, &|step| {
+            folder_import::scan(&library, &source, device, all, &cancel, &|step| {
                 let _ = steps.force_send(scan_step(step));
             })
             // Shown as the interface needs it, here: reading the time zone
@@ -2121,18 +2123,13 @@ impl LibrarySource for StoreSource {
         // Only the files chosen; the scan stays whole, for an import that
         // copied nothing to be started again.
         let chosen: HashSet<u32> = chosen.into_iter().collect();
+        let is_chosen = |index: usize| chosen.contains(&count(index));
         // Each one's number in the whole scan, by its number in this one.
-        let (numbers, new): (Vec<u32>, Vec<_>) = read
-            .new
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| chosen.contains(&count(*index)))
-            .map(|(index, file)| (count(index), file.clone()))
-            .unzip();
-        let scan = folder_import::Scan {
-            new,
-            ..read.clone()
-        };
+        let numbers: Vec<u32> = (0..read.new.len())
+            .filter(|index| is_chosen(*index))
+            .map(count)
+            .collect();
+        let scan = read.chosen(is_chosen);
         let started = Instant::now();
         let batch = now_unix();
         let library = self.library.clone();

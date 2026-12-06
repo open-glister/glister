@@ -19,6 +19,18 @@
 //! modification time, so its files are not read again at the next import
 //! to find that the library holds them.
 //!
+//! Each DCIM folder of a device remembers how far it was imported: the
+//! modification time its files were all in the library up to, its mark.
+//! The next scan leaves its files older than that, less
+//! [`MARK_MARGIN`], unread: the camera's photos taken since are compared,
+//! not the years of them before. The mark is the latest file listed once
+//! all of them are held, else the earliest one not held (left out of the
+//! choice, failed, not reached, unreadable), so a file is never left
+//! behind. A folder listed with an error keeps its mark; a mark later than
+//! now, a camera's clock reset, is no mark, and a scan of all the files
+//! ignores the marks. A folder is named by its phone's serial number, or
+//! its card's volume UUID; one without a lasting name has no mark.
+//!
 //! A phone or a camera (a source the computer does not read as a disk) is
 //! compared by fingerprint instead: a file's size and the hash of its
 //! first and last 64 KiB, which a phone reads in milliseconds, where
@@ -115,6 +127,11 @@ pub use library_folder::{
 /// the database, the thumbnails and the system.
 pub const FREE_SPACE_MARGIN: u64 = 1 << 30;
 
+/// How much older than its folder's mark a file must be to be left
+/// unread: a clock or a time zone that moved, a card's times written in
+/// local time, are hours off; the files inside it are compared as any.
+pub const MARK_MARGIN: i64 = 48 * 3600;
+
 /// Why a folder cannot be imported.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImportError {
@@ -186,6 +203,8 @@ pub struct SourceFile {
     /// Its fingerprint, when the scan of a phone or a camera took it: the
     /// copy must have it too.
     pub(crate) fingerprint: Option<Fingerprint>,
+    /// Its device folder in [`Scan::folders`], if that has a mark.
+    pub(crate) folder: Option<usize>,
 }
 
 /// A file's XMP sidecar, imported with it.
@@ -220,7 +239,8 @@ pub struct Scan {
     /// Whether it read a device, whose files an import may delete once
     /// copied.
     pub device: bool,
-    /// The files to copy, in the order of their paths.
+    /// The files to copy, oldest first, those without a time last; those
+    /// of the same time in the order of their paths.
     pub new: Vec<SourceFile>,
     /// Files whose content the library holds, in the Trash or not.
     pub in_library: usize,
@@ -231,12 +251,66 @@ pub struct Scan {
     pub unsupported: usize,
     /// Files and folders that could not be read.
     pub unreadable: usize,
+    /// Files older than how far their device folder was imported: not
+    /// compared.
+    pub imported_before: usize,
+    /// The device folders that have a mark.
+    pub(crate) folders: Vec<MarkedFolder>,
+}
+
+/// A device folder that remembers how far it was imported.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MarkedFolder {
+    key: String,
+    /// Whether it was listed without an error: only then may its mark move.
+    complete: bool,
+    /// The latest modification time of its photos and videos, in Unix
+    /// seconds.
+    newest: Option<i64>,
+    /// The earliest modification time of its files not in [`Scan::new`]
+    /// to be imported: those that could not be compared, and those left
+    /// out of the choice.
+    left: Option<i64>,
+}
+
+impl MarkedFolder {
+    /// Counts `modified`, Unix seconds, among the files left.
+    fn leave(&mut self, modified: Option<SystemTime>) {
+        if let Some(seconds) = modified.map(unix_seconds) {
+            self.left = Some(self.left.map_or(seconds, |left| left.min(seconds)));
+        }
+    }
 }
 
 impl Scan {
     /// The bytes the import copies: the new files and their sidecars.
     pub fn bytes(&self) -> u64 {
         self.new.iter().map(SourceFile::bytes).sum()
+    }
+
+    /// The same scan with only the new files `chosen` says, by their
+    /// number: the others are left, and hold their folder's mark back.
+    pub fn chosen(&self, chosen: impl Fn(usize) -> bool) -> Scan {
+        let mut scan = Scan {
+            new: Vec::new(),
+            ..self.clone()
+        };
+        for (index, file) in self.new.iter().enumerate() {
+            if chosen(index) {
+                scan.new.push(file.clone());
+            } else if let Some(folder) = file.folder {
+                scan.folders[folder].leave(file.modified);
+            }
+        }
+        scan
+    }
+
+    /// The file `file` could not be compared: it is left.
+    fn unreadable(&mut self, file: &SourceFile) {
+        self.unreadable += 1;
+        if let Some(folder) = file.folder {
+            self.folders[folder].leave(file.modified);
+        }
     }
 }
 
@@ -337,35 +411,52 @@ pub fn set_library_folder(library: &Library, folder: PathBuf) -> Result<(), Impo
 }
 
 /// Lists `source` and compares its files with the library's. On a
-/// `device`, only its DCIM folders are listed if it has any. `step` is
+/// `device`, only its DCIM folders are listed if it has any, and their
+/// files older than their marks are left unread, unless `all`. `step` is
 /// told how far it is. Stops with [`ImportError::Cancelled`] once `cancel`
-/// is set.
+/// is set. The new files come oldest first, so that an import cut short
+/// still moves the marks.
 pub fn scan(
     library: &Library,
     source: &gio::File,
     device: bool,
+    all: bool,
     cancel: &AtomicBool,
     step: &dyn Fn(ScanStep),
 ) -> Result<Scan, ImportError> {
-    scan_by(
-        library,
-        source,
+    let how = How {
         device,
-        Comparison::of(source),
-        cancel,
-        step,
-    )
+        all,
+        comparison: Comparison::of(source),
+        key: folder_key,
+    };
+    scan_by(library, source, how, cancel, step)
 }
 
-/// [`scan`], comparing files by `comparison`.
+/// How [`scan`] reads.
+#[derive(Clone, Copy)]
+struct How {
+    device: bool,
+    all: bool,
+    comparison: Comparison,
+    /// The key of a device's folder's mark ([`folder_key`]).
+    key: fn(&gio::File, &gio::File) -> Option<String>,
+}
+
+/// [`scan`], reading as `how` says.
 fn scan_by(
     library: &Library,
     source: &gio::File,
-    device: bool,
-    comparison: Comparison,
+    how: How,
     cancel: &AtomicBool,
     step: &dyn Fn(ScanStep),
 ) -> Result<Scan, ImportError> {
+    let How {
+        device,
+        all,
+        comparison,
+        key,
+    } = how;
     let root = library_folder(library)?;
     let source = match source.path().filter(|_| source.is_native()) {
         Some(path) => {
@@ -388,7 +479,47 @@ fn scan_by(
         device,
         ..Scan::default()
     };
-    let files = list(&source, folders, &root, &mut scan, cancel, step)?;
+    // Each folder to list, with its number among the marked ones.
+    let folders: Vec<(gio::File, Option<usize>)> = folders
+        .into_iter()
+        .map(|folder| {
+            let marked = device.then(|| key(&source, &folder)).flatten().map(|key| {
+                scan.folders.push(MarkedFolder {
+                    key,
+                    complete: true,
+                    newest: None,
+                    left: None,
+                });
+                scan.folders.len() - 1
+            });
+            (folder, marked)
+        })
+        .collect();
+    let mut files = list(&source, folders, &root, &mut scan, cancel, step)?;
+    if !all && !scan.folders.is_empty() {
+        let keys: Vec<String> = scan
+            .folders
+            .iter()
+            .map(|folder| folder.key.clone())
+            .collect();
+        let marks = on_library(library, move |opened| opened.store.device_marks(&keys))?;
+        // A mark later than now is a clock that went back: no mark.
+        let now = unix_seconds(SystemTime::now());
+        let marks: Vec<Option<i64>> = scan
+            .folders
+            .iter()
+            .map(|folder| marks.get(&folder.key).copied().filter(|mark| *mark <= now))
+            .collect();
+        let listed = files.len();
+        files.retain(|file| {
+            let mark = file.folder.and_then(|folder| marks[folder]);
+            match (mark, file.modified) {
+                (Some(mark), Some(modified)) => unix_seconds(modified) >= mark - MARK_MARGIN,
+                _ => true,
+            }
+        });
+        scan.imported_before = listed - files.len();
+    }
     match comparison {
         Comparison::Content => {
             let uri = String::from(source.uri());
@@ -398,7 +529,77 @@ fn scan_by(
         }
         Comparison::Ends => compare_ends(library, &root, files, &mut scan, cancel, step)?,
     }
+    // Oldest first, those without a time last.
+    scan.new.sort_by(|a, b| {
+        (a.modified.is_none(), a.modified, &a.path).cmp(&(
+            b.modified.is_none(),
+            b.modified,
+            &b.path,
+        ))
+    });
+    // Those the library holds already move the marks now.
+    record_marks(library, &scan, &HashSet::new());
     Ok(scan)
+}
+
+/// The key `folder`, of the device `device`, keeps its mark by: a phone's
+/// folder URI, which names the phone by its serial number (gvfs's
+/// `mtp://Vendor_Model_Serial/…`); a card's or a disk's volume UUID with
+/// the folder's path on it. `None` where the device has no lasting name:
+/// a camera over gphoto2, named by its USB port, a card without a UUID.
+fn folder_key(device: &gio::File, folder: &gio::File) -> Option<String> {
+    if device.uri_scheme().as_deref() == Some("mtp") {
+        let uri = String::from(folder.uri());
+        // An older gvfs named a phone by its USB port.
+        return (!uri.starts_with("mtp://[")).then_some(uri);
+    }
+    if !device.is_native() {
+        return None;
+    }
+    let mount = device.find_enclosing_mount(gio::Cancellable::NONE).ok()?;
+    let uuid = mount
+        .uuid()
+        .or_else(|| mount.volume().and_then(|volume| volume.uuid()))?;
+    let path = device.relative_path(folder).unwrap_or_default();
+    Some(format!("uuid:{uuid}/{}", path.display()))
+}
+
+/// How far each device folder of `scan` was imported once the library
+/// holds its new files `held` says, by their number: the latest file
+/// listed if none is left, else the earliest one left. A folder listed
+/// with an error, or whose mark would be later than now, has none.
+fn marks(scan: &Scan, held: &HashSet<usize>) -> Vec<(String, i64)> {
+    let mut folders = scan.folders.clone();
+    for (index, file) in scan.new.iter().enumerate() {
+        if let Some(folder) = file.folder
+            && !held.contains(&index)
+        {
+            folders[folder].leave(file.modified);
+        }
+    }
+    let now = unix_seconds(SystemTime::now());
+    folders
+        .into_iter()
+        .filter(|folder| folder.complete)
+        .filter_map(|folder| Some((folder.key, folder.left.or(folder.newest)?)))
+        .filter(|(_, mark)| *mark <= now)
+        .collect()
+}
+
+/// Records the [`marks`] of `scan` once the library holds `held`. Only
+/// spares reading files again: a failure is logged.
+fn record_marks(library: &Library, scan: &Scan, held: &HashSet<usize>) {
+    let marks = marks(scan, held);
+    if marks.is_empty() {
+        return;
+    }
+    if let Err(error) = on_library(library, move |opened| {
+        opened.store.advance_device_marks(&marks)
+    }) {
+        eprintln!(
+            "glister: folder import: cannot remember how far the device was imported: {error}"
+        );
+    }
 }
 
 /// The attributes of a listed file the import reads.
@@ -492,16 +693,20 @@ pub(crate) fn unix_seconds(time: SystemTime) -> i64 {
 /// unsupported and unreadable files in `scan`.
 fn list(
     source: &gio::File,
-    folders: Vec<gio::File>,
+    folders: Vec<(gio::File, Option<usize>)>,
     root: &Path,
     scan: &mut Scan,
     cancel: &AtomicBool,
     step: &dyn Fn(ScanStep),
 ) -> Result<Vec<SourceFile>, ImportError> {
     let mut files = Vec::new();
-    let mut folders: Vec<(gio::File, bool)> =
-        folders.into_iter().map(|folder| (folder, true)).collect();
-    while let Some((folder, first)) = folders.pop() {
+    // Each folder to list, the marked one it lies in, and whether it is
+    // one of `folders`.
+    let mut folders: Vec<(gio::File, Option<usize>, bool)> = folders
+        .into_iter()
+        .map(|(folder, marked)| (folder, marked, true))
+        .collect();
+    while let Some((folder, marked, first)) = folders.pop() {
         if cancel.load(Ordering::Relaxed) {
             return Err(ImportError::Cancelled);
         }
@@ -512,10 +717,17 @@ fn list(
             }
             Err(_) => {
                 scan.unreadable += 1;
+                if let Some(marked) = marked {
+                    scan.folders[marked].complete = false;
+                }
                 continue;
             }
         };
         scan.unreadable += errors;
+        // A file it could not list may be older than the others.
+        if let Some(marked) = marked.filter(|_| errors > 0) {
+            scan.folders[marked].complete = false;
+        }
         // The regular files, by name, for the sidecars.
         let regular: HashMap<OsString, gio::FileInfo> = entries
             .iter()
@@ -527,7 +739,7 @@ fn list(
             let child = folder.child(&name);
             match info.file_type() {
                 gio::FileType::Directory if child.path().is_none_or(|path| path != root) => {
-                    folders.push((child, false));
+                    folders.push((child, marked, false));
                 }
                 gio::FileType::Regular => {
                     let extension = name.extension().and_then(OsStr::to_str).unwrap_or("");
@@ -544,16 +756,23 @@ fn list(
                         size: info.size() as u64,
                         modified: modified(info),
                     });
+                    let modified = modified(&info);
+                    if let (Some(marked), Some(time)) = (marked, modified) {
+                        let newest = &mut scan.folders[marked].newest;
+                        let seconds = unix_seconds(time);
+                        *newest = Some(newest.map_or(seconds, |newest| newest.max(seconds)));
+                    }
                     files.push(SourceFile {
                         path: source.relative_path(&child).unwrap_or(name),
                         file: child,
                         kind,
                         mime_type,
                         size: info.size() as u64,
-                        modified: modified(&info),
+                        modified,
                         sidecar,
                         hash: None,
                         fingerprint: None,
+                        folder: marked,
                     });
                 }
                 // Symbolic links, special files and the library folder are
@@ -749,7 +968,7 @@ fn compare(
                     learnt.extend(file.remembered(hash));
                 }
                 Err(_) => {
-                    scan.unreadable += 1;
+                    scan.unreadable(&file);
                     continue;
                 }
             }
@@ -799,7 +1018,7 @@ fn compare_ends(
             match copy::fingerprint_source(&file.file, file.size) {
                 Ok(fingerprint) => Some(fingerprint),
                 Err(_) => {
-                    scan.unreadable += 1;
+                    scan.unreadable(&file);
                     continue;
                 }
             }
@@ -896,6 +1115,7 @@ pub fn import(
     };
     progress(done);
     let mut imported = Vec::new();
+    let mut held_files = HashSet::new();
     for (index, file) in scan.new.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             report.cancelled = true;
@@ -923,11 +1143,15 @@ pub fn import(
         }
         done.files_done += 1;
         done.bytes_done = before + file.bytes();
+        if held {
+            held_files.insert(index);
+        }
         done.held = held.then_some(index);
         progress(done);
         done.held = None;
     }
     remember(library, run.learnt);
+    record_marks(library, scan, &held_files);
     group_into_events(library, run.added);
     delete_from_device(library, &imported, &mut report);
     log(&report);

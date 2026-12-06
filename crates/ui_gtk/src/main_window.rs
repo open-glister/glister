@@ -2839,9 +2839,11 @@ impl Navigation {
             };
             // Another import may have started while the device mounted.
             if let Some(navigation) = navigation.upgrade()
-                && navigation
-                    .folder_import
-                    .scan(ImportFrom::Device { name, uri })
+                && navigation.folder_import.scan(ImportFrom::Device {
+                    name,
+                    uri,
+                    all: false,
+                })
             {
                 let page = Page::DeviceImport(device);
                 navigation.folder_import_as.set(page);

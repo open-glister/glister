@@ -36,7 +36,8 @@ fn main() {
     // Outside the timing: the application has GIO set up long before.
     let source = gtk::gio::File::for_path(source);
     let started = Instant::now();
-    let scan = folder_import::scan(&library, &source, false, &cancel, &|_| {}).expect("scan");
+    let scan =
+        folder_import::scan(&library, &source, false, false, &cancel, &|_| {}).expect("scan");
     let scanned = started.elapsed();
     let bytes = scan.bytes();
     let started = Instant::now();

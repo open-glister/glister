@@ -18,7 +18,7 @@ use crate::{
         SCHEMA_V17_SQL, SCHEMA_V18_SQL, SCHEMA_V19_SQL, SCHEMA_V20_SQL, SCHEMA_V21_SQL,
         SCHEMA_V22_SQL, SCHEMA_V23_SQL, SCHEMA_V24_SQL, SCHEMA_V25_SQL, SCHEMA_V26_SQL,
         SCHEMA_V27_SQL, SCHEMA_V28_SQL, SCHEMA_V29_SQL, SCHEMA_V30_SQL, SCHEMA_V31_SQL,
-        SCHEMA_V32_SQL, SCHEMA_V33_SQL, SCHEMA_V34_SQL,
+        SCHEMA_V32_SQL, SCHEMA_V33_SQL, SCHEMA_V34_SQL, SCHEMA_V35_SQL,
     },
     shotwell::shotwell_levels,
 };
@@ -237,9 +237,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V34_SQL,
         then: None,
     },
+    Migration {
+        version: 35,
+        description: "how far each device folder was imported",
+        sql: SCHEMA_V35_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 34;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 35;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -511,6 +517,7 @@ mod tests {
             [
                 "album_items",
                 "albums",
+                "device_marks",
                 "duplicate_dismissals",
                 "duplicate_keepers",
                 "events",

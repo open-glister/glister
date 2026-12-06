@@ -598,8 +598,13 @@ pub enum ImportFrom {
     Folder(PathBuf),
     /// A device, a phone, a camera, a memory card or a USB drive, named
     /// `name`, its files at `uri`. Only its DCIM folders are read if it
-    /// has any, and the files imported may be deleted from it.
-    Device { name: String, uri: String },
+    /// has any, and the files imported may be deleted from it. Its files
+    /// older than how far it was imported are left unread, unless `all`.
+    Device {
+        name: String,
+        uri: String,
+        all: bool,
+    },
 }
 
 /// How far reading a folder to import is.
@@ -627,7 +632,7 @@ pub struct ScannedFile {
 /// What a folder holds, as an import would copy it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FolderScan {
-    /// The photos and videos to copy, in the folder's order: what
+    /// The photos and videos to copy, oldest first: what
     /// [`LibrarySource::scanned_thumbnail`] and
     /// [`LibrarySource::import_folder`] number them by.
     pub files: Vec<ScannedFile>,
@@ -639,6 +644,8 @@ pub struct FolderScan {
     pub unsupported: u32,
     /// Files and folders that could not be read.
     pub unreadable: u32,
+    /// A device's files older than how far it was imported: not compared.
+    pub imported_before: u32,
 }
 
 impl FolderScan {
@@ -680,6 +687,8 @@ pub struct FolderReport {
     pub deleted: u32,
     /// The files imported that could not be deleted from the device.
     pub not_deleted: Option<FolderFailure>,
+    /// A device's files older than how far it was imported: not compared.
+    pub imported_before: u32,
 }
 
 /// Files a folder import could not import, for one reason.

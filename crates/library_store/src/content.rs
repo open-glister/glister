@@ -5,10 +5,14 @@
 //! items a file may duplicate, the names already taken in a folder, its
 //! new items with their hashes, and the hashes of the files it read.
 
-use std::{collections::HashSet, os::unix::ffi::OsStrExt, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    os::unix::ffi::OsStrExt,
+    rc::Rc,
+};
 
 use glister_domain::{ContentHash, MediaItem, MediaItemId, RelativePath};
-use rusqlite::{params, types::Value};
+use rusqlite::{OptionalExtension, params, types::Value};
 
 use crate::{
     LibraryStore, StoreResult,
@@ -126,6 +130,43 @@ impl LibraryStore {
                     file.modified_unix,
                     file.content_hash.0.as_slice()
                 ])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// How far each of the device folders `keys` was imported, for those
+    /// imported from before: the modification time, in Unix seconds, its
+    /// files were all imported up to.
+    pub fn device_marks(&self, keys: &[String]) -> StoreResult<HashMap<String, i64>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT modified_unix FROM device_marks WHERE folder_key = ?1")?;
+        let mut marks = HashMap::new();
+        for key in keys {
+            if let Some(mark) = statement
+                .query_row(params![key], |row| row.get(0))
+                .optional()?
+            {
+                marks.insert(key.clone(), mark);
+            }
+        }
+        Ok(marks)
+    }
+
+    /// Records that the files of each device folder of `marks` were all
+    /// imported up to its modification time. A mark only moves forward.
+    pub fn advance_device_marks(&mut self, marks: &[(String, i64)]) -> StoreResult<()> {
+        let transaction = self.connection.transaction()?;
+        {
+            let mut upsert = transaction.prepare_cached(
+                "INSERT INTO device_marks (folder_key, modified_unix) VALUES (?1, ?2) \
+                 ON CONFLICT (folder_key) DO UPDATE \
+                 SET modified_unix = max(modified_unix, excluded.modified_unix)",
+            )?;
+            for (key, mark) in marks {
+                upsert.execute(params![key, mark])?;
             }
         }
         transaction.commit()?;

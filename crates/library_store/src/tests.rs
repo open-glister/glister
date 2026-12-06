@@ -3598,3 +3598,25 @@ fn the_first_rotation_of_a_shotwell_photo_starts_from_what_is_shown() {
         .expect("rotate")[0];
     assert_eq!(again.after.orientation, Orientation::Rotate180);
 }
+
+#[test]
+fn a_device_folder_mark_only_moves_forward() {
+    let (mut store, _) = store_with(&[]);
+    let (phone, card) = (
+        "mtp://phone/DCIM/Camera".to_owned(),
+        "uuid:1234:DCIM".to_owned(),
+    );
+    let keys = [phone.clone(), card.clone()];
+    assert!(store.device_marks(&keys).expect("marks").is_empty());
+
+    store
+        .advance_device_marks(&[(phone.clone(), 2_000), (card.clone(), 500)])
+        .expect("advance");
+    store
+        .advance_device_marks(&[(phone.clone(), 1_000)])
+        .expect("advance");
+
+    let marks = store.device_marks(&keys).expect("marks");
+    assert_eq!(marks.get(&phone), Some(&2_000));
+    assert_eq!(marks.get(&card), Some(&500));
+}

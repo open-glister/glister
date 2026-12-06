@@ -852,6 +852,18 @@ ALTER TABLE preferences ADD COLUMN remove_all_metadata INTEGER NOT NULL DEFAULT 
     CHECK (remove_all_metadata IN (0, 1));
 "#;
 
+/// Migration 35: how far each device folder was imported.
+pub(crate) const SCHEMA_V35_SQL: &str = r#"
+-- For each DCIM folder of a phone, a camera or a card, by a key naming the
+-- device and the folder: the modification time (Unix seconds) its files
+-- were all imported up to. An import from there leaves the files older
+-- than it, less a margin, unread. It only moves forward.
+CREATE TABLE device_marks (
+    folder_key TEXT PRIMARY KEY NOT NULL,
+    modified_unix INTEGER NOT NULL
+) WITHOUT ROWID;
+"#;
+
 /// Migration 32: what each photo shows, for tag suggestions.
 pub(crate) const SCHEMA_V32_SQL: &str = r#"
 -- A photo's theme vector (glister_faces::theme): 384 little-endian f32 of

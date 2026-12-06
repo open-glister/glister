@@ -1354,6 +1354,14 @@
   asks again for those of its tiles at its next layout, even without new items, and drops the
   requests made before, whose answers may show the picture as it was (#78: a person's photo
   could stay unrotated until restart).
+- 2026-12-06: each DCIM folder of a device remembers how far it was imported (schema v35,
+  `device_marks`): the latest file listed once all are in the library, else the earliest one
+  left (not chosen, failed, not reached, unreadable). The next scan leaves the files older than
+  that, less 48 h, unread, and says how many were "imported before"; "Check All Files" reads them
+  too, after a camera's clock was reset. A phone's folder is named by its URI (gvfs names the
+  phone by its serial number), a card's by its volume UUID and path; a folder listed with an
+  error keeps its mark, a mark later than now is none, and cameras over gphoto2 and cards
+  without a UUID have none. New files are imported oldest first.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

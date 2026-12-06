@@ -42,7 +42,8 @@ fn main() {
     folder_import::set_library_folder(&library, root).expect("library folder");
     let cancel = AtomicBool::new(false);
     let source = gtk::gio::File::for_path(source);
-    let scan = folder_import::scan(&library, &source, false, &cancel, &|_| {}).expect("scan");
+    let scan =
+        folder_import::scan(&library, &source, false, false, &cancel, &|_| {}).expect("scan");
     folder_import::import(&library, &scan, 1, &Disk, false, &cancel, &|_| {}).expect("import");
 
     let ids = library

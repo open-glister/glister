@@ -143,6 +143,8 @@ struct SmallLibrary {
     folder_scan: FolderScan,
     /// Every folder read, in order.
     scanned: RefCell<Vec<PathBuf>>,
+    /// Each device read, whether with all its files.
+    devices_read: RefCell<Vec<bool>>,
     /// The files chosen by each folder import, by number.
     chosen: RefCell<Vec<Vec<u32>>>,
     /// A folder import copies half its files, then waits for a message
@@ -231,6 +233,7 @@ impl SmallLibrary {
             organise_gate: RefCell::default(),
             folder_scan: FolderScan::default(),
             scanned: RefCell::default(),
+            devices_read: RefCell::default(),
             chosen: RefCell::default(),
             folder_gate: None,
             exports: RefCell::default(),
@@ -696,8 +699,9 @@ impl LibrarySource for SmallLibrary {
         step: Box<dyn Fn(FolderScanStep)>,
         _cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<Option<FolderScan>, String>> {
-        if let ImportFrom::Folder(folder) = from {
-            self.scanned.borrow_mut().push(folder);
+        match from {
+            ImportFrom::Folder(folder) => self.scanned.borrow_mut().push(folder),
+            ImportFrom::Device { all, .. } => self.devices_read.borrow_mut().push(all),
         }
         step(FolderScanStep::Listing { found: 3 });
         step(FolderScanStep::Comparing { done: 1, total: 2 });
@@ -3387,6 +3391,7 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
         repeated: 0,
         unsupported: 1,
         unreadable: 0,
+        imported_before: 0,
     };
     library.folder_gate = Some(gate);
     let library = Rc::new(library);
@@ -6652,4 +6657,52 @@ fn background_work_takes_three_stops_and_says_what_each_means() {
     ));
     window.close();
     run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_device_that_left_files_unread_offers_to_check_them_all() {
+    let mut library = SmallLibrary::new(Vec::new());
+    library.folder_scan = FolderScan {
+        files: vec![ScannedFile {
+            kind: crate::source::MediaKind::Photo,
+            modified: Some(LocalDateTime(1_700_000_000)),
+            bytes: 2_000_000,
+        }],
+        imported_before: 1_200,
+        ..FolderScan::default()
+    };
+    let library = Rc::new(library);
+    let page = crate::folder_import_page::FolderImportPage::new(
+        library.clone(),
+        &crate::notifications::Notifications::new(),
+        0,
+    );
+    let check_all = || {
+        page.header_items()
+            .into_iter()
+            .find_map(|item| match item {
+                crate::header_actions::HeaderItem::Button(button)
+                    if button.label().as_deref() == Some("Check All Files") =>
+                {
+                    Some(button)
+                }
+                _ => None,
+            })
+            .expect("Check All Files")
+    };
+    assert!(!check_all().is_visible());
+
+    assert!(page.scan(ImportFrom::Device {
+        name: "Pixel 9 Pro".to_owned(),
+        uri: "mtp://Google_Pixel_9_Pro_1A2B3C/".to_owned(),
+        all: false,
+    }));
+    run_for(Duration::from_millis(100));
+    // The device holds them too.
+    assert_eq!(page.title(), "Pixel 9 Pro (1,201 photos and videos)");
+    assert!(check_all().is_visible());
+
+    check_all().emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert_eq!(*library.devices_read.borrow(), [false, true]);
 }

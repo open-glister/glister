@@ -101,6 +101,11 @@ fn names(folder: &Path) -> Vec<String> {
     names
 }
 
+/// No folder has a mark.
+fn no_key(_: &gio::File, _: &gio::File) -> Option<String> {
+    None
+}
+
 /// The hash of `bytes`, as an item stores it.
 fn hash_of(bytes: &[u8]) -> ContentHash {
     use sha2::{Digest, Sha256};
@@ -139,6 +144,7 @@ impl Fixture {
             &self.library,
             &gio::File::for_path(&self.card),
             false,
+            false,
             &AtomicBool::new(false),
             &|_| {},
         )
@@ -151,9 +157,29 @@ impl Fixture {
             &self.library,
             &gio::File::for_uri(&uri),
             true,
+            false,
             &AtomicBool::new(false),
             &|_| {},
         )
+    }
+
+    /// Scans the card as a device whose folders keep marks by their URI,
+    /// all of its files if `all`.
+    pub(super) fn scan_marked(&self, all: bool) -> Scan {
+        let how = How {
+            device: true,
+            all,
+            comparison: Comparison::Content,
+            key: |_, folder| Some(folder.uri().into()),
+        };
+        scan_by(
+            &self.library,
+            &gio::File::for_path(&self.card),
+            how,
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+        .expect("scan")
     }
 
     /// Scans the card and imports it as the import started at 1,000.
@@ -295,18 +321,19 @@ fn a_card_is_copied_by_day_with_its_sidecar_and_left_as_it_was() {
 
     let scan = fixture.scan().expect("scan");
 
+    // Oldest first: the clip, from 2021.
     assert_eq!(
         scan.new
             .iter()
             .map(|file| file.path.as_path())
             .collect::<Vec<_>>(),
         [
+            Path::new("DCIM/clip.mp4"),
             Path::new("DCIM/100CANON/IMG_1.JPG"),
             Path::new("DCIM/100CANON/IMG_2.JPG"),
-            Path::new("DCIM/clip.mp4"),
         ]
     );
-    assert_eq!(scan.new[2].kind, MediaKind::Video);
+    assert_eq!(scan.new[0].kind, MediaKind::Video);
     assert_eq!(
         (
             scan.in_library,
@@ -701,6 +728,7 @@ fn a_folder_inside_the_library_is_refused_and_the_library_inside_a_folder_left_o
             &fixture.library,
             &gio::File::for_path(&inside),
             false,
+            false,
             &AtomicBool::new(false),
             &|_| {}
         ),
@@ -713,6 +741,7 @@ fn a_folder_inside_the_library_is_refused_and_the_library_inside_a_folder_left_o
     let found = scan(
         &fixture.library,
         &gio::File::for_path(parent),
+        false,
         false,
         &AtomicBool::new(false),
         &|_| {},
@@ -757,6 +786,7 @@ fn a_library_without_a_folder_cannot_import() {
         scan(
             &library,
             &gio::File::for_path(dir.path()),
+            false,
             false,
             &AtomicBool::new(false),
             &|_| {}
@@ -1064,8 +1094,12 @@ fn a_phone_is_compared_by_both_ends_of_its_files() {
     let scan = scan_by(
         &fixture.library,
         &gio::File::for_uri(&uri),
-        true,
-        Comparison::Ends,
+        How {
+            device: true,
+            all: false,
+            comparison: Comparison::Ends,
+            key: no_key,
+        },
         &AtomicBool::new(false),
         &|_| {},
     )
@@ -1097,8 +1131,12 @@ fn a_phone_file_read_otherwise_than_scanned_is_not_imported() {
     let scan = scan_by(
         &fixture.library,
         &gio::File::for_uri(&uri),
-        true,
-        Comparison::Ends,
+        How {
+            device: true,
+            all: false,
+            comparison: Comparison::Ends,
+            key: no_key,
+        },
         &AtomicBool::new(false),
         &|_| {},
     )
@@ -1176,6 +1214,7 @@ fn a_cancelled_comparison_remembers_the_files_it_read() {
         &fixture.library,
         &gio::File::for_uri(&uri),
         true,
+        false,
         &cancel,
         &|step| {
             if let ScanStep::Comparing { done: 1, .. } = step {
@@ -1369,4 +1408,95 @@ fn an_import_groups_its_dated_items_into_new_events_by_gaps_in_time() {
     assert!(event_of("IMG_1.JPG").is_some() && event_of("IMG_3.JPG").is_some());
     // Without a capture time, the clip joins no event.
     assert_eq!(event_of("clip.mp4"), None);
+}
+
+/// Writes a photo of `shade` at `path`, last modified `seconds` after
+/// 2024-01-01 00:00 UTC.
+fn photo_modified(path: &Path, shade: u8, seconds: u64) {
+    write(path, &photo(SUMMER, shade));
+    File::options()
+        .write(true)
+        .open(path)
+        .expect("photo")
+        .set_modified(UNIX_EPOCH + Duration::from_secs(1_704_067_200 + seconds))
+        .expect("modified");
+}
+
+/// [`photo_modified`] `days` days after 2024-01-01.
+fn photo_of_day(path: &Path, shade: u8, days: u64) {
+    photo_modified(path, shade, days * 86_400);
+}
+
+/// The names of the new files of `scan`, in its order.
+fn new_names(scan: &Scan) -> Vec<String> {
+    scan.new
+        .iter()
+        .map(|file| {
+            file.path
+                .file_name()
+                .expect("name")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn a_device_folder_leaves_unread_what_it_imported_before() {
+    let fixture = Fixture::new();
+    let dcim = fixture.card.join("DCIM");
+    photo_of_day(&dcim.join("b.jpg"), 20, 10);
+    photo_of_day(&dcim.join("a.jpg"), 10, 0);
+
+    let scan = fixture.scan_marked(false);
+    // Oldest first.
+    assert_eq!(new_names(&scan), ["a.jpg", "b.jpg"]);
+    import_all(&fixture, &scan);
+
+    // One older than the newest imported, one within the margin of it, one
+    // newer.
+    photo_of_day(&dcim.join("c.jpg"), 30, 5);
+    photo_modified(&dcim.join("d.jpg"), 40, 10 * 86_400 - 3_600);
+    photo_of_day(&dcim.join("e.jpg"), 50, 11);
+
+    let scan = fixture.scan_marked(false);
+    assert_eq!(scan.imported_before, 2, "a and c");
+    assert_eq!(scan.in_library, 1, "b, within the margin, is compared");
+    assert_eq!(new_names(&scan), ["d.jpg", "e.jpg"]);
+
+    // Checking all the files finds the one left behind.
+    let scan = fixture.scan_marked(true);
+    assert_eq!(scan.imported_before, 0);
+    assert_eq!(scan.in_library, 2);
+    assert_eq!(new_names(&scan), ["c.jpg", "d.jpg", "e.jpg"]);
+}
+
+#[test]
+fn a_device_folder_mark_stays_before_the_files_left() {
+    let fixture = Fixture::new();
+    let dcim = fixture.card.join("DCIM");
+    photo_of_day(&dcim.join("1.jpg"), 10, 0);
+    photo_of_day(&dcim.join("2.jpg"), 20, 10);
+    photo_of_day(&dcim.join("3.jpg"), 30, 20);
+
+    // The second left out of the choice.
+    let scan = fixture.scan_marked(false);
+    import_all(&fixture, &scan.chosen(|index| index != 1));
+
+    let scan = fixture.scan_marked(false);
+    assert_eq!(scan.imported_before, 1, "the first");
+    assert_eq!(scan.in_library, 1, "the third");
+    assert_eq!(new_names(&scan), ["2.jpg"]);
+
+    // A mark later than now, a clock that went back, is none.
+    let key = String::from(gio::File::for_path(dcim.canonicalize().expect("dcim")).uri());
+    fixture
+        .library
+        .run(move |opened| opened.store.advance_device_marks(&[(key, i64::MAX / 2)]))
+        .recv_blocking()
+        .expect("library")
+        .expect("mark");
+    let scan = fixture.scan_marked(false);
+    assert_eq!(scan.imported_before, 0);
+    assert_eq!(new_names(&scan), ["2.jpg"]);
 }

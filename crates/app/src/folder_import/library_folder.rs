@@ -156,7 +156,7 @@ pub fn scan_library_folder(
     let mut scan = Scan::default();
     let listed = list(
         &source,
-        vec![source.clone()],
+        vec![(source.clone(), None)],
         &root,
         &mut scan,
         cancel,
