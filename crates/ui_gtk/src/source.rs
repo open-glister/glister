@@ -963,6 +963,11 @@ pub trait LibrarySource {
 
     fn set_remove_location(&self, on: bool) -> LocalFuture<Result<(), String>>;
 
+    /// Whether exported copies carry no metadata at all.
+    fn remove_all_metadata(&self) -> LocalFuture<Result<bool, String>>;
+
+    fn set_remove_all_metadata(&self, on: bool) -> LocalFuture<Result<(), String>>;
+
     /// Whether a video in the timeline plays in its thumbnail, muted,
     /// while the pointer rests on it.
     fn play_videos_on_hover(&self) -> LocalFuture<Result<bool, String>>;

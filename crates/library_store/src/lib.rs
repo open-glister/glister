@@ -350,6 +350,22 @@ impl LibraryStore {
         Ok(())
     }
 
+    /// Whether exported copies carry no metadata at all. Off in a new
+    /// library.
+    pub fn remove_all_metadata(&self) -> StoreResult<bool> {
+        Ok(self
+            .connection
+            .query_row("SELECT remove_all_metadata FROM preferences", [], |row| {
+                row.get(0)
+            })?)
+    }
+
+    pub fn set_remove_all_metadata(&mut self, on: bool) -> StoreResult<()> {
+        self.connection
+            .execute("UPDATE preferences SET remove_all_metadata = ?1", [on])?;
+        Ok(())
+    }
+
     /// Whether a video in the timeline plays in its thumbnail, muted,
     /// while the pointer rests on it. On in a new library.
     pub fn play_videos_on_hover(&self) -> StoreResult<bool> {

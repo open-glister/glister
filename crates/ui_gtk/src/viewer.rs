@@ -303,7 +303,8 @@ impl Viewer {
         let change_date =
             crate::header_actions::icon_button("x-office-calendar-symbolic", "Change date…");
         change_date.set_focus_on_click(false);
-        let slideshow_button = gtk::Button::with_label("Slideshow");
+        let slideshow_button =
+            crate::header_actions::icon_button("media-playback-start-symbolic", "Slideshow");
         slideshow_button.set_tooltip_text(Some("Slideshow (F5)"));
         slideshow_button.set_focus_on_click(false);
         let share = ShareMenu::default();

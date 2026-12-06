@@ -95,6 +95,7 @@ struct SmallLibrary {
     blurred_fill: Cell<bool>,
     export_tags: Cell<bool>,
     remove_location: Cell<bool>,
+    remove_all_metadata: Cell<bool>,
     play_videos_on_hover: Cell<bool>,
     background_usage: Cell<crate::source::BackgroundUsage>,
     person_page_faces: Cell<bool>,
@@ -202,6 +203,7 @@ impl SmallLibrary {
             blurred_fill: Cell::new(true),
             export_tags: Cell::new(false),
             remove_location: Cell::new(true),
+            remove_all_metadata: Cell::new(false),
             play_videos_on_hover: Cell::new(true),
             background_usage: Cell::default(),
             person_page_faces: Cell::new(false),
@@ -420,6 +422,15 @@ impl LibrarySource for SmallLibrary {
 
     fn set_remove_location(&self, on: bool) -> LocalFuture<Result<(), String>> {
         self.remove_location.set(on);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn remove_all_metadata(&self) -> LocalFuture<Result<bool, String>> {
+        Box::pin(std::future::ready(Ok(self.remove_all_metadata.get())))
+    }
+
+    fn set_remove_all_metadata(&self, on: bool) -> LocalFuture<Result<(), String>> {
+        self.remove_all_metadata.set(on);
         Box::pin(std::future::ready(Ok(())))
     }
 
@@ -5054,18 +5065,19 @@ fn export_dialog(parent: &gtk::ApplicationWindow) -> Option<gtk::Window> {
         })
 }
 
-/// Turns "Remove location" on or off in Settings, without showing them.
-fn set_remove_location(root: &gtk::Widget, on: bool) {
+/// Turns the setting titled `title` on or off in Settings, without
+/// showing them.
+fn switch_setting(root: &gtk::Widget, title: &str, on: bool) {
     let switch = descendants::<gtk::Switch>(root)
         .into_iter()
         .find(|switch| {
             switch.parent().is_some_and(|row| {
                 descendants::<gtk::Label>(&row)
                     .iter()
-                    .any(|label| label.label() == "Remove location")
+                    .any(|label| label.label() == title)
             })
         })
-        .expect("the Remove location switch");
+        .expect("the setting's switch");
     switch.set_active(on);
     run_for(Duration::from_millis(50));
 }
@@ -5075,23 +5087,15 @@ struct ExportForm {
     sizes: gtk::DropDown,
     custom_edge: gtk::SpinButton,
     quality: gtk::Scale,
-    remove_all: gtk::CheckButton,
     folder: gtk::Button,
 }
 
 fn export_form(dialog: &gtk::Window) -> ExportForm {
     let root = dialog.upcast_ref::<gtk::Widget>();
-    let check = |text: &str| {
-        descendants::<gtk::CheckButton>(root)
-            .into_iter()
-            .find(|check| check.label().as_deref() == Some(text))
-            .expect("the box")
-    };
     ExportForm {
         sizes: descendants(root).into_iter().next().expect("the sizes"),
         custom_edge: descendants(root).into_iter().next().expect("the edge"),
         quality: descendants(root).into_iter().next().expect("the quality"),
-        remove_all: check("Remove all metadata"),
         folder: descendants::<gtk::Button>(root)
             .into_iter()
             .find(|button| {
@@ -5132,21 +5136,17 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
     assert_eq!(form.sizes.selected(), 1, "2048 pixels");
     assert!(!form.custom_edge.is_visible());
     assert_eq!(form.quality.value(), 90.0);
-    let removed = crate::export_dialog::location_text(true);
-    assert!(label_shown(dialog.upcast_ref(), removed));
-    assert!(!form.remove_all.is_active());
+    // What the copies keep is set in Settings: the dialog says it.
+    assert!(label_shown(
+        dialog.upcast_ref(),
+        crate::export_dialog::metadata_text(ExportMetadata::WithoutLocation)
+    ));
+    assert!(descendants::<gtk::CheckButton>(dialog.upcast_ref()).is_empty());
     let pictures = crate::export_dialog::Choices::default().folder();
     assert_eq!(
         form.folder.tooltip_text().as_deref(),
         Some(pictures.display().to_string().as_str())
     );
-
-    // Removing everything removes the location: nothing left to say of
-    // it; unticked, the location goes as Settings say.
-    form.remove_all.set_active(true);
-    assert!(!label_shown(dialog.upcast_ref(), removed));
-    form.remove_all.set_active(false);
-    assert!(label_shown(dialog.upcast_ref(), removed));
 
     // A custom size, a lower quality, then Export.
     form.sizes.set_selected(3);
@@ -5213,7 +5213,7 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
 
     // From the Share menu, it opens as last used; with the location kept
     // once Settings say so.
-    set_remove_location(&root, false);
+    switch_setting(&root, "Remove location", false);
     WidgetExt::activate_action(&window, "selection.export", None).expect("export");
     run_for(Duration::from_millis(50));
     let dialog = export_dialog(&window).expect("the dialog");
@@ -5221,10 +5221,9 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
     assert_eq!(form.sizes.selected(), 3);
     assert_eq!(form.custom_edge.value(), 1000.0);
     assert_eq!(form.quality.value(), 80.0);
-    assert!(!form.remove_all.is_active());
     assert!(label_shown(
         dialog.upcast_ref(),
-        crate::export_dialog::location_text(false)
+        crate::export_dialog::metadata_text(ExportMetadata::Everything)
     ));
     click_button(dialog.upcast_ref(), "Cancel");
     assert!(export_dialog(&window).is_none());
@@ -5253,8 +5252,9 @@ fn the_viewer_exports_its_picture_and_videos_alone_cannot_be() {
     run_for(Duration::from_millis(50));
     assert!(export_dialog(&window).is_none());
 
-    // Its Share menu's "Export to a folder…" exports the picture, without
-    // all metadata; then, Settings keeping the location, with it.
+    // Its Share menu's "Export to a folder…" exports the picture without
+    // any metadata, as Settings say; then, Settings keeping it all, with
+    // it.
     let export_from_menu = || {
         click_button(&viewer_widget(&root), "Share");
         let menu = descendants::<gtk::PopoverMenu>(&root)
@@ -5266,8 +5266,8 @@ fn the_viewer_exports_its_picture_and_videos_alone_cannot_be() {
         run_for(Duration::from_millis(50));
         export_dialog(&window).expect("the dialog")
     };
+    switch_setting(&root, "Remove all metadata from exported copies", true);
     let dialog = export_from_menu();
-    export_form(&dialog).remove_all.set_active(true);
     click_button(dialog.upcast_ref(), "Export");
     let exports = library.exports.borrow().clone();
     assert_eq!(exports.len(), 1);
@@ -5275,7 +5275,8 @@ fn the_viewer_exports_its_picture_and_videos_alone_cannot_be() {
     assert_eq!(exports[0].1.metadata, ExportMetadata::Nothing);
     assert_eq!(exports[0].1.long_edge, Some(2048));
     click_button(dialog.upcast_ref(), "Close");
-    set_remove_location(&root, false);
+    switch_setting(&root, "Remove all metadata from exported copies", false);
+    switch_setting(&root, "Remove location", false);
     let dialog = export_from_menu();
     click_button(dialog.upcast_ref(), "Export");
     assert_eq!(

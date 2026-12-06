@@ -483,6 +483,8 @@ pub struct DemoSource {
     export_tags: Cell<bool>,
     /// Whether shared copies leave without location, for this run only.
     remove_location: Cell<bool>,
+    /// Whether exported copies carry no metadata, for this run only.
+    remove_all_metadata: Cell<bool>,
     /// Whether videos play on hover, for this run only.
     play_videos_on_hover: Cell<bool>,
     background_usage: Cell<crate::source::BackgroundUsage>,
@@ -739,6 +741,7 @@ impl DemoSource {
             blurred_fill: Cell::new(true),
             export_tags: Cell::new(false),
             remove_location: Cell::new(true),
+            remove_all_metadata: Cell::new(false),
             play_videos_on_hover: Cell::new(true),
             background_usage: Cell::default(),
             events: std::cell::OnceCell::new(),
@@ -895,6 +898,15 @@ impl LibrarySource for DemoSource {
 
     fn set_remove_location(&self, on: bool) -> LocalFuture<Result<(), String>> {
         self.remove_location.set(on);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn remove_all_metadata(&self) -> LocalFuture<Result<bool, String>> {
+        Box::pin(std::future::ready(Ok(self.remove_all_metadata.get())))
+    }
+
+    fn set_remove_all_metadata(&self, on: bool) -> LocalFuture<Result<(), String>> {
+        self.remove_all_metadata.set(on);
         Box::pin(std::future::ready(Ok(())))
     }
 

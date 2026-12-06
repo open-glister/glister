@@ -843,6 +843,15 @@ ALTER TABLE preferences ADD COLUMN remove_location INTEGER NOT NULL DEFAULT 1
     CHECK (remove_location IN (0, 1));
 "#;
 
+/// Migration 34: whether exported copies carry no metadata at all.
+pub(crate) const SCHEMA_V34_SQL: &str = r#"
+-- 1 when exported copies carry no metadata (no location, date, camera,
+-- title, comment nor tags); 0 (the default) when they keep it, the location
+-- as `remove_location` says.
+ALTER TABLE preferences ADD COLUMN remove_all_metadata INTEGER NOT NULL DEFAULT 0
+    CHECK (remove_all_metadata IN (0, 1));
+"#;
+
 /// Migration 32: what each photo shows, for tag suggestions.
 pub(crate) const SCHEMA_V32_SQL: &str = r#"
 -- A photo's theme vector (glister_faces::theme): 384 little-endian f32 of

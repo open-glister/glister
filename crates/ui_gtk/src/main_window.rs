@@ -356,6 +356,9 @@ struct Navigation {
     /// Whether exports, e-mail and "Open with…" leave without the
     /// location, as Settings say; on until read.
     remove_location: Cell<bool>,
+    /// Whether exported copies carry no metadata, as Settings say; off
+    /// until read.
+    remove_all_metadata: Cell<bool>,
     /// Fit or fill, the print settings and the page setup last printed.
     print_choices: Rc<print::Choices>,
     /// The changes Ctrl+Z undoes and Ctrl+Shift+Z redoes.
@@ -2521,7 +2524,7 @@ impl Navigation {
             &self.notifications,
             items,
             Rc::clone(&self.export_choices),
-            self.remove_location.get(),
+            export_dialog::metadata(self.remove_location.get(), self.remove_all_metadata.get()),
         );
     }
 
@@ -3157,6 +3160,7 @@ pub fn build_with(
         date_mode: Rc::default(),
         export_choices: Rc::default(),
         remove_location: Cell::new(true),
+        remove_all_metadata: Cell::new(false),
         print_choices: Rc::default(),
         undo_history: RefCell::default(),
         writes: Rc::default(),
@@ -3297,6 +3301,14 @@ pub fn build_with(
             move |on| {
                 if let Some(navigation) = weak.upgrade() {
                     navigation.remove_location.set(on);
+                }
+            }
+        },
+        {
+            let weak = Rc::downgrade(&navigation);
+            move |on| {
+                if let Some(navigation) = weak.upgrade() {
+                    navigation.remove_all_metadata.set(on);
                 }
             }
         },

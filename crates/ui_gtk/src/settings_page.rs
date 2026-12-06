@@ -3,8 +3,8 @@
 
 //! Settings: the library folder and whether its files are kept organised
 //! (`library_settings`); whether videos play on hover; the viewer's
-//! blurred fill; whether shared copies leave without their location, and
-//! whether exported copies list tags; how heavy pictures are
+//! blurred fill; whether shared copies leave without their location,
+//! whether exported copies carry no metadata, and whether they list tags; how heavy pictures are
 //! shrunk (`rescaling_settings`) and heavy videos re-encoded
 //! (`video_rescaling_settings`); how many processors background work
 //! uses (`background_settings`); People on or off, the scan's progress,
@@ -222,6 +222,33 @@ fn location_card(
     )
 }
 
+/// The metadata card: whether exported copies carry no metadata at all;
+/// `changed` is told its value once read, and each time it changes.
+fn metadata_card(
+    source: &Rc<dyn LibrarySource>,
+    notifications: &Notifications,
+    changed: impl Fn(bool) + 'static,
+) -> gtk::Box {
+    let source = Rc::clone(source);
+    setting_card(
+        "Remove all metadata from exported copies",
+        "Exported copies carry no location, date, camera, title, comment nor tags. \
+         Off, they keep them, the location as set above.",
+        source.remove_all_metadata(),
+        // Unread, copies keep their metadata, as in a new library.
+        false,
+        move |on| {
+            glister_profiler::profile!(
+                "settings: remove all metadata {}",
+                if on { "on" } else { "off" }
+            );
+            source.set_remove_all_metadata(on)
+        },
+        notifications,
+        changed,
+    )
+}
+
 /// The export card: whether exported copies list their pictures' tags.
 fn export_card(source: &Rc<dyn LibrarySource>, notifications: &Notifications) -> gtk::Box {
     let source = Rc::clone(source);
@@ -259,8 +286,10 @@ impl SettingsPage {
     /// the viewer's fill is blurred, once read and on each change;
     /// `enabled` when People is turned on or off, or deleted; `rescaled`
     /// once how heavy pictures or videos are shrunk changed; `location`
-    /// whether shared copies leave without their location, once read and
-    /// on each change. Without `people`, the page has no People section.
+    /// whether shared copies leave without their location, and
+    /// `all_metadata` whether exported copies carry no metadata, once read
+    /// and on each change. Without `people`, the page has no People
+    /// section.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         source: Rc<dyn LibrarySource>,
@@ -272,6 +301,7 @@ impl SettingsPage {
         enabled: impl Fn(bool) + 'static,
         rescaled: impl Fn() + 'static,
         location: impl Fn(bool) + 'static,
+        all_metadata: impl Fn(bool) + 'static,
     ) -> Rc<Self> {
         let (row, switch) = switch_row("Recognise people");
         let status = gtk::Label::new(None);
@@ -303,6 +333,7 @@ impl SettingsPage {
         content.append(&viewer_card(&source, notifications, blurred));
         content.append(&heading("Export"));
         content.append(&location_card(&source, notifications, location));
+        content.append(&metadata_card(&source, notifications, all_metadata));
         content.append(&export_card(&source, notifications));
         content.append(&heading("Rescaling"));
         let rescaled = Rc::new(rescaled);
@@ -435,7 +466,7 @@ impl SettingsPage {
             if status == ScanStatus::Off {
                 "The face scan has not started yet.".to_owned()
             } else {
-                "Every photo is scanned, locally: nothing left this computer.".to_owned()
+                "Every photo is scanned, locally: nothing leaves this computer.".to_owned()
             }
         });
         self.status.set_label(&text);

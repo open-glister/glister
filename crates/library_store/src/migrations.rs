@@ -18,7 +18,7 @@ use crate::{
         SCHEMA_V17_SQL, SCHEMA_V18_SQL, SCHEMA_V19_SQL, SCHEMA_V20_SQL, SCHEMA_V21_SQL,
         SCHEMA_V22_SQL, SCHEMA_V23_SQL, SCHEMA_V24_SQL, SCHEMA_V25_SQL, SCHEMA_V26_SQL,
         SCHEMA_V27_SQL, SCHEMA_V28_SQL, SCHEMA_V29_SQL, SCHEMA_V30_SQL, SCHEMA_V31_SQL,
-        SCHEMA_V32_SQL, SCHEMA_V33_SQL,
+        SCHEMA_V32_SQL, SCHEMA_V33_SQL, SCHEMA_V34_SQL,
     },
     shotwell::shotwell_levels,
 };
@@ -231,9 +231,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V33_SQL,
         then: None,
     },
+    Migration {
+        version: 34,
+        description: "preferences: whether exported copies carry no metadata at all",
+        sql: SCHEMA_V34_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 33;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 34;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -659,6 +665,21 @@ mod tests {
 
         let on: bool = connection
             .query_row("SELECT export_tags FROM preferences", [], |row| row.get(0))
+            .expect("the preference");
+        assert!(!on);
+    }
+
+    #[test]
+    fn a_version_33_library_upgrades_with_exports_keeping_their_metadata() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 33).expect("version 33");
+
+        apply_pending(&mut connection).expect("upgrade");
+
+        let on: bool = connection
+            .query_row("SELECT remove_all_metadata FROM preferences", [], |row| {
+                row.get(0)
+            })
             .expect("the preference");
         assert!(!on);
     }
