@@ -1379,6 +1379,24 @@
   copies kept before an upgrade are now pruned newest first by time, as versions started
   again; a test that claimed an upgrade from version 2 starts from the library as it is.
   Declined: quoting the five renamed tables' names as SQLite stored them (no effect).
+- 2026-12-06: release builds (`.github/workflows/release.yml`, `docs/packaging.md`). A `v*` tag
+  builds the .deb for amd64 and arm64 in `debian:testing-slim` on GitHub's runner of each
+  architecture (trixie has neither ONNX runtime 1.23 nor glycin 2), installs each in Debian
+  testing and Ubuntu 26.04 (`apt-get install`, then `ldd` for a missing library), and attaches
+  both to the tag's release, a pre-release for an alpha or beta. `tools/build-deb` keeps the plain
+  version at the tag `v<version>`; the workflow refuses a tag that is not the workspace's version.
+  No CI-equivalent gate runs there (the project has no CI): run the full gate before tagging.
+  Checked locally for amd64: built in `debian:testing-slim` at a local tag (`0.1.0~alpha.1`,
+  126 MB), installed in `ubuntu:26.04` and `debian:testing` with no missing library. The website
+  links the releases, says where the package installs, and its copy was rewritten; the gallery
+  screenshots lost the 7 px frame their capture had and are rounded in CSS.
+  Reviewed by gpt-6.2-sol high: fixed the ref interpolated into a `run:` script (now an
+  environment variable), a tag on a commit that also carries the workspace's own tag passing
+  the version check (now the package's version must be the tag's), and the manual dispatch's
+  publish path (case-insensitive `startsWith`, full refs skipped): only a tag push publishes now.
+  Six website claims made exact (cached thumbnails, a nearby town, events of dated photos,
+  lossless JPEG XL not downsized, sending keeps full size, a re-import adds). Declined: a tag
+  moved between the two architectures' checkouts.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

@@ -48,9 +48,9 @@ git tag v0.1.0-alpha.1
 git push origin v0.1.0-alpha.1
 ```
 
-The workflow refuses a tag that is not the workspace's version. Dispatched by hand on a branch,
-it builds and checks the packages, keeps them as the run's artifacts, and publishes nothing.
-Dispatched on a tag, it publishes again a release whose run failed.
+The workflow refuses a tag that is not the workspace's version. Only a tag push publishes:
+dispatched by hand, it builds and checks the packages and keeps them as the run's artifacts. A
+tag's run that failed on a transient error is retried with "Re-run failed jobs".
 
 ## Flatpak
 

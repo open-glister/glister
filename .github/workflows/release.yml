@@ -2,15 +2,13 @@ name: Release
 
 # Builds the Debian package for amd64 and arm64, checks that each installs,
 # and attaches both to the GitHub release of the tag (`docs/packaging.md`).
-# A run dispatched on a branch builds and checks, but publishes nothing.
+# Only a tag push publishes: a run dispatched by hand, on any branch, builds
+# and checks the packages and keeps them as the run's artifacts. A tag's run
+# that failed on a transient error is retried with "Re-run failed jobs".
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
-    inputs:
-      ref:
-        description: Tag or ref to build (e.g. v0.1.0-alpha.1)
-        required: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -19,7 +17,7 @@ env:
 permissions: {}
 
 concurrency:
-  group: release-${{ inputs.ref || github.ref }}
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -55,7 +53,6 @@ jobs:
       # `fetch-tags` so that tools/build-deb sees the release tag on the commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.ref || github.ref }}
           fetch-tags: true
           persist-credentials: false
 
@@ -83,17 +80,21 @@ jobs:
 
       - name: Locate artifact
         id: artifact
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
           set -euo pipefail
           DEB=$(find target/debian -name 'glister_*.deb' -print -quit)
           test -n "${DEB}"
-          # A tag that is not `v` and the workspace's version would build a
-          # development version, which is not to be published as the release.
-          case "${{ inputs.ref || github.ref_name }}" in
-            v*) case "${DEB}" in
-                  *+*) echo "${DEB}: the tag is not v and the workspace's version"; exit 1 ;;
-                esac ;;
-          esac
+          # The tag's release holds the tag's version, which build-deb gives
+          # only when the tag is `v` and the workspace's version.
+          if [ -n "${TAG}" ]; then
+            VERSION=${TAG#v}
+            case "$(basename "${DEB}")" in
+              "glister_${VERSION/-/\~}_"*.deb) ;;
+              *) echo "${DEB} is not version ${VERSION}: tag the workspace's version"; exit 1 ;;
+            esac
+          fi
           echo "path=${DEB}" >> "$GITHUB_OUTPUT"
           echo "name=$(basename "${DEB}")" >> "$GITHUB_OUTPUT"
 
@@ -158,7 +159,7 @@ jobs:
   publish-release:
     name: Attach the .deb files to the GitHub release
     needs: verify-install
-    if: startsWith(inputs.ref || github.ref_name, 'v')
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -178,6 +179,6 @@ jobs:
           files: release-files/*
           fail_on_unmatched_files: true
           generate_release_notes: true
-          tag_name: ${{ inputs.ref || github.ref_name }}
+          tag_name: ${{ github.ref_name }}
           # An alpha or beta (vX.Y.Z-alpha.N) is a pre-release.
-          prerelease: ${{ contains(inputs.ref || github.ref_name, '-') }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
