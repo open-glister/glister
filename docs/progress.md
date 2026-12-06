@@ -1302,6 +1302,9 @@
 - 2026-12-06: Settings: the library folder shows in a read-only path field with Change Folder…
   beside it; the photo and video rescaling cards warn in the warning colour that the originals
   go to the Trash for 30 days; People's texts say the scan runs locally.
+- 2026-12-06: "Remove all metadata" is a setting too (Settings → Export, off by default; schema
+  v34), for exports as before; the export dialog says what the copies keep. The viewer's
+  Slideshow shows a play icon.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
