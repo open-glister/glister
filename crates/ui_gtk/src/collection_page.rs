@@ -38,7 +38,7 @@ use std::rc::Rc;
 use gtk::prelude::*;
 
 use crate::{
-    header_actions::HeaderItem,
+    header_actions::{HeaderItem, icon_button},
     layout::Grouping,
     source::{LibrarySource, MediaKind, TimelineItem},
     timeline_view::TimelineView,
@@ -232,11 +232,11 @@ impl CollectionPage {
             empty_title,
             empty_hint,
             rename: gtk::Button::with_label("Rename…"),
-            delete: destructive_button("Delete album…"),
-            delete_tag: destructive_button("Delete tag…"),
-            suggest: gtk::Button::with_label("Find suggestions"),
+            delete: destructive_button(Some("user-trash-symbolic"), "Delete album…"),
+            delete_tag: destructive_button(Some("user-trash-symbolic"), "Delete tag…"),
+            suggest: icon_button("glister-sparkles-symbolic", "Find suggestions"),
             accept_suggestions: gtk::Button::with_label("Add to tag"),
-            empty_trash: destructive_button("Empty Trash…"),
+            empty_trash: destructive_button(None, "Empty Trash…"),
             save_search: gtk::Button::with_label("Save as smart album…"),
             shrinking,
             shrink_progress,
@@ -399,9 +399,13 @@ impl CollectionPage {
     }
 }
 
-/// A button for what deletes, in the danger colour.
-fn destructive_button(label: &str) -> gtk::Button {
-    let button = gtk::Button::with_label(label);
+/// A button for what deletes, in the danger colour, `icon` before its
+/// label.
+fn destructive_button(icon: Option<&str>, label: &str) -> gtk::Button {
+    let button = match icon {
+        Some(icon) => icon_button(icon, label),
+        None => gtk::Button::with_label(label),
+    };
     button.add_css_class("destructive-action");
     button
 }

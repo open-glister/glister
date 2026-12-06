@@ -302,7 +302,8 @@ impl Viewer {
         let heart = gtk::Button::from_icon_name("glister-heart-outline-symbolic");
         heart.add_css_class("flat");
         heart.set_focus_on_click(false);
-        let change_date = gtk::Button::with_label("Change date…");
+        let change_date =
+            crate::header_actions::icon_button("x-office-calendar-symbolic", "Change date…");
         change_date.set_focus_on_click(false);
         let export = gtk::Button::with_label("Export…");
         export.set_focus_on_click(false);

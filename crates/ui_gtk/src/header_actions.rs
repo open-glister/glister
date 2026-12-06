@@ -77,11 +77,27 @@ pub fn linked(buttons: &[&gtk::Button]) -> gtk::Box {
     group
 }
 
-/// A button that opens a menu, labelled `label` with a down arrow, as
-/// GTK's menu buttons are: it pops its menu up itself
+/// A button labelled `label`, `icon` before it.
+pub fn icon_button(icon: &str, label: &str) -> gtk::Button {
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    content.append(&gtk::Image::from_icon_name(icon));
+    content.append(&gtk::Label::new(Some(label)));
+    let button = gtk::Button::new();
+    button.set_child(Some(&content));
+    button
+}
+
+/// A button that opens a menu, labelled `label`, `icon` before it, with a
+/// down arrow, as GTK's menu buttons are: it pops its menu up itself
 /// ([`crate::share::popup_menu`]), so that it folds as any button does.
-pub fn menu_button(label: &str) -> gtk::Button {
+pub fn menu_button(icon: Option<&str>, label: &str) -> gtk::Button {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    if let Some(icon) = icon {
+        // As far from the label as an [`icon_button`]'s.
+        let image = gtk::Image::from_icon_name(icon);
+        image.set_margin_end(2);
+        content.append(&image);
+    }
     content.append(&gtk::Label::new(Some(label)));
     content.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
     let button = gtk::Button::new();
@@ -89,16 +105,20 @@ pub fn menu_button(label: &str) -> gtk::Button {
     button
 }
 
-/// The text of `button`: its label, or that of a [`menu_button`].
+/// The text of `button`: its label, or that of an [`icon_button`] or a
+/// [`menu_button`].
 fn text(button: &gtk::Button) -> glib::GString {
     button
         .label()
         .or_else(|| {
-            button
-                .child()
-                .and_then(|content| content.first_child())
-                .and_downcast::<gtk::Label>()
-                .map(|label| label.label())
+            let mut child = button.child()?.first_child();
+            while let Some(current) = child {
+                if let Some(label) = current.downcast_ref::<gtk::Label>() {
+                    return Some(label.label());
+                }
+                child = current.next_sibling();
+            }
+            None
         })
         .unwrap_or_default()
 }

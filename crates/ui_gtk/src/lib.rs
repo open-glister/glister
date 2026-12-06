@@ -12,6 +12,7 @@ mod about;
 mod albums;
 mod background_settings;
 mod collection_page;
+mod column;
 mod date_dialog;
 mod days;
 pub mod demo;

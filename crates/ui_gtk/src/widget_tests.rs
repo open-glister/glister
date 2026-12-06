@@ -2489,6 +2489,28 @@ fn turning_people_off_in_settings_leaves_a_way_back() {
 }
 
 #[gtk::test]
+fn settings_keep_to_a_column_on_a_wide_window() {
+    let items = generate_items(20, 7);
+    let (window, root) = people_window_of(Rc::new(FakePeople::new(&items)), Some(1800));
+    WidgetExt::activate_action(&window, "win.settings", None).expect("settings");
+    run_for(Duration::from_millis(200));
+    let page = descendants::<gtk::Box>(&root)
+        .into_iter()
+        .find(|page| page.has_css_class("settings-page") && page.is_drawable())
+        .expect("the settings page");
+    // Its texts wrap within its column rather than widening it to the
+    // window (#76), and it stays in the middle.
+    let scroller = page
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .expect("its scroller");
+    let bounds = page.compute_bounds(&scroller).expect("bounds");
+    assert_eq!(bounds.width(), 640.0);
+    assert!((bounds.x() * 2.0 + 640.0 - scroller.width() as f32).abs() <= 1.0);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
 fn the_inspector_never_shows_the_previous_photos_facts() {
     let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
     let (window, root) = small_window(Rc::clone(&library));

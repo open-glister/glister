@@ -15,6 +15,7 @@ use gtk::{glib, prelude::*};
 
 use crate::{
     background_settings::background_card,
+    column::Column,
     library_settings::LibrarySettings,
     notifications::Notifications,
     people_pages::{PeopleContext, scan_text},
@@ -23,6 +24,9 @@ use crate::{
     source::{LibrarySource, LocalFuture},
     video_rescaling_settings::video_rescaling_card,
 };
+
+/// The widest the page is laid out, its margins included, in pixels.
+const WIDTH: i32 = 640;
 
 /// A card's row: a title and its switch.
 fn switch_row(title: &str) -> (gtk::Box, gtk::Switch) {
@@ -241,7 +245,6 @@ impl SettingsPage {
         content.add_css_class("settings-page");
         content.set_margin_top(top_inset);
         content.set_size_request(560, -1);
-        content.set_halign(gtk::Align::Center);
         let library = LibrarySettings::new(Rc::clone(&source), notifications, heading("Library"));
         content.append(&library.widget);
         content.append(&heading("Browsing"));
@@ -270,7 +273,7 @@ impl SettingsPage {
         }
         let widget = gtk::ScrolledWindow::new();
         widget.set_hscrollbar_policy(gtk::PolicyType::Never);
-        widget.set_child(Some(&content));
+        widget.set_child(Some(&Column::new(&content, WIDTH)));
         widget.add_css_class("people-view");
 
         let page = Rc::new(Self {

@@ -282,6 +282,15 @@ impl Action {
         )
     }
 
+    /// The icon before the header's label, for those it helps tell apart.
+    fn icon(self) -> Option<&'static str> {
+        match self {
+            Action::ChangeDate => Some("x-office-calendar-symbolic"),
+            Action::RemoveFromAlbum | Action::RemoveTag => Some("list-remove-symbolic"),
+            _ => None,
+        }
+    }
+
     /// The favourite's heart shows the state: outlined until every
     /// selected item is a favourite, then filled.
     fn in_header(self) -> InHeader {
@@ -430,7 +439,7 @@ impl SelectionActions {
         share_menu.append_section(None, &originals);
         // The header's Add menu, and its button.
         let add_menu = gio::Menu::new();
-        let add = crate::header_actions::menu_button("Add");
+        let add = crate::header_actions::menu_button(None, "Add");
         let entries = add_menu.clone();
         add.connect_clicked(move |button| {
             crate::share::popup_menu(entries.upcast_ref(), button);
@@ -496,7 +505,10 @@ impl SelectionActions {
                     continue;
                 }
                 InHeader::Label => {
-                    let button = gtk::Button::with_label(action.label());
+                    let button = match action.icon() {
+                        Some(icon) => crate::header_actions::icon_button(icon, action.label()),
+                        None => gtk::Button::with_label(action.label()),
+                    };
                     if action.is_destructive() {
                         button.add_css_class("destructive-action");
                     }
