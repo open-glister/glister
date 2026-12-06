@@ -40,8 +40,8 @@ use glister_ui_gtk::source::{
     FolderScan, FolderScanStep, FoundFiles, HeavyItem, ImportFrom, ImportReport, ImportStep,
     ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
     OrganiseProgress, OrganiseReport, PhotoEncoding, PhotoRescaling, Relinked, RemovedDuplicates,
-    Rotated, ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate,
-    StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoCodec, VideoRescaling,
+    Rotated, ScannedFile, ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport,
+    StoredDate, StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoCodec, VideoRescaling,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -57,6 +57,7 @@ use crate::{
     pictures::Pictures,
     places::{self, Namer},
     replace,
+    scanned_thumbnails::ScannedThumbnails,
     shotwell_edits::{self, EditedPhoto},
     sidecars::SidecarWriter,
     themes::{self, Describer},
@@ -126,6 +127,11 @@ pub struct StoreSource {
     scanner: RefCell<Weak<Scanner>>,
     /// The folder last read for an import, until it is imported.
     folder_scan: Rc<RefCell<Option<folder_import::Scan>>>,
+    /// The new files it holds, by number, for their thumbnails: kept while
+    /// they are imported.
+    scanned: Rc<RefCell<Vec<folder_import::SourceFile>>>,
+    /// What reads their thumbnails, once asked for one.
+    scanned_thumbnails: std::cell::OnceCell<ScannedThumbnails>,
     /// The last "Shrink…" job: what stops it, and its thread, which
     /// [`StoreSource::stop_shrinking`] waits for on quit.
     shrinking: RefCell<Option<(Arc<AtomicBool>, thread::JoinHandle<()>)>>,
@@ -184,6 +190,8 @@ impl StoreSource {
             first_timeline: RefCell::new(Some(first_timeline)),
             scanner: RefCell::default(),
             folder_scan: Rc::default(),
+            scanned: Rc::default(),
+            scanned_thumbnails: std::cell::OnceCell::new(),
             shrinking: RefCell::default(),
             checking: RefCell::default(),
         }
@@ -531,9 +539,28 @@ fn organise_report(report: &organise::Report) -> OrganiseReport {
 
 /// What the interface shows of `scan`.
 fn folder_scan(scan: &folder_import::Scan) -> FolderScan {
+    let zone = jiff::tz::TimeZone::system();
     FolderScan {
-        new: count(scan.new.len()),
-        bytes: scan.bytes(),
+        files: scan
+            .new
+            .iter()
+            .map(|file| ScannedFile {
+                kind: match file.kind {
+                    MediaKind::Photo => glister_ui_gtk::source::MediaKind::Photo,
+                    // Not read yet.
+                    MediaKind::Video => glister_ui_gtk::source::MediaKind::Video {
+                        duration: Duration::ZERO,
+                    },
+                },
+                modified: file
+                    .modified
+                    .and_then(|time| {
+                        crate::facts::wall_clock(folder_import::unix_seconds(time), &zone)
+                    })
+                    .map(|time| LocalDateTime(time.local.seconds())),
+                bytes: file.bytes(),
+            })
+            .collect(),
         in_library: count(scan.in_library),
         repeated: count(scan.repeated),
         unsupported: count(scan.unsupported),
@@ -2019,6 +2046,8 @@ impl LibrarySource for StoreSource {
             })
         });
         let kept = Rc::clone(&self.folder_scan);
+        self.scanned.take();
+        let scanned = Rc::clone(&self.scanned);
         Box::pin(async move {
             while let Ok(next) = stepped.recv().await {
                 step(next);
@@ -2035,29 +2064,65 @@ impl LibrarySource for StoreSource {
                 started.elapsed().as_secs_f64() * 1000.0
             );
             let shown = folder_scan(&scan);
+            scanned.replace(scan.new.clone());
             kept.replace(Some(scan));
             Ok(Some(shown))
         })
     }
 
+    fn scanned_thumbnail(
+        &self,
+        index: u32,
+        edge: u32,
+    ) -> LocalFuture<Result<gdk::Texture, NoThumbnail>> {
+        let Some(file) = self.scanned.borrow().get(index as usize).cloned() else {
+            return Box::pin(std::future::ready(Err(NoThumbnail::Unavailable)));
+        };
+        // Square tiles: the short side fills the tile.
+        let thumbnail = self
+            .scanned_thumbnails
+            .get_or_init(ScannedThumbnails::new)
+            .request(file.file, file.kind, file.size, edge);
+        Box::pin(async move {
+            match thumbnail.recv().await {
+                Ok(Some(thumbnail)) => Ok(texture(thumbnail)),
+                _ => Err(NoThumbnail::Unavailable),
+            }
+        })
+    }
+
     fn import_folder(
         &self,
+        chosen: Vec<u32>,
         delete_from_device: bool,
         progress: Box<dyn Fn(FolderProgress)>,
         cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<FolderReport, String>> {
-        let Some(scan) = self.folder_scan.take() else {
+        let Some(read) = self.folder_scan.take() else {
             return Box::pin(std::future::ready(Err(
                 "Read the folder again before importing it.".to_owned(),
             )));
         };
         // A folder the user chose is only ever read.
-        if delete_from_device && !scan.device {
-            self.folder_scan.replace(Some(scan));
+        if delete_from_device && !read.device {
+            self.folder_scan.replace(Some(read));
             return Box::pin(std::future::ready(Err(
                 "Only a device's files can be deleted once imported.".to_owned(),
             )));
         }
+        // Only the files chosen; the scan stays whole, for an import that
+        // copied nothing to be started again.
+        let chosen: HashSet<u32> = chosen.into_iter().collect();
+        let scan = folder_import::Scan {
+            new: read
+                .new
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| chosen.contains(&count(*index)))
+                .map(|(_, file)| file.clone())
+                .collect(),
+            ..read.clone()
+        };
         let started = Instant::now();
         let batch = now_unix();
         let library = self.library.clone();
@@ -2103,7 +2168,7 @@ impl LibrarySource for StoreSource {
                 Err(error) => {
                     // Nothing was copied: the same scan may be imported
                     // once the cause is fixed, room made for instance.
-                    kept.replace(Some(scan));
+                    kept.replace(Some(read));
                     return Err(error.to_string());
                 }
             };

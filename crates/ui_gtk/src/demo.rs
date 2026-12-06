@@ -1054,8 +1054,19 @@ impl LibrarySource for DemoSource {
         )))
     }
 
+    fn scanned_thumbnail(
+        &self,
+        _index: u32,
+        _edge: u32,
+    ) -> LocalFuture<Result<gdk::Texture, crate::source::NoThumbnail>> {
+        Box::pin(std::future::ready(Err(
+            crate::source::NoThumbnail::Unavailable,
+        )))
+    }
+
     fn import_folder(
         &self,
+        _chosen: Vec<u32>,
         _delete_from_device: bool,
         _progress: Box<dyn Fn(FolderProgress)>,
         _cancel: Arc<AtomicBool>,

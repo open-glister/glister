@@ -612,13 +612,25 @@ pub enum FolderScanStep {
     Comparing { done: u32, total: u32 },
 }
 
-/// What a folder holds, as an import would copy it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FolderScan {
-    /// The photos and videos to copy.
-    pub new: u32,
-    /// What they and their XMP sidecars take, in bytes.
+/// A new file a folder holds, shown before it is imported.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScannedFile {
+    pub kind: MediaKind,
+    /// When it was last modified, on this computer's clock, if the folder
+    /// says: the closest to when it was taken that is known before it is
+    /// read.
+    pub modified: Option<LocalDateTime>,
+    /// What it and its XMP sidecar take.
     pub bytes: u64,
+}
+
+/// What a folder holds, as an import would copy it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FolderScan {
+    /// The photos and videos to copy, in the folder's order: what
+    /// [`LibrarySource::scanned_thumbnail`] and
+    /// [`LibrarySource::import_folder`] number them by.
+    pub files: Vec<ScannedFile>,
     /// Files whose content the library holds, in the Trash or not.
     pub in_library: u32,
     /// Files identical to another one in the folder, copied once.
@@ -627,6 +639,13 @@ pub struct FolderScan {
     pub unsupported: u32,
     /// Files and folders that could not be read.
     pub unreadable: u32,
+}
+
+impl FolderScan {
+    /// What the new files and their sidecars take, in bytes.
+    pub fn bytes(&self) -> u64 {
+        self.files.iter().map(|file| file.bytes).sum()
+    }
 }
 
 /// How far a folder import is.
@@ -1087,14 +1106,25 @@ pub trait LibrarySource {
         cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<Option<FolderScan>, String>>;
 
-    /// Copies the new files the last [`LibrarySource::scan_folder`] found
-    /// into the library folder, as one import; `progress` is told how far
-    /// it is. Once `cancel` is set, it stops after the current file and
-    /// keeps what it copied. The timeline changes once it is done.
+    /// The thumbnail of the new file numbered `index` the last
+    /// [`LibrarySource::scan_folder`] found, about `edge` pixels on its
+    /// long side, read from the folder or the device; or why there is none.
+    fn scanned_thumbnail(
+        &self,
+        index: u32,
+        edge: u32,
+    ) -> LocalFuture<Result<gdk::Texture, NoThumbnail>>;
+
+    /// Copies the `chosen` new files the last
+    /// [`LibrarySource::scan_folder`] found, by their numbers, into the
+    /// library folder, as one import; `progress` is told how far it is.
+    /// Once `cancel` is set, it stops after the current file and keeps what
+    /// it copied. The timeline changes once it is done.
     /// `delete_from_device` deletes each file from the device it was read
     /// on once its copy is verified and stored: refused for a folder.
     fn import_folder(
         &self,
+        chosen: Vec<u32>,
         delete_from_device: bool,
         progress: Box<dyn Fn(FolderProgress)>,
         cancel: Arc<AtomicBool>,

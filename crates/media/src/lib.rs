@@ -49,6 +49,6 @@ pub use perceptual::{
 pub use pool::{MediaKind, PoolConfig, ThumbnailPool, ThumbnailResult, ThumbnailTicket};
 pub use thumbnail::{
     PaddedThumbnail, Picture, PictureFormat, THUMBNAIL_SHORT_EDGE, Thumbnail, ThumbnailError,
-    decode_photo, decode_photo_reduced, decode_picture, fit, fit_long_edge,
+    decode_exif_thumbnail, decode_photo, decode_photo_reduced, decode_picture, fit, fit_long_edge,
 };
 pub use video::{VideoMetadata, decode_video_poster, read_video_metadata};

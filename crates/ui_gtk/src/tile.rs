@@ -236,6 +236,11 @@ impl Tile {
         self.set_video(None);
         if let Some(badge) = imp.badge.get() {
             match item.kind {
+                // A video not read yet, as a device's, has no duration.
+                MediaKind::Video { duration } if duration.is_zero() => {
+                    badge.set_label("▶");
+                    badge.set_visible(true);
+                }
                 MediaKind::Video { duration } => {
                     badge.set_label(&format!("▶ {}", format::duration(duration)));
                     badge.set_visible(true);

@@ -2366,6 +2366,8 @@ impl Navigation {
                     grid.select_all();
                     true
                 }
+                // The files to import, not the library's.
+                None if self.current.get() == Page::FolderImport => self.folder_import.choose_all(),
                 None => self.selection.activate(Action::SelectAll),
             },
             Command::SelectNone => match self.shown_face_grid() {

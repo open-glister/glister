@@ -151,12 +151,14 @@ fn a_folder_is_imported_through_the_window_and_left_as_it_was() {
     )
     .expect("the import of a given folder");
     run_until(Duration::from_secs(10), "the folder read", || {
-        button(&root, "Import").is_some()
+        button(&root, "Import All").is_some()
     });
     assert!(label_starting(&root, "2 new photos and videos, ").is_some());
     assert!(label_starting(&root, "1 repeated in the folder, imported once.").is_some());
 
-    button(&root, "Import").expect("Import").emit_clicked();
+    button(&root, "Import All")
+        .expect("Import All")
+        .emit_clicked();
     run_until(Duration::from_secs(30), "the import", || {
         button(&root, "Show Imported").is_some()
     });

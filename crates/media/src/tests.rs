@@ -154,3 +154,68 @@ fn every_format_decodes_upright_for_thumbnails_the_viewer_and_export() {
         assert_eq!(exported.captured, Some(SAMPLE_CAPTURED), "{name}");
     }
 }
+
+/// A JPEG of RGB8 `pixels` without metadata.
+fn plain_jpeg(pixels: &[u8], width: u16, height: u16) -> Vec<u8> {
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, 95)
+        .encode(pixels, width, height, jpeg_encoder::ColorType::Rgb)
+        .expect("jpeg");
+    jpeg
+}
+
+/// A JPEG whose EXIF block holds `thumbnail` and states `orientation`.
+fn with_exif_thumbnail(thumbnail: &[u8], orientation: u16) -> Vec<u8> {
+    // Little-endian TIFF: IFD0 at 8 with the orientation, IFD1 after it
+    // with the thumbnail's offset and length, then the thumbnail.
+    let mut tiff = b"II*\0".to_vec();
+    tiff.extend(8u32.to_le_bytes());
+    let entry = |tiff: &mut Vec<u8>, tag: u16, kind: u16, value: u32| {
+        tiff.extend(tag.to_le_bytes());
+        tiff.extend(kind.to_le_bytes());
+        tiff.extend(1u32.to_le_bytes());
+        tiff.extend(value.to_le_bytes());
+    };
+    let ifd1 = 8 + 2 + 12 + 4;
+    let data = ifd1 + 2 + 2 * 12 + 4;
+    tiff.extend(1u16.to_le_bytes());
+    entry(&mut tiff, 0x0112, 3, u32::from(orientation));
+    tiff.extend((ifd1 as u32).to_le_bytes());
+    tiff.extend(2u16.to_le_bytes());
+    entry(&mut tiff, 0x0201, 4, data as u32);
+    entry(&mut tiff, 0x0202, 4, thumbnail.len() as u32);
+    tiff.extend(0u32.to_le_bytes());
+    tiff.extend(thumbnail);
+    let mut app1 = b"Exif\0\0".to_vec();
+    app1.extend(tiff);
+    let main = plain_jpeg(&[128; 64 * 48 * 3], 64, 48);
+    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+    jpeg.extend(((app1.len() + 2) as u16).to_be_bytes());
+    jpeg.extend(app1);
+    jpeg.extend(&main[2..]);
+    jpeg
+}
+
+#[test]
+fn a_photo_shows_its_exif_thumbnail_from_its_first_bytes_turned_as_it_is() {
+    // Red left, blue right, as stored.
+    let pixels: Vec<u8> = (0..16)
+        .flat_map(|_| (0..32).flat_map(|x| if x < 16 { [255, 0, 0] } else { [0, 0, 255] }))
+        .collect();
+    let thumbnail = plain_jpeg(&pixels, 32, 16);
+    // Turned a quarter clockwise: red on top, blue below.
+    let photo = with_exif_thumbnail(&thumbnail, 6);
+
+    let shown = crate::decode_exif_thumbnail(&photo[..photo.len().min(64 * 1024)], 16)
+        .expect("its thumbnail");
+
+    assert_eq!((shown.width, shown.height), (16, 32));
+    let pixel = |x: u32, y: u32| {
+        let at = ((y * shown.width + x) * 3) as usize;
+        [shown.pixels[at], shown.pixels[at + 1], shown.pixels[at + 2]]
+    };
+    assert!(is_red(&pixel(8, 3)) && is_blue(&pixel(8, 28)));
+    // None in a photo without one, or cut before it ends.
+    assert!(crate::decode_exif_thumbnail(&thumbnail, 16).is_none());
+    assert!(crate::decode_exif_thumbnail(&photo[..40], 16).is_none());
+}

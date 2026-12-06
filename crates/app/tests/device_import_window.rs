@@ -248,7 +248,7 @@ fn a_device_row_imports_its_dcim_and_deletes_only_what_was_verified() {
     // The phone's row reads its DCIM folder.
     choose(&root, "Pixel 9 Pro");
     run_until(Duration::from_secs(10), "the phone read", || {
-        button(&root, "Import").is_some()
+        button(&root, "Import All").is_some()
     });
     assert!(label_starting(&root, "2 new photos and videos, ").is_some());
     assert!(label_starting(&root, "1 repeated in the folder, imported once.").is_some());
@@ -262,7 +262,9 @@ fn a_device_row_imports_its_dcim_and_deletes_only_what_was_verified() {
     delete.set_active(true);
 
     // Cancelled at its confirmation, nothing starts.
-    button(&root, "Import").expect("Import").emit_clicked();
+    button(&root, "Import All")
+        .expect("Import All")
+        .emit_clicked();
     run_until(Duration::from_secs(5), "the confirmation", || {
         gtk::Window::list_toplevels()
             .iter()
@@ -274,11 +276,13 @@ fn a_device_row_imports_its_dcim_and_deletes_only_what_was_verified() {
             .iter()
             .any(|window| label_starting(window, "Delete 2 Files").is_some())
     });
-    assert!(button(&root, "Import").is_some());
+    assert!(button(&root, "Import All").is_some());
     assert_eq!(files(&pictures), Vec::<String>::new());
 
     // Confirmed: the two files copied go, every other one stays.
-    button(&root, "Import").expect("Import").emit_clicked();
+    button(&root, "Import All")
+        .expect("Import All")
+        .emit_clicked();
     run_until(Duration::from_secs(5), "the confirmation", || {
         gtk::Window::list_toplevels()
             .iter()

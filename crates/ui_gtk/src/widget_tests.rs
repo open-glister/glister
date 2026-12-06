@@ -35,7 +35,7 @@ use crate::{
         FolderScan, FolderScanStep, FoundFiles, HeavyItem, ImportBatch, ImportFrom, ImportReport,
         ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture,
         NoThumbnail, OrganiseProgress, OrganiseReport, PhotoRescaling, RemovedDuplicates, Rotated,
-        ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate,
+        ScannedFile, ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate,
         StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoRescaling,
     },
     tile::Tile,
@@ -143,6 +143,8 @@ struct SmallLibrary {
     folder_scan: FolderScan,
     /// Every folder read, in order.
     scanned: RefCell<Vec<PathBuf>>,
+    /// The files chosen by each folder import, by number.
+    chosen: RefCell<Vec<Vec<u32>>>,
     /// A folder import copies half its files, then waits for a message
     /// here, when set; cancelled meanwhile, it stops there.
     folder_gate: Option<async_channel::Receiver<()>>,
@@ -229,6 +231,7 @@ impl SmallLibrary {
             organise_gate: RefCell::default(),
             folder_scan: FolderScan::default(),
             scanned: RefCell::default(),
+            chosen: RefCell::default(),
             folder_gate: None,
             exports: RefCell::default(),
             scratch: tempfile::tempdir().expect("a temporary folder"),
@@ -701,13 +704,27 @@ impl LibrarySource for SmallLibrary {
         ready(Ok(Some(self.folder_scan.clone())))
     }
 
+    fn scanned_thumbnail(
+        &self,
+        _index: u32,
+        _edge: u32,
+    ) -> LocalFuture<Result<gdk::Texture, NoThumbnail>> {
+        ready(Err(NoThumbnail::Unavailable))
+    }
+
     fn import_folder(
         &self,
+        chosen: Vec<u32>,
         _delete_from_device: bool,
         progress: Box<dyn Fn(FolderProgress)>,
         cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<FolderReport, String>> {
-        let (total, bytes) = (self.folder_scan.new, self.folder_scan.bytes);
+        let total = chosen.len() as u32;
+        let bytes = chosen
+            .iter()
+            .map(|index| self.folder_scan.files[*index as usize].bytes)
+            .sum();
+        self.chosen.borrow_mut().push(chosen);
         let gate = self.folder_gate.clone();
         Box::pin(async move {
             progress(FolderProgress {
@@ -3353,8 +3370,13 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
     let (open_gate, gate) = async_channel::bounded(1);
     let mut library = SmallLibrary::new(generate_items(10, 1));
     library.folder_scan = FolderScan {
-        new: 4,
-        bytes: 8_000_000,
+        files: (0..4)
+            .map(|day| ScannedFile {
+                kind: crate::source::MediaKind::Photo,
+                modified: Some(LocalDateTime(1_700_000_000 + day * 86_400)),
+                bytes: 2_000_000,
+            })
+            .collect(),
         in_library: 2,
         repeated: 0,
         unsupported: 1,
@@ -3408,8 +3430,8 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
 
     // While it copies, its progress shows, and Cancel stops it after the
     // current file.
-    header_button(&root, "Import")
-        .expect("Import, centred in the header")
+    header_button(&root, "Import All")
+        .expect("Import All, centred in the header")
         .emit_clicked();
     run_for(Duration::from_millis(100));
     let progress = shown_progress(&root);
@@ -3418,7 +3440,7 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
         Some(format!("2 of 4 · {} of {}", size(4_000_000), size(8_000_000)).as_str())
     );
     assert!((progress.fraction() - 0.5).abs() < 1e-9);
-    assert!(header_button(&root, "Import").is_none());
+    assert!(header_button(&root, "Import All").is_none());
     let cancel = header_button(&root, "Cancel").expect("Cancel");
     cancel.emit_clicked();
     assert_eq!(
@@ -3447,6 +3469,76 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
         .emit_clicked();
     run_for(Duration::from_millis(100));
     assert_eq!(header_title(&root), "Recently imported");
+    window.close();
+}
+
+#[gtk::test]
+fn the_new_files_show_and_import_all_or_only_those_selected() {
+    let mut library = SmallLibrary::new(generate_items(10, 1));
+    library.folder_scan = FolderScan {
+        files: (0..4)
+            .map(|day| ScannedFile {
+                kind: if day == 3 {
+                    crate::source::MediaKind::Video {
+                        duration: Duration::ZERO,
+                    }
+                } else {
+                    crate::source::MediaKind::Photo
+                },
+                modified: Some(LocalDateTime(1_700_000_000 + day * 86_400)),
+                bytes: 2_000_000,
+            })
+            .collect(),
+        ..FolderScan::default()
+    };
+    let library = Rc::new(library);
+    let (window, root) = small_window(Rc::clone(&library));
+    let read = || {
+        WidgetExt::activate_action(
+            &window,
+            "win.import-from",
+            Some(&"/media/user/CARD/DCIM".to_variant()),
+        )
+        .expect("the import of a given folder");
+        run_for(Duration::from_millis(100));
+    };
+    read();
+
+    // Newest first, each numbered as the scan numbers it, none selected:
+    // Import All is the way.
+    let grid = shown_timeline(&root);
+    let ids: Vec<u64> = grid.items().iter().map(|item| item.id.0).collect();
+    assert_eq!(ids, [3, 2, 1, 0]);
+    assert!(selected(&grid).is_empty());
+    assert!(label_starting(&root, "Import them all, or select those to import").is_some());
+    assert!(header_button(&root, "Import All").is_some());
+    assert!(header_button(&root, "Import Selected").is_none());
+
+    // Two selected show their size, and Import Selected copies them.
+    click(&grid, 0, NONE);
+    click(&grid, 2, CTRL);
+    let size = |bytes| crate::format::file_size(bytes);
+    assert!(label_shown(
+        &root,
+        &format!("2 of 4 selected, {}.", size(4_000_000))
+    ));
+    header_button(&root, "Import Selected")
+        .expect("Import Selected")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    let mut chosen = library.chosen.borrow()[0].clone();
+    chosen.sort_unstable();
+    assert_eq!(chosen, [1, 3]);
+
+    // Read again, Ctrl+A selects them all; Import All takes every one.
+    read();
+    assert!(press_shortcut(&window, "<Control>a"));
+    assert_eq!(selected(&shown_timeline(&root)).len(), 4);
+    header_button(&root, "Import All")
+        .expect("Import All")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert_eq!(library.chosen.borrow()[1], [0, 1, 2, 3]);
     window.close();
 }
 
@@ -5431,8 +5523,9 @@ fn the_shortcuts_listed_are_exactly_the_ones_registered() {
             );
         }
     }
-    // Photos, the collections and a person's photos; one viewer.
-    assert_eq!(timelines, 3);
+    // Photos, the collections, a person's photos and the files to
+    // import; one viewer.
+    assert_eq!(timelines, 4);
     assert_eq!(viewers, 1);
 
     // The window's keys come before the widget with the focus, except

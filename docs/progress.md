@@ -1319,6 +1319,13 @@
   folder of a few thousand files takes tens of seconds the first time, in GVFS; the bar pulses
   meanwhile. Each photo sampled held its EXIF thumbnail in its first 64 KiB, for the import grid
   to come.
+- 2026-12-06: Importing shows the new photos and videos in a grid, newest first by month, as the
+  timeline does (the same view, fed by thumbnails read from the folder or the device): Import
+  All copies them all; a selection (click, Ctrl+click, Shift+click, rubber band, Ctrl+A) offers
+  Import Selected. A photo's thumbnail is the one its EXIF block holds in its first 64 KiB, read
+  on one thread as tiles scroll into view; a photo without one is read whole and decoded in the
+  sandbox; videos show a placeholder for now. The grid's items are files, never the library's:
+  the selection actions do not see it.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

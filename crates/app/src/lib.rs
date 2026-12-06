@@ -25,6 +25,7 @@ pub mod people_source;
 mod pictures;
 pub mod places;
 pub mod replace;
+mod scanned_thumbnails;
 mod shotwell_edits;
 pub mod sidecars;
 pub mod source;

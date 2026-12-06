@@ -203,6 +203,16 @@ pub fn decode_photo_reduced(
     decode_in_sandbox(path, cancellable, Some(Fit::ShortEdge(short_edge)))
 }
 
+/// The thumbnail a JPEG's EXIF block holds, from `head`, the first bytes
+/// of its file: shown as the picture is, about `short_edge` pixels on its
+/// short side ([`fit`]). What a phone's photos show before they are
+/// imported, without reading them whole. Decoded in process, as the grid's
+/// JPEG thumbnails are; `None` if there is none or it does not decode.
+pub fn decode_exif_thumbnail(head: &[u8], short_edge: u32) -> Option<Thumbnail> {
+    let (thumbnail, orientation) = crate::metadata::exif_thumbnail(head)?;
+    jpeg::decode_shown(&thumbnail, Fit::ShortEdge(short_edge), Some(orientation))
+}
+
 /// An original's displayed pixels, resampled as `fit` says when given,
 /// else at full size. Resampled JPEGs decode in process when the [`jpeg`]
 /// fast path accepts them; everything else in a glycin sandbox.

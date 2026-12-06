@@ -53,7 +53,9 @@ use crate::{
     selection::Selection,
     share,
     shortcuts::{self, Command, Scope},
-    source::{ItemId, LibrarySource, LocalDateTime, MediaKind, NoThumbnail, TimelineItem},
+    source::{
+        ItemId, LibrarySource, LocalDateTime, LocalFuture, MediaKind, NoThumbnail, TimelineItem,
+    },
     thumbnails::{self, ThumbnailCache},
     tile::Tile,
 };
@@ -348,7 +350,10 @@ mod imp {
         pub(super) vadjustment: RefCell<Option<gtk::Adjustment>>,
         pub(super) vadjustment_handler: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) state: RefCell<State>,
+        /// The library, for the hover card: none for files not in it.
         pub(super) source: RefCell<Option<Rc<dyn LibrarySource>>>,
+        /// Where the thumbnails come from.
+        pub(super) fetch: RefCell<Option<Thumbnails>>,
         pub(super) thumbnails: Rc<RefCell<ThumbnailCache>>,
         pub(super) hover_card: OnceCell<Rc<HoverCard>>,
         /// The height of the frosted header the timeline scrolls under.
@@ -381,6 +386,7 @@ mod imp {
                     ..State::default()
                 }),
                 source: RefCell::default(),
+                fetch: RefCell::default(),
                 thumbnails: Rc::default(),
                 hover_card: OnceCell::new(),
                 top_inset: std::cell::Cell::new(0.0),
@@ -659,6 +665,10 @@ mod imp {
     }
 }
 
+/// Where a view's thumbnails come from: the thumbnail of an item at an
+/// edge, or why it has none.
+pub type Thumbnails = Rc<dyn Fn(ItemId, u32) -> LocalFuture<Result<gdk::Texture, NoThumbnail>>>;
+
 glib::wrapper! {
     pub struct TimelineView(ObjectSubclass<imp::TimelineView>)
         @extends gtk::Widget,
@@ -673,8 +683,25 @@ impl TimelineView {
         top_inset: f32,
         origin: Option<glister_profiler::ProfileScope>,
     ) -> Self {
-        let view: Self = glib::Object::new();
+        let library = Rc::clone(&source);
+        let view = Self::with_thumbnails(
+            Rc::new(move |id, edge| library.thumbnail(id, edge)),
+            top_inset,
+            origin,
+        );
         view.imp().source.replace(Some(source));
+        view
+    }
+
+    /// A view whose thumbnails come from `thumbnails` instead of the
+    /// library: files not in it yet, as a device's.
+    pub fn with_thumbnails(
+        thumbnails: Thumbnails,
+        top_inset: f32,
+        origin: Option<glister_profiler::ProfileScope>,
+    ) -> Self {
+        let view: Self = glib::Object::new();
+        view.imp().fetch.replace(Some(thumbnails));
         view.imp().top_inset.set(top_inset);
         view.imp().origin.set(origin);
         view
@@ -1236,14 +1263,14 @@ impl TimelineView {
                 false
             }
         });
-        let Some(source) = imp.source.borrow().clone() else {
+        let Some(fetch) = imp.fetch.borrow().clone() else {
             return;
         };
         for ((id, edge), index) in wanted {
             if let std::collections::hash_map::Entry::Vacant(entry) =
                 state.requests.entry((id, edge))
             {
-                let thumbnail = source.thumbnail(id, edge);
+                let thumbnail = fetch(id, edge);
                 let view = self.downgrade();
                 let task = glib::spawn_future_local(async move {
                     let thumbnail = thumbnail.await;

@@ -471,6 +471,26 @@ fn image_format(image_type: imagesize::ImageType) -> Option<ImageFormat> {
     })
 }
 
+/// The JPEG thumbnail a JPEG's EXIF block holds (its second IFD's), if
+/// `head`, the first bytes of the file, holds that block whole; with the
+/// orientation the picture is shown in, which the thumbnail shares.
+pub(crate) fn exif_thumbnail(head: &[u8]) -> Option<(Vec<u8>, Orientation)> {
+    let tiff = container::scan_jpeg(&mut std::io::Cursor::new(head))
+        .ok()?
+        .exif?;
+    let exif = parse_exif(tiff.clone())?;
+    let field = |tag| {
+        exif.get_field(tag, In::THUMBNAIL)?
+            .value
+            .get_uint(0)
+            .map(|value| value as usize)
+    };
+    let offset = field(Tag::JPEGInterchangeFormat)?;
+    let length = field(Tag::JPEGInterchangeFormatLength)?;
+    let jpeg = tiff.get(offset..offset.checked_add(length)?)?.to_vec();
+    Some((jpeg, orientation(&exif)))
+}
+
 /// The orientation an EXIF block (a TIFF structure) states: `Normal` when
 /// it states none or cannot be read.
 pub(crate) fn exif_orientation(tiff: Vec<u8>) -> Orientation {

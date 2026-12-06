@@ -193,7 +193,7 @@ fn capture_time(time: metadata::CaptureTime) -> Option<CaptureTime> {
 
 /// The wall-clock time a clock in `zone` showed at `unix`, without an
 /// offset: the zone is this computer's, not necessarily the camera's.
-fn wall_clock(unix: i64, zone: &TimeZone) -> Option<CaptureTime> {
+pub(crate) fn wall_clock(unix: i64, zone: &TimeZone) -> Option<CaptureTime> {
     let offset = zone.to_offset(Timestamp::from_second(unix).ok()?);
     Some(CaptureTime {
         local: LocalDateTime::from_seconds(unix + i64::from(offset.seconds())),

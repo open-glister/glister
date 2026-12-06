@@ -198,7 +198,7 @@ pub struct Sidecar {
 
 impl SourceFile {
     /// Its bytes and its sidecar's.
-    fn bytes(&self) -> u64 {
+    pub fn bytes(&self) -> u64 {
         self.size + self.sidecar.as_ref().map_or(0, |sidecar| sidecar.size)
     }
 
