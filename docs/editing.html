@@ -133,18 +133,18 @@ th{font-weight:600;background:var(--head)}
 
 <h2>2. Mockups</h2>
 <div class="tabs" role="tablist">
-  <button role="tab" aria-selected="true" data-m="mA">A · Card at the right</button>
-  <button role="tab" aria-selected="false" data-m="mB">B · Card at the bottom</button>
+  <button role="tab" aria-selected="false" data-m="mA">A · Card at the right (not chosen)</button>
+  <button role="tab" aria-selected="true" data-m="mB">B · Card at the bottom (chosen)</button>
   <button role="tab" aria-selected="false" data-m="mC">C · Crop and straighten</button>
   <button role="tab" aria-selected="false" data-m="mD">D · Red-eye</button>
 </div>
 
 <!-- A -->
-<section class="mock on" id="mA">
+<section class="mock" id="mA">
 <div class="win">
   <div class="pic"><svg><use href="#land"/></svg></div>
   <div class="hb glass"><span class="round">‹</span><span class="title">Sat 28 Nov 2026 · 18:42</span>
-    <span class="mid"><span class="btn">♡</span><span class="btn">⟲</span><span class="btn">⟳</span><span class="btn on">✎ Edit</span><span class="btn">Share ▾</span><span class="btn danger">🗑</span></span>
+    <span class="mid"><span class="btn">♡</span><span class="btn">⟲</span><span class="btn">⟳</span><span class="btn" title="Crop and straighten">⌗</span><span class="btn on">✎ Edit</span><span class="btn">Share ▾</span><span class="btn danger">🗑</span></span>
     <span class="sp"></span><span class="btn">☺</span><span class="btn">ⓘ</span><span class="btn">☰</span><span class="round">–</span><span class="round">✕</span></div>
   <aside class="card glass" id="cardA">
     <div class="top"><h4>Edit</h4><span class="sp"></span><span class="btn">✦ Auto</span><span class="btn">Compare</span></div>
@@ -159,22 +159,22 @@ th{font-weight:600;background:var(--head)}
     <div class="sl"><label>Tint</label><input type="range" min="-16" max="16" value="0"><output>0</output></div>
     <div class="sl"><label>Saturation</label><input type="range" min="-16" max="16" value="0"><output>0</output></div>
     <div class="sec">TOOLS</div>
-    <div class="tools"><span class="btn">⌗ Crop and straighten</span><span class="btn">◉ Red-eye</span></div>
+    <div class="tools"><span class="btn">◉ Red-eye</span></div>
     <div class="foot"><span class="btn danger">Revert to original</span><span class="sp"></span><span class="btn primary">Done</span></div>
   </aside>
 </div>
-<p class="caption">✎ Edit sits with the viewer's other actions, centred in the header, and toggles a frosted card where the inspector opens. The picture keeps its size and stays visible beside the card. Every change applies live and is one undo step (Ctrl+Z). <b>Done</b> closes the card, and Esc does the same: nothing needs saving. <b>Revert to original</b> clears every edit after a confirmation, and is undoable too. ⓘ and Edit replace each other, since both use the right-hand side. The filmstrip stays available, so the next photo can be edited without closing the card.</p>
+<p class="caption"><b>Not chosen</b> (kept for reference). ✎ Edit sits with the viewer's other actions, centred in the header, and toggles a frosted card where the inspector opens. The picture keeps its size and stays visible beside the card. Every change applies live and is one undo step (Ctrl+Z). <b>Done</b> closes the card, and Esc does the same: nothing needs saving. <b>Revert to original</b> clears every edit after a confirmation, and is undoable too. ⓘ and Edit replace each other, since both use the right-hand side. The filmstrip stays available, so the next photo can be edited without closing the card.</p>
 </section>
 
 <!-- B -->
-<section class="mock" id="mB">
+<section class="mock on" id="mB">
 <div class="win">
   <div class="pic"><svg><use href="#land"/></svg></div>
   <div class="hb glass"><span class="round">‹</span><span class="title">Sat 28 Nov 2026 · 18:42</span>
-    <span class="mid"><span class="btn">♡</span><span class="btn">⟲</span><span class="btn">⟳</span><span class="btn on">✎ Edit</span><span class="btn">Share ▾</span><span class="btn danger">🗑</span></span>
+    <span class="mid"><span class="btn">♡</span><span class="btn">⟲</span><span class="btn">⟳</span><span class="btn" title="Crop and straighten">⌗</span><span class="btn on">✎ Edit</span><span class="btn">Share ▾</span><span class="btn danger">🗑</span></span>
     <span class="sp"></span><span class="btn">☺</span><span class="btn">ⓘ</span><span class="btn">☰</span><span class="round">–</span><span class="round">✕</span></div>
   <aside class="card glass" id="cardB">
-    <div class="top"><div class="tabrow"><span class="on">Light</span><span>Colour</span><span>⌗ Crop</span><span>◉ Red-eye</span></div><span class="sp"></span><span class="btn">✦ Auto</span><span class="btn">Compare</span><span class="btn danger">Revert</span><span class="btn primary">Done</span></div>
+    <div class="top"><div class="tabrow"><span class="on">Light</span><span>Colour</span><span>◉ Red-eye</span></div><span class="sp"></span><span class="btn">✦ Auto</span><span class="btn">Compare</span><span class="btn danger">Revert</span><span class="btn primary">Done</span></div>
     <div class="cols">
       <div>
         <div class="hist" style="height:52px"><svg viewBox="0 0 256 64" preserveAspectRatio="none"><path d="M0 64 L0 60 C30 58 40 30 70 34 S110 10 130 22 S170 50 190 40 S230 8 256 30 L256 64Z" fill="currentColor" opacity=".35"/></svg><span class="h" style="left:6%"></span><span class="h w" style="left:94%"></span></div>
@@ -188,7 +188,7 @@ th{font-weight:600;background:var(--head)}
     </div>
   </aside>
 </div>
-<p class="caption">The same tools in a wide card over the bottom of the picture, in place of the filmstrip, one tab at a time. It hides less of the picture's sides, which suits portrait photos, but it covers the bottom third, where horizons and faces often sit. Tabs also mean one more click to go from Light to Colour.</p>
+<p class="caption"><b>Chosen.</b> ✎ Edit, with the viewer's other actions centred in the header, opens a wide frosted card over the bottom of the picture, in place of the filmstrip. It has one tab at a time: Light (levels and the four light sliders), Colour, and Red-eye, which enters its mode (D). Every change applies live and is one undo step (Ctrl+Z). <b>Done</b> or Esc closes the card, with nothing to save. <b>Revert</b> clears every edit after a confirmation, and is undoable too. <b>Compare</b> shows the original for as long as it is held, then the edited photo again. Crop is not in the card: it has its own ⌗ icon beside the rotate buttons (C).</p>
 </section>
 
 <!-- C -->
@@ -202,7 +202,7 @@ th{font-weight:600;background:var(--head)}
     <div class="sl"><label>Straighten</label><input type="range" min="-45" max="45" value="-3" step=".5"><output>−2.5°</output></div>
     <span class="btn">Reset</span><span class="btn">Cancel</span><span class="btn primary">Apply</span></div>
 </div>
-<p class="caption">Crop and straighten is a mode, reached from either card. The card shrinks to one bar of controls: the ratio (Free, Original, Square, 3:2, 4:3, 16:9, 5:4), portrait or landscape, and the angle. The picture gets the handles and a rule-of-thirds grid while you drag. The header keeps only the title and the window buttons. Apply and Enter return to the card, and Cancel and Esc return with nothing changed.</p>
+<p class="caption">Crop and straighten is a mode of its own, reached from the ⌗ icon beside the rotate buttons. That icon is in the viewer's header and in the timeline's header when exactly one photo is selected, as the rotate buttons are; it is not in the Edit card. The card shrinks to one bar of controls: the ratio (Free, Original, Square, 3:2, 4:3, 16:9, 5:4), portrait or landscape, and the angle. The picture gets the handles and a rule-of-thirds grid while you drag. The header keeps only the title and the window buttons. Apply and Enter return to the card, and Cancel and Esc return with nothing changed.</p>
 </section>
 
 <!-- D -->
@@ -222,8 +222,8 @@ th{font-weight:600;background:var(--head)}
 </section>
 
 <h2>3. Decisions</h2>
+<p class="muted">Decided (2026-12-06): crop and straighten has its own icon, always available on a viewed photo or a single selection. The other edits sit behind ✎ Edit, in the card at the bottom (B). Red-eye works as in D. Compare shows the original while held.</p>
 <ol>
-<li><b>Layout:</b> A (card at the right) or B (card at the bottom). A is recommended: every tool shows at once, and the picture's centre and bottom stay free.</li>
 <li><b>Where edits live:</b> in the library, as Shotwell's do now, and mirrored into the XMP sidecar where a standard exists (crop and orientation; Camera Raw's <code>crs:</code> keys for the rest, which darktable and digiKam read only in part). Or the library only.</li>
 <li><b>Batch:</b> "Copy edits" and "Paste edits" on a selection, later or with the first version.</li>
 <li><b>Auto:</b> port Shotwell's auto-enhance, which keeps results identical to an edit made there, or write our own.</li>
