@@ -44,6 +44,22 @@ fn switch_row(title: &str) -> (gtk::Box, gtk::Switch) {
     (row, switch)
 }
 
+/// A warning in a card: an icon and `text`, in the theme's warning
+/// colour.
+pub(crate) fn warning(text: &str) -> gtk::Box {
+    let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
+    icon.set_valign(gtk::Align::Start);
+    let label = gtk::Label::new(Some(text));
+    label.set_xalign(0.0);
+    label.set_wrap(true);
+    label.set_hexpand(true);
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    row.add_css_class("settings-warning");
+    row.append(&icon);
+    row.append(&label);
+    row
+}
+
 fn explanation(text: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
     label.add_css_class("card-subtitle");
@@ -270,7 +286,8 @@ impl SettingsPage {
         card.add_css_class("settings-card");
         card.append(&row);
         card.append(&explanation(
-            "Glister finds and groups faces on this computer; nothing leaves it.",
+            "Glister finds and groups faces locally, on this computer: no photo or face \
+             ever leaves it.",
         ));
         card.append(&status);
         card.append(&delete);
@@ -418,7 +435,7 @@ impl SettingsPage {
             if status == ScanStatus::Off {
                 "The face scan has not started yet.".to_owned()
             } else {
-                "Every photo is scanned.".to_owned()
+                "Every photo is scanned, locally: nothing left this computer.".to_owned()
             }
         });
         self.status.set_label(&text);

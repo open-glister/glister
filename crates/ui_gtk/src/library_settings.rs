@@ -37,13 +37,8 @@ fn label(text: &str, class: &str) -> gtk::Label {
     label
 }
 
-/// What the folder card says of `folder`.
-fn folder_text(folder: Option<&PathBuf>) -> String {
-    match folder {
-        Some(folder) => folder.display().to_string(),
-        None => "No library folder yet: one is chosen at the first import.".to_owned(),
-    }
-}
+/// What the folder's field says while there is no folder yet.
+const NO_FOLDER: &str = "None yet: one is chosen at the first import";
 
 /// "12 photos and videos added where they are." and the rest, one fact a
 /// line.
@@ -117,7 +112,8 @@ pub struct LibrarySettings {
     pub widget: gtk::Box,
     source: Rc<dyn LibrarySource>,
     notifications: Notifications,
-    folder: gtk::Label,
+    /// The folder's path, read-only: changed with [`Self::change`].
+    folder: gtk::Entry,
     change: gtk::Button,
     look: gtk::Button,
     found: gtk::Label,
@@ -146,19 +142,27 @@ impl LibrarySettings {
         notifications: &Notifications,
         heading: gtk::Label,
     ) -> Rc<Self> {
-        let folder = label("", "settings-title");
-        folder.set_selectable(true);
+        // A path field and its button, as a file chooser shows them; the
+        // path can be selected and copied, not typed.
+        let folder = gtk::Entry::new();
+        folder.set_editable(false);
+        folder.set_hexpand(true);
+        folder.set_placeholder_text(Some(NO_FOLDER));
+        folder.set_primary_icon_name(Some("folder-symbolic"));
+        folder.update_property(&[gtk::accessible::Property::Label("Library folder")]);
         let change = gtk::Button::with_label("Change Folder…");
+        let path_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        path_row.add_css_class("linked");
+        path_row.append(&folder);
+        path_row.append(&change);
         let look = gtk::Button::with_label("Look for New Files");
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        buttons.append(&change);
-        buttons.append(&look);
+        look.set_halign(gtk::Align::Start);
         let found = label("", "scan-status");
         found.set_visible(false);
         let folder_card = gtk::Box::new(gtk::Orientation::Vertical, 8);
         folder_card.add_css_class("settings-card");
-        folder_card.append(&label("Library folder", "card-subtitle"));
-        folder_card.append(&folder);
+        folder_card.append(&label("Library folder", "settings-title"));
+        folder_card.append(&path_row);
         folder_card.append(&label(
             "Imports are copied into this folder. If you moved it, or copied it to another \
              disk, choose it where it is now: Glister finds your photos and videos there, and \
@@ -166,7 +170,7 @@ impl LibrarySettings {
              Glister, where they are.",
             "card-subtitle",
         ));
-        folder_card.append(&buttons);
+        folder_card.append(&look);
         folder_card.append(&found);
 
         let leave = gtk::CheckButton::with_label("Don\u{2019}t touch my files");
@@ -306,7 +310,12 @@ impl LibrarySettings {
     }
 
     fn show_folder(&self, folder: Option<PathBuf>) {
-        self.folder.set_label(&folder_text(folder.as_ref()));
+        self.folder.set_text(
+            &folder
+                .as_ref()
+                .map(|folder| folder.display().to_string())
+                .unwrap_or_default(),
+        );
         self.look.set_visible(folder.is_some());
         self.change.set_label(if folder.is_some() {
             "Change Folder…"

@@ -80,8 +80,7 @@ pub(crate) fn video_rescaling_card(
     title.set_xalign(0.0);
     let intro = gtk::Label::new(Some(
         "How “Shrink…” in Heavy videos re-encodes large videos. Nothing is re-encoded \
-         until you select videos there and ask. The sound is always kept as it is, and the \
-         originals go to the Trash.",
+         until you select videos there and ask. The sound is always kept as it is.",
     ));
     let explanation = gtk::Label::new(Some(codec_text(VideoCodec::default())));
     let quality_explanation = gtk::Label::new(Some(
@@ -142,6 +141,10 @@ pub(crate) fn video_rescaling_card(
     card.add_css_class("settings-card");
     card.append(&title);
     card.append(&intro);
+    card.append(&crate::settings_page::warning(
+        "Re-encoding moves the originals to the Trash: they can be restored from \
+         there for 30 days, then they are deleted for good.",
+    ));
     card.append(&codecs);
     card.append(&explanation);
     card.append(&quality_row);

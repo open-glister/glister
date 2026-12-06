@@ -90,7 +90,7 @@ pub(crate) fn rescaling_card(
     title.set_xalign(0.0);
     let intro = gtk::Label::new(Some(
         "How “Shrink…” in Heavy pictures makes large photos smaller. Nothing is \
-         shrunk until you select photos there and ask; their originals go to the Trash.",
+         shrunk until you select photos there and ask.",
     ));
     let explanation = gtk::Label::new(Some(mode_text(PhotoEncoding::default())));
     for label in [&intro, &explanation] {
@@ -136,6 +136,10 @@ pub(crate) fn rescaling_card(
     card.add_css_class("settings-card");
     card.append(&title);
     card.append(&intro);
+    card.append(&crate::settings_page::warning(
+        "Shrinking moves the originals to the Trash: they can be restored from \
+         there for 30 days, then they are deleted for good.",
+    ));
     card.append(&modes);
     card.append(&explanation);
     card.append(&edge_row);

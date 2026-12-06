@@ -1553,7 +1553,7 @@ fn people_shows_everyone_and_opens_a_person_and_a_group() {
     assert!(label_shown(&root, "Grace?"), "the group asks about Grace");
     assert!(label_shown(
         &root,
-        "Paused on battery: 3 of 10 photos done."
+        "Paused on battery: 3 of 10 photos done locally."
     ));
     let avatars = descendants::<FaceAvatar>(&root);
     assert_eq!(avatars.iter().filter(|avatar| avatar.has_crop()).count(), 3);
@@ -2316,7 +2316,12 @@ fn the_library_keeps_its_files_organised_only_once_confirmed() {
     WidgetExt::activate_action(&window, "win.settings", None).expect("settings");
     run_for(Duration::from_millis(100));
     let root = window.clone().upcast::<gtk::Widget>();
-    assert!(label_shown(&root, "/home/user/Pictures"));
+    // The folder shows in a path field, read-only.
+    let folder = descendants::<gtk::Entry>(&root)
+        .into_iter()
+        .find(|entry| entry.is_drawable() && entry.text() == "/home/user/Pictures")
+        .expect("the library folder's field");
+    assert!(!folder.is_editable());
     let leave = check_labelled(&root, "Don\u{2019}t touch my files");
     let organise = check_labelled(&root, "Keep my library organised");
     assert!(

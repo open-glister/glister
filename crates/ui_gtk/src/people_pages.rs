@@ -70,14 +70,14 @@ pub fn scan_text(status: &ScanStatus) -> Option<String> {
             total,
             paused: false,
         } => Some(format!(
-            "Looking for faces: {scanned} of {total} photos done."
+            "Looking for faces locally: {scanned} of {total} photos done."
         )),
         ScanStatus::Scanning {
             scanned,
             total,
             paused: true,
         } => Some(format!(
-            "Paused on battery: {scanned} of {total} photos done."
+            "Paused on battery: {scanned} of {total} photos done locally."
         )),
         ScanStatus::Failed(error) => Some(format!("The face scan stopped: {error}")),
     }
@@ -1645,7 +1645,7 @@ mod tests {
                 paused: true
             })
             .as_deref(),
-            Some("Paused on battery: 3 of 10 photos done.")
+            Some("Paused on battery: 3 of 10 photos done locally.")
         );
         assert_eq!(count(1, "photo", "photos"), "1 photo");
         assert_eq!(count(2, "photo", "photos"), "2 photos");

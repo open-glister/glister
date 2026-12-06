@@ -611,6 +611,12 @@ eventcover {
     font-weight: bold;
 }
 
+/* A warning in a settings card: what an action does to the originals. */
+.settings-warning {
+    color: @warning_color;
+    font-weight: bold;
+}
+
 .settings-card {
     padding: 14px 16px;
     border-radius: 12px;
