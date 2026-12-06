@@ -146,3 +146,24 @@ fn the_timelines_crop_button_crops_the_one_photo_selected() {
     window.close();
     run_for(Duration::from_millis(50));
 }
+
+#[gtk::test]
+fn undoing_a_rotation_under_the_mode_closes_it_storing_nothing() {
+    let library = Rc::new(SmallLibrary::new(photos()));
+    let (window, root) = small_window(Rc::clone(&library));
+    open_first_photo(&root);
+    assert!(press_shortcut(&window, "<Control>r"));
+    run_for(Duration::from_millis(100));
+    button_labelled(&root, TITLE).expect("⌗").emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert!(label_shown(&root, TITLE));
+
+    // Its box is in the photo's previous orientation.
+    assert!(press_shortcut(&window, "<Control>z"));
+    run_for(Duration::from_millis(100));
+    assert!(!label_shown(&root, TITLE));
+    assert!(viewer_shown(&root));
+    assert!(library.crops_stored.borrow().is_empty());
+    window.close();
+    run_for(Duration::from_millis(50));
+}

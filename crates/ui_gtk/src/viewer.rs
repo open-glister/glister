@@ -761,6 +761,8 @@ impl Viewer {
         if !self.is_open() || self.current().is_none_or(|item| item.id != id) {
             return;
         }
+        // The keys go to the viewer again, not to a header button.
+        self.picture.grab_focus();
         let editing = self.edit_card.item() == Some(id);
         self.edit_card.widget.set_visible(editing);
         match closed.picture {
@@ -830,8 +832,12 @@ impl Viewer {
 
     /// The photos `ids` were rotated: the viewer shows them turned. The
     /// picture shown stays until its turned one is decoded, then is
-    /// fitted afresh. The Edit card opens again on its photo, turned.
+    /// fitted afresh. The Edit card opens again on its photo, turned. The
+    /// crop mode closes: its box is in the photo's previous orientation.
     pub fn turned(self: &Rc<Self>, ids: &HashSet<ItemId>) {
+        if self.crop_mode.item().is_some_and(|id| ids.contains(&id)) {
+            self.crop_mode.cancel();
+        }
         {
             let mut state = self.state.borrow_mut();
             if !state.open {

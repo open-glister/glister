@@ -634,8 +634,15 @@ impl CropMode {
     }
 
     /// The photo's edits changed under the mode, as an undo: it shows
-    /// them.
+    /// them, and Apply stores the box shown if it differs from the crop
+    /// the photo has now.
     pub fn refresh(self: &Rc<Self>) {
+        {
+            let mut state = self.state.borrow_mut();
+            if let Some(editor) = &state.editor {
+                state.initial = Some(editor.crop());
+            }
+        }
         self.render();
     }
 
