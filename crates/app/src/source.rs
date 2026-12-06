@@ -2044,6 +2044,12 @@ impl LibrarySource for StoreSource {
             folder_import::scan(&library, &source, device, &cancel, &|step| {
                 let _ = steps.force_send(scan_step(step));
             })
+            // Shown as the interface needs it, here: reading the time zone
+            // may read the disk.
+            .map(|scan| {
+                let shown = folder_scan(&scan);
+                (scan, shown)
+            })
         });
         let kept = Rc::clone(&self.folder_scan);
         self.scanned.take();
@@ -2052,8 +2058,8 @@ impl LibrarySource for StoreSource {
             while let Ok(next) = stepped.recv().await {
                 step(next);
             }
-            let scan = match scan.recv().await {
-                Ok(Ok(scan)) => scan,
+            let (scan, shown) = match scan.recv().await {
+                Ok(Ok(read)) => read,
                 Ok(Err(ImportError::Cancelled)) => return Ok(None),
                 Ok(Err(error)) => return Err(error.to_string()),
                 Err(_) => return Err("Cannot read the folder or the device.".to_owned()),
@@ -2063,7 +2069,6 @@ impl LibrarySource for StoreSource {
                 scan.new.len(),
                 started.elapsed().as_secs_f64() * 1000.0
             );
-            let shown = folder_scan(&scan);
             scanned.replace(scan.new.clone());
             kept.replace(Some(scan));
             Ok(Some(shown))

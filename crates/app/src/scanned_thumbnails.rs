@@ -110,6 +110,8 @@ fn thumbnail(file: &gio::File, kind: MediaKind, size: u64, short_edge: u32) -> O
     // The rest of it, after its head, into a file for the sandbox to read.
     let mut whole = tempfile::NamedTempFile::new().ok()?;
     io::Write::write_all(&mut whole, &head).ok()?;
-    io::copy(&mut stream, &mut whole).ok()?;
+    // No more than it was listed with: a file still being written stops
+    // there, and does not decode.
+    io::copy(&mut stream.take(MAX_WHOLE - head.len() as u64), &mut whole).ok()?;
     decode_photo_reduced(whole.path(), &gio::Cancellable::new(), short_edge).ok()
 }

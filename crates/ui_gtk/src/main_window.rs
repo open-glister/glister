@@ -2367,7 +2367,13 @@ impl Navigation {
                     true
                 }
                 // The files to import, not the library's.
-                None if self.current.get() == Page::FolderImport => self.folder_import.choose_all(),
+                None if matches!(
+                    self.current.get(),
+                    Page::FolderImport | Page::DeviceImport(_)
+                ) =>
+                {
+                    self.folder_import.choose_all()
+                }
                 None => self.selection.activate(Action::SelectAll),
             },
             Command::SelectNone => match self.shown_face_grid() {

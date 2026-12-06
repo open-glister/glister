@@ -73,6 +73,8 @@ pub struct FolderImportPage {
     chosen: gtk::Label,
     /// What the scan found.
     scan: RefCell<FolderScan>,
+    /// Scans so far: the number of the last one.
+    scans: Cell<u32>,
     source: Rc<dyn LibrarySource>,
     notifications: Notifications,
     /// The folder's name.
@@ -147,15 +149,27 @@ fn chosen_text(chosen: usize, new: usize, bytes: u64) -> String {
     }
 }
 
-/// The new files of `scan` as the grid shows them, newest first, each
-/// numbered as the scan numbers it.
-fn grid_items(scan: &FolderScan) -> Vec<TimelineItem> {
+/// The grid's id of the new file numbered `index` by the scan numbered
+/// `scan`: each scan's own, so the grid never takes a thumbnail it kept
+/// of another scan's file for one of this scan's.
+fn grid_id(scan: u32, index: usize) -> ItemId {
+    ItemId(u64::from(scan) << 32 | index as u64)
+}
+
+/// The number the scan gave the file shown as `id`.
+fn scan_index(id: ItemId) -> u32 {
+    id.0 as u32
+}
+
+/// The new files of the scan numbered `number` as the grid shows them,
+/// newest first.
+fn grid_items(number: u32, scan: &FolderScan) -> Vec<TimelineItem> {
     let mut items: Vec<TimelineItem> = scan
         .files
         .iter()
         .enumerate()
         .map(|(index, file)| TimelineItem {
-            id: ItemId(index as u64),
+            id: grid_id(number, index),
             captured_at: file.modified.unwrap_or(LocalDateTime(0)),
             aspect_ratio: 1.0,
             kind: file.kind,
@@ -351,7 +365,7 @@ impl FolderImportPage {
         // The thumbnails are read from the folder or the device itself.
         let thumbnails = {
             let source = Rc::clone(&source);
-            Rc::new(move |id: ItemId, edge| source.scanned_thumbnail(id.0 as u32, edge))
+            Rc::new(move |id: ItemId, edge| source.scanned_thumbnail(scan_index(id), edge))
         };
         let files = TimelineView::with_thumbnails(thumbnails, 0.0, None);
         files.set_style(TileStyle::Square);
@@ -384,6 +398,7 @@ impl FolderImportPage {
             files,
             chosen,
             scan: RefCell::default(),
+            scans: Cell::new(0),
             source,
             notifications: notifications.clone(),
             heading,
@@ -516,7 +531,7 @@ impl FolderImportPage {
         self.files
             .selected_items()
             .iter()
-            .map(|item| item.id.0 as u32)
+            .map(|item| scan_index(item.id))
             .collect()
     }
 
@@ -616,7 +631,8 @@ impl FolderImportPage {
                     page.summary.set_label(&summary_text(&scan));
                     page.details.set_label(&details_text(&scan));
                     let new = !scan.files.is_empty();
-                    page.files.set_items(grid_items(&scan));
+                    page.scans.set(page.scans.get().wrapping_add(1));
+                    page.files.set_items(grid_items(page.scans.get(), &scan));
                     page.scan.replace(scan);
                     page.show_state(State::Ready);
                     page.show_chosen();

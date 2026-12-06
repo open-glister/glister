@@ -3507,8 +3507,11 @@ fn the_new_files_show_and_import_all_or_only_those_selected() {
     // Newest first, each numbered as the scan numbers it, none selected:
     // Import All is the way.
     let grid = shown_timeline(&root);
-    let ids: Vec<u64> = grid.items().iter().map(|item| item.id.0).collect();
-    assert_eq!(ids, [3, 2, 1, 0]);
+    let numbers =
+        |grid: &TimelineView| -> Vec<u64> { grid.items().iter().map(|item| item.id.0).collect() };
+    let first = numbers(&grid);
+    let indices: Vec<u32> = first.iter().map(|id| *id as u32).collect();
+    assert_eq!(indices, [3, 2, 1, 0]);
     assert!(selected(&grid).is_empty());
     assert!(label_starting(&root, "Import them all, or select those to import").is_some());
     assert!(header_button(&root, "Import All").is_some());
@@ -3530,8 +3533,12 @@ fn the_new_files_show_and_import_all_or_only_those_selected() {
     chosen.sort_unstable();
     assert_eq!(chosen, [1, 3]);
 
-    // Read again, Ctrl+A selects them all; Import All takes every one.
+    // Read again, its tiles are its own: none takes a thumbnail kept of
+    // the last scan's file of the same number. Ctrl+A selects them all;
+    // Import All takes every one.
     read();
+    let second = numbers(&shown_timeline(&root));
+    assert!(second.iter().all(|id| !first.contains(id)));
     assert!(press_shortcut(&window, "<Control>a"));
     assert_eq!(selected(&shown_timeline(&root)).len(), 4);
     header_button(&root, "Import All")
