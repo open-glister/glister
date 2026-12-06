@@ -569,8 +569,28 @@ pub struct CropFrame {
     pub pixel_height: f64,
 }
 
-/// A photo open in the Edit card or the crop mode. Its pictures are
-/// rendered off the GTK thread.
+/// A red-eye fix: a disc of the photo's stored pixels, as the library
+/// keeps it. The interface hands it back untouched, and asks the editor
+/// where it shows ([`PhotoEditor::shown_eye`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoredEye {
+    pub x: i32,
+    pub y: i32,
+    /// At least 1.
+    pub radius: i32,
+}
+
+/// A disc on the photo shown with every edit: its centre as fractions of
+/// the photo's width and height, its radius as a fraction of its height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShownEye {
+    pub x: f64,
+    pub y: f64,
+    pub radius: f64,
+}
+
+/// A photo open in the Edit card, the crop mode or the red-eye mode. Its
+/// pictures are rendered off the GTK thread.
 pub trait PhotoEditor {
     /// The photo's colour adjustments, as the library holds them now.
     fn colours(&self) -> Colours;
@@ -593,6 +613,16 @@ pub trait PhotoEditor {
     /// what the crop mode shows. Only the newest picture asked for is
     /// rendered, as with [`PhotoEditor::preview`].
     fn straightened(&self, degrees: f64) -> LocalFuture<Option<gdk::Texture>>;
+    /// The photo's red-eye fixes, as the library holds them now.
+    fn red_eyes(&self) -> Vec<StoredEye>;
+    /// The fix of the disc `eye` of the photo shown, with its edits now.
+    fn stored_eye(&self, eye: ShownEye) -> StoredEye;
+    /// Where the fix `eye` shows on the photo, with its edits now.
+    fn shown_eye(&self, eye: StoredEye) -> ShownEye;
+    /// The photo with every edit, its red-eye fixes being `eyes`: what
+    /// the red-eye mode shows. Only the newest picture asked for is
+    /// rendered, as with [`PhotoEditor::preview`].
+    fn with_red_eyes(&self, eyes: Vec<StoredEye>) -> LocalFuture<Option<gdk::Texture>>;
 }
 
 /// One photo or video on the timeline.
@@ -1216,6 +1246,14 @@ pub trait LibrarySource {
     /// Gives the photo `id` the straightening and crop `crop`, as
     /// [`LibrarySource::set_colours`] stores colours.
     fn set_crop(&self, id: ItemId, crop: Crop) -> LocalFuture<Result<EditsChanged, String>>;
+
+    /// Gives the photo `id` the red-eye fixes `eyes`, in place of its
+    /// own, as [`LibrarySource::set_colours`] stores colours.
+    fn set_red_eyes(
+        &self,
+        id: ItemId,
+        eyes: Vec<StoredEye>,
+    ) -> LocalFuture<Result<EditsChanged, String>>;
 
     /// Clears every edit of the photo `id`, Shotwell's included, as
     /// [`LibrarySource::set_colours`] stores an edit.

@@ -32,7 +32,7 @@ use crate::source::{
     ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime,
     LocalFuture, MediaKind, OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling,
     RemovedDuplicates, Rotated, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate,
-    StoredEdits, StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoRescaling,
+    StoredEdits, StoredEye, StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoRescaling,
 };
 
 mod memory_events;
@@ -1019,6 +1019,16 @@ impl LibrarySource for DemoSource {
     }
 
     fn set_crop(&self, _id: ItemId, _crop: Crop) -> LocalFuture<Result<EditsChanged, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library's pictures cannot be edited.".to_owned(),
+        )))
+    }
+
+    fn set_red_eyes(
+        &self,
+        _id: ItemId,
+        _eyes: Vec<StoredEye>,
+    ) -> LocalFuture<Result<EditsChanged, String>> {
         Box::pin(std::future::ready(Err(
             "The demo library's pictures cannot be edited.".to_owned(),
         )))

@@ -34,7 +34,9 @@
 //! The ⌗ button beside the rotate buttons opens the crop mode
 //! ([`crate::crop_mode`]) on a photo: the header keeps only its title and
 //! the window's buttons, and ← and → stay on the photo until Apply,
-//! Enter, Cancel or Esc; the Edit card, if open, comes back after.
+//! Enter, Cancel or Esc; the Edit card, if open, comes back after. The
+//! card's Red-eye opens the red-eye mode ([`crate::red_eye_mode`]) the
+//! same way.
 //!
 //! A video plays as it is shown, under its controls, which come and go
 //! with the header ([`crate::video_player`]); leaving it stops it. A
@@ -80,13 +82,14 @@ use crate::{
     notifications::Notifications,
     people_pages::PeopleContext,
     picture_view::PictureView,
+    red_eye_mode::RedEyeMode,
     screen_copy::screen_copy_job,
     share::{Share, ShareMenu},
     shortcuts::{self, Command, Scope},
     slideshow::{self, Controls, Slideshow},
     source::{
         Colours, Crop, ItemId, LibrarySource, LocalDateTime, LocalFuture, MediaKind, NoThumbnail,
-        PhotoEditor, TimelineItem, Turn,
+        PhotoEditor, StoredEye, TimelineItem, Turn,
     },
     thumbnails::{self, ThumbnailCache},
     tile::Tile,
@@ -245,6 +248,7 @@ pub struct Viewer {
     edit_card: Rc<EditCard>,
     /// The crop mode, and what the header hides while it is open.
     crop_mode: Rc<CropMode>,
+    red_eye_mode: Rc<RedEyeMode>,
     back_button: gtk::Button,
     header_actions: HeaderActions,
     header_controls: gtk::Box,
@@ -403,6 +407,7 @@ impl Viewer {
         let controls = Controls::default();
         let edit_card = EditCard::new(&picture, notifications);
         let crop_mode = CropMode::new(&picture, notifications);
+        let red_eye_mode = RedEyeMode::new(&picture, notifications);
 
         let widget = GlassFrame::new(&picture);
         widget.add_css_class("viewer");
@@ -431,14 +436,19 @@ impl Viewer {
                 },
             );
         }
-        // Over every other pane but its bar, below the header.
-        widget.add_pane(&crop_mode.area, Pane::Clear);
-        widget.add_pane(
-            &crop_mode.bar,
-            Pane::Frosted {
-                corner_radius: crop_mode::BAR_RADIUS,
-            },
-        );
+        // Over every other pane but their bars, below the header.
+        for (area, bar) in [
+            (&crop_mode.area, &crop_mode.bar),
+            (&red_eye_mode.area, &red_eye_mode.bar),
+        ] {
+            widget.add_pane(area, Pane::Clear);
+            widget.add_pane(
+                bar,
+                Pane::Frosted {
+                    corner_radius: crop_mode::BAR_RADIUS,
+                },
+            );
+        }
         widget.set_visible(false);
 
         let viewer = Rc::new(Self {
@@ -457,6 +467,7 @@ impl Viewer {
             edit_button,
             edit_card,
             crop_mode,
+            red_eye_mode,
             back_button: back.clone(),
             header_actions: actions,
             header_controls,
@@ -601,7 +612,7 @@ impl Viewer {
     /// The photo shown, if it may be rotated: not a video, which plays
     /// as its file says, nor a photo whose original is missing.
     pub fn to_rotate(&self) -> Option<TimelineItem> {
-        if self.crop_mode.item().is_some() {
+        if self.mode_item().is_some() {
             return None;
         }
         let state = self.state.borrow();
@@ -682,38 +693,81 @@ impl Viewer {
         let Some(item) = self.to_rotate() else {
             return false;
         };
-        // The Edit card's photo is decoded already.
+        let editor = self.mode_editor(item.id);
+        self.enter_mode("Crop and straighten");
+        self.crop_mode.open(item.id, editor);
+        true
+    }
+
+    /// Sets what stores a photo's red-eye fixes, as the red-eye mode
+    /// applies them: one step to undo.
+    pub fn connect_red_eyes(&self, apply: impl Fn(ItemId, Vec<StoredEye>) + 'static) {
+        self.red_eye_mode.connect_apply(apply);
+    }
+
+    /// Opens the red-eye mode on the photo shown, if it may be edited:
+    /// whether it is open.
+    fn red_eye_shown(self: &Rc<Self>) -> bool {
+        if self.red_eye_mode.item().is_some() {
+            return true;
+        }
+        let Some(item) = self.to_rotate() else {
+            return false;
+        };
+        let editor = self.mode_editor(item.id);
+        self.enter_mode("Red-eye");
+        self.red_eye_mode.open(item.id, editor);
+        true
+    }
+
+    /// The photo the crop or the red-eye mode is open on.
+    fn mode_item(&self) -> Option<ItemId> {
+        self.crop_mode.item().or_else(|| self.red_eye_mode.item())
+    }
+
+    /// Closes the crop or the red-eye mode, leaving the photo as it was.
+    fn cancel_mode(&self) {
+        self.crop_mode.cancel();
+        self.red_eye_mode.cancel();
+    }
+
+    /// The editor of the photo `id`, for a mode: the Edit card's, decoded
+    /// already, once what it shows is stored.
+    fn mode_editor(&self, id: ItemId) -> LocalFuture<Result<Rc<dyn PhotoEditor>, String>> {
         self.edit_card.flush();
-        let editor: LocalFuture<Result<Rc<dyn PhotoEditor>, String>> = match self
+        match self
             .edit_card
             .editor()
-            .filter(|_| self.edit_card.item() == Some(item.id))
+            .filter(|_| self.edit_card.item() == Some(id))
         {
             Some(editor) => Box::pin(std::future::ready(Ok(editor))),
-            None => self.source.edit(item.id, self.edit_edge()),
-        };
+            None => self.source.edit(id, self.edit_edge()),
+        }
+    }
+
+    /// A mode opens: it alone shows over the photo, and the header keeps
+    /// only its `title` and the window's buttons.
+    fn enter_mode(self: &Rc<Self>, title: &str) {
         self.edit_card.widget.set_visible(false);
         self.faces_button.set_active(false);
         self.info_button.set_active(false);
         self.set_filmstrip(false);
         self.motion.reveal(false);
-        self.set_cropping(true);
-        self.crop_mode.open(item.id, editor);
-        true
+        self.set_mode_header(Some(title));
     }
 
-    /// The header keeps only its title and the window's buttons while
-    /// cropping.
-    fn set_cropping(&self, cropping: bool) {
+    /// The header keeps only `title`, if any, and the window's buttons
+    /// while a mode is open.
+    fn set_mode_header(&self, title: Option<&str>) {
         for widget in [
             self.back_button.upcast_ref::<gtk::Widget>(),
             self.header_actions.upcast_ref(),
             self.header_controls.upcast_ref(),
         ] {
-            widget.set_visible(!cropping);
+            widget.set_visible(title.is_none());
         }
-        if cropping {
-            self.title.set_label("Crop and straighten");
+        if let Some(title) = title {
+            self.title.set_label(title);
         } else if let Some(item) = self.current() {
             self.show_title(&item);
         }
@@ -729,7 +783,19 @@ impl Viewer {
         let weak = Rc::downgrade(self);
         self.crop_mode.connect_closed(move |id, closed| {
             if let Some(viewer) = weak.upgrade() {
-                viewer.crop_closed(id, closed);
+                viewer.mode_closed(id, closed);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.red_eye_mode.connect_closed(move |id, closed| {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.mode_closed(id, closed);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.edit_card.connect_red_eye(move || {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.red_eye_shown();
             }
         });
         // Enter applies, unless a control of the bar takes it.
@@ -744,20 +810,26 @@ impl Viewer {
                     | gdk::ModifierType::ALT_MASK
                     | gdk::ModifierType::SHIFT_MASK,
             ) && let Some(viewer) = weak.upgrade()
-                && viewer.crop_mode.item().is_some()
             {
-                viewer.crop_mode.apply();
-                return glib::Propagation::Stop;
+                if viewer.crop_mode.item().is_some() {
+                    viewer.crop_mode.apply();
+                    return glib::Propagation::Stop;
+                }
+                if viewer.red_eye_mode.item().is_some() {
+                    viewer.red_eye_mode.apply();
+                    return glib::Propagation::Stop;
+                }
             }
             glib::Propagation::Proceed
         });
         self.widget.add_controller(keys);
     }
 
-    /// The crop mode closed on the photo `id`: the viewer shows it as
-    /// cropped, or as it was, and the Edit card comes back if it was open.
-    fn crop_closed(self: &Rc<Self>, id: ItemId, closed: Closed) {
-        self.set_cropping(false);
+    /// The crop or the red-eye mode closed on the photo `id`: the viewer
+    /// shows it as applied, or as it was, and the Edit card comes back if
+    /// it was open.
+    fn mode_closed(self: &Rc<Self>, id: ItemId, closed: Closed) {
+        self.set_mode_header(None);
         if !self.is_open() || self.current().is_none_or(|item| item.id != id) {
             return;
         }
@@ -787,7 +859,7 @@ impl Viewer {
             None => {
                 self.show_current(
                     Instant::now(),
-                    "viewer: crop closed, full resolution",
+                    "viewer: mode closed, full resolution",
                     false,
                 );
                 if editing && !closed.applied {
@@ -827,16 +899,19 @@ impl Viewer {
         if self.crop_mode.item().is_some_and(|id| ids.contains(&id)) {
             self.crop_mode.refresh();
         }
+        if self.red_eye_mode.item().is_some_and(|id| ids.contains(&id)) {
+            self.red_eye_mode.refresh();
+        }
         self.redraw(ids, "viewer: edited, full resolution");
     }
 
     /// The photos `ids` were rotated: the viewer shows them turned. The
     /// picture shown stays until its turned one is decoded, then is
     /// fitted afresh. The Edit card opens again on its photo, turned. The
-    /// crop mode closes: its box is in the photo's previous orientation.
+    /// crop or red-eye mode closes: it maps the photo as it was turned.
     pub fn turned(self: &Rc<Self>, ids: &HashSet<ItemId>) {
-        if self.crop_mode.item().is_some_and(|id| ids.contains(&id)) {
-            self.crop_mode.cancel();
+        if self.mode_item().is_some_and(|id| ids.contains(&id)) {
+            self.cancel_mode();
         }
         {
             let mut state = self.state.borrow_mut();
@@ -931,7 +1006,7 @@ impl Viewer {
     /// Whether the Edit card or the crop mode shows its own pictures of
     /// `id`.
     fn previews(&self, id: ItemId) -> bool {
-        self.edit_card.item() == Some(id) || self.crop_mode.item() == Some(id)
+        self.edit_card.item() == Some(id) || self.mode_item() == Some(id)
     }
 
     /// Asks to mark the item shown as a favourite, or no longer. Whether an
@@ -988,8 +1063,8 @@ impl Viewer {
     /// slideshow waiting for the next item's picture waits for the new
     /// next one's instead.
     pub fn remove(self: &Rc<Self>, ids: &HashSet<ItemId>) {
-        if self.crop_mode.item().is_some_and(|id| ids.contains(&id)) {
-            self.crop_mode.cancel();
+        if self.mode_item().is_some_and(|id| ids.contains(&id)) {
+            self.cancel_mode();
         }
         let (shown_left, none_left, due) = {
             let mut state = self.state.borrow_mut();
@@ -1296,7 +1371,7 @@ impl Viewer {
             state.direction = 1;
             state.items.len()
         };
-        self.crop_mode.cancel();
+        self.cancel_mode();
         self.edit_card.close();
         self.faces_button.set_active(false);
         self.info_button.set_active(false);
@@ -1401,8 +1476,8 @@ impl Viewer {
         if !open {
             return false;
         }
-        if self.crop_mode.item().is_some() {
-            self.crop_mode.cancel();
+        if self.mode_item().is_some() {
+            self.cancel_mode();
         } else if self.edit_card.item().is_some() {
             self.edit_card.close();
         } else if slideshow_alone == Some(false) {
@@ -1432,7 +1507,7 @@ impl Viewer {
             (id, state.origin.take().and_then(|origin| origin.upgrade()))
         };
         // Stores what it has not yet; the viewer, closing, decodes nothing.
-        self.crop_mode.cancel();
+        self.cancel_mode();
         self.edit_card.close();
         // Out of full screen, the tile's place is not known yet: the
         // picture fades out in place.
@@ -1566,8 +1641,8 @@ impl Viewer {
             if !state.open || index >= state.items.len() || index == state.index {
                 return;
             }
-            // The crop mode stays on its photo.
-            if self.crop_mode.item().is_some() {
+            // A mode stays on its photo.
+            if self.mode_item().is_some() {
                 return;
             }
             if state.direction == 0 {
@@ -1947,7 +2022,7 @@ impl Viewer {
     /// Turns the faces mode on or off.
     fn set_faces(self: &Rc<Self>, on: bool) {
         if on {
-            self.crop_mode.cancel();
+            self.cancel_mode();
             self.edit_card.close();
         }
         self.motion.set_enabled(!on);
@@ -2029,7 +2104,7 @@ impl Viewer {
         }
         let near_bottom = y > f64::from(self.widget.height()) - FILMSTRIP_ZONE;
         let playing = self.state.borrow().slideshow.is_some();
-        let editing = self.edit_card.item().is_some() || self.crop_mode.item().is_some();
+        let editing = self.edit_card.item().is_some() || self.mode_item().is_some();
         self.set_filmstrip(near_bottom && !self.faces_button.is_active() && !playing && !editing);
     }
 
@@ -2039,10 +2114,10 @@ impl Viewer {
     /// keyboard's focus.
     fn show_header(self: &Rc<Self>) {
         let playing = self.state.borrow().slideshow.is_some();
-        let cropping = self.crop_mode.item().is_some();
+        let in_mode = self.mode_item().is_some();
         self.header.set_visible(!playing);
         self.video.reveal(!playing);
-        self.motion.reveal(!playing && !cropping);
+        self.motion.reveal(!playing && !in_mode);
         self.controls.widget.set_visible(playing);
         self.widget.set_cursor(None);
         self.end_hide_timer();
@@ -2064,8 +2139,8 @@ impl Viewer {
                             bounds.contains_point(&graphene::Point::new(x as f32, y as f32))
                         })
             };
-            // The crop mode keeps its header, and the pointer.
-            let resting = if viewer.crop_mode.item().is_some() {
+            // A mode keeps its header, and the pointer.
+            let resting = if viewer.mode_item().is_some() {
                 true
             } else if viewer.controls.widget.is_visible() {
                 over(viewer.controls.widget.upcast_ref())

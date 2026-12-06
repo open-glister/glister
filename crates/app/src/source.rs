@@ -41,8 +41,8 @@ use glister_ui_gtk::source::{
     ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime,
     LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport, PhotoEditor, PhotoEncoding,
     PhotoRescaling, Relinked, RemovedDuplicates, Rotated, ScannedFile, ShotwellLibrary,
-    ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredOrientation, Tag,
-    TagId, TimelineItem, Turn, VideoCodec, VideoRescaling,
+    ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredEye,
+    StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoCodec, VideoRescaling,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -2001,6 +2001,17 @@ impl LibrarySource for StoreSource {
     fn set_crop(&self, id: ItemId, crop: Crop) -> LocalFuture<Result<EditsChanged, String>> {
         self.store_edits(id, move |mut edits, shown| {
             (edits.straighten_degrees, edits.crop) = editor::crop_box(&crop, shown);
+            edits
+        })
+    }
+
+    fn set_red_eyes(
+        &self,
+        id: ItemId,
+        eyes: Vec<StoredEye>,
+    ) -> LocalFuture<Result<EditsChanged, String>> {
+        self.store_edits(id, move |mut edits, _| {
+            edits.red_eyes = eyes.iter().map(editor::red_eye).collect();
             edits
         })
     }

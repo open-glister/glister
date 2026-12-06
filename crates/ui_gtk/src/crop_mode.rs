@@ -396,7 +396,7 @@ impl CropMode {
         }
 
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        bar.add_css_class("crop-bar");
+        bar.add_css_class("mode-bar");
         for widget in [
             ratio.upcast_ref::<gtk::Widget>(),
             orientation.upcast_ref(),
@@ -784,24 +784,9 @@ impl CropMode {
 
     /// Fits the photo within the room the header and the bar leave.
     fn fit_picture(&self) {
-        let (width, height) = (self.area.width() as f32, self.area.height() as f32);
-        if width <= 0.0 || height <= 0.0 || self.item().is_none() {
-            return;
+        if self.item().is_some() {
+            fit_picture(&self.picture, &self.area, &self.bar);
         }
-        let Some(origin) = self
-            .area
-            .compute_point(&self.picture, &graphene::Point::zero())
-        else {
-            return;
-        };
-        let (_, bar, _, _) = self.bar.measure(gtk::Orientation::Vertical, -1);
-        let below = bar as f32 + self.bar.margin_bottom() as f32;
-        self.picture.set_area(Some(graphene::Rect::new(
-            origin.x() + MARGIN,
-            origin.y() + MARGIN,
-            (width - 2.0 * MARGIN).max(1.0),
-            (height - below - 2.0 * MARGIN).max(1.0),
-        )));
     }
 
     /// Where the photo is drawn, in the area's coordinates, once the
@@ -810,10 +795,7 @@ impl CropMode {
         if !self.state.borrow().shown {
             return None;
         }
-        let origin = self
-            .picture
-            .compute_point(&self.area, &graphene::Point::zero())?;
-        Some(self.picture.picture_rect().offset_r(origin.x(), origin.y()))
+        picture_rect(&self.picture, &self.area)
     }
 
     /// The point (`x`, `y`) of the area, in a box's units.
@@ -1066,6 +1048,35 @@ impl CropMode {
         }
         let _ = cairo.stroke();
     }
+}
+
+/// Fits `picture` within the room the header and `bar` leave in `area`,
+/// laid over it below the header: as a mode shows its photo.
+pub(crate) fn fit_picture(picture: &PictureView, area: &gtk::DrawingArea, bar: &gtk::Box) {
+    let (width, height) = (area.width() as f32, area.height() as f32);
+    if width <= 0.0 || height <= 0.0 {
+        return;
+    }
+    let Some(origin) = area.compute_point(picture, &graphene::Point::zero()) else {
+        return;
+    };
+    let (_, bar_height, _, _) = bar.measure(gtk::Orientation::Vertical, -1);
+    let below = bar_height as f32 + bar.margin_bottom() as f32;
+    picture.set_area(Some(graphene::Rect::new(
+        origin.x() + MARGIN,
+        origin.y() + MARGIN,
+        (width - 2.0 * MARGIN).max(1.0),
+        (height - below - 2.0 * MARGIN).max(1.0),
+    )));
+}
+
+/// Where `picture` draws its picture, in `area`'s coordinates.
+pub(crate) fn picture_rect(
+    picture: &PictureView,
+    area: &gtk::DrawingArea,
+) -> Option<graphene::Rect> {
+    let origin = picture.compute_point(area, &graphene::Point::zero())?;
+    Some(picture.picture_rect().offset_r(origin.x(), origin.y()))
 }
 
 /// `degrees` as the bar shows them.

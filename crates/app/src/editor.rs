@@ -22,7 +22,9 @@ use glister_media::{
     EditingPhoto, Thumbnail, ThumbnailError, metadata::Orientation, to_stored, to_upright,
 };
 use glister_shotwell_edits::{Adjustments, CropBox, Edits, RedEye, RgbImage};
-use glister_ui_gtk::source::{Colours, Crop, CropFrame, FractionRect, LocalFuture, PhotoEditor};
+use glister_ui_gtk::source::{
+    Colours, Crop, CropFrame, FractionRect, LocalFuture, PhotoEditor, ShownEye, StoredEye,
+};
 use gtk::{gdk, gio, prelude::*};
 
 use crate::source::texture;
@@ -228,6 +230,40 @@ impl PhotoEditor for Editor {
                 edits.straighten_degrees = Some(degrees);
                 edits.crop = None;
                 self.render(edits, Picture::Straightened)
+            }
+            None => Box::pin(std::future::ready(None)),
+        }
+    }
+
+    fn red_eyes(&self) -> Vec<StoredEye> {
+        (self.edits)()
+            .map(|edits| edits.red_eyes.iter().map(stored_eye).collect())
+            .unwrap_or_default()
+    }
+
+    fn stored_eye(&self, eye: ShownEye) -> StoredEye {
+        to_stored_eye(
+            &(self.edits)().unwrap_or_default(),
+            self.stored,
+            self.orientation,
+            eye,
+        )
+    }
+
+    fn shown_eye(&self, eye: StoredEye) -> ShownEye {
+        to_shown_eye(
+            &(self.edits)().unwrap_or_default(),
+            self.stored,
+            self.orientation,
+            eye,
+        )
+    }
+
+    fn with_red_eyes(&self, eyes: Vec<StoredEye>) -> LocalFuture<Option<gdk::Texture>> {
+        match (self.edits)() {
+            Some(mut edits) => {
+                edits.red_eyes = eyes.iter().map(red_eye).collect();
+                self.render(edits, Picture::Edited)
             }
             None => Box::pin(std::future::ready(None)),
         }
@@ -452,6 +488,73 @@ pub(crate) fn crop_frame(stored: (u32, u32), orientation: Orientation, degrees: 
     }
 }
 
+/// The disc `eye` of a photo stored `stored` large, shown in
+/// `orientation` with `edits`, in its stored pixels.
+pub(crate) fn to_stored_eye(
+    edits: &Edits,
+    stored: (u32, u32),
+    orientation: Orientation,
+    eye: ShownEye,
+) -> StoredEye {
+    let geometry = edits.geometry_size(stored.0, stored.1);
+    let (shown_width, shown_height) = shown_size(orientation, geometry);
+    let upright = (eye.x * shown_width, eye.y * shown_height);
+    let (x, y) = edits.point_from_geometry(
+        stored.0,
+        stored.1,
+        to_stored(orientation, geometry.0, geometry.1, upright),
+    );
+    let whole = |value: f64| {
+        if value.is_finite() {
+            value
+                .round()
+                .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+        } else {
+            0
+        }
+    };
+    StoredEye {
+        x: whole(x),
+        y: whole(y),
+        radius: whole(eye.radius * shown_height).max(1),
+    }
+}
+
+/// Where the fix `eye` shows on a photo stored `stored` large, shown in
+/// `orientation` with `edits`.
+pub(crate) fn to_shown_eye(
+    edits: &Edits,
+    stored: (u32, u32),
+    orientation: Orientation,
+    eye: StoredEye,
+) -> ShownEye {
+    let geometry = edits.geometry_size(stored.0, stored.1);
+    let (shown_width, shown_height) = shown_size(orientation, geometry);
+    let point = edits.point_to_geometry(stored.0, stored.1, (f64::from(eye.x), f64::from(eye.y)));
+    let (x, y) = to_upright(orientation, geometry.0, geometry.1, point);
+    ShownEye {
+        x: x / shown_width.max(1.0),
+        y: y / shown_height.max(1.0),
+        radius: f64::from(eye.radius) / shown_height.max(1.0),
+    }
+}
+
+pub(crate) fn red_eye(eye: &StoredEye) -> RedEye {
+    RedEye {
+        center_x: eye.x,
+        center_y: eye.y,
+        radius: eye.radius.max(1),
+    }
+}
+
+fn stored_eye(eye: &RedEye) -> StoredEye {
+    StoredEye {
+        x: eye.center_x,
+        y: eye.center_y,
+        radius: eye.radius,
+    }
+}
+
 fn min_max(a: f64, b: f64) -> (f64, f64) {
     (a.min(b), a.max(b))
 }
@@ -595,6 +698,85 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn straightened_and_cropped() -> Edits {
+        Edits {
+            straighten_degrees: Some(6.0),
+            crop: Some(CropBox::new(300, 200, 3299, 2599)),
+            ..Edits::default()
+        }
+    }
+
+    #[test]
+    fn an_eye_goes_to_the_stored_pixels_and_back_in_every_orientation() {
+        let edits = straightened_and_cropped();
+        let eye = ShownEye {
+            x: 0.3,
+            y: 0.6,
+            radius: 0.01,
+        };
+        for orientation in [
+            Orientation::Normal,
+            Orientation::Rotate90,
+            Orientation::Rotate180,
+            Orientation::Rotate270,
+            Orientation::FlipHorizontal,
+            Orientation::Transpose,
+        ] {
+            let stored = to_stored_eye(&edits, (4000, 3000), orientation, eye);
+            let back = to_shown_eye(&edits, (4000, 3000), orientation, stored);
+            // Half a pixel at most, from rounding.
+            for (got, wanted) in [(back.x, eye.x), (back.y, eye.y)] {
+                assert!((got - wanted).abs() < 1.0 / 2000.0, "{orientation:?}");
+            }
+            // A hundredth of the height shown: the crop's, or its width
+            // turned.
+            let wanted = if orientation.swaps_dimensions() {
+                30
+            } else {
+                24
+            };
+            assert_eq!(stored.radius, wanted, "{orientation:?}");
+        }
+    }
+
+    #[test]
+    fn an_eye_clicked_on_a_straightened_and_cropped_photo_fixes_that_spot() {
+        let edits = straightened_and_cropped();
+        let (width, height) = (400, 300);
+        let scaled = Edits {
+            straighten_degrees: edits.straighten_degrees,
+            crop: Some(CropBox::new(30, 20, 329, 259)),
+            ..Edits::default()
+        };
+        let eye = ShownEye {
+            x: 0.7,
+            y: 0.25,
+            radius: 0.02,
+        };
+        let mut fixed = scaled.clone();
+        fixed.red_eyes = vec![red_eye(&to_stored_eye(
+            &scaled,
+            (width, height),
+            Orientation::Normal,
+            eye,
+        ))];
+        let red = RgbImage {
+            width,
+            height,
+            pixels: [200, 20, 20].repeat((width * height) as usize),
+        };
+        let shown = fixed.apply_geometry(red);
+        let at = |x: f64, y: f64| {
+            let (x, y) = (
+                (x * f64::from(shown.width)) as usize,
+                (y * f64::from(shown.height)) as usize,
+            );
+            shown.pixels[(y * shown.width as usize + x) * 3]
+        };
+        assert_eq!(at(eye.x, eye.y), 20, "fixed where clicked");
+        assert_eq!(at(eye.x - 0.1, eye.y), 200, "red elsewhere");
     }
 
     #[test]

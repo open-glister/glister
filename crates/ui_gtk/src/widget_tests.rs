@@ -36,8 +36,8 @@ use crate::{
         HeavyItem, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId,
         LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail, OrganiseProgress,
         OrganiseReport, PhotoEditor, PhotoRescaling, RemovedDuplicates, Rotated, ScannedFile,
-        ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits,
-        StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoRescaling,
+        ShotwellLibrary, ShotwellSearch, ShownEye, ShrinkProgress, ShrinkReport, StoredDate,
+        StoredEdits, StoredEye, StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoRescaling,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -56,6 +56,7 @@ mod hover_preview;
 mod missing;
 mod on_this_day;
 mod people_changes;
+mod red_eye;
 mod replace;
 mod rotate;
 mod share;
@@ -180,6 +181,8 @@ struct SmallLibrary {
     /// Each photo's crop, and every crop stored, in order.
     crops: Rc<RefCell<std::collections::HashMap<ItemId, Crop>>>,
     crops_stored: RefCell<Vec<(ItemId, Crop)>>,
+    eyes: Rc<RefCell<std::collections::HashMap<ItemId, Vec<StoredEye>>>>,
+    eyes_stored: RefCell<Vec<(ItemId, Vec<StoredEye>)>>,
     /// How many full-size pictures were asked for.
     picture_requests: Cell<usize>,
     /// The groups of copies, the kept photo first; those the user said
@@ -264,6 +267,8 @@ impl SmallLibrary {
             editors: RefCell::default(),
             crops: Rc::default(),
             crops_stored: RefCell::default(),
+            eyes: Rc::default(),
+            eyes_stored: RefCell::default(),
             motion_videos: RefCell::default(),
             picture_requests: Cell::default(),
             duplicates: RefCell::default(),
@@ -430,6 +435,7 @@ struct TestEditor {
     id: ItemId,
     colours: Rc<RefCell<std::collections::HashMap<ItemId, Colours>>>,
     crops: Rc<RefCell<std::collections::HashMap<ItemId, Crop>>>,
+    eyes: Rc<RefCell<std::collections::HashMap<ItemId, Vec<StoredEye>>>>,
     histogram: [u64; 256],
 }
 
@@ -492,6 +498,37 @@ impl PhotoEditor for TestEditor {
 
     fn straightened(&self, _degrees: f64) -> LocalFuture<Option<gdk::Texture>> {
         ready(Some(plain_texture(120)))
+    }
+
+    fn red_eyes(&self) -> Vec<StoredEye> {
+        self.eyes
+            .borrow()
+            .get(&self.id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The photo is shown as stored, unturned and uncropped.
+    fn stored_eye(&self, eye: ShownEye) -> StoredEye {
+        let (width, height) = (f64::from(EDITED_SIZE.0), f64::from(EDITED_SIZE.1));
+        StoredEye {
+            x: (eye.x * width).round() as i32,
+            y: (eye.y * height).round() as i32,
+            radius: ((eye.radius * height).round() as i32).max(1),
+        }
+    }
+
+    fn shown_eye(&self, eye: StoredEye) -> ShownEye {
+        let (width, height) = (f64::from(EDITED_SIZE.0), f64::from(EDITED_SIZE.1));
+        ShownEye {
+            x: f64::from(eye.x) / width,
+            y: f64::from(eye.y) / height,
+            radius: f64::from(eye.radius) / height,
+        }
+    }
+
+    fn with_red_eyes(&self, _eyes: Vec<StoredEye>) -> LocalFuture<Option<gdk::Texture>> {
+        ready(Some(plain_texture(140)))
     }
 }
 
@@ -775,6 +812,7 @@ impl LibrarySource for SmallLibrary {
             id,
             colours: Rc::clone(&self.colours),
             crops: Rc::clone(&self.crops),
+            eyes: Rc::clone(&self.eyes),
             histogram: std::array::from_fn(|level| (level % 50) as u64),
         });
         ready(Ok(editor))
@@ -795,6 +833,20 @@ impl LibrarySource for SmallLibrary {
     fn set_crop(&self, id: ItemId, crop: Crop) -> LocalFuture<Result<EditsChanged, String>> {
         self.crops_stored.borrow_mut().push((id, crop));
         self.crops.borrow_mut().insert(id, crop);
+        let colours = self.colours.borrow().get(&id).copied();
+        ready(Ok(EditsChanged {
+            before: stored_edits(id, colours),
+            after: stored_edits(id, colours),
+        }))
+    }
+
+    fn set_red_eyes(
+        &self,
+        id: ItemId,
+        eyes: Vec<StoredEye>,
+    ) -> LocalFuture<Result<EditsChanged, String>> {
+        self.eyes_stored.borrow_mut().push((id, eyes.clone()));
+        self.eyes.borrow_mut().insert(id, eyes);
         let colours = self.colours.borrow().get(&id).copied();
         ready(Ok(EditsChanged {
             before: stored_edits(id, colours),

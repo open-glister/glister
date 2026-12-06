@@ -138,6 +138,7 @@ pub struct EditCard {
     levels: gtk::DrawingArea,
     sliders: Vec<(Slider, gtk::Scale, gtk::Label)>,
     auto: gtk::Button,
+    red_eye: gtk::Button,
     compare: gtk::Button,
     revert: gtk::Button,
     done: gtk::Button,
@@ -148,6 +149,7 @@ pub struct EditCard {
     store: RefCell<Option<Store>>,
     revert_item: RefCell<Option<ItemCallback>>,
     closed: RefCell<Option<ItemCallback>>,
+    red_eye_opened: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 impl EditCard {
@@ -168,11 +170,36 @@ impl EditCard {
 
         let stack = gtk::Stack::new();
         stack.set_transition_type(gtk::StackTransitionType::Crossfade);
-        let switcher = gtk::StackSwitcher::new();
-        switcher.set_stack(Some(&stack));
+        // The tabs, and Red-eye after them, which opens its mode.
+        let light = gtk::ToggleButton::with_label("Light");
+        let colour = gtk::ToggleButton::with_label("Colour");
+        colour.set_group(Some(&light));
+        light.set_active(true);
+        for (tab, page) in [(&light, "light"), (&colour, "colour")] {
+            let stack = stack.downgrade();
+            tab.connect_toggled(move |tab| {
+                if tab.is_active()
+                    && let Some(stack) = stack.upgrade()
+                {
+                    stack.set_visible_child_name(page);
+                }
+            });
+        }
+        let red_eye = gtk::Button::with_label("◉ Red-eye");
+        red_eye.set_tooltip_text(Some("Click each red eye to fix it"));
+        let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        tabs.add_css_class("linked");
+        for button in [
+            light.upcast_ref::<gtk::Widget>(),
+            colour.upcast_ref(),
+            red_eye.upcast_ref(),
+        ] {
+            button.set_focus_on_click(false);
+            tabs.append(button);
+        }
 
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        top.append(&switcher);
+        top.append(&tabs);
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         top.append(&spacer);
@@ -292,6 +319,7 @@ impl EditCard {
             levels,
             sliders,
             auto,
+            red_eye,
             compare,
             revert,
             done,
@@ -300,6 +328,7 @@ impl EditCard {
             store: RefCell::default(),
             revert_item: RefCell::default(),
             closed: RefCell::default(),
+            red_eye_opened: RefCell::default(),
         });
         card.connect_controls();
         card
@@ -313,6 +342,11 @@ impl EditCard {
     /// `revert` clears every edit of a photo, once confirmed.
     pub fn connect_revert(&self, revert: impl Fn(ItemId) + 'static) {
         self.revert_item.replace(Some(Box::new(revert)));
+    }
+
+    /// `red_eye` opens the red-eye mode on the card's photo.
+    pub fn connect_red_eye(&self, red_eye: impl Fn() + 'static) {
+        self.red_eye_opened.replace(Some(Box::new(red_eye)));
     }
 
     /// `closed` runs with the photo the card closed on.
@@ -450,6 +484,7 @@ impl EditCard {
     fn set_ready(&self, ready: bool) {
         for widget in [
             self.auto.upcast_ref::<gtk::Widget>(),
+            self.red_eye.upcast_ref(),
             self.compare.upcast_ref(),
             self.revert.upcast_ref(),
             self.levels.upcast_ref(),
@@ -523,6 +558,14 @@ impl EditCard {
     }
 
     fn connect_controls(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.red_eye.connect_clicked(move |_| {
+            if let Some(card) = weak.upgrade()
+                && let Some(opened) = card.red_eye_opened.borrow().as_ref()
+            {
+                opened();
+            }
+        });
         for (slider, scale, value) in &self.sliders {
             let (slider, value) = (*slider, value.clone());
             let weak = Rc::downgrade(self);

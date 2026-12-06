@@ -117,7 +117,8 @@ use crate::{
     sidebar::{Destination, Sidebar},
     source::{
         Album, AlbumId, Colours, Crop, DeletedTag, Event, EventId, HeavyKind, ImportFrom, ItemId,
-        LibraryChange, LibrarySource, LocalFuture, MediaKind, Tag, TagId, TimelineItem, Turn,
+        LibraryChange, LibrarySource, LocalFuture, MediaKind, StoredEye, Tag, TagId, TimelineItem,
+        Turn,
     },
     timeline_view::TimelineView,
     trash,
@@ -141,11 +142,13 @@ const PEOPLE_READ_PAUSE: Duration = Duration::from_millis(500);
 
 /// What the window shows.
 /// An edit of a photo the Edit card asks for.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Edit {
     Colours(Colours),
     /// Straightens and crops.
     Crop(Crop),
+    /// Fixes red eyes: the photo's fixes, all of them.
+    RedEyes(Vec<StoredEye>),
     /// Clears every edit.
     Revert,
 }
@@ -2302,10 +2305,17 @@ impl Navigation {
     fn edit(self: &Rc<Self>, id: ItemId, edit: Edit) {
         let source = self.source.clone();
         let navigation = Rc::downgrade(self);
+        // The card set the colours it shows; any other edit changes them
+        // under it.
+        let by_card = matches!(edit, Edit::Colours(_));
         self.write(async move {
             let (changed, what) = match edit {
                 Edit::Colours(colours) => (source.set_colours(id, colours).await, "edited a photo"),
                 Edit::Crop(crop) => (source.set_crop(id, crop).await, "cropped a photo"),
+                Edit::RedEyes(eyes) => (
+                    source.set_red_eyes(id, eyes).await,
+                    "fixed a photo's red eyes",
+                ),
                 Edit::Revert => (source.revert_edits(id).await, "reverted a photo"),
             };
             let Some(navigation) = navigation.upgrade() else {
@@ -2313,8 +2323,7 @@ impl Navigation {
             };
             match changed {
                 Ok(changed) => {
-                    // The card set the colours it shows; a revert clears them.
-                    navigation.edited(&[id], matches!(edit, Edit::Colours(_)));
+                    navigation.edited(&[id], by_card);
                     navigation.record(
                         Entry {
                             what: what.to_owned(),
@@ -3629,6 +3638,12 @@ pub fn build_with(
     viewer.connect_crop(move |id, crop| {
         if let Some(navigation) = weak.upgrade() {
             navigation.edit(id, Edit::Crop(crop));
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
+    viewer.connect_red_eyes(move |id, eyes| {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.edit(id, Edit::RedEyes(eyes));
         }
     });
     let weak = Rc::downgrade(&navigation);
