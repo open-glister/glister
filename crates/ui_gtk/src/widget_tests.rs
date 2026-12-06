@@ -2333,6 +2333,13 @@ fn the_library_keeps_its_files_organised_only_once_confirmed() {
         .find(|entry| entry.is_drawable() && entry.text() == "/home/user/Pictures")
         .expect("the library folder's field");
     assert!(!folder.is_editable());
+    // Focused, it leaves the window's keys to the window.
+    assert!(folder.grab_focus());
+    assert!(
+        press_shortcut(&window, "F9"),
+        "not typing in a read-only field"
+    );
+    assert!(press_shortcut(&window, "F9"));
     let leave = check_labelled(&root, "Don\u{2019}t touch my files");
     let organise = check_labelled(&root, "Keep my library organised");
     assert!(

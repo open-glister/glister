@@ -2517,15 +2517,28 @@ impl Navigation {
         let Some(window) = self.stack.root().and_downcast::<gtk::Window>() else {
             return;
         };
-        glister_profiler::profile!("export: dialog opened for {} items", items.len());
-        export_dialog::open(
-            &window,
-            Rc::clone(&self.source),
-            &self.notifications,
-            items,
-            Rc::clone(&self.export_choices),
-            export_dialog::metadata(self.remove_location.get(), self.remove_all_metadata.get()),
-        );
+        // Read from the library, not the values Settings were told: at
+        // startup the library may not have answered Settings yet.
+        let location = self.source.remove_location();
+        let all_metadata = self.source.remove_all_metadata();
+        let navigation = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            let location = location
+                .await
+                .unwrap_or_else(|_| navigation.remove_location.get());
+            let all_metadata = all_metadata
+                .await
+                .unwrap_or_else(|_| navigation.remove_all_metadata.get());
+            glister_profiler::profile!("export: dialog opened for {} items", items.len());
+            export_dialog::open(
+                &window,
+                Rc::clone(&navigation.source),
+                &navigation.notifications,
+                items,
+                Rc::clone(&navigation.export_choices),
+                export_dialog::metadata(location, all_metadata),
+            );
+        });
     }
 
     /// Opens the print dialog for the photos among `items`, in timeline

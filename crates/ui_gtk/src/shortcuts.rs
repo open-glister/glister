@@ -224,7 +224,8 @@ fn typing(widget: &gtk::Widget) -> bool {
     widget
         .root()
         .and_then(|root| root.focus())
-        .is_some_and(|focus| focus.is::<gtk::Editable>())
+        .and_downcast::<gtk::Editable>()
+        .is_some_and(|field| field.is_editable())
 }
 
 /// A controller with the shortcuts of `scope`, which runs `run` with

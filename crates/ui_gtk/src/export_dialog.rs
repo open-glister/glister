@@ -194,8 +194,13 @@ fn paragraph() -> gtk::Label {
 /// What copies keep of `metadata`, as Settings say.
 pub fn metadata_text(metadata: ExportMetadata) -> &'static str {
     match metadata {
-        ExportMetadata::Everything => "All kept, as set in Settings",
-        ExportMetadata::WithoutLocation => "All but the location, as set in Settings",
+        // Tags are a setting of their own, not named here.
+        ExportMetadata::Everything => {
+            "Date, camera, title, comment and location, as set in Settings"
+        }
+        ExportMetadata::WithoutLocation => {
+            "Date, camera, title and comment, without the location, as set in Settings"
+        }
         ExportMetadata::Nothing => "None, as set in Settings",
     }
 }
