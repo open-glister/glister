@@ -25,6 +25,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 use gtk::{glib, prelude::*};
@@ -40,6 +41,9 @@ use crate::{
         LibrarySource, LocalFuture,
     },
 };
+
+/// How often the bar pulses while a folder is listed.
+const PULSE: Duration = Duration::from_millis(100);
 
 /// What the page shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -435,15 +439,27 @@ impl FolderImportPage {
         self.new_files.set(0);
         self.show_state(State::Scanning);
         let stop = self.new_stop();
+        // Listing a folder reports nothing until it is read, which takes a
+        // while for a phone's camera folder of thousands of files: the bar
+        // pulses on its own until the files are compared.
+        let listing = Rc::new(Cell::new(true));
+        let pulsing = Rc::clone(&listing);
+        let bar = self.progress.downgrade();
+        glib::timeout_add_local(PULSE, move || match bar.upgrade() {
+            Some(bar) if pulsing.get() => {
+                bar.pulse();
+                glib::ControlFlow::Continue
+            }
+            _ => glib::ControlFlow::Break,
+        });
         let progress = self.progress.clone();
+        let compared = Rc::clone(&listing);
         let scan = self.source.scan_folder(
             from,
             Box::new(move |step| {
-                match step {
-                    FolderScanStep::Listing { .. } => progress.pulse(),
-                    FolderScanStep::Comparing { done, total } => {
-                        progress.set_fraction(f64::from(done) / f64::from(total.max(1)));
-                    }
+                if let FolderScanStep::Comparing { done, total } = step {
+                    compared.set(false);
+                    progress.set_fraction(f64::from(done) / f64::from(total.max(1)));
                 }
                 progress.set_text(Some(&step_text(step, on_device)));
             }),
@@ -456,7 +472,9 @@ impl FolderImportPage {
                 page.destination_text
                     .set_label(&destination_text(&root, on_device));
             }
-            match scan.await {
+            let scan = scan.await;
+            listing.set(false);
+            match scan {
                 Ok(Some(scan)) => {
                     page.summary.set_label(&summary_text(&scan));
                     page.details.set_label(&details_text(&scan));

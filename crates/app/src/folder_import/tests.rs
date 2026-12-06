@@ -1036,6 +1036,55 @@ fn a_file_the_device_keeps_is_reported_and_stays_imported() {
 }
 
 #[test]
+fn a_cancelled_comparison_remembers_the_files_it_read() {
+    let fixture = Fixture::new();
+    let folder = fixture.card.join("DCIM");
+    let photos = [photo(SUMMER, 10), photo(SUMMER, 60), photo(SUMMER, 110)];
+    let names = ["IMG_1.jpg", "IMG_2.jpg", "IMG_3.jpg"];
+    for (name, bytes) in names.iter().zip(&photos) {
+        write(&folder.join(name), bytes);
+    }
+    assert_eq!(fixture.import_deleting(&Disk).deleted, 3);
+    // Put back, modified since: read again to be compared.
+    for (name, bytes) in names.iter().zip(&photos) {
+        write(&folder.join(name), bytes);
+        File::options()
+            .write(true)
+            .open(folder.join(name))
+            .expect("open")
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_622_894_430))
+            .expect("touch");
+    }
+    // Cancelled once the second file is read, as when a phone is unplugged.
+    let cancel = AtomicBool::new(false);
+    let uri = gio::File::for_path(&fixture.card).uri();
+    let scanned = scan(
+        &fixture.library,
+        &gio::File::for_uri(&uri),
+        true,
+        &cancel,
+        &|step| {
+            if let ScanStep::Comparing { done: 1, .. } = step {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        },
+    );
+    assert!(matches!(scanned, Err(ImportError::Cancelled)));
+
+    // The two read are known without reading them; the third is not.
+    for name in names {
+        fs::set_permissions(folder.join(name), fs::Permissions::from_mode(0o000))
+            .expect("unreadable");
+    }
+    let scan = fixture.scan_device().expect("scan");
+    for name in names {
+        fs::set_permissions(folder.join(name), fs::Permissions::from_mode(0o644))
+            .expect("readable");
+    }
+    assert_eq!((scan.in_library, scan.unreadable), (2, 1));
+}
+
+#[test]
 fn a_file_read_once_is_not_read_again_while_unchanged() {
     let fixture = Fixture::new();
     let folder = fixture.card.join("DCIM");

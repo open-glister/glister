@@ -612,7 +612,11 @@ fn compare(
     let mut learnt = Vec::new();
     for mut file in files {
         if to_hash(&file) {
-            advance()?;
+            if let Err(error) = advance() {
+                // What was read over a slow device is not read again.
+                remember(library, learnt);
+                return Err(error);
+            }
             match copy::hash_source(&file.file) {
                 Ok((hash, _)) => {
                     file.hash = Some(hash);

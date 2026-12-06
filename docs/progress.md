@@ -1305,6 +1305,12 @@
 - 2026-12-06: "Remove all metadata" is a setting too (Settings → Export, off by default; schema
   v34), for exports as before; the export dialog says what the copies keep. The viewer's
   Slideshow shows a play icon.
+- 2026-12-06: Share: Export to a folder applies with an original missing, as before (it reports
+  the files it cannot read); the other Share entries still need every original.
+- 2026-12-06: Importing a device: the bar pulses on a timer while the device is listed. A phone's
+  camera folder of thousands of files reports nothing until it is read over MTP, so the bar
+  stood still though the window answered. A comparison cancelled or cut short keeps the hashes
+  it read, so a phone's files are not read again at the next scan.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
