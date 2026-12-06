@@ -974,7 +974,7 @@ dependencies = [
 
 [[package]]
 name = "glister-app"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "async-channel",
  "fast_image_resize",
@@ -998,11 +998,11 @@ dependencies = [
 
 [[package]]
 name = "glister-domain"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 
 [[package]]
 name = "glister-face-scanner"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "gio",
  "glister-domain",
@@ -1015,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "glister-faces"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "fast_image_resize",
  "gio",
@@ -1028,7 +1028,7 @@ dependencies = [
 
 [[package]]
 name = "glister-library-store"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "glister-domain",
  "glister-faces",
@@ -1041,7 +1041,7 @@ dependencies = [
 
 [[package]]
 name = "glister-media"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "async-channel",
  "brotli-decompressor",
@@ -1070,7 +1070,7 @@ dependencies = [
 
 [[package]]
 name = "glister-metadata-writer"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "glister-domain",
  "jiff",
@@ -1081,19 +1081,19 @@ dependencies = [
 
 [[package]]
 name = "glister-places"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 
 [[package]]
 name = "glister-profiler"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 
 [[package]]
 name = "glister-shotwell-edits"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 
 [[package]]
 name = "glister-shotwell-import"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "glister-domain",
  "glister-library-store",
@@ -1105,7 +1105,7 @@ dependencies = [
 
 [[package]]
 name = "glister-ui-gtk"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "async-channel",
  "fast_image_resize",
@@ -3031,7 +3031,7 @@ checksum = "2f45bb2c13fec6a6cb4c0f76a7e94839e110a14ec803ec2940777a94c347bc52"
 
 [[package]]
 name = "xtask"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "glister-app",
  "glister-domain",
