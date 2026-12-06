@@ -109,8 +109,8 @@ pub(crate) fn back_up_before_migrating(connection: &Connection, file: &Path) -> 
 }
 
 /// Removes all but the newest [`KEPT_BACKUPS`] copies of `file`, by the
-/// version they were kept for, then by time. A copy that cannot be
-/// removed stays.
+/// time they were kept, then by the version they were kept for (versions
+/// started again at 1 once). A copy that cannot be removed stays.
 fn prune_backups(file: &Path, prefix: &str) {
     let Some(folder) = file.parent() else {
         return;
@@ -118,14 +118,14 @@ fn prune_backups(file: &Path, prefix: &str) {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;
     };
-    let mut copies: Vec<((u32, u64), std::path::PathBuf)> = entries
+    let mut copies: Vec<((u64, u32), std::path::PathBuf)> = entries
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name();
             let mut parts = name.to_str()?.strip_prefix(prefix)?.split('-');
             let version = parts.next()?.parse().ok()?;
             let time = parts.next()?.parse().ok()?;
-            Some(((version, time), entry.path()))
+            Some(((time, version), entry.path()))
         })
         .collect();
     copies.sort_unstable_by_key(|(order, _)| std::cmp::Reverse(*order));

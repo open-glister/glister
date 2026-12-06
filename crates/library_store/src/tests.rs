@@ -861,10 +861,9 @@ fn a_reused_shotwell_id_is_a_new_item() {
 
 #[test]
 fn reusing_a_shotwell_id_preserves_each_photos_import_metadata() {
-    // Start with an edited photo in a library from before path-keyed mappings.
+    // Start with an edited photo Shotwell gave its id to.
     let mut connection = Connection::open_in_memory().expect("open");
-    migrations::apply_through(&mut connection, 2).expect("version 2");
-    // As that version's columns: today's insert would name later ones.
+    migrations::apply_pending(&mut connection).expect("library");
     connection
         .execute(
             "INSERT INTO media_items (kind, relative_path, file_size, mime_type, \
@@ -882,7 +881,7 @@ fn reusing_a_shotwell_id_preserves_each_photos_import_metadata() {
             [old],
         )
         .expect("old edits");
-    let mut store = LibraryStore::from_connection(connection, None).expect("upgrade");
+    let mut store = LibraryStore::from_connection(connection, None).expect("open");
 
     let mut new = shotwell_photo(1, "new.jpg");
     new.transformations = Some("new crop".into());

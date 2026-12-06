@@ -1375,7 +1375,10 @@
   maintainer's (schema 35, then set to 1 by hand) hold the same 54 tables, indexes and trigger,
   comments and spaces aside. The migration machinery stays (copy before an upgrade, one
   transaction each, refusal of a newer or unversioned database); the next schema change is
-  version 2, and brings back a test of an upgrade from version 1.
+  version 2, and brings back a test of an upgrade from version 1. Review (astra high): the
+  copies kept before an upgrade are now pruned newest first by time, as versions started
+  again; a test that claimed an upgrade from version 2 starts from the library as it is.
+  Declined: quoting the five renamed tables' names as SQLite stored them (no effect).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
