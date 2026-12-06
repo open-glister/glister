@@ -379,6 +379,12 @@ tile.imported .check-badge {
     color: alpha(@theme_fg_color, 0.8);
 }
 
+/* The import's progress bars (folder_import_page.rs): their counts a
+   little above the bar, not against it. */
+.import-progress > text {
+    margin-bottom: 4px;
+}
+
 /* A device's eject button in the sidebar (sidebar.rs): a flat icon that
    keeps the row as low as the others. */
 .sidebar-eject {

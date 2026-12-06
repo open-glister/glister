@@ -1349,7 +1349,7 @@
   turning green badge. The import's report counts apart the files already in the library and
   those repeated on the device or in the folder: one number lumped them as "already in the
   library". A click puts the report card away. The header's progress sits as far from Cancel as
-  from the header's edges.
+  from the header's edges. The progress bars' counts sit 4 px above the bar.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

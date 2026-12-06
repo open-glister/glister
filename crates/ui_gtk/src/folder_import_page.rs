@@ -443,6 +443,7 @@ impl FolderImportPage {
         let details = paragraph(&["card-subtitle"]);
         let progress = gtk::ProgressBar::new();
         progress.set_show_text(true);
+        progress.add_css_class("import-progress");
         progress.update_property(&[gtk::accessible::Property::Label("Reading progress")]);
 
         // Centred in the room below the header.
@@ -499,6 +500,7 @@ impl FolderImportPage {
         delete.set_margin_start(6);
         let copying = gtk::ProgressBar::new();
         copying.set_show_text(true);
+        copying.add_css_class("import-progress");
         copying.set_valign(gtk::Align::Center);
         copying.set_size_request(280, -1);
         // Apart from Cancel as far as from the header's edges.
