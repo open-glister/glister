@@ -16,8 +16,18 @@
 //! stored hash is trusted only while its item's file is still there, a
 //! regular file as long: a file lost outside Glister is imported again.
 //! The hash of each file read is remembered by its URI, size and
-//! modification time, so a phone's files are not read again at the next
-//! import to find that the library holds them.
+//! modification time, so its files are not read again at the next import
+//! to find that the library holds them.
+//!
+//! A phone or a camera (a source the computer does not read as a disk) is
+//! compared by fingerprint instead: a file's size and the hash of its
+//! first and last 64 KiB, which a phone reads in milliseconds, where
+//! reading all of it takes about a minute a gigabyte. The library's items
+//! of the same sizes are fingerprinted on the disk. Two files of a camera
+//! whose sizes and both ends match but whose middles differ would be taken
+//! for one: the photo would not be offered, nor deleted from the device,
+//! which deletes only what an import copied. A camera's files start with
+//! their capture time and end with their last pixels.
 //!
 //! [`import`] copies the new files one at a time, each in this order:
 //!
@@ -74,7 +84,7 @@ use glister_domain::{
     CaptureFacts, ContentHash, LocalDateTime, MediaItem, MediaItemId, MediaKind, Orientation,
     RelativePath, media_format,
 };
-use glister_library_store::{FileFacts, SourceFileHash, StoreResult};
+use glister_library_store::{FileFacts, SameSizeItem, SourceFileHash, StoreResult};
 use glister_metadata_writer::sidecar_path;
 use gtk::{gio, glib, prelude::*};
 use jiff::{
@@ -94,7 +104,7 @@ mod library_folder;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use copy::AtName;
+use copy::{AtName, Fingerprint};
 pub(crate) use copy::{Copied, CopyError, candidate_name, copy_to_temporary, make_folders};
 pub use copy::{Disk, Storage};
 pub use library_folder::{
@@ -331,6 +341,25 @@ pub fn scan(
     cancel: &AtomicBool,
     step: &dyn Fn(ScanStep),
 ) -> Result<Scan, ImportError> {
+    scan_by(
+        library,
+        source,
+        device,
+        Comparison::of(source),
+        cancel,
+        step,
+    )
+}
+
+/// [`scan`], comparing files by `comparison`.
+fn scan_by(
+    library: &Library,
+    source: &gio::File,
+    device: bool,
+    comparison: Comparison,
+    cancel: &AtomicBool,
+    step: &dyn Fn(ScanStep),
+) -> Result<Scan, ImportError> {
     let root = library_folder(library)?;
     let source = match source.path().filter(|_| source.is_native()) {
         Some(path) => {
@@ -354,9 +383,15 @@ pub fn scan(
         ..Scan::default()
     };
     let files = list(&source, folders, &root, &mut scan, cancel, step)?;
-    let uri = String::from(source.uri());
-    let remembered = on_library(library, move |opened| opened.store.source_file_hashes(&uri))?;
-    compare(library, &root, files, &remembered, &mut scan, cancel, step)?;
+    match comparison {
+        Comparison::Content => {
+            let uri = String::from(source.uri());
+            let remembered =
+                on_library(library, move |opened| opened.store.source_file_hashes(&uri))?;
+            compare(library, &root, files, &remembered, &mut scan, cancel, step)?;
+        }
+        Comparison::Ends => compare_ends(library, &root, files, &mut scan, cancel, step)?,
+    }
     Ok(scan)
 }
 
@@ -525,9 +560,111 @@ fn list(
     Ok(files)
 }
 
+/// How a scan tells whether the library holds a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Comparison {
+    /// By the hash of all its bytes: a folder on a disk, quick to read.
+    Content,
+    /// By its fingerprint, its size and both its ends: a phone or a
+    /// camera, which take minutes to read in full.
+    Ends,
+}
+
+impl Comparison {
+    /// How `source` is compared: a file system the computer reads directly
+    /// is a disk.
+    fn of(source: &gio::File) -> Self {
+        if source.is_native() {
+            Self::Content
+        } else {
+            Self::Ends
+        }
+    }
+}
+
+/// The files to read to compare them: those whose size an item of the
+/// library or another file has, but for those whose hash is known; and
+/// the items of the library of their sizes.
+fn same_sizes(
+    library: &Library,
+    files: &[SourceFile],
+) -> Result<(Vec<bool>, Vec<SameSizeItem>), ImportError> {
+    let mut per_size: HashMap<u64, usize> = HashMap::new();
+    for file in files {
+        *per_size.entry(file.size).or_default() += 1;
+    }
+    let sizes: Vec<u64> = per_size.keys().copied().collect();
+    let same_size = on_library(library, move |opened| opened.store.items_of_sizes(&sizes))?;
+    let library_sizes: HashSet<u64> = same_size.iter().map(|item| item.file_size).collect();
+    let to_read = files
+        .iter()
+        .map(|file| {
+            file.hash.is_none() && (library_sizes.contains(&file.size) || per_size[&file.size] > 1)
+        })
+        .collect();
+    Ok((to_read, same_size))
+}
+
+/// Counts the files compared, `done` of `total`, until cancelled.
+struct Counter<'a> {
+    done: usize,
+    total: usize,
+    cancel: &'a AtomicBool,
+    step: &'a dyn Fn(ScanStep),
+}
+
+impl Counter<'_> {
+    /// Says one more is being compared, unless cancelled.
+    fn advance(&mut self) -> Result<(), ImportError> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(ImportError::Cancelled);
+        }
+        (self.step)(ScanStep::Comparing {
+            done: self.done,
+            total: self.total,
+        });
+        self.done += 1;
+        Ok(())
+    }
+
+    /// Says all were compared.
+    fn finish(&self) {
+        (self.step)(ScanStep::Comparing {
+            done: self.done,
+            total: self.total,
+        });
+    }
+}
+
+/// Sorts `file`, whose hash or fingerprint is `key` if it was read, into
+/// the files the library holds, those repeated in the folder and the new
+/// ones. `known` holds, for each key, the files of the items with it.
+fn sort_file<K: Copy + Eq + std::hash::Hash>(
+    file: SourceFile,
+    key: Option<K>,
+    known: &HashMap<K, Vec<PathBuf>>,
+    seen: &mut HashSet<K>,
+    scan: &mut Scan,
+) {
+    // One of the items holding these bytes still has its file: a regular
+    // file as long as this one, which is not read again.
+    let held = key.and_then(|key| known.get(&key)).is_some_and(|paths| {
+        paths.iter().any(|path| {
+            fs::symlink_metadata(path)
+                .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.size)
+        })
+    });
+    match key {
+        _ if held => scan.in_library += 1,
+        Some(key) if !seen.insert(key) => scan.repeated += 1,
+        _ => scan.new.push(file),
+    }
+}
+
 /// Sorts `files` into the new ones, those the library holds and those
 /// repeated in the folder, hashing what has to be (see the module's
-/// documentation), but for the files whose hash is `remembered`.
+/// documentation), but for the files whose hash is `remembered`: for a
+/// folder on a disk.
 fn compare(
     library: &Library,
     root: &Path,
@@ -551,29 +688,16 @@ fn compare(
             file.hash = Some(known.content_hash);
         }
     }
-    let mut per_size: HashMap<u64, usize> = HashMap::new();
-    for file in &files {
-        *per_size.entry(file.size).or_default() += 1;
-    }
-    let sizes: Vec<u64> = per_size.keys().copied().collect();
-    let same_size = on_library(library, move |opened| opened.store.items_of_sizes(&sizes))?;
-    let library_sizes: HashSet<u64> = same_size.iter().map(|item| item.file_size).collect();
+    let (to_hash, same_size) = same_sizes(library, &files)?;
     let unhashed: Vec<_> = same_size
         .iter()
         .filter(|item| item.content_hash.is_none())
         .collect();
-    let to_hash = |file: &SourceFile| {
-        file.hash.is_none() && (library_sizes.contains(&file.size) || per_size[&file.size] > 1)
-    };
-    let total = unhashed.len() + files.iter().filter(|file| to_hash(file)).count();
-    let mut done = 0;
-    let mut advance = || -> Result<(), ImportError> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(ImportError::Cancelled);
-        }
-        step(ScanStep::Comparing { done, total });
-        done += 1;
-        Ok(())
+    let mut counter = Counter {
+        done: 0,
+        total: unhashed.len() + to_hash.iter().filter(|read| **read).count(),
+        cancel,
+        step,
     };
 
     // Each hash the library holds, with the files of its items.
@@ -586,7 +710,7 @@ fn compare(
     let mut computed = Vec::new();
     let mut missing = 0;
     for item in unhashed {
-        advance()?;
+        counter.advance()?;
         let path = item.path.resolve(root);
         match copy::hash_file(&path) {
             Ok((hash, _)) => {
@@ -596,12 +720,7 @@ fn compare(
             Err(_) => missing += 1,
         }
     }
-    if missing > 0 {
-        eprintln!(
-            "glister: folder import: {missing} library files of a size being imported could \
-             not be read, so not compared"
-        );
-    }
+    log_missing(missing);
     if !computed.is_empty() {
         on_library(library, move |opened| {
             opened.store.record_content_hashes(&computed)
@@ -610,9 +729,9 @@ fn compare(
 
     let mut seen = HashSet::new();
     let mut learnt = Vec::new();
-    for mut file in files {
-        if to_hash(&file) {
-            if let Err(error) = advance() {
+    for (mut file, to_hash) in files.into_iter().zip(to_hash) {
+        if to_hash {
+            if let Err(error) = counter.advance() {
                 // What was read over a slow device is not read again.
                 remember(library, learnt);
                 return Err(error);
@@ -628,26 +747,72 @@ fn compare(
                 }
             }
         }
-        // One of the items holding these bytes still has its file: a
-        // regular file as long as this one, which is not hashed again.
-        let held = file
-            .hash
-            .and_then(|hash| known.get(&hash))
-            .is_some_and(|paths| {
-                paths.iter().any(|path| {
-                    fs::symlink_metadata(path)
-                        .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.size)
-                })
-            });
-        match file.hash {
-            _ if held => scan.in_library += 1,
-            Some(hash) if !seen.insert(hash) => scan.repeated += 1,
-            _ => scan.new.push(file),
-        }
+        let hash = file.hash;
+        sort_file(file, hash, &known, &mut seen, scan);
     }
-    step(ScanStep::Comparing { done, total });
+    counter.finish();
     remember(library, learnt);
     Ok(())
+}
+
+/// [`compare`] by fingerprint, for a phone or a camera: each file to
+/// compare is read at both ends, and so is each item of the library of its
+/// size, on the disk. Nothing is remembered: reading both ends is quick.
+fn compare_ends(
+    library: &Library,
+    root: &Path,
+    files: Vec<SourceFile>,
+    scan: &mut Scan,
+    cancel: &AtomicBool,
+    step: &dyn Fn(ScanStep),
+) -> Result<(), ImportError> {
+    let (to_read, same_size) = same_sizes(library, &files)?;
+    let mut counter = Counter {
+        done: 0,
+        total: same_size.len() + to_read.iter().filter(|read| **read).count(),
+        cancel,
+        step,
+    };
+    let mut known: HashMap<Fingerprint, Vec<PathBuf>> = HashMap::new();
+    let mut missing = 0;
+    for item in &same_size {
+        counter.advance()?;
+        let path = item.path.resolve(root);
+        match copy::fingerprint_file(&path, item.file_size) {
+            Ok(fingerprint) => known.entry(fingerprint).or_default().push(path),
+            Err(_) => missing += 1,
+        }
+    }
+    log_missing(missing);
+
+    let mut seen = HashSet::new();
+    for (file, to_read) in files.into_iter().zip(to_read) {
+        let fingerprint = if to_read {
+            counter.advance()?;
+            match copy::fingerprint_source(&file.file, file.size) {
+                Ok(fingerprint) => Some(fingerprint),
+                Err(_) => {
+                    scan.unreadable += 1;
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        sort_file(file, fingerprint, &known, &mut seen, scan);
+    }
+    counter.finish();
+    Ok(())
+}
+
+/// Logs the items of the library that could not be read to compare them.
+fn log_missing(missing: usize) {
+    if missing > 0 {
+        eprintln!(
+            "glister: folder import: {missing} library files of a size being imported could \
+             not be read, so not compared"
+        );
+    }
 }
 
 /// Remembers the hashes of `files`, read from a folder or a device. Only

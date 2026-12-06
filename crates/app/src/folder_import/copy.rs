@@ -17,7 +17,7 @@ use std::{
 };
 
 use glister_domain::ContentHash;
-use gtk::{gio, prelude::*};
+use gtk::{gio, glib, prelude::*};
 use sha2::{Digest, Sha256};
 use tempfile::TempPath;
 
@@ -84,6 +84,96 @@ fn hash_reader(
 /// The hash of the file at `path`, and its length.
 pub(super) fn hash_file(path: &Path) -> io::Result<(ContentHash, u64)> {
     hash_reader(File::open(path)?, &mut |_| Ok(()))
+}
+
+/// How much of each end of a file its fingerprint reads.
+const END: u64 = 64 * 1024;
+
+/// A file's size and the SHA-256 of its first and last 64 KiB (of all of
+/// it, if shorter than 128 KiB): what tells a phone's file from the
+/// library's of the same size without reading all of it over USB (see the
+/// module's documentation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Fingerprint([u8; 32]);
+
+/// The fingerprint of `size` bytes, given their first `head` bytes and,
+/// if longer than both ends, their last `tail` bytes.
+fn fingerprint(size: u64, head: &[u8], tail: &[u8]) -> Fingerprint {
+    let mut hasher = Sha256::new();
+    hasher.update(size.to_le_bytes());
+    hasher.update(head);
+    hasher.update(tail);
+    Fingerprint(hasher.finalize().into())
+}
+
+/// Where a fingerprint reads in a file of `size` bytes: how much at its
+/// start, and where its end starts if it reads that too.
+fn ends(size: u64) -> (usize, Option<u64>) {
+    if size <= 2 * END {
+        (size as usize, None)
+    } else {
+        (END as usize, Some(size - END))
+    }
+}
+
+/// The fingerprint of the file at `path`, which must be `size` bytes.
+pub(super) fn fingerprint_file(path: &Path, size: u64) -> io::Result<Fingerprint> {
+    let mut file = File::open(path)?;
+    let (head_length, tail_start) = ends(size);
+    let mut head = vec![0; head_length];
+    file.read_exact(&mut head)?;
+    let mut tail = Vec::new();
+    if let Some(start) = tail_start {
+        tail.resize(END as usize, 0);
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut tail)?;
+    }
+    Ok(fingerprint(size, &head, &tail))
+}
+
+/// The fingerprint of `file`, imported from, which must be `size` bytes:
+/// two reads of 64 KiB, which a phone answers in milliseconds, but for a
+/// device that cannot seek, read up to the end.
+pub(super) fn fingerprint_source(file: &gio::File, size: u64) -> io::Result<Fingerprint> {
+    let stream = file
+        .read(gio::Cancellable::NONE)
+        .map_err(io::Error::other)?;
+    let read = |length: usize| -> io::Result<Vec<u8>> {
+        let mut bytes = vec![0; length];
+        let (read, _) = stream
+            .read_all(&mut bytes, gio::Cancellable::NONE)
+            .map_err(io::Error::other)?;
+        if read < length {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        Ok(bytes)
+    };
+    let (head_length, tail_start) = ends(size);
+    let head = read(head_length)?;
+    let tail = match tail_start {
+        Some(start) => {
+            if stream.can_seek() {
+                stream
+                    .seek(start as i64, glib::SeekType::Set, gio::Cancellable::NONE)
+                    .map_err(io::Error::other)?;
+            } else {
+                // A device that cannot seek is read up to the end.
+                let mut left = (start - head_length as u64) as usize;
+                while left > 0 {
+                    let skipped = stream
+                        .skip(left, gio::Cancellable::NONE)
+                        .map_err(io::Error::other)?;
+                    if skipped <= 0 {
+                        return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+                    }
+                    left -= skipped as usize;
+                }
+            }
+            read(END as usize)?
+        }
+        None => Vec::new(),
+    };
+    Ok(fingerprint(size, &head, &tail))
 }
 
 /// `file`, opened for reading.

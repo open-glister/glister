@@ -1036,6 +1036,74 @@ fn a_file_the_device_keeps_is_reported_and_stays_imported() {
 }
 
 #[test]
+fn a_phone_is_compared_by_both_ends_of_its_files() {
+    let fixture = Fixture::new();
+    let folder = fixture.card.join("DCIM");
+    let held = photo(SUMMER, 10);
+    write(&folder.join("IMG_1.jpg"), &held);
+    assert_eq!(fixture.import_deleting(&Disk).deleted, 1);
+    // Twice what the library holds; twice a new photo; and one as long as
+    // the library's but for one byte, which these short files read whole.
+    let (new, mut changed) = (photo(SUMMER, 60), held.clone());
+    changed[held.len() / 2] ^= 1;
+    for (name, bytes) in [
+        ("IMG_1.jpg", &held),
+        ("IMG_2.jpg", &held),
+        ("IMG_3.jpg", &new),
+        ("IMG_4.jpg", &new),
+        ("IMG_5.jpg", &changed),
+    ] {
+        write(&folder.join(name), bytes);
+    }
+
+    let uri = gio::File::for_path(&fixture.card).uri();
+    let scan = scan_by(
+        &fixture.library,
+        &gio::File::for_uri(&uri),
+        true,
+        Comparison::Ends,
+        &AtomicBool::new(false),
+        &|_| {},
+    )
+    .expect("scan");
+
+    assert_eq!((scan.in_library, scan.repeated), (2, 1));
+    let new: Vec<_> = scan.new.iter().map(|file| file.path.clone()).collect();
+    assert_eq!(
+        new,
+        [
+            PathBuf::from("DCIM/IMG_3.jpg"),
+            PathBuf::from("DCIM/IMG_5.jpg")
+        ]
+    );
+}
+
+#[test]
+fn a_fingerprint_reads_both_ends_of_a_long_file() {
+    let dir = tempfile::tempdir().expect("dir");
+    let fingerprints = |bytes: &[u8]| {
+        let path = dir.path().join("file");
+        fs::write(&path, bytes).expect("write");
+        let size = bytes.len() as u64;
+        let on_disk = copy::fingerprint_file(&path, size).expect("from the disk");
+        let source = copy::fingerprint_source(&gio::File::for_path(&path), size).expect("source");
+        assert_eq!(on_disk, source, "read alike from a disk and a device");
+        on_disk
+    };
+    let long: Vec<u8> = (0..300 * 1024).map(|index| (index % 251) as u8).collect();
+    let first = fingerprints(&long);
+    // Its middle is not read: the price of not reading a phone in full.
+    let mut middle = long.clone();
+    middle[150 * 1024] ^= 1;
+    assert_eq!(fingerprints(&middle), first);
+    for at in [0, 64 * 1024 - 1, long.len() - 64 * 1024, long.len() - 1] {
+        let mut end = long.clone();
+        end[at] ^= 1;
+        assert_ne!(fingerprints(&end), first, "byte {at}");
+    }
+}
+
+#[test]
 fn a_cancelled_comparison_remembers_the_files_it_read() {
     let fixture = Fixture::new();
     let folder = fixture.card.join("DCIM");

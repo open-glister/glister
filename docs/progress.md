@@ -1311,6 +1311,14 @@
   camera folder of thousands of files reports nothing until it is read over MTP, so the bar
   stood still though the window answered. A comparison cancelled or cut short keeps the hashes
   it read, so a phone's files are not read again at the next scan.
+- 2026-12-06: Importing a phone or a camera compares each file by its fingerprint (its size and
+  the SHA-256 of its first and last 64 KiB) with the library's items of its size, fingerprinted
+  on the disk; folders on a disk are still hashed whole. Measured on a Pixel 9 Pro over USB:
+  a 64 KiB read takes 6 ms (12 ms at most), against 35 MB/s for photos and 15 MB/s for videos
+  read whole: about 12 ms a file instead of 30 s to over a minute a gigabyte. Listing a camera
+  folder of a few thousand files takes tens of seconds the first time, in GVFS; the bar pulses
+  meanwhile. Each photo sampled held its EXIF thumbnail in its first 64 KiB, for the import grid
+  to come.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
