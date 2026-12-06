@@ -170,6 +170,9 @@ struct State {
     /// Where the pointer is in the view, while it is over it.
     pointer: Option<(f32, f32)>,
     selection: Selection,
+    /// Files an import put in the library, shown so
+    /// ([`TimelineView::show_imported`]).
+    imported: HashSet<ItemId>,
     /// The selection before the last single click, which a double click
     /// restores: opening a picture does not select it.
     before_click: Option<Selection>,
@@ -747,6 +750,7 @@ impl TimelineView {
         state.pending_anchor =
             kept_place.map(|(anchor, index)| anchor.moved_to(index as u32, &state.sections));
         state.selection.retain(&items);
+        state.imported.retain(|id| new_places.contains_key(id));
         state.no_thumbnail.clear();
         state.items = items;
         state.layout = None;
@@ -1215,6 +1219,7 @@ impl TimelineView {
                             tile
                         });
                         tile.set_selected(state.selection.contains(item.id));
+                        tile.set_imported(state.imported.contains(&item.id));
                         allocate_rect(tile, &rect, offset);
                         let edge = thumbnail_edge(&rect, item.aspect_ratio, style, scale);
                         if tile.edge() != edge {
@@ -1581,6 +1586,19 @@ impl TimelineView {
         let x = rect.x + SIDE_PADDING + rect.width / 2.0;
         let y = rect.y - self.offset() + rect.height / 2.0;
         self.menu_at(x, y);
+    }
+
+    /// Shows the item `id` imported: a file an import put in the library.
+    pub fn show_imported(&self, id: ItemId) {
+        let mut state = self.imp().state.borrow_mut();
+        if !state.imported.insert(id) {
+            return;
+        }
+        for (index, tile) in &state.tiles {
+            if state.items.get(*index as usize).map(|item| item.id) == Some(id) {
+                tile.set_imported(true);
+            }
+        }
     }
 
     /// Selects every item.

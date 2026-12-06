@@ -10,8 +10,9 @@
 //! decoder by rank, so VA-API hardware decoders are used when present.
 //! Cancelling a poster ends its waits at once and stops its pipeline.
 //!
-//! The same frame serves the cached thumbnail (`render_poster`) and the
-//! viewer, at the video's own size ([`decode_video_poster`]).
+//! The same frame serves the cached thumbnail (`render_poster`), the
+//! viewer, at the video's own size ([`decode_video_poster`]), and a video
+//! not yet imported, read where it is ([`decode_video_thumbnail`]).
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -80,6 +81,22 @@ pub fn decode_video_poster(
     })
 }
 
+/// The poster frame of the video at `uri`, about `short_edge` pixels on
+/// its short side. Any URI GStreamer reads, a phone's `mtp://` through
+/// GIO among them: where the source seeks, only what the frame needs is
+/// read, the index and the frames from the keyframe before it, not the
+/// whole file.
+pub fn decode_video_thumbnail(
+    uri: &str,
+    cancellable: &gio::Cancellable,
+    short_edge: u32,
+) -> Result<Thumbnail, ThumbnailError> {
+    init()?;
+    let frame = packed(&poster_sample_at(uri, cancellable)?)?;
+    let (width, height) = thumbnail::fit(frame.width, frame.height, short_edge);
+    Ok(thumbnail::downscale(&frame, width, height))
+}
+
 /// One representative frame of the video at `path`, RGB, oriented, at its
 /// own size.
 fn poster_sample(
@@ -94,6 +111,14 @@ fn poster_sample(
     }
     // URIs need an absolute path; callers may pass a relative one.
     let uri = gst::glib::filename_to_uri(std::path::absolute(path)?, None).map_err(error)?;
+    poster_sample_at(&uri, cancellable)
+}
+
+/// [`poster_sample`] of the video at `uri`.
+fn poster_sample_at(
+    uri: &str,
+    cancellable: &gio::Cancellable,
+) -> Result<gst::Sample, ThumbnailError> {
     let sink = gst_app::AppSink::builder()
         .caps(
             &gst::Caps::builder("video/x-raw")
@@ -126,7 +151,7 @@ fn poster_sample(
         .map_err(error)?;
 
     let playbin = gst::ElementFactory::make("playbin")
-        .property("uri", uri.as_str())
+        .property("uri", uri)
         .property("video-sink", &video_sink)
         .property(
             "audio-sink",
@@ -383,6 +408,20 @@ mod tests {
         assert_eq!(poster.format, PictureFormat::Rgb8);
         assert!(poster.stride >= 240 * 3);
         assert!(poster.bytes.len() >= poster.stride as usize * 320);
+    }
+
+    #[test]
+    fn a_video_given_by_uri_shows_its_poster_upright_at_the_size_asked() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("clip.mov");
+        rotated_clip(&path);
+        let uri = gio::prelude::FileExt::uri(&gio::File::for_path(&path));
+
+        let thumbnail =
+            decode_video_thumbnail(&uri, &gio::Cancellable::new(), 120).expect("a thumbnail");
+
+        // Stored 320 × 240, turned a quarter: 120 on its short side.
+        assert_eq!((thumbnail.width, thumbnail.height), (120, 160));
     }
 
     #[test]

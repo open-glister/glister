@@ -43,9 +43,11 @@ mod imp {
         /// Whether the texture shown is that size.
         pub(super) ready: Cell<bool>,
         pub(super) badge: OnceCell<gtk::Label>,
-        /// The check in the picture's corner while it is selected.
+        /// The check in the picture's corner while it is selected or
+        /// imported.
         pub(super) check: OnceCell<gtk::Image>,
         pub(super) selected: Cell<bool>,
+        pub(super) imported: Cell<bool>,
         /// The heart in the picture's corner while it is a favourite.
         pub(super) heart: OnceCell<gtk::Image>,
         /// The icon in the middle while the original is missing.
@@ -299,8 +301,28 @@ impl Tile {
         } else {
             self.remove_css_class("selected");
         }
+        self.show_check();
+    }
+
+    /// Shows the file imported, outlined in green with a green check
+    /// (style.css), over its selection, or not.
+    pub fn set_imported(&self, imported: bool) {
+        let imp = self.imp();
+        if imp.imported.replace(imported) == imported {
+            return;
+        }
+        if imported {
+            self.add_css_class("imported");
+        } else {
+            self.remove_css_class("imported");
+        }
+        self.show_check();
+    }
+
+    fn show_check(&self) {
+        let imp = self.imp();
         if let Some(check) = imp.check.get() {
-            check.set_visible(selected);
+            check.set_visible(imp.selected.get() || imp.imported.get());
         }
     }
 

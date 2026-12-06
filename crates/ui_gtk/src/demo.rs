@@ -1069,6 +1069,7 @@ impl LibrarySource for DemoSource {
         _chosen: Vec<u32>,
         _delete_from_device: bool,
         _progress: Box<dyn Fn(FolderProgress)>,
+        _in_library: Box<dyn Fn(u32)>,
         _cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<FolderReport, String>> {
         Box::pin(std::future::ready(Err(

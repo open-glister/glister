@@ -256,6 +256,9 @@ pub struct Progress {
     pub files_total: usize,
     pub bytes_done: u64,
     pub bytes_total: u64,
+    /// The file just done, by its number in the scan's new files, once
+    /// the library holds it: copied, or held already. Told once a file.
+    pub held: Option<usize>,
 }
 
 /// Why one file was not imported.
@@ -893,7 +896,7 @@ pub fn import(
     };
     progress(done);
     let mut imported = Vec::new();
-    for file in &scan.new {
+    for (index, file) in scan.new.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             report.cancelled = true;
             break;
@@ -903,6 +906,7 @@ pub fn import(
             done.bytes_done += bytes;
             progress(done);
         });
+        let held = matches!(outcome, Ok(Outcome::Imported | Outcome::Duplicate));
         match outcome {
             Ok(Outcome::Imported) => {
                 report.imported += 1;
@@ -919,7 +923,9 @@ pub fn import(
         }
         done.files_done += 1;
         done.bytes_done = before + file.bytes();
+        done.held = held.then_some(index);
         progress(done);
+        done.held = None;
     }
     remember(library, run.learnt);
     group_into_events(library, run.added);

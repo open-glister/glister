@@ -2101,6 +2101,7 @@ impl LibrarySource for StoreSource {
         chosen: Vec<u32>,
         delete_from_device: bool,
         progress: Box<dyn Fn(FolderProgress)>,
+        in_library: Box<dyn Fn(u32)>,
         cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<FolderReport, String>> {
         let Some(read) = self.folder_scan.take() else {
@@ -2118,20 +2119,24 @@ impl LibrarySource for StoreSource {
         // Only the files chosen; the scan stays whole, for an import that
         // copied nothing to be started again.
         let chosen: HashSet<u32> = chosen.into_iter().collect();
+        // Each one's number in the whole scan, by its number in this one.
+        let (numbers, new): (Vec<u32>, Vec<_>) = read
+            .new
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| chosen.contains(&count(*index)))
+            .map(|(index, file)| (count(index), file.clone()))
+            .unzip();
         let scan = folder_import::Scan {
-            new: read
-                .new
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| chosen.contains(&count(*index)))
-                .map(|(_, file)| file.clone())
-                .collect(),
+            new,
             ..read.clone()
         };
         let started = Instant::now();
         let batch = now_unix();
         let library = self.library.clone();
+        // Only the last step counts; each file held, every one.
         let (steps, stepped) = async_channel::bounded(1);
+        let (holds, held) = async_channel::unbounded();
         let import = on_thread("glister-import", move || {
             let report = folder_import::import(
                 &library,
@@ -2141,6 +2146,9 @@ impl LibrarySource for StoreSource {
                 delete_from_device,
                 &cancel,
                 &|done| {
+                    if let Some(index) = done.held {
+                        let _ = holds.try_send(numbers[index]);
+                    }
                     let _ = steps.force_send(FolderProgress {
                         files_done: count(done.files_done),
                         files_total: count(done.files_total),
@@ -2163,6 +2171,12 @@ impl LibrarySource for StoreSource {
             while let Ok(next) = stepped.recv().await {
                 copied = next.bytes_done;
                 progress(next);
+                while let Ok(index) = held.try_recv() {
+                    in_library(index);
+                }
+            }
+            while let Ok(index) = held.try_recv() {
+                in_library(index);
             }
             let (scan, report) = import
                 .recv()

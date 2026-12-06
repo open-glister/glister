@@ -2,15 +2,16 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! Importing a folder or a device: a phone, a camera, an SD card, a USB
-//! drive or any folder. The page reads it, then shows its new photos and
-//! videos and nothing else, newest first, their thumbnails read from the
-//! folder or the device as they scroll into view. The header's title
-//! counts the photos and videos it holds; its one button imports them all,
-//! or those selected as in the timeline (click, Ctrl+click, Shift+click, a
-//! rubber band, Ctrl+A), and says how many and what they take. Then the
-//! page copies them into the library folder, with their progress, and says
-//! what it did. While reading, when nothing is new and once done, the page
-//! says so in text. Its actions sit in the header's centre
+//! drive or any folder. While the page reads it, it says how far it is,
+//! centred. Then it shows the new photos and videos and nothing else,
+//! newest first, their thumbnails read from the folder or the device as
+//! they scroll into view. The header's title counts the photos and videos
+//! it holds; its one button imports them all, or those selected as in the
+//! timeline (click, Ctrl+click, Shift+click, a rubber band, Ctrl+A), and
+//! says how many and what they take. As it copies them into the library
+//! folder, each file the library then holds turns green, and the header
+//! shows the progress. Once done, a frosted card over them says what it
+//! did, its numbers first. Its actions sit in the header's centre
 //! ([`FolderImportPage::header_items`]); errors go to the notifications.
 //!
 //! From a device, the user may also have the files imported deleted from
@@ -37,6 +38,7 @@ use gtk::{glib, prelude::*};
 
 use crate::{
     format,
+    glass::{GlassFrame, Pane},
     header_actions::HeaderItem,
     import_page::counted,
     layout::TileStyle,
@@ -52,6 +54,9 @@ use crate::{
 
 /// How often the bar pulses while a folder is listed.
 const PULSE: Duration = Duration::from_millis(100);
+
+/// The report card's corner radius, as its CSS draws it.
+const REPORT_RADIUS: f32 = 18.0;
 
 /// What the page shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,10 +75,11 @@ type Retitled = Box<dyn Fn(&str)>;
 
 pub struct FolderImportPage {
     pub widget: gtk::Box,
-    /// The text, in place of the grid.
+    /// The text, in place of the grid: while reading, when nothing is new,
+    /// when the reading stopped.
     info: gtk::ScrolledWindow,
-    /// The new files, to choose from, once the folder is read.
-    grid: gtk::ScrolledWindow,
+    /// The grid of new files, with the report over it once imported.
+    frame: GlassFrame,
     files: TimelineView,
     /// What the scan found.
     scan: RefCell<FolderScan>,
@@ -83,11 +89,14 @@ pub struct FolderImportPage {
     notifications: Notifications,
     /// The folder's or the device's name, as the title shows it.
     name: RefCell<String>,
-    /// Its path.
-    folder: gtk::Label,
+    /// What is under way, or what the folder holds.
     summary: gtk::Label,
     details: gtk::Label,
+    /// How far the reading is.
     progress: gtk::ProgressBar,
+    /// How far the copying is, in the header.
+    copying: gtk::ProgressBar,
+    report: ReportCard,
     /// "Delete after import": only for a device, off each time one is
     /// read.
     delete: gtk::CheckButton,
@@ -106,19 +115,20 @@ pub struct FolderImportPage {
     retitled: RefCell<Option<Retitled>>,
 }
 
+/// A centred line of text.
 fn paragraph(classes: &[&str]) -> gtk::Label {
     let label = gtk::Label::new(None);
     for class in classes {
         label.add_css_class(class);
     }
-    label.set_xalign(0.0);
+    label.set_justify(gtk::Justification::Center);
     label.set_wrap(true);
     // Narrower than the page, which then keeps its width in every state.
     label.set_max_width_chars(60);
     label
 }
 
-/// "248 new photos and videos, 1.2 GB.", or that nothing is new.
+/// "Nothing new to import.", or what is new.
 fn summary_text(scan: &FolderScan) -> String {
     let new = scan.files.len();
     if new == 0 {
@@ -135,7 +145,6 @@ fn summary_text(scan: &FolderScan) -> String {
         format::file_size(scan.bytes())
     )
 }
-
 /// "Import All (58 photos and 2 videos, 5.3 GB)", or "Import Selected
 /// (…)" once some are, counting the `files` it imports.
 fn import_text<'a>(files: impl Iterator<Item = &'a ScannedFile>, selected: bool) -> String {
@@ -247,60 +256,6 @@ fn failure_text(failure: &FolderFailure) -> String {
     }
 }
 
-/// "Imported 245 photos and videos in 12.3 s."
-fn report_headline(report: &FolderReport) -> String {
-    format!(
-        "Imported {} in {:.1} s.",
-        counted(report.imported, "photo or video", "photos and videos"),
-        report.elapsed.as_secs_f64()
-    )
-}
-
-/// The rest of what an import did, one fact a line.
-fn report_details(report: &FolderReport) -> String {
-    let mut lines = Vec::new();
-    if report.duplicates > 0 {
-        lines.push(format!(
-            "{} the library already held, or repeated in the folder, skipped.",
-            thousands(report.duplicates as usize)
-        ));
-    }
-    lines.extend(report.failed.iter().map(failure_text));
-    if report.unsupported > 0 {
-        lines.push(format!(
-            "{} Glister does not import, left out.",
-            counted(report.unsupported, "file", "files")
-        ));
-    }
-    if report.deleted > 0 {
-        lines.push(format!(
-            "{} deleted from the device once {} copied and verified.",
-            thousands(report.deleted as usize),
-            if report.deleted == 1 {
-                "it was"
-            } else {
-                "they were"
-            }
-        ));
-    }
-    lines.extend(report.not_deleted.iter().map(failure_text));
-    if report.cancelled {
-        lines.push("Cancelled: the other files were not copied.".to_owned());
-    }
-    if let Some(error) = &report.stopped {
-        lines.push(format!("The import stopped: {error}"));
-    }
-    if report.imported > 0 {
-        if !lines.is_empty() {
-            lines.push(String::new());
-        }
-        lines.push(
-            "Their details fill in as Glister reads the copies, in the background.".to_owned(),
-        );
-    }
-    lines.join("\n")
-}
-
 /// "12 of 248 · 120 MB of 1.2 GB".
 fn progress_text(progress: &FolderProgress) -> String {
     format!(
@@ -312,18 +267,149 @@ fn progress_text(progress: &FolderProgress) -> String {
     )
 }
 
-fn step_text(step: FolderScanStep, device: bool) -> String {
+/// What the report's main number counts: "photos and videos imported".
+fn imported_caption(imported: u32) -> &'static str {
+    if imported == 1 {
+        "photo or video imported"
+    } else {
+        "photos and videos imported"
+    }
+}
+
+/// The report's other numbers, with what they count, those not zero.
+fn report_stats(report: &FolderReport) -> Vec<(u32, &'static str)> {
+    [
+        (report.duplicates, "already in the library"),
+        (report.deleted, "deleted from the device"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .collect()
+}
+
+/// What else an import did, or did not, one fact a line.
+fn report_notes(report: &FolderReport) -> String {
+    let mut lines: Vec<String> = report.failed.iter().map(failure_text).collect();
+    lines.extend(report.not_deleted.iter().map(failure_text));
+    if report.unsupported > 0 {
+        lines.push(format!(
+            "{} Glister does not import, left out.",
+            counted(report.unsupported, "file", "files")
+        ));
+    }
+    if report.cancelled {
+        lines.push("Cancelled: the other files were not copied.".to_owned());
+    }
+    if let Some(error) = &report.stopped {
+        lines.push(format!("The import stopped: {error}"));
+    }
+    lines.join("\n")
+}
+
+/// "Copied in 12.3 s."
+fn elapsed_text(report: &FolderReport) -> String {
+    format!("Copied in {:.1} s.", report.elapsed.as_secs_f64())
+}
+
+/// "2,666 of 4,303" files compared, or "2,169 photos and videos found".
+fn step_text(step: FolderScanStep) -> String {
     match step {
         FolderScanStep::Listing { found } => format!(
-            "Reading the {}… {} found",
-            if device { "device" } else { "folder" },
+            "{} found",
             counted(found, "photo or video", "photos and videos")
         ),
         FolderScanStep::Comparing { done, total } => format!(
-            "Comparing with the library… {} of {}",
+            "{} of {}",
             thousands(done as usize),
             thousands(total as usize)
         ),
+    }
+}
+
+/// What an import did, in a frosted card over the files: how many it
+/// imported in large, its other numbers below, then what went wrong.
+struct ReportCard {
+    widget: gtk::Box,
+    tick: gtk::Image,
+    number: gtk::Label,
+    caption: gtk::Label,
+    stats: gtk::Box,
+    elapsed: gtk::Label,
+    notes: gtk::Label,
+}
+
+impl ReportCard {
+    /// A card centred below the header's `top_inset`.
+    fn new(top_inset: i32) -> Self {
+        let tick = gtk::Image::from_icon_name("object-select-symbolic");
+        tick.add_css_class("import-report-tick");
+        tick.set_halign(gtk::Align::Center);
+        let number = gtk::Label::new(None);
+        number.add_css_class("import-report-number");
+        let caption = gtk::Label::new(None);
+        caption.add_css_class("import-report-caption");
+        let stats = gtk::Box::new(gtk::Orientation::Horizontal, 36);
+        stats.set_halign(gtk::Align::Center);
+        stats.set_margin_top(12);
+        stats.set_homogeneous(true);
+        let elapsed = paragraph(&["import-report-note"]);
+        elapsed.set_margin_top(12);
+        let notes = paragraph(&["import-report-note"]);
+        notes.set_max_width_chars(48);
+        notes.set_margin_top(8);
+        let widget = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        widget.add_css_class("import-report");
+        widget.set_halign(gtk::Align::Center);
+        widget.set_valign(gtk::Align::Center);
+        widget.set_margin_top(top_inset + 24);
+        for margin in [
+            gtk::Widget::set_margin_bottom,
+            gtk::Widget::set_margin_start,
+            gtk::Widget::set_margin_end,
+        ] {
+            margin(widget.upcast_ref(), 24);
+        }
+        widget.append(&tick);
+        widget.append(&number);
+        widget.append(&caption);
+        widget.append(&stats);
+        widget.append(&elapsed);
+        widget.append(&notes);
+        widget.set_visible(false);
+        Self {
+            widget,
+            tick,
+            number,
+            caption,
+            stats,
+            elapsed,
+            notes,
+        }
+    }
+
+    fn show(&self, report: &FolderReport) {
+        self.tick.set_visible(report.imported > 0);
+        self.number.set_label(&thousands(report.imported as usize));
+        self.caption.set_label(imported_caption(report.imported));
+        while let Some(stat) = self.stats.first_child() {
+            self.stats.remove(&stat);
+        }
+        let stats = report_stats(report);
+        for (count, what) in &stats {
+            let number = gtk::Label::new(Some(&thousands(*count as usize)));
+            number.add_css_class("import-report-stat-number");
+            let caption = gtk::Label::new(Some(what));
+            caption.add_css_class("import-report-stat-caption");
+            let stat = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            stat.append(&number);
+            stat.append(&caption);
+            self.stats.append(&stat);
+        }
+        self.stats.set_visible(!stats.is_empty());
+        self.elapsed.set_label(&elapsed_text(report));
+        let notes = report_notes(report);
+        self.notes.set_visible(!notes.is_empty());
+        self.notes.set_label(&notes);
     }
 }
 
@@ -333,27 +419,19 @@ impl FolderImportPage {
         notifications: &Notifications,
         top_inset: i32,
     ) -> Rc<Self> {
-        let folder = paragraph(&["card-subtitle"]);
-        folder.set_selectable(true);
         let summary = paragraph(&["settings-title"]);
         let details = paragraph(&["card-subtitle"]);
-
-        let delete = gtk::CheckButton::with_label("Delete after import");
-        delete.set_tooltip_text(Some(
-            "Delete each file imported from the device once its copy in the library is read \
-             back and matches; the other files stay",
-        ));
-
         let progress = gtk::ProgressBar::new();
         progress.set_show_text(true);
-        progress.update_property(&[gtk::accessible::Property::Label("Import progress")]);
+        progress.update_property(&[gtk::accessible::Property::Label("Reading progress")]);
 
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        // Centred in the room below the header.
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
         content.add_css_class("settings-page");
         content.set_margin_top(top_inset);
         content.set_size_request(560, -1);
         content.set_halign(gtk::Align::Center);
-        content.append(&folder);
+        content.set_valign(gtk::Align::Center);
         content.append(&summary);
         content.append(&details);
         content.append(&progress);
@@ -371,36 +449,57 @@ impl FolderImportPage {
         files.set_style(TileStyle::Square);
         let grid = gtk::ScrolledWindow::new();
         grid.set_hscrollbar_policy(gtk::PolicyType::Never);
-        grid.set_vexpand(true);
         grid.set_child(Some(&files));
+        let report = ReportCard::new(top_inset);
+        let frame = GlassFrame::new(&grid);
+        frame.add_pane(
+            &report.widget,
+            Pane::Frosted {
+                corner_radius: REPORT_RADIUS,
+            },
+        );
+        frame.set_vexpand(true);
 
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.add_css_class("people-view");
         widget.append(&info);
-        widget.append(&grid);
+        widget.append(&frame);
 
         let import = gtk::Button::new();
         import.add_css_class("suggested-action");
         import.set_tooltip_text(Some(
             "Copy the new photos and videos, or those selected, into the library folder",
         ));
+        let delete = gtk::CheckButton::with_label("Delete after import");
+        delete.set_tooltip_text(Some(
+            "Delete each file imported from the device once its copy in the library is read \
+             back and matches; the other files stay",
+        ));
+        // A little apart from the button it changes.
+        delete.set_margin_start(6);
+        let copying = gtk::ProgressBar::new();
+        copying.set_show_text(true);
+        copying.set_valign(gtk::Align::Center);
+        copying.set_size_request(280, -1);
+        copying.update_property(&[gtk::accessible::Property::Label("Import progress")]);
         let cancel = gtk::Button::with_label("Cancel");
         let show_imported = gtk::Button::with_label("Show Imported");
 
         let page = Rc::new(Self {
             widget,
             info,
-            grid,
+            frame,
             files,
             scan: RefCell::default(),
             scans: Cell::new(0),
             source,
             notifications: notifications.clone(),
             name: RefCell::default(),
-            folder,
             summary,
             details,
             progress,
+            copying,
+            report,
             delete,
             import,
             cancel,
@@ -445,13 +544,15 @@ impl FolderImportPage {
         page
     }
 
-    /// The header's actions on this page: Delete after import, for a
-    /// device, and the import once the folder is read, Cancel while it is
-    /// read or imported, then Show Imported. Hidden ones take no place.
+    /// The header's actions on this page: the import once the folder is
+    /// read, then Delete after import, for a device; while it is read or
+    /// imported, how far the copy is and Cancel; then Show Imported.
+    /// Hidden ones take no place.
     pub fn header_items(&self) -> Vec<HeaderItem> {
         vec![
-            HeaderItem::Pinned(self.delete.clone().upcast()),
             HeaderItem::Button(self.import.clone()),
+            HeaderItem::Pinned(self.delete.clone().upcast()),
+            HeaderItem::Pinned(self.copying.clone().upcast()),
             HeaderItem::Button(self.cancel.clone()),
             HeaderItem::Button(self.show_imported.clone()),
         ]
@@ -486,24 +587,24 @@ impl FolderImportPage {
     fn show_state(&self, state: State) {
         self.state.set(state);
         let new = !self.scan.borrow().files.is_empty();
-        self.import.set_visible(state == State::Ready && new);
+        let ready = state == State::Ready;
+        self.import.set_visible(ready && new);
+        self.delete
+            .set_visible(ready && new && self.device.borrow().is_some());
         self.cancel.set_visible(self.busy());
         self.cancel.set_sensitive(true);
         self.show_imported.set_visible(false);
-        self.progress.set_visible(self.busy());
-        self.details.set_visible(
-            matches!(state, State::Ready | State::Done) && !self.details.label().is_empty(),
-        );
-        self.delete.set_visible(
-            self.device.borrow().is_some()
-                && new
-                && matches!(state, State::Ready | State::Importing),
-        );
-        self.delete.set_sensitive(state == State::Ready);
+        self.progress.set_visible(state == State::Scanning);
+        self.copying.set_visible(state == State::Importing);
+        self.details
+            .set_visible(ready && !self.details.label().is_empty());
         // Photos first: the new ones alone, else the text.
-        let choosing = state == State::Ready && new;
-        self.grid.set_visible(choosing);
-        self.info.set_visible(!choosing);
+        let grid = new && matches!(state, State::Ready | State::Importing | State::Done);
+        self.frame.set_visible(grid);
+        self.info.set_visible(!grid);
+        self.report.widget.set_visible(state == State::Done);
+        // Chosen while ready only: then they show what is imported.
+        self.files.set_can_target(ready);
         if let Some(retitled) = self.retitled.borrow().as_ref() {
             retitled(&self.title());
         }
@@ -536,9 +637,10 @@ impl FolderImportPage {
             .collect()
     }
 
-    /// Selects every new file, as Ctrl+A does: whether they are shown.
+    /// Selects every new file, as Ctrl+A does: whether they are shown to
+    /// choose from.
     pub fn choose_all(&self) -> bool {
-        if !self.grid.is_drawable() {
+        if self.state.get() != State::Ready || !self.frame.is_drawable() {
             return false;
         }
         self.files.select_all();
@@ -561,32 +663,26 @@ impl FolderImportPage {
                 .show("Another import is under way. Wait for it, or cancel it.");
             return false;
         }
-        let (name, location, device) = match &from {
+        let (name, device) = match &from {
             ImportFrom::Folder(folder) => (
                 folder.file_name().map_or_else(
                     || folder.display().to_string(),
                     |name| name.to_string_lossy().into_owned(),
                 ),
-                folder.display().to_string(),
                 None,
             ),
-            ImportFrom::Device { name, uri } => {
-                (name.clone(), location_text(uri), Some(name.clone()))
-            }
+            ImportFrom::Device { name, .. } => (name.clone(), Some(name.clone())),
         };
-        let reading = if device.is_some() {
+        self.summary.set_label(if device.is_some() {
             "Reading the device…"
         } else {
             "Reading the folder…"
-        };
-        let on_device = device.is_some();
+        });
         self.device.replace(device);
         self.name.replace(name);
-        self.folder.set_label(&location);
-        self.summary.set_label(reading);
         self.details.set_label("");
         self.progress.set_fraction(0.0);
-        self.progress.set_text(Some(reading));
+        self.progress.set_text(Some(""));
         self.delete.set_active(false);
         self.scan.replace(FolderScan::default());
         self.files.set_items(Vec::new());
@@ -605,16 +701,17 @@ impl FolderImportPage {
             }
             _ => glib::ControlFlow::Break,
         });
-        let progress = self.progress.clone();
+        let (summary, progress) = (self.summary.clone(), self.progress.clone());
         let compared = Rc::clone(&listing);
         let scan = self.source.scan_folder(
             from,
             Box::new(move |step| {
                 if let FolderScanStep::Comparing { done, total } = step {
                     compared.set(false);
+                    summary.set_label("Comparing with the library…");
                     progress.set_fraction(f64::from(done) / f64::from(total.max(1)));
                 }
-                progress.set_text(Some(&step_text(step, on_device)));
+                progress.set_text(Some(&step_text(step)));
             }),
             stop,
         );
@@ -652,7 +749,6 @@ impl FolderImportPage {
         });
         true
     }
-
     /// Starts the import of the files numbered `chosen`, once the user
     /// confirmed the deletion from the device if asked for.
     fn confirm_and_start(self: &Rc<Self>, chosen: Vec<u32>) {
@@ -695,34 +791,40 @@ impl FolderImportPage {
         if self.state.get() != State::Ready {
             return;
         }
-        self.progress.set_fraction(0.0);
-        self.progress.set_text(Some("Copying…"));
+        self.copying.set_fraction(0.0);
+        self.copying.set_text(Some("Copying…"));
         self.show_state(State::Importing);
         let stop = self.new_stop();
-        let progress = self.progress.clone();
+        let copying = self.copying.clone();
+        let (files, scan) = (self.files.clone(), self.scans.get());
         let import = self.source.import_folder(
             chosen,
             delete_from_device,
             Box::new(move |done| {
                 if done.bytes_total > 0 {
-                    progress.set_fraction(done.bytes_done as f64 / done.bytes_total as f64);
+                    copying.set_fraction(done.bytes_done as f64 / done.bytes_total as f64);
                 }
-                progress.set_text(Some(&progress_text(&done)));
+                copying.set_text(Some(&progress_text(&done)));
             }),
+            Box::new(move |index| files.show_imported(grid_id(scan, index as usize))),
             stop,
         );
         let page = Rc::clone(self);
         glib::spawn_future_local(async move {
             match import.await {
                 Ok(report) => {
-                    page.summary.set_label(&report_headline(&report));
-                    page.details.set_label(&report_details(&report));
+                    page.report.show(&report);
+                    // Green alone says what the library now holds.
+                    page.files.clear_selection();
                     page.show_state(State::Done);
                     page.show_imported.set_visible(report.imported > 0);
-                    page.notifications.show(&format!(
-                        "Imported {}.",
-                        counted(report.imported, "photo or video", "photos and videos")
-                    ));
+                    // The card says it, where the page is in sight.
+                    if !page.widget.is_drawable() {
+                        page.notifications.show(&format!(
+                            "Imported {}.",
+                            counted(report.imported, "photo or video", "photos and videos")
+                        ));
+                    }
                 }
                 Err(error) => {
                     // Nothing was copied: the user may make room and retry.
@@ -741,7 +843,7 @@ impl FolderImportPage {
         self.stop.borrow().store(true, Ordering::Relaxed);
         self.cancel.set_sensitive(false);
         if self.state.get() == State::Importing {
-            self.progress
+            self.copying
                 .set_text(Some("Stopping after the current file…"));
         }
     }
@@ -800,35 +902,11 @@ pub fn choose_folder(parent: Option<gtk::Window>) -> LocalFuture<Option<PathBuf>
     })
 }
 
-/// A device's location, as text: its path if it has one, or else its URI
-/// unescaped. Only the text is read: naming a phone's files through GIO
-/// may already ask its daemon.
-fn location_text(uri: &str) -> String {
-    glib::filename_from_uri(uri)
-        .map(|(path, _)| path.display().to_string())
-        .ok()
-        .or_else(|| glib::Uri::unescape_string(uri, None::<&str>).map(String::from))
-        .unwrap_or_else(|| uri.to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::source::{MediaKind, ScannedFile};
-
-    #[test]
-    fn a_device_location_reads_as_a_path_or_a_plain_uri() {
-        assert_eq!(
-            location_text("file:///media/user/EOS%20DIGITAL"),
-            "/media/user/EOS DIGITAL"
-        );
-        assert_eq!(
-            location_text("mtp://Google_Pixel_9_Pro_1A2B/Internal%20shared%20storage/"),
-            "mtp://Google_Pixel_9_Pro_1A2B/Internal shared storage/"
-        );
-    }
 
     #[test]
     fn counts_and_reports_read_plainly() {
@@ -846,10 +924,6 @@ mod tests {
         };
         // Sizes as the locale writes them.
         let size = format::file_size;
-        assert_eq!(
-            summary_text(&scan),
-            format!("1,248 new photos and videos, {}.", size(1_248_000_000))
-        );
         assert_eq!(
             title_text("Pixel 9 Pro", Some(&scan)),
             "Pixel 9 Pro (1,260 photos and videos)"
@@ -877,6 +951,17 @@ mod tests {
             summary_text(&FolderScan::default()),
             "Nothing new to import."
         );
+        assert_eq!(
+            step_text(FolderScanStep::Comparing {
+                done: 2_666,
+                total: 4_303
+            }),
+            "2,666 of 4,303"
+        );
+        assert_eq!(
+            step_text(FolderScanStep::Listing { found: 1 }),
+            "1 photo or video found"
+        );
 
         let report = FolderReport {
             imported: 245,
@@ -897,18 +982,20 @@ mod tests {
                 error: Some("Operation not supported".to_owned()),
             }),
         };
+        assert_eq!(imported_caption(245), "photos and videos imported");
         assert_eq!(
-            report_headline(&report),
-            "Imported 245 photos and videos in 12.3 s."
+            report_stats(&report),
+            [
+                (3, "already in the library"),
+                (240, "deleted from the device")
+            ]
         );
+        assert_eq!(elapsed_text(&report), "Copied in 12.3 s.");
         assert_eq!(
-            report_details(&report),
-            "3 the library already held, or repeated in the folder, skipped.\n\
-             2 could not be read: Permission denied (os error 13).\n\
-             240 deleted from the device once they were copied and verified.\n\
+            report_notes(&report),
+            "2 could not be read: Permission denied (os error 13).\n\
              5 could not be deleted from the device: Operation not supported.\n\
-             Cancelled: the other files were not copied.\n\
-             \nTheir details fill in as Glister reads the copies, in the background."
+             Cancelled: the other files were not copied."
         );
         assert_eq!(
             progress_text(&FolderProgress {

@@ -1333,6 +1333,16 @@
   sits in the header for a device. Files that could not be read go to the notifications. Square
   tiles crop a thumbnail by its own shape instead of squashing it into the item's, which a file
   not yet imported does not have.
+- 2026-12-06: the import page, continued. Reading and comparing say only the phase and the
+  counts, centred, without the device's path. "Delete after import" follows the import button.
+  Videos show their poster frame: GStreamer reads it where the video is (an `mtp://` URI through
+  its GIO source), seeking to the index and the frame instead of copying the file. While
+  importing, the grid stays: each file the library then holds, copied or held already, turns
+  green with a green check, the selection's shape in green, and the header shows the progress
+  and Cancel. The import tells each file held through its own channel; the progress may skip
+  steps, the held files may not. Once done, a frosted card over the files gives the number
+  imported in large, the files already in the library and those deleted from the device below,
+  then the time and what went wrong.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

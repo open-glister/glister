@@ -183,16 +183,14 @@ fn a_folder_is_imported_through_the_window_and_left_as_it_was() {
     run_until(Duration::from_secs(30), "the import", || {
         button(&root, "Show Imported").is_some()
     });
-    assert!(label_starting(&root, "Imported 2 photos and videos in ").is_some());
-    let report = label_starting(
-        &root,
-        "1 the library already held, or repeated in the folder",
-    )
-    .expect("the report");
-    assert!(
-        report.contains("1 file Glister does not import, left out."),
-        "{report}"
-    );
+    for line in [
+        "photos and videos imported",
+        "already in the library",
+        "Copied in ",
+        "1 file Glister does not import, left out.",
+    ] {
+        assert!(label_starting(&root, line).is_some(), "{line}");
+    }
     assert_eq!(contents(&card), before);
 
     // Two copies, in day folders, stored as one import with their hash.

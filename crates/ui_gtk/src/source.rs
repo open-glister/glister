@@ -1117,9 +1117,11 @@ pub trait LibrarySource {
 
     /// Copies the `chosen` new files the last
     /// [`LibrarySource::scan_folder`] found, by their numbers, into the
-    /// library folder, as one import; `progress` is told how far it is.
-    /// Once `cancel` is set, it stops after the current file and keeps what
-    /// it copied. The timeline changes once it is done.
+    /// library folder, as one import; `progress` is told how far it is,
+    /// and `in_library` the number of each file once the library holds
+    /// it, copied or held already. Once `cancel` is set, it stops after
+    /// the current file and keeps what it copied. The timeline changes
+    /// once it is done.
     /// `delete_from_device` deletes each file from the device it was read
     /// on once its copy is verified and stored: refused for a folder.
     fn import_folder(
@@ -1127,6 +1129,7 @@ pub trait LibrarySource {
         chosen: Vec<u32>,
         delete_from_device: bool,
         progress: Box<dyn Fn(FolderProgress)>,
+        in_library: Box<dyn Fn(u32)>,
         cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<FolderReport, String>>;
 

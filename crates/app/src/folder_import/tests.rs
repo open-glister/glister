@@ -684,6 +684,10 @@ fn cancelling_stops_after_the_current_file_and_keeps_what_was_copied() {
     assert_eq!((last.files_done, last.files_total), (1, 3));
     assert_eq!(last.bytes_done, scan.new[0].size);
     assert_eq!(last.bytes_total, scan.bytes());
+    // The file copied is told once, when it is done.
+    let held: Vec<usize> = seen.iter().filter_map(|progress| progress.held).collect();
+    assert_eq!(held, [0]);
+    assert_eq!(last.held, Some(0));
 }
 
 #[test]

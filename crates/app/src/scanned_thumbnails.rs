@@ -8,9 +8,10 @@
 //! time over USB anyway. A photo's thumbnail is the one its EXIF block
 //! holds, in its first 64 KiB, which a phone reads in milliseconds; a
 //! photo without one is read whole, then decoded in a glycin sandbox, as
-//! any original. A video has none: reading one whole takes seconds a
-//! hundred megabytes. A request whose answer is no longer awaited (its
-//! tile scrolled away) is skipped.
+//! any original. A video's is its poster frame, which GStreamer reads
+//! where the video is, seeking to its index and to the frame: a few
+//! megabytes, not the whole file. A request whose answer is no longer
+//! awaited (its tile scrolled away) is skipped.
 
 use std::{
     io::{self, Read},
@@ -18,7 +19,9 @@ use std::{
 };
 
 use glister_domain::MediaKind;
-use glister_media::{Thumbnail, decode_exif_thumbnail, decode_photo_reduced};
+use glister_media::{
+    Thumbnail, decode_exif_thumbnail, decode_photo_reduced, decode_video_thumbnail,
+};
 use gtk::{gio, prelude::*};
 
 /// How much of a photo is read for the thumbnail its EXIF block holds:
@@ -93,7 +96,7 @@ impl ScannedThumbnails {
 /// The thumbnail of `file`, read as the module's documentation says.
 fn thumbnail(file: &gio::File, kind: MediaKind, size: u64, short_edge: u32) -> Option<Thumbnail> {
     if kind != MediaKind::Photo {
-        return None;
+        return decode_video_thumbnail(&file.uri(), &gio::Cancellable::new(), short_edge).ok();
     }
     let mut stream = file.read(gio::Cancellable::NONE).ok()?.into_read();
     let mut head = Vec::with_capacity(HEAD);

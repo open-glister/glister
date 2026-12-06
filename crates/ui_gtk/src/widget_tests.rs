@@ -717,9 +717,12 @@ impl LibrarySource for SmallLibrary {
         chosen: Vec<u32>,
         _delete_from_device: bool,
         progress: Box<dyn Fn(FolderProgress)>,
+        in_library: Box<dyn Fn(u32)>,
         cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<FolderReport, String>> {
         let total = chosen.len() as u32;
+        // The first half is copied before the gate.
+        let first_half: Vec<u32> = chosen[..chosen.len() / 2].to_vec();
         let bytes = chosen
             .iter()
             .map(|index| self.folder_scan.files[*index as usize].bytes)
@@ -733,6 +736,9 @@ impl LibrarySource for SmallLibrary {
                 bytes_done: bytes / 2,
                 bytes_total: bytes,
             });
+            for index in first_half {
+                in_library(index);
+            }
             if let Some(gate) = gate {
                 let _ = gate.recv().await;
             }
@@ -3424,8 +3430,9 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
     );
     assert!(header_button(&root, "Cancel").is_none());
 
-    // While it copies, its progress shows, and Cancel stops it after the
-    // current file.
+    // While it copies, its progress shows in the header, each file the
+    // library holds turns green, and Cancel stops it after the current
+    // file.
     let size = |bytes| crate::format::file_size(bytes);
     let import_all = format!("Import All (4 photos, {})", size(8_000_000));
     header_button(&root, &import_all)
@@ -3440,6 +3447,19 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
     assert!((progress.fraction() - 0.5).abs() < 1e-9);
     assert!(header_button(&root, &import_all).is_none());
     assert_eq!(header_title(&root), "DCIM");
+    let green = || -> Vec<u32> {
+        let grid = shown_timeline(&root);
+        let items = grid.items();
+        let mut green: Vec<u32> = descendants::<crate::tile::Tile>(grid.upcast_ref())
+            .iter()
+            .filter(|tile| tile.is_drawable() && tile.has_css_class("imported"))
+            .filter_map(|tile| items.iter().find(|item| Some(item.id) == tile.id()))
+            .map(|item| item.id.0 as u32)
+            .collect();
+        green.sort_unstable();
+        green
+    };
+    assert_eq!(green(), [0, 1]);
     let cancel = header_button(&root, "Cancel").expect("Cancel");
     cancel.emit_clicked();
     assert_eq!(
@@ -3448,19 +3468,27 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
     );
     assert!(!cancel.is_sensitive());
 
-    // Done: what it did, and the way to what it imported.
+    // Done: what it did, in a card over the files, and the way to what
+    // it imported.
     open_gate.send_blocking(()).expect("let the import finish");
     run_for(Duration::from_millis(100));
-    assert!(label_shown(&root, "Imported 2 photos and videos in 1.5 s."));
-    let report = label_starting(&root, "2 the library already held").expect("the report");
+    let card = descendants::<gtk::Box>(&root)
+        .into_iter()
+        .find(|card| card.has_css_class("import-report") && card.is_drawable())
+        .expect("the report card")
+        .upcast::<gtk::Widget>();
     for line in [
-        "2 the library already held, or repeated in the folder, skipped.",
-        "1 could not be read: Input/output error (os error 5).",
-        "1 file Glister does not import, left out.",
-        "Cancelled: the other files were not copied.",
+        "2",
+        "photos and videos imported",
+        "already in the library",
+        "Copied in 1.5 s.",
+        "1 could not be read: Input/output error (os error 5).\n\
+         1 file Glister does not import, left out.\n\
+         Cancelled: the other files were not copied.",
     ] {
-        assert!(report.contains(line), "{report}");
+        assert!(label_shown(&card, line), "{line}");
     }
+    assert_eq!(green(), [0, 1]);
     assert!(!progress.is_drawable());
     assert!(header_button(&root, "Cancel").is_none());
     header_button(&root, "Show Imported")

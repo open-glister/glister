@@ -321,6 +321,64 @@ tile.selected {
     -gtk-icon-size: 12px;
 }
 
+/* A file an import put in the library (tile.rs, folder_import_page.rs):
+   as a selected tile, in the theme's green, over its selection. */
+@define-color glister_imported_color @success_color;
+
+tile.imported {
+    background-color: alpha(@glister_imported_color, 0.18);
+    outline: 3px solid @glister_imported_color;
+    outline-offset: -3px;
+}
+
+tile.imported .check-badge {
+    background-color: @glister_imported_color;
+    color: white;
+}
+
+/* What an import did, in a frosted card over its files
+   (folder_import_page.rs): its numbers first. The radius matches its
+   pane. */
+.import-report {
+    padding: 28px 44px 24px 44px;
+    border-radius: 18px;
+    background-color: @glister_veil;
+    border: 1px solid alpha(@theme_fg_color, 0.10);
+    box-shadow: 0 10px 32px alpha(black, 0.28);
+}
+
+.import-report-tick {
+    margin-bottom: 8px;
+    padding: 12px;
+    border-radius: 99px;
+    background-color: @glister_imported_color;
+    color: white;
+    -gtk-icon-size: 28px;
+}
+
+.import-report-number {
+    font-size: 3.2em;
+    font-weight: 800;
+    font-feature-settings: "tnum";
+}
+
+.import-report-caption {
+    font-size: 1.1em;
+    font-weight: 600;
+}
+
+.import-report-stat-number {
+    font-size: 1.7em;
+    font-weight: bold;
+    font-feature-settings: "tnum";
+}
+
+.import-report-stat-caption,
+.import-report-note {
+    font-size: 0.9em;
+    color: alpha(@theme_fg_color, 0.8);
+}
+
 /* The rubber band being dragged over the timeline (timeline_view.rs). */
 .rubberband {
     background-color: alpha(@glister_accent_bg_color, 0.16);
