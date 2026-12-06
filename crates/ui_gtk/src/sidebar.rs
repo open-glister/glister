@@ -15,7 +15,11 @@
 //! Smart albums, which save a search, sit among the albums by name, with an
 //! icon of their own.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 use gtk::prelude::*;
 
@@ -84,6 +88,9 @@ fn new_row(icon: &str, name: &str, enabled: bool) -> Row {
     Row { row, count }
 }
 
+/// Told the device whose eject button is clicked.
+type Ejected = Box<dyn Fn(DeviceId)>;
+
 /// The rows that lead somewhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Destination {
@@ -135,9 +142,13 @@ pub struct Sidebar {
     hidden: Row,
     trash: Row,
     /// One row per device connected, above "No device connected", which
-    /// shows only without them.
-    devices: RefCell<Vec<(DeviceId, gtk::ListBoxRow)>>,
+    /// shows only without them, with its badge while it is imported.
+    devices: RefCell<Vec<(DeviceId, gtk::ListBoxRow, gtk::Image)>>,
     no_device: Row,
+    /// The device imported from, if any.
+    importing: Cell<Option<DeviceId>>,
+    /// Told the device whose eject button is clicked.
+    eject: Rc<RefCell<Option<Ejected>>>,
     /// One row per album, by name, above "New album".
     albums: RefCell<Vec<(AlbumId, gtk::ListBoxRow)>>,
     new_album: Row,
@@ -225,6 +236,8 @@ impl Sidebar {
             trash,
             devices: RefCell::default(),
             no_device,
+            importing: Cell::default(),
+            eject: Rc::default(),
             albums: RefCell::default(),
             new_album,
             tags: RefCell::default(),
@@ -257,7 +270,7 @@ impl Sidebar {
     /// Lists `devices`, in their order, in place of those listed. The
     /// window then marks where it is again ([`Self::select`]).
     pub fn set_devices(&self, devices: &[Device]) {
-        for (_, row) in self.devices.take() {
+        for (_, row, _) in self.devices.take() {
             self.list.remove(&row);
         }
         let mut rows = Vec::with_capacity(devices.len());
@@ -269,11 +282,49 @@ impl Sidebar {
             };
             let row = new_row(icon, &device.name, true).row;
             row.set_tooltip_text(Some(&format!("Import from {}", device.name)));
+            // While its files are copied, a green badge turns, as in
+            // Sustain while a CD is ripped.
+            let badge = gtk::Image::from_icon_name("view-refresh-symbolic");
+            badge.set_pixel_size(12);
+            badge.add_css_class("sidebar-transfer-badge");
+            badge.set_tooltip_text(Some("Importing"));
+            badge.set_valign(gtk::Align::Center);
+            badge.set_visible(self.importing.get() == Some(device.id));
+            // A button of its own: a click ejects, without opening the
+            // device as a click on its row does.
+            let eject = gtk::Button::from_icon_name("media-eject-symbolic");
+            eject.add_css_class("flat");
+            eject.add_css_class("sidebar-eject");
+            eject.set_tooltip_text(Some(&format!("Eject {}", device.name)));
+            eject.set_valign(gtk::Align::Center);
+            let (ejected, id) = (Rc::clone(&self.eject), device.id);
+            eject.connect_clicked(move |_| {
+                if let Some(ejected) = ejected.borrow().as_ref() {
+                    ejected(id);
+                }
+            });
+            if let Some(content) = row.child().and_downcast::<gtk::Box>() {
+                content.append(&badge);
+                content.append(&eject);
+            }
             self.list.insert(&row, self.no_device.row.index());
-            rows.push((device.id, row));
+            rows.push((device.id, row, badge));
         }
         self.no_device.row.set_visible(rows.is_empty());
         self.devices.replace(rows);
+    }
+
+    /// Shows the badge of `device` while it is imported, and none without.
+    pub fn set_importing(&self, device: Option<DeviceId>) {
+        self.importing.set(device);
+        for (id, _, badge) in self.devices.borrow().iter() {
+            badge.set_visible(Some(*id) == device);
+        }
+    }
+
+    /// `ejected` is told the device whose eject button is clicked.
+    pub fn connect_eject(&self, ejected: impl Fn(DeviceId) + 'static) {
+        self.eject.replace(Some(Box::new(ejected)));
     }
 
     /// Lists `tags`, a tree with each after its parent, in place of those
@@ -430,8 +481,8 @@ impl Sidebar {
                 .devices
                 .borrow()
                 .iter()
-                .find(|(_, device_row)| device_row == row)
-                .map(|(id, _)| *id);
+                .find(|(_, device_row, _)| device_row == row)
+                .map(|(id, _, _)| *id);
             let tag = sidebar
                 .tags
                 .borrow()
@@ -504,8 +555,8 @@ impl Sidebar {
                 .devices
                 .borrow()
                 .iter()
-                .find(|(id, _)| *id == device)
-                .map(|(_, row)| row.clone()),
+                .find(|(id, _, _)| *id == device)
+                .map(|(_, row, _)| row.clone()),
             Some(Destination::NewAlbum) | None => None,
         };
         match row {
@@ -619,7 +670,48 @@ mod tests {
         sidebar.list.emit_by_name::<()>("row-activated", &[&card]);
         assert_eq!(activated.get(), Some(Destination::Device(DeviceId(2))));
         sidebar.select(Some(Destination::Device(DeviceId(2))));
-        assert_eq!(sidebar.list.selected_row(), Some(card));
+        assert_eq!(sidebar.list.selected_row(), Some(card.clone()));
+
+        // Each row ejects its device, without opening it; the one imported
+        // from shows its badge.
+        let ejected = Rc::new(Cell::new(None));
+        sidebar.connect_eject({
+            let ejected = Rc::clone(&ejected);
+            move |device| ejected.set(Some(device))
+        });
+        activated.set(None);
+        let eject = |row: &gtk::ListBoxRow| {
+            let mut child = row.first_child();
+            let mut buttons = Vec::new();
+            while let Some(widget) = child {
+                child = widget.first_child().or_else(|| widget.next_sibling());
+                if let Ok(button) = widget.clone().downcast::<gtk::Button>() {
+                    buttons.push(button);
+                }
+            }
+            buttons.pop().expect("the eject button")
+        };
+        let eject_card = eject(&card);
+        assert_eq!(
+            eject_card.tooltip_text().as_deref(),
+            Some("Eject EOS_DIGITAL")
+        );
+        eject_card.emit_clicked();
+        assert_eq!(ejected.get(), Some(DeviceId(2)));
+        assert_eq!(activated.get(), None);
+        let badges = || -> Vec<bool> {
+            sidebar
+                .devices
+                .borrow()
+                .iter()
+                .map(|(_, _, badge)| badge.is_visible())
+                .collect()
+        };
+        assert_eq!(badges(), [false, false]);
+        sidebar.set_importing(Some(DeviceId(1)));
+        assert_eq!(badges(), [true, false]);
+        sidebar.set_importing(None);
+        assert_eq!(badges(), [false, false]);
 
         // The phone is unplugged: its row goes, the card's stays.
         sidebar.set_devices(&[device(2, "EOS_DIGITAL", DeviceKind::Drive)]);

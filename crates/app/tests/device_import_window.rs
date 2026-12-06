@@ -167,6 +167,7 @@ fn files(folder: &Path) -> Vec<String> {
 struct FakeDevices {
     connected: RefCell<Vec<(Device, PathBuf)>>,
     changed: RefCell<Vec<Box<dyn Fn()>>>,
+    ejected: RefCell<Vec<DeviceId>>,
 }
 
 impl FakeDevices {
@@ -202,6 +203,20 @@ impl DeviceSource for FakeDevices {
             let folder = folder.ok_or("gone")?;
             Ok(gio::File::for_path(folder).uri().into())
         })
+    }
+
+    /// As a device ejected goes away.
+    fn eject(&self, device: DeviceId) -> LocalFuture<Result<(), String>> {
+        self.ejected.borrow_mut().push(device);
+        let left = self
+            .connected
+            .borrow()
+            .iter()
+            .filter(|(connected, _)| connected.id != device)
+            .cloned()
+            .collect();
+        self.set(left);
+        Box::pin(std::future::ready(Ok(())))
     }
 }
 
@@ -307,7 +322,7 @@ fn a_device_row_imports_its_dcim_and_deletes_only_what_was_verified() {
     run_until(Duration::from_secs(30), "the import", || {
         button(&root, "Show Imported").is_some()
     });
-    for line in ["already in the library", "deleted from the device"] {
+    for line in ["repeated on the device", "deleted from the device"] {
         assert!(label_starting(&root, line).is_some(), "{line}");
     }
     // Of two identical files, the first in the order of names was copied.
@@ -321,5 +336,17 @@ fn a_device_row_imports_its_dcim_and_deletes_only_what_was_verified() {
     assert_eq!(files(&pictures).len(), 2);
     let store = LibraryStore::open(&database).expect("library");
     assert_eq!(store.timeline().expect("the timeline").len(), 2);
+
+    // Its row ejects it, which takes the row away.
+    let eject = descendants::<gtk::Button>(row.upcast_ref())
+        .into_iter()
+        .find(|button| button.tooltip_text().as_deref() == Some("Eject Pixel 9 Pro"))
+        .expect("the eject button");
+    eject.emit_clicked();
+    run_until(Duration::from_secs(5), "the phone ejected", || {
+        sidebar_row(&root, "Pixel 9 Pro").is_none()
+    });
+    assert_eq!(*devices.ejected.borrow(), [DeviceId(1)]);
+    assert!(sidebar_row(&root, "No device connected").is_some());
     window.close();
 }

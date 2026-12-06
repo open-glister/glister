@@ -1343,6 +1343,13 @@
   steps, the held files may not. Once done, a frosted card over the files gives the number
   imported in large, the files already in the library and those deleted from the device below,
   then the time and what went wrong.
+- 2026-12-06: each device's sidebar row has an eject button, as in Sustain: it ejects the volume,
+  or unmounts it where it cannot be ejected, and says when it may be unplugged; refused while
+  that device is read or imported. While a device's files are copied, its row shows Sustain's
+  turning green badge. The import's report counts apart the files already in the library and
+  those repeated on the device or in the folder: one number lumped them as "already in the
+  library". A click puts the report card away. The header's progress sits as far from Cancel as
+  from the header's edges.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

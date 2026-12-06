@@ -42,4 +42,8 @@ pub trait DeviceSource {
     /// Where the files of `device` lie, as a URI, once it is mounted: a
     /// device not mounted yet is mounted first.
     fn open(&self, device: DeviceId) -> LocalFuture<Result<String, String>>;
+
+    /// Ejects `device`, or unmounts it where it cannot be ejected, for it
+    /// to be unplugged; or says why not.
+    fn eject(&self, device: DeviceId) -> LocalFuture<Result<(), String>>;
 }

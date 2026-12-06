@@ -2850,6 +2850,49 @@ impl Navigation {
         });
     }
 
+    /// The import page changed: its title shows if it is in sight, and
+    /// the device imported from shows its badge.
+    fn import_changed(&self) {
+        if matches!(
+            self.current.get(),
+            Page::FolderImport | Page::DeviceImport(_)
+        ) {
+            self.title.set_label(&self.folder_import.title());
+        }
+        let importing = match self.folder_import_as.get() {
+            Page::DeviceImport(device) if self.folder_import.importing() => Some(device),
+            _ => None,
+        };
+        self.sidebar.set_importing(importing);
+    }
+
+    /// Ejects `device`, from its sidebar row, unless it is being read or
+    /// imported; says when it may be unplugged.
+    fn eject_device(&self, device: DeviceId) {
+        let Some(devices) = self.devices.clone() else {
+            return;
+        };
+        if self.folder_import.busy() && self.folder_import_as.get() == Page::DeviceImport(device) {
+            self.notifications
+                .show("The device is being imported from. Wait for the import, or cancel it.");
+            return;
+        }
+        let name = self
+            .listed_devices
+            .borrow()
+            .iter()
+            .find(|listed| listed.id == device)
+            .map(|listed| listed.name.clone())
+            .unwrap_or_default();
+        let notifications = self.notifications.clone();
+        glib::spawn_future_local(async move {
+            match devices.eject(device).await {
+                Ok(()) => notifications.show(&format!("{name} can be unplugged.")),
+                Err(error) => notifications.show(&error),
+            }
+        });
+    }
+
     /// Completes with whether the library has a folder to copy imports
     /// into, asking the user for one if it has none yet.
     fn library_folder_ready(&self) -> LocalFuture<bool> {
@@ -3394,14 +3437,9 @@ pub fn build_with(
         }
     });
     let weak = Rc::downgrade(&navigation);
-    folder_import.connect_retitled(move |title| {
-        if let Some(navigation) = weak.upgrade()
-            && matches!(
-                navigation.current.get(),
-                Page::FolderImport | Page::DeviceImport(_)
-            )
-        {
-            navigation.title.set_label(title);
+    folder_import.connect_changed(move || {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.import_changed();
         }
     });
     let weak = Rc::downgrade(&navigation);
@@ -3519,6 +3557,12 @@ pub fn build_with(
                 .is_some_and(|navigation| navigation.shortcut(command))
         }));
     }
+    let weak = Rc::downgrade(&navigation);
+    sidebar.connect_eject(move |device| {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.eject_device(device);
+        }
+    });
     let weak = Rc::downgrade(&navigation);
     sidebar.connect_activated(move |destination| {
         if let Some(navigation) = weak.upgrade() {

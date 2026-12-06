@@ -129,6 +129,39 @@ impl DeviceSource for VolumeDevices {
             Ok(mount.root().uri().into())
         })
     }
+
+    fn eject(&self, device: DeviceId) -> LocalFuture<Result<(), String>> {
+        let volume = self
+            .known
+            .borrow()
+            .iter()
+            .find(|(id, _)| *id == device)
+            .map(|(_, volume)| volume.clone());
+        Box::pin(async move {
+            let volume = volume.ok_or("The device is no longer connected.")?;
+            let failed =
+                |error: gtk::glib::Error| format!("Cannot eject {}: {error}", volume.name());
+            // Says which application holds the device, if one does.
+            let operation = gtk::MountOperation::new(None::<&gtk::Window>);
+            let mount = volume.get_mount();
+            if volume.can_eject() {
+                volume
+                    .eject_with_operation_future(gio::MountUnmountFlags::NONE, Some(&operation))
+                    .await
+                    .map_err(failed)
+            } else if let Some(mount) = mount.filter(|mount| mount.can_unmount()) {
+                mount
+                    .unmount_with_operation_future(gio::MountUnmountFlags::NONE, Some(&operation))
+                    .await
+                    .map_err(failed)
+            } else if volume.get_mount().is_none() {
+                // Nothing of it is in use.
+                Ok(())
+            } else {
+                Err(format!("{} cannot be ejected.", volume.name()))
+            }
+        })
+    }
 }
 
 #[cfg(test)]

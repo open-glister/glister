@@ -661,9 +661,11 @@ pub struct FolderProgress {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FolderReport {
     pub imported: u32,
-    /// Files skipped because the library holds them or the folder repeats
-    /// them.
-    pub duplicates: u32,
+    /// Files skipped because the library holds them.
+    pub in_library: u32,
+    /// Files skipped because the folder holds them more than once: one
+    /// of them is imported, or held by the library already.
+    pub repeated: u32,
     /// The files not imported, by reason, such as "could not be read", and
     /// the first error the system gave for it, if any.
     pub failed: Vec<FolderFailure>,

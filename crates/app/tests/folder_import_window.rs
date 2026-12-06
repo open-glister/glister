@@ -185,7 +185,7 @@ fn a_folder_is_imported_through_the_window_and_left_as_it_was() {
     });
     for line in [
         "photos and videos imported",
-        "already in the library",
+        "repeated in the folder",
         "Copied in ",
         "1 file Glister does not import, left out.",
     ] {

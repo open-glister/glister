@@ -379,6 +379,30 @@ tile.imported .check-badge {
     color: alpha(@theme_fg_color, 0.8);
 }
 
+/* A device's eject button in the sidebar (sidebar.rs): a flat icon that
+   keeps the row as low as the others. */
+.sidebar-eject {
+    min-width: 0;
+    min-height: 0;
+    padding: 2px 4px;
+}
+
+/* A device's badge while it is imported from: the imported tiles' round
+   green check, its arrows turning, as Sustain's while a CD is ripped. */
+.sidebar-transfer-badge {
+    border-radius: 9999px;
+    min-width: 14px;
+    min-height: 14px;
+    padding: 2px;
+    color: @theme_base_color;
+    background-color: @glister_imported_color;
+    animation: sidebar-transfer-turn 1.2s linear infinite;
+}
+
+@keyframes sidebar-transfer-turn {
+    to { -gtk-icon-transform: rotate(1turn); }
+}
+
 /* The rubber band being dragged over the timeline (timeline_view.rs). */
 .rubberband {
     background-color: alpha(@glister_accent_bg_color, 0.16);

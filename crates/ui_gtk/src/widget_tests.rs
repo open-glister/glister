@@ -745,7 +745,7 @@ impl LibrarySource for SmallLibrary {
             let cancelled = cancel.load(Ordering::Relaxed);
             Ok(FolderReport {
                 imported: if cancelled { total / 2 } else { total },
-                duplicates: 2,
+                in_library: 2,
                 failed: vec![FolderFailure {
                     count: 1,
                     reason: "could not be read".to_owned(),
@@ -5294,7 +5294,15 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
     assert!(form.custom_edge.is_visible());
     form.custom_edge.set_value(1000.0);
     form.quality.set_value(80.0);
+    // Measured once laid out: under load, that may take a few frames.
+    for _ in 0..50 {
+        if dialog.width() > 0 {
+            break;
+        }
+        run_for(Duration::from_millis(20));
+    }
     let (settings_width, settings_height) = (dialog.width(), dialog.height());
+    assert!(settings_width > 0, "the dialog laid out");
     click_button(dialog.upcast_ref(), "Export");
     assert_eq!(
         *library.exports.borrow(),

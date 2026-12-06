@@ -607,7 +607,9 @@ fn folder_report(
         .collect();
     FolderReport {
         imported: count(report.imported),
-        duplicates: count(scan.in_library + scan.repeated + report.duplicates),
+        // A copy found in place, with its item, is one the library holds.
+        in_library: count(scan.in_library + report.duplicates),
+        repeated: count(scan.repeated),
         failed,
         unsupported: count(scan.unsupported),
         cancelled: report.cancelled,

@@ -11,7 +11,8 @@
 //! says how many and what they take. As it copies them into the library
 //! folder, each file the library then holds turns green, and the header
 //! shows the progress. Once done, a frosted card over them says what it
-//! did, its numbers first. Its actions sit in the header's centre
+//! did, its numbers first; a click puts it away. Its actions sit in the
+//! header's centre
 //! ([`FolderImportPage::header_items`]); errors go to the notifications.
 //!
 //! From a device, the user may also have the files imported deleted from
@@ -70,8 +71,8 @@ enum State {
     Done,
 }
 
-/// Told the page's title when it changes.
-type Retitled = Box<dyn Fn(&str)>;
+/// Told each time what the page shows changes.
+type Changed = Box<dyn Fn()>;
 
 pub struct FolderImportPage {
     pub widget: gtk::Box,
@@ -111,8 +112,9 @@ pub struct FolderImportPage {
     stop: RefCell<Arc<AtomicBool>>,
     /// Told when the user asks to see what was imported.
     imported: RefCell<Option<Box<dyn Fn()>>>,
-    /// Told the title when it changes.
-    retitled: RefCell<Option<Retitled>>,
+    /// Told each time what the page shows changes: its title, whether it
+    /// imports.
+    changed: RefCell<Option<Changed>>,
 }
 
 /// A centred line of text.
@@ -276,10 +278,17 @@ fn imported_caption(imported: u32) -> &'static str {
     }
 }
 
-/// The report's other numbers, with what they count, those not zero.
-fn report_stats(report: &FolderReport) -> Vec<(u32, &'static str)> {
+/// The report's other numbers, with what they count, those not zero:
+/// from a `device`, or a folder.
+fn report_stats(report: &FolderReport, device: bool) -> Vec<(u32, &'static str)> {
+    let repeated = if device {
+        "repeated on the device"
+    } else {
+        "repeated in the folder"
+    };
     [
-        (report.duplicates, "already in the library"),
+        (report.in_library, "already in the library"),
+        (report.repeated, repeated),
         (report.deleted, "deleted from the device"),
     ]
     .into_iter()
@@ -376,6 +385,17 @@ impl ReportCard {
         widget.append(&elapsed);
         widget.append(&notes);
         widget.set_visible(false);
+        // A click puts it away, for the files under it.
+        widget.set_cursor_from_name(Some("pointer"));
+        let away = gtk::GestureClick::new();
+        let card = widget.downgrade();
+        away.connect_released(move |gesture, _, _, _| {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            if let Some(card) = card.upgrade() {
+                card.set_visible(false);
+            }
+        });
+        widget.add_controller(away);
         Self {
             widget,
             tick,
@@ -387,14 +407,14 @@ impl ReportCard {
         }
     }
 
-    fn show(&self, report: &FolderReport) {
+    fn show(&self, report: &FolderReport, device: bool) {
         self.tick.set_visible(report.imported > 0);
         self.number.set_label(&thousands(report.imported as usize));
         self.caption.set_label(imported_caption(report.imported));
         while let Some(stat) = self.stats.first_child() {
             self.stats.remove(&stat);
         }
-        let stats = report_stats(report);
+        let stats = report_stats(report, device);
         for (count, what) in &stats {
             let number = gtk::Label::new(Some(&thousands(*count as usize)));
             number.add_css_class("import-report-stat-number");
@@ -481,6 +501,8 @@ impl FolderImportPage {
         copying.set_show_text(true);
         copying.set_valign(gtk::Align::Center);
         copying.set_size_request(280, -1);
+        // Apart from Cancel as far as from the header's edges.
+        copying.set_margin_end(10);
         copying.update_property(&[gtk::accessible::Property::Label("Import progress")]);
         let cancel = gtk::Button::with_label("Cancel");
         let show_imported = gtk::Button::with_label("Show Imported");
@@ -508,7 +530,7 @@ impl FolderImportPage {
             device: RefCell::default(),
             stop: RefCell::default(),
             imported: RefCell::default(),
-            retitled: RefCell::default(),
+            changed: RefCell::default(),
         });
         page.show_state(State::Idle);
         let weak = Rc::downgrade(&page);
@@ -563,9 +585,10 @@ impl FolderImportPage {
         self.imported.replace(Some(Box::new(imported)));
     }
 
-    /// `retitled` is told the header's title when it changes.
-    pub fn connect_retitled(&self, retitled: impl Fn(&str) + 'static) {
-        self.retitled.replace(Some(Box::new(retitled)));
+    /// `changed` is told each time what the page shows changes: its
+    /// title ([`Self::title`]), whether it imports ([`Self::importing`]).
+    pub fn connect_changed(&self, changed: impl Fn() + 'static) {
+        self.changed.replace(Some(Box::new(changed)));
     }
 
     /// The header's title: the folder's or the device's name, with the
@@ -577,6 +600,11 @@ impl FolderImportPage {
         }
         let scan = self.scan.borrow();
         title_text(&name, (self.state.get() == State::Ready).then_some(&*scan))
+    }
+
+    /// Whether files are being copied into the library.
+    pub fn importing(&self) -> bool {
+        self.state.get() == State::Importing
     }
 
     /// Whether a folder is being read or imported.
@@ -605,8 +633,8 @@ impl FolderImportPage {
         self.report.widget.set_visible(state == State::Done);
         // Chosen while ready only: then they show what is imported.
         self.files.set_can_target(ready);
-        if let Some(retitled) = self.retitled.borrow().as_ref() {
-            retitled(&self.title());
+        if let Some(changed) = self.changed.borrow().as_ref() {
+            changed();
         }
     }
 
@@ -813,7 +841,7 @@ impl FolderImportPage {
         glib::spawn_future_local(async move {
             match import.await {
                 Ok(report) => {
-                    page.report.show(&report);
+                    page.report.show(&report, page.device.borrow().is_some());
                     // Green alone says what the library now holds.
                     page.files.clear_selection();
                     page.show_state(State::Done);
@@ -965,7 +993,8 @@ mod tests {
 
         let report = FolderReport {
             imported: 245,
-            duplicates: 3,
+            in_library: 3,
+            repeated: 2,
             failed: vec![FolderFailure {
                 count: 2,
                 reason: "could not be read".to_owned(),
@@ -984,11 +1013,16 @@ mod tests {
         };
         assert_eq!(imported_caption(245), "photos and videos imported");
         assert_eq!(
-            report_stats(&report),
+            report_stats(&report, true),
             [
                 (3, "already in the library"),
+                (2, "repeated on the device"),
                 (240, "deleted from the device")
             ]
+        );
+        assert_eq!(
+            report_stats(&report, false)[1],
+            (2, "repeated in the folder")
         );
         assert_eq!(elapsed_text(&report), "Copied in 12.3 s.");
         assert_eq!(
