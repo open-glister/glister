@@ -183,6 +183,9 @@ pub struct SourceFile {
     /// Its hash, when the scan computed it or remembered it: another file
     /// in the folder, or an item of the library, has its size.
     pub hash: Option<ContentHash>,
+    /// Its fingerprint, when the scan of a phone or a camera took it: the
+    /// copy must have it too.
+    pub(crate) fingerprint: Option<Fingerprint>,
 }
 
 /// A file's XMP sidecar, imported with it.
@@ -547,6 +550,7 @@ fn list(
                         modified: modified(&info),
                         sidecar,
                         hash: None,
+                        fingerprint: None,
                     });
                 }
                 // Symbolic links, special files and the library folder are
@@ -798,6 +802,10 @@ fn compare_ends(
             }
         } else {
             None
+        };
+        let file = SourceFile {
+            fingerprint,
+            ..file
         };
         sort_file(file, fingerprint, &known, &mut seen, scan);
     }
@@ -1085,7 +1093,12 @@ impl Run<'_> {
         // time it was listed with: a hash remembered before that
         // disagrees is replaced, and the next import copies it.
         self.learnt.extend(file.remembered(copied.hash));
-        if file.hash.is_some_and(|hash| hash != copied.hash) {
+        let read_otherwise = match file.fingerprint {
+            Some(fingerprint) => copy::fingerprint_file(&copied.temporary, copied.length)
+                .map_or(true, |copy| copy != fingerprint),
+            None => false,
+        };
+        if read_otherwise || file.hash.is_some_and(|hash| hash != copied.hash) {
             return Err(Stop::Failed(
                 Failure::Read,
                 "the file changed since the folder was read".to_owned(),

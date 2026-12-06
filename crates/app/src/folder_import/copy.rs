@@ -94,7 +94,7 @@ const END: u64 = 64 * 1024;
 /// library's of the same size without reading all of it over USB (see the
 /// module's documentation).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct Fingerprint([u8; 32]);
+pub(crate) struct Fingerprint([u8; 32]);
 
 /// The fingerprint of `size` bytes, given their first `head` bytes and,
 /// if longer than both ends, their last `tail` bytes.

@@ -1079,6 +1079,48 @@ fn a_phone_is_compared_by_both_ends_of_its_files() {
 }
 
 #[test]
+fn a_phone_file_read_otherwise_than_scanned_is_not_imported() {
+    let fixture = Fixture::new();
+    let folder = fixture.card.join("DCIM");
+    let held = photo(SUMMER, 10);
+    write(&folder.join("IMG_1.jpg"), &held);
+    assert_eq!(fixture.import_deleting(&Disk).deleted, 1);
+    // As long as the library's, so fingerprinted by the scan.
+    let mut other = held.clone();
+    other[held.len() / 2] ^= 1;
+    write(&folder.join("IMG_2.jpg"), &other);
+    let uri = gio::File::for_path(&fixture.card).uri();
+    let scan = scan_by(
+        &fixture.library,
+        &gio::File::for_uri(&uri),
+        true,
+        Comparison::Ends,
+        &AtomicBool::new(false),
+        &|_| {},
+    )
+    .expect("scan");
+    assert_eq!(scan.new.len(), 1);
+
+    // Read otherwise when copied, as a damaged read of the same length.
+    other[0] ^= 1;
+    write(&folder.join("IMG_2.jpg"), &other);
+    let report = import(
+        &fixture.library,
+        &scan,
+        1_000,
+        &Disk,
+        true,
+        &AtomicBool::new(false),
+        &|_| {},
+    )
+    .expect("import");
+
+    assert_eq!((report.imported, report.deleted), (0, 0));
+    assert_eq!(report.failed(Failure::Read), 1);
+    assert_eq!(relative_files(&fixture.card), ["DCIM/IMG_2.jpg"]);
+}
+
+#[test]
 fn a_fingerprint_reads_both_ends_of_a_long_file() {
     let dir = tempfile::tempdir().expect("dir");
     let fingerprints = |bytes: &[u8]| {
