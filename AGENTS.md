@@ -267,6 +267,11 @@ approved demo pictures under fake dates plus the NASA face photos, in an
 isolated home. `../glister-private/preview/build.sh WORKTREE` rebuilds it and
 `show.sh WORKTREE` launches it. Its README is `../glister-private/demo-pictures.md`.
 
+## Website screenshots
+
+Follow the [website capture procedure](website/README.md#screenshots) for
+effective 1.5× scaling, approved demo photos, and synthetic People portraits.
+
 ## Work log and backlog
 
 `docs/progress.md` records what is done, what is next and open blockers. Keep

@@ -5,6 +5,8 @@
 
 A photo and video library for Linux, built in Rust and GTK4.
 
+[Glister website](https://open-glister.github.io/glister/)
+
 ![Glister: the photo timeline in Mosaic style, dark theme](.github/assets/screenshot-dark-mosaic.png)
 
 <p align="center">

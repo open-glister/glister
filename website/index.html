@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="description" content="Glister is an early-alpha, open-source photo and video library for Linux. A fast timeline and a quiet, picture-first interface for your family photo library.">
+  <title>Glister · Photo and video library for Linux</title>
+  <link rel="canonical" href="https://open-glister.github.io/glister/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Glister">
+  <meta property="og:url" content="https://open-glister.github.io/glister/">
+  <meta property="og:title" content="Glister · A fast photo library for Linux">
+  <meta property="og:description" content="An early-alpha photo and video library with a fast timeline and a quiet, picture-first interface.">
+  <meta property="og:image" content="https://open-glister.github.io/glister/assets/social-preview.png">
+  <meta property="og:image:alt" content="Glister’s Mosaic timeline, with photo colours showing through the frosted header.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/glister.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="shell header-layout">
+      <a class="brand" href="#main">
+        <img src="assets/glister.svg" width="36" height="36" alt="">
+        <span>Glister</span>
+      </a>
+      <nav aria-label="Main">
+        <a href="#features">Features</a>
+        <a class="nav-screenshots" href="#screenshots">Screenshots</a>
+        <a href="#alpha">Install</a>
+        <a class="header-cta" href="https://github.com/open-glister/glister">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero shell" aria-labelledby="hero-title">
+      <div class="hero-text">
+        <p class="alpha-badge">Early alpha</p>
+        <h1 id="hero-title">A fast photo library for Linux</h1>
+        <p class="lede">I built Glister for the family photo library I wanted after moving from macOS to Linux. It needs to scroll fast, stay out of the way, and make the photos the best thing on screen.</p>
+        <div class="actions">
+          <a class="button button-primary" href="#alpha">Try the alpha</a>
+          <a class="button button-secondary" href="https://github.com/open-glister/glister">View on GitHub</a>
+        </div>
+      </div>
+      <figure class="laptop">
+        <div class="laptop-lid">
+          <a class="laptop-screen screenshot-link" href="assets/timeline.webp" aria-label="Open the full-size Glister timeline screenshot">
+            <img src="assets/timeline.webp" width="1905" height="1185"
+                 alt="Glister’s Mosaic timeline mid-scroll, with colours from the photos showing through the frosted header." fetchpriority="high">
+          </a>
+        </div>
+        <div class="laptop-base" aria-hidden="true"></div>
+        <figcaption>Glister for Linux · Mosaic timeline</figcaption>
+      </figure>
+    </section>
+
+    <section class="shell tour" id="features" aria-labelledby="features-title">
+      <h2 id="features-title">Built around the pictures</h2>
+      <div class="feature-leads">
+        <article>
+          <h3>Scroll through years of photos</h3>
+          <p>Glister decodes thumbnails in the background so you can keep scrolling as the grid fills. Switch between Mosaic, Square and Whole layouts, or jump straight to a month or year.</p>
+          <p class="benchmark"><strong>About a tenth of a second</strong> to show the first screen of cached thumbnails in a test library of around 50,000 items.</p>
+        </article>
+        <article>
+          <h3>The controls stay out of the way</h3>
+          <p>As you scroll, the photos tint the frosted header. In the viewer, the controls and filmstrip recede so the photo or video can fill the window. Bring them back when you want to zoom, browse nearby shots or start a slideshow.</p>
+        </article>
+      </div>
+
+      <div class="feature-grid">
+        <article>
+          <h3>Tags</h3>
+          <p>Group related photos with nested tags. Apply the same tags to a whole selection and browse them from the sidebar.</p>
+        </article>
+        <article>
+          <h3>Find more photos for a tag</h3>
+          <p>Start with three tagged examples. Glister ranks other photos by visual resemblance on your computer. Review the suggestions and apply the tag to the ones you choose.</p>
+        </article>
+        <article>
+          <h3>People and faces</h3>
+          <p>Turn on People to group faces on your computer. Name people, correct matches or merge groups. You can clear the face data from Glister.</p>
+        </article>
+        <article>
+          <h3>Albums and search</h3>
+          <p>Browse events and favourites, build albums by hand, or save a search as a smart album that updates with your library.</p>
+        </article>
+        <article>
+          <h3>Shrink large photos and videos</h3>
+          <p>Convert eligible scans to lossless JPEG XL, downsize oversized photos, or re-encode large videos while copying their audio streams unchanged. Glister checks the result before replacing it and keeps the original in Trash for 30 days.</p>
+        </article>
+        <article>
+          <h3>Export JPEG copies</h3>
+          <p>Choose the size and quality. Location is removed by default, and you can strip all metadata when you share a copy.</p>
+        </article>
+        <article>
+          <h3>Fix dates and orientation</h3>
+          <p>Correct capture dates and rotate photos in the timeline or viewer. Export a copy with your adjustments applied.</p>
+        </article>
+        <article>
+          <h3>Import on your terms</h3>
+          <p>Import from folders and compatible phones, cameras and drives. Keep your existing folder structure, or let Glister organise the library by date.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="shell screenshots" id="screenshots" aria-labelledby="screenshots-title">
+      <h2 id="screenshots-title">Screenshots</h2>
+      <div class="screenshot-grid">
+        <figure class="app-shot people-shot">
+          <a class="screenshot-link" href="assets/people.webp" aria-label="Open the full-size Glister People screenshot">
+            <img src="assets/people.webp" width="1600" height="900"
+                 alt="Glister’s People view with seven groups of synthetic portraits ready to be named." loading="lazy">
+          </a>
+          <figcaption>People view with synthetic portraits</figcaption>
+        </figure>
+        <figure class="app-shot">
+          <a class="screenshot-link" href="assets/viewer.webp" aria-label="Open the full-size Glister viewer screenshot">
+            <img src="assets/viewer.webp" width="1600" height="900"
+                 alt="An approved demonstration photo fills Glister’s viewer, with nearby images in the filmstrip." loading="lazy">
+          </a>
+          <figcaption>Viewer and filmstrip</figcaption>
+        </figure>
+        <figure class="app-shot">
+          <a class="screenshot-link" href="assets/square.webp" aria-label="Open the full-size Glister Square timeline screenshot">
+            <img src="assets/square.webp" width="1920" height="1200"
+                 alt="Glister’s timeline using Square thumbnails to browse the demonstration library." loading="lazy">
+          </a>
+          <figcaption>Square timeline</figcaption>
+        </figure>
+        <figure class="app-shot">
+          <a class="screenshot-link" href="assets/tags.webp" aria-label="Open the full-size Glister tag view screenshot">
+            <img src="assets/tags.webp" width="1920" height="1200"
+                 alt="A tag’s photo grid in Glister, with a Find suggestions button in the header." loading="lazy">
+          </a>
+          <figcaption>Tag view and Find suggestions</figcaption>
+        </figure>
+        <figure class="app-shot">
+          <a class="screenshot-link" href="assets/export.webp" aria-label="Open the full-size Glister export screenshot">
+            <img src="assets/export.webp" width="1600" height="900"
+                 alt="Glister’s JPEG export dialog with controls for image size, quality and metadata." loading="lazy">
+          </a>
+          <figcaption>Export settings</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="shell migration" id="shotwell" aria-labelledby="shotwell-title">
+      <div>
+        <h2 id="shotwell-title">Moving from Shotwell?</h2>
+        <p>Import photos, videos, events and tags from your existing Shotwell library. Glister reads Shotwell’s database without changing it and adopts the files in their existing folders.</p>
+      </div>
+      <a class="text-link" href="https://github.com/open-glister/glister/blob/main/README.md">Read the project overview</a>
+    </section>
+
+    <section class="shell alpha-section" id="alpha" aria-labelledby="alpha-title">
+      <div class="alpha-panel">
+        <h2 id="alpha-title">Try Glister on Debian</h2>
+        <p>Glister is early alpha and has had much less testing than Sustain. Start with a separate copy of your library. The current build instructions produce a Debian package from source.</p>
+        <div class="actions">
+          <a class="button button-primary" href="https://github.com/open-glister/glister/blob/main/docs/packaging.md">Build on Debian</a>
+          <a class="button button-secondary" href="https://github.com/open-glister/glister/issues">Report an issue</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-layout">
+      <span>Glister · Open source under GPL-3.0-or-later</span>
+      <nav aria-label="Project links">
+        <a href="https://github.com/open-glister/glister">Glister on GitHub</a>
+        <a href="https://open-sustain.github.io/sustain/">Sustain</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>
