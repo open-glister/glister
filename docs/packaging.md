@@ -44,8 +44,8 @@ To release, run the full gate on the commit, then tag it with the workspace's ve
 tag:
 
 ```sh
-git tag v0.1.0-alpha.1
-git push origin v0.1.0-alpha.1
+git tag v0.1.0-alpha.2
+git push origin v0.1.0-alpha.2
 ```
 
 The workflow refuses a tag that is not the workspace's version. Only a tag push publishes:
