@@ -20,7 +20,7 @@ use super::{
 use crate::{
     demo::generate_items,
     face_avatar::FaceAvatar,
-    header_actions::{HeaderActions, HeaderItem, linked},
+    header_actions::{HeaderActions, HeaderItem, fitting_icon_button, linked},
     people_pages::grid_face,
     people_source::{PeopleChange, PersonId},
 };
@@ -297,6 +297,78 @@ fn a_separator_stands_only_between_items_and_groups_fold_whole() {
         widget.set_visible(false);
     }
     assert!(!shown_at(&actions, all, &widgets)[3], "nothing before it");
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_short_label_shows_before_its_group_folds() {
+    crate::style::install();
+    let label = gtk::Label::new(Some("2 selected"));
+    let suggest = fitting_icon_button(
+        "glister-sparkles-symbolic",
+        "Find suggestions",
+        "Suggestions",
+    );
+    let rename = gtk::Button::with_label("Rename…");
+    let group = linked(&[&suggest, &rename]);
+    let actions = HeaderActions::default();
+    actions.set_items(vec![
+        HeaderItem::Pinned(label.clone().upcast()),
+        HeaderItem::Group(group.clone()),
+    ]);
+    let window = gtk::Window::new();
+    window.set_child(Some(&actions));
+    window.present();
+    run_for(Duration::from_millis(100));
+    let labels = descendants::<gtk::Label>(suggest.upcast_ref());
+    let shown = |text: &str| {
+        labels
+            .iter()
+            .any(|label| label.label() == text && label.is_child_visible())
+    };
+    let group_widget: gtk::Widget = group.clone().upcast();
+    let more: gtk::Widget = actions.more().upcast();
+    let (minimum, natural, _, _) = group.measure(gtk::Orientation::Horizontal, -1);
+    assert!(minimum < natural);
+
+    let all = actions.measure(gtk::Orientation::Horizontal, -1).1;
+    assert_eq!(
+        shown_at(&actions, all, &[&group_widget, &more]),
+        [true, false]
+    );
+    assert!(shown("Find suggestions") && !shown("Suggestions"));
+    // Short of room: the short label, before anything folds.
+    assert_eq!(
+        shown_at(&actions, all - 1, &[&group_widget, &more]),
+        [true, false]
+    );
+    assert!(shown("Suggestions") && !shown("Find suggestions"));
+    // Shorter still: the group folds whole; the menu names it in full.
+    let short = all - (natural - minimum);
+    assert_eq!(
+        shown_at(&actions, short - 1, &[&group_widget, &more]),
+        [false, true]
+    );
+    actions.more().popup();
+    run_for(Duration::from_millis(50));
+    assert!(button_labelled(actions.upcast_ref(), "Find suggestions").is_some());
+    actions.more().popdown();
+
+    // A group that folds leaves room: the label shown is whole again.
+    let delete = gtk::Button::with_label("Delete tag…");
+    actions.set_items(vec![
+        HeaderItem::Pinned(label.clone().upcast()),
+        HeaderItem::Group(group.clone()),
+        HeaderItem::Group(linked(&[&delete])),
+    ]);
+    let width = |widget: &gtk::Widget| widget.measure(gtk::Orientation::Horizontal, -1).1;
+    let room = width(label.upcast_ref()) + natural + width(&more) + 2 * 6;
+    assert_eq!(
+        shown_at(&actions, room, &[&group_widget, &more]),
+        [true, true]
+    );
+    assert!(shown("Find suggestions") && !shown("Suggestions"));
     window.close();
     run_for(Duration::from_millis(50));
 }

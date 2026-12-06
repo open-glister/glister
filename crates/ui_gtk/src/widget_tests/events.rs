@@ -116,6 +116,10 @@ fn events_list_open_rename_and_take_a_cover() {
     let library = Rc::new(SmallLibrary::new(items.clone()));
     let beach = library.events.create(Some("Beach"), newer_ids.clone());
     library.events.create(None, older_ids.clone());
+    library
+        .tags
+        .create("Cars", None, &newer_ids[..1])
+        .expect("Cars");
     let (window, root) = small_window(Rc::clone(&library));
     assert_eq!(sidebar_count(&root, "Events"), "2");
 
@@ -164,6 +168,13 @@ fn events_list_open_rename_and_take_a_cover() {
         })
     );
     assert_eq!(header_title(&root), "Holiday");
+    // A tag's page, straight from the event's, renames too, and the
+    // event's again.
+    choose_in_sidebar(&root, "Cars");
+    assert!(header_button(&root, "Rename…").is_some());
+    choose_in_sidebar(&root, "Events");
+    open_card(&root, "Holiday");
+    assert!(header_button(&root, "Rename…").is_some());
     choose_in_sidebar(&root, "Events");
     assert_eq!(titles(&root), ["Holiday".to_owned(), unnamed.clone()]);
     // The keys go to the page, as after a click on it, not to the search

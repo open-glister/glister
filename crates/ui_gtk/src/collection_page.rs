@@ -38,7 +38,7 @@ use std::rc::Rc;
 use gtk::prelude::*;
 
 use crate::{
-    header_actions::{HeaderItem, icon_button},
+    header_actions::{HeaderItem, fitting_icon_button, icon_button, linked},
     layout::Grouping,
     source::{LibrarySource, MediaKind, TimelineItem},
     timeline_view::TimelineView,
@@ -234,7 +234,11 @@ impl CollectionPage {
             rename: gtk::Button::with_label("Rename…"),
             delete: destructive_button(Some("user-trash-symbolic"), "Delete album…"),
             delete_tag: destructive_button(Some("user-trash-symbolic"), "Delete tag…"),
-            suggest: icon_button("glister-sparkles-symbolic", "Find suggestions"),
+            suggest: fitting_icon_button(
+                "glister-sparkles-symbolic",
+                "Find suggestions",
+                "Suggestions",
+            ),
             accept_suggestions: gtk::Button::with_label("Add to tag"),
             empty_trash: destructive_button(None, "Empty Trash…"),
             save_search: gtk::Button::with_label("Save as smart album…"),
@@ -391,10 +395,19 @@ impl CollectionPage {
             _ => Vec::new(),
         };
         let mut items = selection;
-        items.extend(
-            own.into_iter()
-                .map(|button| HeaderItem::Button(button.clone())),
-        );
+        // Apart from the selection's: they act on the page itself, linked
+        // when there are several.
+        items.push(HeaderItem::separator());
+        // Taken from where the previous page's header had them: a group,
+        // or the header itself, which keeps them no longer.
+        for button in &own {
+            button.unparent();
+        }
+        match own.as_slice() {
+            [] => {}
+            [button] => items.push(HeaderItem::Button((*button).clone())),
+            buttons => items.push(HeaderItem::Group(linked(buttons))),
+        }
         items
     }
 }

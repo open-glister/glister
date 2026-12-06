@@ -9,7 +9,8 @@
 //! Buttons show in order while they fit; when the window is too narrow,
 //! the last ones move to the "More actions" menu, which takes the place of
 //! the first of them, so the first buttons, the most used, stay in sight.
-//! A group of linked buttons moves as one, never split. Nothing is
+//! Before any moves, the buttons with a short label ([`FittingLabel`])
+//! show it. A group of linked buttons moves as one, never split. Nothing is
 //! clipped: the minimum width holds the pinned items, the separators and
 //! the menu; only then does the title shorten. Hidden items take no part,
 //! and a separator shows only between two items shown, before the menu.
@@ -79,9 +80,20 @@ pub fn linked(buttons: &[&gtk::Button]) -> gtk::Box {
 
 /// A button labelled `label`, `icon` before it.
 pub fn icon_button(icon: &str, label: &str) -> gtk::Button {
+    labelled_icon_button(icon, gtk::Label::new(Some(label)).upcast_ref())
+}
+
+/// An [`icon_button`] labelled `short` while `label` does not fit.
+pub fn fitting_icon_button(icon: &str, label: &str, short: &str) -> gtk::Button {
+    let button = labelled_icon_button(icon, FittingLabel::new(label, short).upcast_ref());
+    button.update_property(&[gtk::accessible::Property::Label(label)]);
+    button
+}
+
+fn labelled_icon_button(icon: &str, label: &gtk::Widget) -> gtk::Button {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     content.append(&gtk::Image::from_icon_name(icon));
-    content.append(&gtk::Label::new(Some(label)));
+    content.append(label);
     let button = gtk::Button::new();
     button.set_child(Some(&content));
     button
@@ -106,7 +118,7 @@ pub fn menu_button(icon: Option<&str>, label: &str) -> gtk::Button {
 }
 
 /// The text of `button`: its label, or that of an [`icon_button`] or a
-/// [`menu_button`].
+/// [`menu_button`], whole.
 fn text(button: &gtk::Button) -> glib::GString {
     button
         .label()
@@ -115,6 +127,9 @@ fn text(button: &gtk::Button) -> glib::GString {
             while let Some(current) = child {
                 if let Some(label) = current.downcast_ref::<gtk::Label>() {
                     return Some(label.label());
+                }
+                if let Some(label) = current.downcast_ref::<FittingLabel>() {
+                    return Some(label.imp().long.label());
                 }
                 child = current.next_sibling();
             }
@@ -248,25 +263,40 @@ mod imp {
             }
             let menu_only = items.iter().any(HeaderItem::in_menu_only);
             let shown = shown(&items);
-            let all = row_width(
-                shown
-                    .iter()
-                    .map(|item| natural_width(item.widget()))
-                    .chain(menu_only.then(|| natural_width(self.more.upcast_ref()))),
-            );
+            let more = natural_width(self.more.upcast_ref());
+            // Short, the buttons take their minimum width: their short
+            // labels.
+            let width_of = |item: &HeaderItem, short: bool| {
+                let (minimum, natural, _, _) =
+                    item.widget().measure(gtk::Orientation::Horizontal, -1);
+                if short && item.folds() {
+                    minimum
+                } else {
+                    natural
+                }
+            };
+            let all = |short: bool| {
+                row_width(
+                    shown
+                        .iter()
+                        .map(|item| width_of(item, short))
+                        .chain(menu_only.then_some(more)),
+                )
+            };
+            let mut short = all(false) > width;
             let mut fits = vec![true; shown.len()];
-            if all > width {
+            if all(short) > width {
                 // What is left for the buttons once the pinned items, the
                 // separators and the menu have their room; the first
                 // buttons that fit take it.
-                let mut room = width - natural_width(self.more.upcast_ref());
+                let mut room = width - more;
                 for item in shown.iter().filter(|item| !item.folds()) {
-                    room -= natural_width(item.widget()) + SPACING;
+                    room -= width_of(item, short) + SPACING;
                 }
                 let mut full = false;
                 for (index, item) in shown.iter().enumerate() {
                     if item.folds() {
-                        let needed = natural_width(item.widget()) + SPACING;
+                        let needed = width_of(item, short) + SPACING;
                         full |= needed > room;
                         if full {
                             fits[index] = false;
@@ -275,31 +305,40 @@ mod imp {
                         }
                     }
                 }
+                // Those left may have room for their whole labels.
+                let kept = row_width(
+                    shown
+                        .iter()
+                        .zip(&fits)
+                        .filter(|(_, fits)| **fits)
+                        .map(|(item, _)| width_of(item, false))
+                        .chain(std::iter::once(more)),
+                );
+                short &= kept > width;
             }
             // The menu takes the place of the first button that does not
             // fit; a separator after it would set nothing apart.
-            let mut row: Vec<&gtk::Widget> = Vec::new();
+            let mut row: Vec<(&gtk::Widget, i32)> = Vec::new();
             let mut collapsed = false;
             for (item, fits) in shown.iter().zip(&fits) {
                 let fits = *fits && !(collapsed && matches!(item, HeaderItem::Separator(_)));
                 item.widget().set_child_visible(fits);
                 if fits {
-                    row.push(item.widget());
+                    row.push((item.widget(), width_of(item, short)));
                 } else if !collapsed {
                     collapsed = true;
-                    row.push(self.more.upcast_ref());
+                    row.push((self.more.upcast_ref(), more));
                 }
             }
             // Everything fits but a menu-only item: the menu ends the row.
             if menu_only && !collapsed {
                 collapsed = true;
-                row.push(self.more.upcast_ref());
+                row.push((self.more.upcast_ref(), more));
             }
             self.more.set_child_visible(collapsed);
-            let used = row_width(row.iter().map(|widget| natural_width(widget)));
+            let used = row_width(row.iter().map(|(_, width)| *width));
             let mut x = ((width - used) / 2).max(0);
-            for widget in row {
-                let child_width = natural_width(widget);
+            for (widget, child_width) in row {
                 widget.size_allocate(&gtk::Allocation::new(x, 0, child_width, height), -1);
                 x += child_width + SPACING;
             }
@@ -325,8 +364,11 @@ impl HeaderActions {
         let imp = self.imp();
         // An open menu lists the previous items.
         imp.more.popdown();
+        // Those the new items moved into a group of theirs stay there.
         for item in imp.items.take() {
-            item.widget().unparent();
+            if item.widget().parent().as_ref() == Some(self.upcast_ref()) {
+                item.widget().unparent();
+            }
         }
         for item in &items {
             let widget = item.widget();
@@ -408,6 +450,73 @@ pub fn anchor(button: &gtk::Button) -> gtk::Widget {
         item = parent;
     }
     button.clone().upcast()
+}
+
+mod fitting {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct FittingLabel {
+        pub(super) long: gtk::Label,
+        pub(super) short: gtk::Label,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for FittingLabel {
+        const NAME: &'static str = "GlisterFittingLabel";
+        type Type = super::FittingLabel;
+        type ParentType = gtk::Widget;
+    }
+
+    impl ObjectImpl for FittingLabel {
+        fn constructed(&self) {
+            self.parent_constructed();
+            self.long.set_parent(&*self.obj());
+            self.short.set_parent(&*self.obj());
+        }
+
+        fn dispose(&self) {
+            self.long.unparent();
+            self.short.unparent();
+        }
+    }
+
+    impl WidgetImpl for FittingLabel {
+        fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
+            let (long_minimum, long, _, _) = self.long.measure(orientation, -1);
+            let (short_minimum, short, _, _) = self.short.measure(orientation, -1);
+            if orientation == gtk::Orientation::Horizontal {
+                (short, long.max(short), -1, -1)
+            } else {
+                (long_minimum.max(short_minimum), long.max(short), -1, -1)
+            }
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            let fits = width >= natural_width(self.long.upcast_ref());
+            self.long.set_child_visible(fits);
+            self.short.set_child_visible(!fits);
+            let shown = if fits { &self.long } else { &self.short };
+            shown.allocate(width, height, baseline, None);
+        }
+    }
+}
+
+glib::wrapper! {
+    /// A label that shows a shorter text when its own does not fit: its
+    /// minimum width is the short text's.
+    pub struct FittingLabel(ObjectSubclass<fitting::FittingLabel>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl FittingLabel {
+    pub fn new(long: &str, short: &str) -> Self {
+        let label: Self = glib::Object::new();
+        label.imp().long.set_label(long);
+        label.imp().short.set_label(short);
+        label
+    }
 }
 
 fn natural_width(widget: &gtk::Widget) -> i32 {

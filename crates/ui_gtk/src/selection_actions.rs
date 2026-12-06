@@ -69,6 +69,7 @@ pub enum Action {
 }
 
 /// How the header shows an action while something is selected.
+#[derive(PartialEq)]
 enum InHeader {
     No,
     /// A button with the action's label; it folds into "More actions"
@@ -278,6 +279,30 @@ impl Action {
         )
     }
 
+    /// The header's label while its own does not fit, its icon telling
+    /// what it is about.
+    fn short_label(self) -> Option<&'static str> {
+        match self {
+            Action::ChangeDate => Some("Date…"),
+            Action::RemoveFromAlbum | Action::RemoveTag => Some("Remove"),
+            _ => None,
+        }
+    }
+
+    /// In the header's linked group of the actions that file or change
+    /// the items.
+    fn files(self) -> bool {
+        matches!(
+            self,
+            Action::ChangeDate
+                | Action::Share(_)
+                | Action::AddToAlbum
+                | Action::AddTag
+                | Action::RemoveFromAlbum
+                | Action::RemoveTag
+        )
+    }
+
     /// The icon before the header's label, for those it helps tell apart.
     fn icon(self) -> Option<&'static str> {
         match self {
@@ -415,6 +440,9 @@ pub struct SelectionActions {
     /// The header's buttons, by action; the Share and Add menus' under
     /// each of their actions.
     buttons: Vec<(Action, gtk::Button)>,
+    /// The header's buttons that file or change the items, linked: the
+    /// date, Share, Add and Remove.
+    filing: gtk::Box,
 }
 
 impl SelectionActions {
@@ -487,9 +515,14 @@ impl SelectionActions {
                     continue;
                 }
                 InHeader::Label => {
-                    let button = match action.icon() {
-                        Some(icon) => crate::header_actions::icon_button(icon, action.label()),
-                        None => gtk::Button::with_label(action.label()),
+                    let button = match (action.icon(), action.short_label()) {
+                        (Some(icon), Some(short)) => {
+                            crate::header_actions::fitting_icon_button(icon, action.label(), short)
+                        }
+                        (Some(icon), None) => {
+                            crate::header_actions::icon_button(icon, action.label())
+                        }
+                        (None, _) => gtk::Button::with_label(action.label()),
                     };
                     if action.is_destructive() {
                         button.add_css_class("destructive-action");
@@ -508,6 +541,14 @@ impl SelectionActions {
             buttons.push((action, button));
         }
         menu.append_section(None, &section);
+        let mut filed: Vec<gtk::Button> = Vec::new();
+        for (action, button) in &buttons {
+            if action.files() && !filed.contains(button) {
+                filed.push(button.clone());
+            }
+        }
+        let filing = crate::header_actions::linked(&filed.iter().collect::<Vec<_>>());
+        filing.set_visible(false);
         let count = gtk::Label::new(None);
         count.add_css_class("selection-count");
         count.set_visible(false);
@@ -517,12 +558,14 @@ impl SelectionActions {
             actions,
             count,
             buttons,
+            filing,
         }
     }
 
     /// The header's items: the count and its icon (clearing it), the
-    /// other icons (the favourite's heart), then the actions with a label,
-    /// the Share and Add menus' among them.
+    /// other icons (the favourite's heart), then the actions with a label:
+    /// first, linked, those that file or change the items, the Share and
+    /// Add menus' among them.
     /// Each shows only while something is selected and one of its actions
     /// applies.
     pub fn header_items(&self) -> Vec<HeaderItem> {
@@ -535,21 +578,16 @@ impl SelectionActions {
                 })
                 .map(|(_, button)| HeaderItem::Pinned(button.clone().upcast()))
         };
-        // A menu's button once, though each of its entries has it.
-        let mut labelled: Vec<gtk::Button> = Vec::new();
-        for (action, button) in &self.buttons {
-            if matches!(
-                action.in_header(),
-                InHeader::Label | InHeader::Share | InHeader::Add
-            ) && !labelled.contains(button)
-            {
-                labelled.push(button.clone());
-            }
-        }
+        let labelled = self
+            .buttons
+            .iter()
+            .filter(|(action, _)| action.in_header() == InHeader::Label && !action.files())
+            .map(|(_, button)| HeaderItem::Button(button.clone()));
         std::iter::once(HeaderItem::Pinned(self.count.clone().upcast()))
             .chain(icons(true))
             .chain(icons(false))
-            .chain(labelled.into_iter().map(HeaderItem::Button))
+            .chain(std::iter::once(HeaderItem::Group(self.filing.clone())))
+            .chain(labelled)
             .collect()
     }
 
@@ -585,6 +623,11 @@ impl SelectionActions {
                 .any(|(action, other)| other == button && applies(action));
             button.set_visible(shown);
         }
+        self.filing.set_visible(
+            self.buttons
+                .iter()
+                .any(|(action, _)| action.files() && applies(action)),
+        );
     }
 
     /// Whether `action` applies to the selection.
