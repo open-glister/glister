@@ -1447,6 +1447,24 @@
   made in the last 0.5 s before closing the window (the write queue is abandoned at quit, as for
   every action), and the timeline read again after each stored change (as after a rotation; at
   most twice a second, on the library thread, previews unaffected).
+- 2026-12-06: crop and straighten (#28, `docs/editing.html` mockup C; `crop_mode.rs`). The ⌗
+  button beside the rotate buttons, in the viewer or on the one photo selected in the timeline,
+  opens the mode; its header keeps only its title. Ratios Free, Original, Square, 3:2, 4:3, 16:9,
+  5:4 with a portrait/landscape toggle, a ±15° Straighten slider (Shotwell's range), corner and
+  edge handles, a thirds grid while dragging; the box never leaves the turned photo's corners.
+  Apply or Enter stores straightening and crop as one undo step, in Shotwell's form (crop box in
+  the straightened stored pixels), and comes back to the Edit card if it was open; Cancel, Esc and
+  an Apply that changes nothing store nothing. The rotate group is 36 px wider, so the narrow
+  header widget tests moved from 1060/1200 to 1100/1240 px. Reviewed by Claude Fable 5.2 medium:
+  fixed a rotation stored or undone under the open mode (its box, in the previous orientation,
+  stored another region), an undo under it leaving Apply comparing against a stale crop, and the
+  keys not given back to the viewer when it closed.
+- 2026-12-06: header groups. Change date, Share, Add and Remove (from the album or tag) are
+  linked; so are a page's own actions when several (Find suggestions, Rename, Delete tag; Rename,
+  Delete album), set apart by a separator. Short of room, labels shorten before anything folds
+  ("Suggestions", "Date…", "Remove"; `FittingLabel`); the menu and the accessible label keep the
+  whole text. A group folds whole. Reviewed by gpt-6.2-sol: fixed Rename lost when going between
+  an event's page and an album's or tag's, and labels left short once a group had folded.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
