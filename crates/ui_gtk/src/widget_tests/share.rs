@@ -517,11 +517,27 @@ fn nothing_missing_or_in_the_trash_is_shared() {
     assert_eq!(view.items()[gone].id, items[gone].id);
     window.clipboard().set_text("before");
 
-    // One missing among the selection: none of it is shared.
+    // One missing among the selection: none of it is shared, but it can
+    // be exported, the missing one reported.
     click(&view, kept, NONE);
     assert!(share_button(&root).is_some());
     click(&view, gone, CTRL);
-    assert!(share_button(&root).is_none());
+    assert!(share_button(&root).is_some(), "for Export");
+    let menu = open_menu(&root, &share_button(&root).expect("the Share button"));
+    let shown = |text: &str| {
+        descendants::<gtk::Widget>(menu.upcast_ref())
+            .into_iter()
+            .any(|entry| {
+                entry.type_().name() == "GtkModelButton"
+                    && entry.is_drawable()
+                    && descendants::<gtk::Label>(&entry)
+                        .iter()
+                        .any(|label| label.label() == text)
+            })
+    };
+    assert!(shown("Export to a folder…"));
+    assert!(!shown("Send by email…") && !shown("Copy originals"));
+    close_menu(&menu);
     assert!(!press_shortcut(&window, "<Control>c"));
     press(&view, gone);
     assert!(drag_from(&view, gone).is_none());

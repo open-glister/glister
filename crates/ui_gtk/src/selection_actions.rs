@@ -344,7 +344,8 @@ impl Action {
     /// can only be opened, restored or deleted for good. A slideshow plays
     /// the selection, or the whole view when one item at most is selected,
     /// so it applies without a selection. Sharing and printing need every
-    /// selected item's original; printing, a photo among them.
+    /// selected item's original; printing, a photo among them. Exporting
+    /// does not: it reports the originals it cannot read.
     pub fn applies(self, selected: &Selected) -> bool {
         let organised = selected.count > 0 && !selected.trash;
         let trashed = selected.count > 0 && selected.trash;
@@ -372,6 +373,7 @@ impl Action {
                         .as_ref()
                         .is_some_and(|item| item.kind == MediaKind::Photo)
             }
+            Action::Share(Share::Export) => organised,
             Action::Share(share) => {
                 organised
                     && selected.originals_missing == 0
@@ -410,7 +412,8 @@ pub struct SelectionActions {
     actions: Vec<(Action, gio::SimpleAction)>,
     /// "3 selected".
     count: gtk::Label,
-    /// The header's buttons, by action; the Share menu's is copying's.
+    /// The header's buttons, by action; the Share and Add menus' under
+    /// each of their actions.
     buttons: Vec<(Action, gtk::Button)>,
 }
 
@@ -437,6 +440,14 @@ impl SelectionActions {
             crate::share::popup_menu(entries.upcast_ref(), button);
         });
         add.set_visible(false);
+        // The header's Share menu's button, shown while one of its actions
+        // applies.
+        let share = crate::share::share_button();
+        let entries = share_menu.clone();
+        share.connect_clicked(move |button| {
+            crate::share::popup_menu(entries.upcast_ref(), button);
+        });
+        share.set_visible(false);
         for (position, action) in Action::ALL.into_iter().enumerate() {
             let simple = gio::SimpleAction::new(action.name(), None);
             simple.set_enabled(false);
@@ -460,19 +471,10 @@ impl SelectionActions {
             let button = match action.in_header() {
                 InHeader::No => continue,
                 InHeader::Share => {
-                    if let Action::Share(share) = action {
-                        share_sections[usize::from(share.section())].append_item(&item);
+                    if let Action::Share(way) = action {
+                        share_sections[usize::from(way.section())].append_item(&item);
                     }
-                    if action != Action::Share(Share::Copy) {
-                        continue;
-                    }
-                    let button = crate::share::share_button();
-                    let menu = share_menu.clone();
-                    button.connect_clicked(move |button| {
-                        crate::share::popup_menu(menu.upcast_ref(), button);
-                    });
-                    button.set_visible(false);
-                    buttons.push((action, button));
+                    buttons.push((action, share.clone()));
                     continue;
                 }
                 InHeader::Add => {
