@@ -37,12 +37,12 @@ mod on_this_day;
 mod organisation;
 mod orientations;
 mod people;
+mod photo_edits;
 mod places;
 mod replace;
 mod schema;
 mod search;
 mod shotwell;
-mod shotwell_edits;
 mod sidecars;
 mod tags;
 mod themes;
@@ -66,12 +66,12 @@ pub use moves::{FileIdentity, FileMove, PlacedItem};
 pub use organisation::{EVENT_GAP_SECONDS, EventPlacement, EventSummary, EventsChanged};
 pub use orientations::{OrientationChanged, OrientationState};
 pub use people::{FaceDetails, FaceInPhoto, GroupSummary, PersonSummary};
+pub use photo_edits::{EditedPhoto, EditsChanged, EditsState};
 pub use replace::{NewFile, PlacedFile, ReplacedFile, Replacement};
 pub use search::fold;
 pub use shotwell::{
     ShotwellBatch, ShotwellEvent, ShotwellItem, ShotwellMergeCounts, ShotwellSourceId, ShotwellTag,
 };
-pub use shotwell_edits::EditedPhoto;
 pub use sidecars::{KeywordsDue, KeywordsWritten, SidecarDue, SidecarKeywords, SidecarValues};
 pub use tags::{DeletedTag, TagSummary};
 pub use themes::THEME_VALUES;

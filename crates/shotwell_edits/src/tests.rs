@@ -195,3 +195,36 @@ fn points_map_through_straightening_and_crop() {
         );
     }
 }
+
+#[test]
+fn written_edits_read_back_the_same() {
+    let (edited, _) = Edits::from_shotwell(EDITED);
+    let cases = [
+        Edits::default(),
+        edited,
+        Edits {
+            straighten_degrees: Some(-0.1),
+            adjustments: Some(Adjustments {
+                shadows: 12.3,
+                highlights: -0.7,
+                tint: 1.0 / 3.0,
+                contrast: -16.0,
+                exposure: 0.000_1,
+                ..Adjustments::default()
+            }),
+            ..Edits::default()
+        },
+        Edits {
+            adjustments: Some(Adjustments::default()),
+            ..Edits::default()
+        },
+    ];
+    for edits in cases {
+        let text = edits.to_shotwell();
+        let (read, problems) = Edits::from_shotwell(&text);
+        assert!(problems.is_empty(), "{text}: {problems:?}");
+        assert_eq!(read, edits, "{text}");
+        assert_eq!(read.fingerprint(), edits.fingerprint());
+    }
+    assert_eq!(Edits::default().to_shotwell(), "");
+}

@@ -9,14 +9,16 @@
 //! on 2026-12-06 while the maintainer's library was the only one, its
 //! version set from 35 to 1 by hand. The migrations before, and their
 //! tests of an upgrade from each version, are in the history before that
-//! commit; the next migration brings back a test of an upgrade from
-//! version 1, with the copy kept before it.
+//! commit.
 
 use std::path::Path;
 
 use rusqlite::{Connection, Transaction};
 
-use crate::{StoreError, StoreResult, schema::SCHEMA_V1_SQL};
+use crate::{
+    StoreError, StoreResult,
+    schema::{SCHEMA_V1_SQL, SCHEMA_V2_SQL},
+};
 
 struct Migration {
     version: u32,
@@ -27,14 +29,22 @@ struct Migration {
     then: Option<fn(&Transaction<'_>) -> rusqlite::Result<()>>,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    description: "the library",
-    sql: SCHEMA_V1_SQL,
-    then: None,
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        description: "the library",
+        sql: SCHEMA_V1_SQL,
+        then: None,
+    },
+    Migration {
+        version: 2,
+        description: "edits made in Glister",
+        sql: SCHEMA_V2_SQL,
+        then: None,
+    },
+];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -233,6 +243,7 @@ mod tests {
                 "library",
                 "media_items",
                 "persons",
+                "photo_edits",
                 "photo_themes",
                 "picture_signatures",
                 "places",
@@ -266,6 +277,85 @@ mod tests {
 
         assert_eq!(tables(&connection), before);
         assert_eq!(user_version(&connection), Ok(CURRENT_SCHEMA_VERSION));
+    }
+
+    /// A library at `version` in `dir`, as Glister leaves it (in WAL
+    /// mode, which is persistent), with one album.
+    fn library_at(dir: &Path, version: u32) -> std::path::PathBuf {
+        let file = dir.join("library.db");
+        let mut connection = Connection::open(&file).expect("open");
+        connection
+            .execute_batch("PRAGMA journal_mode = WAL;")
+            .expect("WAL");
+        apply_through(&mut connection, version).expect("older version");
+        connection
+            .execute("INSERT INTO albums (name) VALUES ('kept')", [])
+            .expect("album");
+        file
+    }
+
+    fn version_and_albums(file: &Path) -> (u32, i64) {
+        let connection = Connection::open(file).expect("open the copy");
+        let albums = connection
+            .query_row("SELECT COUNT(*) FROM albums", [], |row| row.get(0))
+            .expect("albums");
+        (user_version(&connection).expect("version"), albums)
+    }
+
+    #[test]
+    fn a_version_1_library_upgrades_with_no_edit_made_in_glister() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 1).expect("version 1");
+        // A photo with edits from Shotwell, and one rotated in Glister.
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
+                    imported_at_unix, orientation, edited, file_facts_read) VALUES \
+                    (1, 0, X'61', 10, 'image/jpeg', 0, 1, 0, 1), \
+                    (2, 0, X'62', 10, 'image/jpeg', 0, 6, 32, 1); \
+                 INSERT INTO shotwell_items (shotwell_kind, shotwell_id, item_id, \
+                    shotwell_path, flags, rating, transformations) \
+                    VALUES (0, 1, 1, X'2F61', 0, 0, '[adjustments]\nexposure=1\n');",
+            )
+            .expect("insert");
+
+        let store = crate::LibraryStore::from_connection(connection, None).expect("upgrade");
+
+        assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
+        let edited: Vec<(i64, String)> = store
+            .edited_photos()
+            .expect("edits")
+            .into_iter()
+            .map(|photo| (photo.item.get(), photo.transformations))
+            .collect();
+        assert_eq!(edited.len(), 2);
+        assert!(edited.contains(&(1, "[adjustments]\nexposure=1\n".to_owned())));
+        assert!(edited.contains(&(2, String::new())));
+    }
+
+    #[test]
+    fn upgrading_a_library_keeps_a_copy_of_it_as_it_was() {
+        let dir = tempfile::tempdir().expect("dir");
+        let file = library_at(dir.path(), 1);
+
+        crate::LibraryStore::open(&file).expect("upgrade");
+
+        let kept = copies(dir.path());
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(
+            kept[0].starts_with(&format!("library.db.before-v{CURRENT_SCHEMA_VERSION}-")),
+            "{kept:?}"
+        );
+        assert_eq!(version_and_albums(&dir.path().join(&kept[0])), (1, 1));
+        assert_eq!(
+            version_and_albums(&file),
+            (CURRENT_SCHEMA_VERSION, 1),
+            "upgraded"
+        );
+
+        // Up to date, it is opened as it is.
+        crate::LibraryStore::open(&file).expect("open again");
+        assert_eq!(copies(dir.path()), kept);
     }
 
     /// The copies kept beside `dir`'s library, by name.

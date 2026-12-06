@@ -3570,6 +3570,10 @@ fn the_first_rotation_of_a_shotwell_photo_starts_from_what_is_shown() {
             [id.get()],
         )
         .expect("shotwell's orientation");
+    // Shotwell stores no edits as NULL, or as an empty text.
+    let shown = store.shown_as_their_files(&[id]).expect("shown");
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].0, id);
     store
         .connection
         .execute(
@@ -3579,7 +3583,6 @@ fn the_first_rotation_of_a_shotwell_photo_starts_from_what_is_shown() {
         .expect("no edits");
     let shown = store.shown_as_their_files(&[id]).expect("shown");
     assert_eq!(shown.len(), 1);
-    assert_eq!(shown[0].0, id);
 
     let change = store
         .rotate(&[id], QuarterTurn::Clockwise, &[(id, Orientation::Normal)])

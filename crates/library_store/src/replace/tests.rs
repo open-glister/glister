@@ -400,6 +400,49 @@ fn shotwells_record_goes_with_the_file_it_describes() {
     assert_eq!(mapped(&store), id.get());
 }
 
+#[test]
+fn glisters_edits_go_with_the_file_they_were_made_on() {
+    let (mut store, id) = library();
+    let crop = "[crop]\nleft=1\ntop=2\nright=30\nbottom=40\n\n";
+    store
+        .set_edits(id, crop, glister_domain::Orientation::Normal)
+        .expect("edit");
+    let edits = |store: &LibraryStore| -> Vec<(MediaItemId, String)> {
+        let mut edits: Vec<_> = store
+            .edited_photos()
+            .expect("edits")
+            .into_iter()
+            .map(|photo| (photo.item, photo.transformations))
+            .collect();
+        edits.sort_by_key(|(item, _)| item.get());
+        edits
+    };
+
+    let file = replace(&mut store, id, "2020/a.png");
+    // The crop is the old file's.
+    assert_eq!(edits(&store), [(file, crop.to_owned())]);
+
+    // The new file edited too: putting back swaps both.
+    let exposure = "[adjustments]\nexposure=1\n\n";
+    store
+        .set_edits(id, exposure, glister_domain::Orientation::Normal)
+        .expect("edit the new file");
+    store
+        .journal_replacement(&Replacement {
+            item: id,
+            from: path("2020/a.png"),
+            to: path("2020/a.jpg"),
+            placed: None,
+            sidecar: None,
+        })
+        .expect("journal");
+    store.put_back(file, 200).expect("put back");
+    assert_eq!(
+        edits(&store),
+        [(id, crop.to_owned()), (file, exposure.to_owned())]
+    );
+}
+
 /// A detection near `rect(0)`, overlapping it by at least
 /// [`MATCH_IOU`].
 fn face_near_the_first() -> Face {

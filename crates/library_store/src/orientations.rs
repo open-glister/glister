@@ -92,8 +92,8 @@ pub(crate) fn photo_states(
 impl LibraryStore {
     /// The photos among `ids` shown as their files say although the
     /// library holds another orientation for them, with their paths:
-    /// those from Shotwell without edits made there, not rotated in
-    /// Glister yet.
+    /// those from Shotwell without edits made there, not rotated nor
+    /// edited in Glister yet.
     pub fn shown_as_their_files(
         &self,
         ids: &[MediaItemId],
@@ -103,7 +103,9 @@ impl LibraryStore {
             "SELECT m.id, m.relative_path FROM media_items m \
              JOIN shotwell_items s ON s.item_id = m.id AND s.shotwell_kind = 0 \
              WHERE m.id IN rarray(?1) AND m.kind = 0 AND m.edited & ?2 = 0 \
-               AND trim(s.transformations, char(32, 9, 10, 13)) = ''",
+               AND coalesce(trim(s.transformations, char(32, 9, 10, 13)), '') = '' \
+               AND NOT EXISTS (SELECT 1 FROM photo_edits g \
+                               WHERE g.item_id = m.id AND g.transformations IS NOT NULL)",
         )?;
         let photos = statement
             .query_map(params![ids, EditedFacts::ORIENTATION.bits()], |row| {

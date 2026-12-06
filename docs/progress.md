@@ -1417,6 +1417,20 @@
   back when its copy fails (as with Remove location on), a clipboard kept 24 h past the copies'
   pruning, and the copies of a drop abandoned mid-read left to that pruning.
 
+- 2026-12-06: edits made in Glister are stored (#28, schema v2). `photo_edits` holds a photo's edits
+  in the form Shotwell stores its own (`Edits::to_shotwell`, read back by the same parser): once
+  edited in Glister they replace Shotwell's, which an import keeps updating underneath; reverted
+  they are empty, undone to none (NULL) Shotwell's show again. A photo is edited in the
+  orientation it is shown in, which its edits then hold: an import no longer turns it, a revert
+  neither. Edits and that orientation are the file's, and go with it when the file is replaced or
+  put back. `set_edits` and `restore_edits` report the states before and after, for undo.
+  `shown_as_their_files` now counts a Shotwell photo whose edits are NULL, as Shotwell stores no
+  edits: such a photo, rotated in Shotwell but shown as its file, turned from Shotwell's orientation
+  on its first rotation in Glister. Reviewed by gpt-6.2-astra high: the first version marked the
+  orientation as rotated in Glister, which a replaced file inherited; the edits hold it now, and
+  the caller gives the orientation shown (exact, from memory) rather than an SQL guess. Declined:
+  undo after a re-import that turned the photo in Shotwell, and undo after a replaced original
+  was deleted for good (both a visible, undoable wrong edit).
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

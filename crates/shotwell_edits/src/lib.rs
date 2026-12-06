@@ -29,6 +29,7 @@ mod color;
 mod geometry;
 mod keyfile;
 mod parse;
+mod write;
 
 pub use color::Adjustments;
 pub use geometry::{CropBox, RedEye};
@@ -65,6 +66,14 @@ impl Edits {
     /// crash, whatever the text.
     pub fn from_shotwell(transformations: &str) -> (Self, Vec<String>) {
         parse::parse(transformations)
+    }
+
+    /// The edits as Shotwell's `transformations` text, which
+    /// [`Self::from_shotwell`] reads back to the same edits: empty for
+    /// none. Values must be in the ranges that reading accepts (a quarter
+    /// turn at most, levels from 0 to 255, finite decimals).
+    pub fn to_shotwell(&self) -> String {
+        write::write(self)
     }
 
     /// Whether rendering through them changes nothing.

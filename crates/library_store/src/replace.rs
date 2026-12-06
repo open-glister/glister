@@ -12,8 +12,9 @@
 //!
 //! What belongs to a file goes with it: its path, size, modification
 //! time, type, pixel size, orientation, duration, content hash, capture
-//! modes, and Shotwell's record of it (`shotwell_items`), whose edits and
-//! orientation describe that file. The item's perceptual signature and
+//! modes, Shotwell's record of it (`shotwell_items`), whose edits and
+//! orientation describe that file, and the edits made in Glister
+//! (`photo_edits`), in that file's frame. The item's perceptual signature and
 //! face scan are forgotten, so Duplicates and People look at the new file;
 //! a rescan keeps the names of the faces it finds where they were. The
 //! item's capture time stays, marked edited: it is no longer the new
@@ -370,11 +371,13 @@ impl LibraryStore {
                 "INSERT INTO replaced_files (file_id, item_id) VALUES (?1, ?2)",
                 params![file.get(), item.get()],
             )?;
-            // Shotwell's record, and its edits, are the old file's.
+            // Shotwell's record, and its edits, are the old file's, and so
+            // are Glister's.
             transaction.execute(
                 "UPDATE shotwell_items SET item_id = ?2 WHERE item_id = ?1",
                 params![item.get(), file.get()],
             )?;
+            swap_edits(transaction, item, file)?;
             forget_looks(transaction, &[item])?;
             transaction.execute(
                 "DELETE FROM file_replacements WHERE item_id = ?1",
@@ -466,6 +469,7 @@ impl LibraryStore {
                  WHERE item_id IN (?1, ?2)",
                 params![item.get(), file.get()],
             )?;
+            swap_edits(transaction, item, file)?;
             forget_looks(transaction, &[item, file])?;
             transaction.execute(
                 "DELETE FROM file_replacements WHERE item_id = ?1",
@@ -474,6 +478,30 @@ impl LibraryStore {
             Ok(item)
         })
     }
+}
+
+/// Gives `a`'s edits made in Glister to `b` and `b`'s to `a`, each with
+/// what its sidecar holds. Both rows may exist, and the item id is the
+/// key: they are taken out, then put back swapped.
+fn swap_edits(transaction: &Transaction<'_>, a: MediaItemId, b: MediaItemId) -> StoreResult<()> {
+    let rows: Vec<(i64, Option<String>, Option<String>)> = transaction
+        .prepare_cached(
+            "DELETE FROM photo_edits WHERE item_id IN (?1, ?2) \
+             RETURNING item_id, transformations, sidecar_transformations",
+        )?
+        .query_map(params![a.get(), b.get()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut insert = transaction.prepare_cached(
+        "INSERT INTO photo_edits (item_id, transformations, sidecar_transformations) \
+         VALUES (?1, ?2, ?3)",
+    )?;
+    for (id, transformations, sidecar) in rows {
+        let other = if id == a.get() { b } else { a };
+        insert.execute(params![other.get(), transformations, sidecar])?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

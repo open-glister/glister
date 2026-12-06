@@ -258,7 +258,8 @@ fn turned_by(orientation: Orientation, turns: u8) -> Orientation {
 /// How a photo of a removal is shown, for its kept item to show as it.
 struct Looks {
     orientation: Orientation,
-    /// Shown in `orientation`: rotated in Glister or edited in Shotwell.
+    /// Shown in `orientation`: rotated or edited in Glister, or edited in
+    /// Shotwell.
     /// Otherwise it shows as its file says.
     by_library: bool,
     path: RelativePath,
@@ -703,7 +704,9 @@ impl LibraryStore {
                     m.edited & ?2 <> 0 OR EXISTS ( \
                         SELECT 1 FROM shotwell_items s \
                         WHERE s.item_id = m.id AND s.shotwell_kind = 0 \
-                          AND trim(s.transformations, char(32, 9, 10, 13)) <> ''), \
+                          AND trim(s.transformations, char(32, 9, 10, 13)) <> '') \
+                    OR EXISTS (SELECT 1 FROM photo_edits g \
+                               WHERE g.item_id = m.id AND g.transformations IS NOT NULL), \
                     m.relative_path, p.signature \
              FROM media_items AS m \
              LEFT JOIN picture_signatures AS p ON p.item_id = m.id \

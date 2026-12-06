@@ -561,3 +561,19 @@ CREATE TABLE device_marks (
 INSERT INTO face_index (id) VALUES (1);
 INSERT INTO preferences (id) VALUES (1);
 "#;
+
+/// Migration 2: the edits made in Glister (`crate::photo_edits`).
+pub(crate) const SCHEMA_V2_SQL: &str = r#"
+-- A photo's edits made in Glister, in the form Shotwell stores its own
+-- (`shotwell_items.transformations`): they replace Shotwell's, which a
+-- Shotwell import keeps updating underneath. Empty once reverted: the
+-- photo is shown without any edit, Shotwell's included. NULL once undone
+-- to none: Shotwell's are shown again. The edits are in the frame of the
+-- item's file, and go with it when the file is replaced.
+-- `sidecar_transformations`: what its sidecar was last written with.
+CREATE TABLE photo_edits (
+    item_id INTEGER PRIMARY KEY REFERENCES media_items (id) ON DELETE CASCADE,
+    transformations TEXT,
+    sidecar_transformations TEXT
+);
+"#;

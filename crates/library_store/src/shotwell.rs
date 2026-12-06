@@ -14,8 +14,9 @@
 //! - the facts read from the file itself, once Glister has read it (see
 //!   [`LibraryStore::record_file_facts`]): size, type, pixel size,
 //!   duration. A photo's orientation stays Shotwell's: it holds the
-//!   rotations made there, until the photo is rotated in Glister, which is
-//!   newer than anything Shotwell holds (see `crate::orientations`).
+//!   rotations made there, until the photo is rotated or edited in
+//!   Glister, which is newer than anything Shotwell holds (see
+//!   `crate::orientations` and `crate::photo_edits`).
 //!   Shotwell does not rotate videos: a video's comes from its file;
 //! - the capture time, location, title and comment, once the file was
 //!   read: Shotwell's replaces the stored one only where they disagree, and
@@ -254,7 +255,10 @@ fn merge_items(
                                    ELSE COALESCE(trashed_at_unix, ?4) END, \
             hidden = CASE WHEN ?10 = ?11 THEN hidden ELSE ?10 END, \
             event_id = ?5, import_batch = ?9, \
-            orientation = CASE WHEN kind = 0 AND edited & ?12 = 0 THEN ?6 ELSE orientation END \
+            orientation = CASE WHEN kind = 0 AND edited & ?12 = 0 \
+                                    AND NOT EXISTS (SELECT 1 FROM photo_edits g \
+                                        WHERE g.item_id = ?1 AND g.transformations IS NOT NULL) \
+                               THEN ?6 ELSE orientation END \
          WHERE id = ?1",
     )?;
     let mut stored = transaction.prepare(concat!(
