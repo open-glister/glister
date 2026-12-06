@@ -1350,6 +1350,10 @@
   those repeated on the device or in the folder: one number lumped them as "already in the
   library". A click puts the report card away. The header's progress sits as far from Cancel as
   from the header's edges. The progress bars' counts sit 4 px above the bar.
+- 2026-12-06: a timeline whose thumbnails were forgotten (a photo turned, thumbnails rebuilt)
+  asks again for those of its tiles at its next layout, even without new items, and drops the
+  requests made before, whose answers may show the picture as it was (#78: a person's photo
+  could stay unrotated until restart).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

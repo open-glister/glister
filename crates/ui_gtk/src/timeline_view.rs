@@ -190,6 +190,9 @@ struct State {
     /// The thumbnails being fetched, by item and size: those of the tiles
     /// in view, then the next screenful's.
     requests: HashMap<(ItemId, u32), Request>,
+    /// The [`thumbnails::generation`] the tiles' thumbnails and the
+    /// requests were made in.
+    generation: u64,
     /// Items the source has no thumbnail for, not to ask again until new
     /// items are set: a file put back then shows.
     no_thumbnail: HashSet<ItemId>,
@@ -1177,6 +1180,21 @@ impl TimelineView {
         let rows =
             &layout.rows()[layout.rows_between(offset - OVERSCAN, offset + height + OVERSCAN)];
         let style = state.style;
+        // Thumbnails forgotten since (a photo turned, thumbnails rebuilt):
+        // the tiles ask again, even for the items they show already, and
+        // what was asked before is not waited for, as it may show the
+        // picture as it was.
+        let generation = thumbnails::generation();
+        if state.generation != generation {
+            state.generation = generation;
+            for (_, request) in state.requests.drain() {
+                request.task.abort();
+            }
+            for tile in state.tiles.values() {
+                tile.want(0);
+            }
+            state.no_thumbnail.clear();
+        }
         // The thumbnails wanted, in the order to ask for them: the tiles in
         // view first.
         let mut wanted = LinkedHashMap::new();

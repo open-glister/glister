@@ -79,3 +79,20 @@ fn rebuilding_keeps_the_thumbnail_of_a_missing_original() {
 
     assert_eq!(*library.rebuilt.borrow(), vec![vec![there]]);
 }
+
+#[gtk::test]
+fn a_timeline_shows_thumbnails_made_again_without_being_set_again() {
+    // As a person's photos, or a timeline under another page, when a photo
+    // turned or thumbnails were rebuilt elsewhere (#78).
+    let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
+    let (_window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    run_for(Duration::from_millis(100));
+    let asked = library.thumbnails_asked.get();
+
+    crate::thumbnails::forget_all();
+    view.queue_allocate();
+    run_for(Duration::from_millis(100));
+
+    assert!(library.thumbnails_asked.get() > asked, "asked again");
+}

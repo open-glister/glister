@@ -46,6 +46,12 @@ pub fn forget_all() {
     GENERATION.with(|generation| generation.set(generation.get() + 1));
 }
 
+/// How many times [`forget_all`] was called: a view that showed
+/// thumbnails of an older generation shows them again.
+pub fn generation() -> u64 {
+    GENERATION.with(Cell::get)
+}
+
 fn texture_bytes(texture: &gdk::Texture) -> usize {
     texture.width() as usize * texture.height() as usize * 4
 }
