@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glister: editing mockups</title>
+<style>
+:root{
+  --bg:#fafafa; --fg:#1d1d20; --muted:#6b6b72; --card:#fff; --line:#dcdce0; --head:#ebebed;
+  --accent:#3584e4; --accent-fg:#fff; --glass:rgba(250,250,252,.62); --glass-line:rgba(0,0,0,.10);
+  --danger:#c01c28;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#1b1b1e; --fg:#ececef; --muted:#9a9aa3; --card:#242428; --line:#38383e; --head:#2c2c30;
+    --glass:rgba(36,36,40,.58); --glass-line:rgba(255,255,255,.10); --danger:#ff7b7b;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,"Cantarell","Inter",sans-serif}
+main{max-width:1180px;margin:0 auto;padding:32px 24px 80px}
+h1{font-size:28px;margin:0 0 4px}
+h2{font-size:21px;margin:44px 0 12px;padding-top:12px;border-top:1px solid var(--line)}
+p,li{max-width:84ch}
+.muted{color:var(--muted)}
+code{font:13px ui-monospace,"Source Code Pro",monospace;background:var(--head);padding:1px 5px;border-radius:4px}
+table{border-collapse:collapse;width:100%;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden;font-size:14px}
+td,th{padding:7px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{font-weight:600;background:var(--head)}
+
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 14px}
+.tabs button{font:inherit;padding:6px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+.tabs button[aria-selected=true]{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+.mock{display:none}.mock.on{display:block}
+.caption{margin:10px 0 0;color:var(--muted);font-size:14px}
+
+/* window, viewer, glass: as in plan.html */
+.win{position:relative;height:640px;background:#0b0b0c;border:1px solid #000;border-radius:12px;overflow:hidden;box-shadow:0 8px 30px rgba(0,0,0,.18);font-size:13px;user-select:none;color:var(--fg)}
+.glass{background:var(--glass);backdrop-filter:blur(24px) saturate(180%);-webkit-backdrop-filter:blur(24px) saturate(180%)}
+.pic{position:absolute;inset:0;display:grid;place-items:center;overflow:hidden}
+.pic svg{width:100%;height:100%;display:block}
+.hb{position:absolute;z-index:5;top:0;left:0;right:0;display:flex;align-items:center;gap:8px;height:50px;padding:0 10px 0 12px;border-bottom:1px solid var(--glass-line)}
+.hb .title{font-weight:700;font-size:14px}
+.hb .sp{flex:1}
+.hb .mid{position:absolute;left:50%;transform:translateX(-50%);display:flex;gap:6px}
+.btn{padding:5px 11px;border-radius:7px;background:rgba(127,127,127,.18);white-space:nowrap;cursor:pointer}
+.btn.on,.btn.primary{background:var(--accent);color:var(--accent-fg)}
+.btn.danger{color:var(--danger)}
+.round{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:rgba(127,127,127,.22);font-size:11px}
+
+/* the edit card */
+.card{position:absolute;z-index:6;border:1px solid var(--glass-line);border-radius:16px;box-shadow:0 12px 40px rgba(0,0,0,.35);padding:14px 16px}
+.card h4{margin:0;font-size:14px}
+.card .top{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+.card .top .sp{flex:1}
+.sec{font-size:11px;font-weight:700;color:var(--muted);letter-spacing:.06em;margin:12px 0 4px}
+.sl{display:grid;grid-template-columns:92px 1fr 34px;align-items:center;gap:8px;margin:5px 0}
+.sl input{width:100%;accent-color:var(--accent)}
+.sl output{text-align:right;color:var(--muted);font-variant-numeric:tabular-nums}
+.tools{display:flex;gap:6px;flex-wrap:wrap}
+.tools .btn{flex:1;text-align:center}
+.foot{display:flex;gap:6px;align-items:center;margin-top:12px}
+.foot .sp{flex:1}
+.hist{position:relative;height:64px;border-radius:8px;background:rgba(127,127,127,.12);overflow:hidden}
+.hist svg{position:absolute;inset:0;width:100%;height:100%}
+.hist .h{position:absolute;bottom:0;width:0;height:0;border-left:7px solid transparent;border-right:7px solid transparent;border-bottom:11px solid var(--fg);margin-left:-7px;cursor:ew-resize}
+.hist .h.w{border-bottom-color:#fff;filter:drop-shadow(0 0 1px #000)}
+
+/* A: right card */
+#cardA{top:62px;right:10px;width:300px;max-height:566px;overflow:auto}
+/* B: bottom card */
+#cardB{left:50%;bottom:12px;transform:translateX(-50%);width:760px}
+#cardB .cols{display:grid;grid-template-columns:1fr 1fr;gap:4px 26px}
+#cardB .tabrow{display:flex;gap:4px;margin-bottom:8px}
+#cardB .tabrow span{padding:4px 12px;border-radius:7px;cursor:pointer}
+#cardB .tabrow span.on{background:rgba(127,127,127,.22);font-weight:700}
+/* C, D: compact mode cards */
+.mode{left:50%;bottom:12px;transform:translateX(-50%);width:auto;display:flex;align-items:center;gap:14px;padding:10px 14px}
+.mode>span:first-child{white-space:nowrap}
+.mode .sl{grid-template-columns:auto 200px 34px;margin:0}
+.crop{position:absolute;z-index:4;left:21%;top:17%;width:58%;height:66%;border:2px solid #fff;box-shadow:0 0 0 2000px rgba(0,0,0,.5)}
+.crop i{position:absolute;width:14px;height:14px;border:3px solid #fff}
+.crop i:nth-of-type(1){left:-5px;top:-5px;border-right:0;border-bottom:0}
+.crop i:nth-of-type(2){right:-5px;top:-5px;border-left:0;border-bottom:0}
+.crop i:nth-of-type(3){left:-5px;bottom:-5px;border-right:0;border-top:0}
+.crop i:nth-of-type(4){right:-5px;bottom:-5px;border-left:0;border-top:0}
+.crop b{position:absolute;inset:0;background:
+  linear-gradient(90deg,transparent 33.2%,rgba(255,255,255,.45) 33.3%,transparent 33.5%,transparent 66.5%,rgba(255,255,255,.45) 66.6%,transparent 66.8%),
+  linear-gradient(transparent 33.2%,rgba(255,255,255,.45) 33.3%,transparent 33.5%,transparent 66.5%,rgba(255,255,255,.45) 66.6%,transparent 66.8%)}
+.eye{position:absolute;z-index:4;border:2px dashed #fff;border-radius:50%;box-shadow:0 0 0 1px rgba(0,0,0,.5)}
+.fixed{position:absolute;z-index:4;width:30px;height:30px;border-radius:50%;background:#1a1416}
+.cursor{position:absolute;z-index:4;width:44px;height:44px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 1px rgba(0,0,0,.5)}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2d5f9a"/><stop offset=".55" stop-color="#e9a86b"/><stop offset="1" stop-color="#f4cf8e"/></linearGradient>
+    <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b5a74"/><stop offset="1" stop-color="#0f2533"/></linearGradient>
+    <symbol id="land" viewBox="0 0 1200 640" preserveAspectRatio="xMidYMid slice">
+      <rect width="1200" height="640" fill="url(#sky)"/>
+      <circle cx="830" cy="350" r="56" fill="#fff2c9"/>
+      <rect y="372" width="1200" height="268" fill="url(#sea)"/>
+      <path d="M0 420 L180 330 L330 405 L470 318 L640 430 L0 470Z" fill="#203427"/>
+      <path d="M0 640 L0 520 Q300 470 620 560 T1200 520 L1200 640Z" fill="#c9a46a"/>
+      <path d="M760 640 l14-90 l6 90z M800 640 l10-70 l8 70z" fill="#5d4a2c"/>
+    </symbol>
+    <symbol id="face" viewBox="0 0 1200 640" preserveAspectRatio="xMidYMid slice">
+      <rect width="1200" height="640" fill="#3b2f3a"/>
+      <ellipse cx="600" cy="360" rx="190" ry="240" fill="#d7a687"/>
+      <path d="M410 300 Q600 60 790 300 Q760 150 600 120 Q440 150 410 300Z" fill="#3a2418"/>
+      <ellipse cx="530" cy="330" rx="34" ry="20" fill="#fff"/><ellipse cx="670" cy="330" rx="34" ry="20" fill="#fff"/>
+      <circle cx="530" cy="330" r="15" fill="#d01818"/><circle cx="670" cy="330" r="15" fill="#d01818"/>
+      <path d="M545 470 Q600 505 655 470" stroke="#8a4b3c" stroke-width="9" fill="none" stroke-linecap="round"/>
+    </symbol>
+  </defs>
+</svg>
+<main>
+<h1>Glister: editing mockups</h1>
+<p class="muted">2026-12-06. Colour blocks stand in for photos. The controls are drawn, not wired. <b>Compare</b> shows the original while held.</p>
+
+<h2>1. What exists already</h2>
+<p>Glister already renders Shotwell's edits (#29): its own code, ported, in Shotwell's order. These are red-eye, straightening, crop and eight colour adjustments, applied to thumbnails, the viewer, exported copies and prints, without writing the original. Editing in Glister is therefore mostly a user interface. It produces the same set of edits, renders them with the code that exists, and stores them where Shotwell's are kept today. A photo edited in Shotwell stays editable in Glister.</p>
+<table>
+<tr><th>Tool</th><th>Shotwell's key</th><th>Control</th></tr>
+<tr><td>Levels</td><td><code>expansion</code> (black and white points)</td><td>Histogram with two handles</td></tr>
+<tr><td>Exposure, Contrast, Highlights, Shadows</td><td><code>exposure</code>, <code>contrast</code>, <code>highlights</code>, <code>shadows</code></td><td>Sliders, 0 in the middle</td></tr>
+<tr><td>Temperature, Tint, Saturation</td><td><code>temperature</code>, <code>tint</code>, <code>saturation</code></td><td>Sliders, 0 in the middle</td></tr>
+<tr><td>Crop and straighten</td><td>crop box, straighten angle</td><td>Mode: handles on the picture</td></tr>
+<tr><td>Red-eye</td><td>red-eye points</td><td>Mode: click each eye</td></tr>
+<tr><td>Auto</td><td>none: it sets the values above</td><td>One button. Shotwell's own auto-enhance can be ported in the same way.</td></tr>
+</table>
+
+<h2>2. Mockups</h2>
+<div class="tabs" role="tablist">
+  <button role="tab" aria-selected="true" data-m="mA">A · Card at the right</button>
+  <button role="tab" aria-selected="false" data-m="mB">B · Card at the bottom</button>
+  <button role="tab" aria-selected="false" data-m="mC">C · Crop and straighten</button>
+  <button role="tab" aria-selected="false" data-m="mD">D · Red-eye</button>
+</div>
+
+<!-- A -->
+<section class="mock on" id="mA">
+<div class="win">
+  <div class="pic"><svg><use href="#land"/></svg></div>
+  <div class="hb glass"><span class="round">‹</span><span class="title">Sat 28 Nov 2026 · 18:42</span>
+    <span class="mid"><span class="btn">♡</span><span class="btn">⟲</span><span class="btn">⟳</span><span class="btn on">✎ Edit</span><span class="btn">Share ▾</span><span class="btn danger">🗑</span></span>
+    <span class="sp"></span><span class="btn">☺</span><span class="btn">ⓘ</span><span class="btn">☰</span><span class="round">–</span><span class="round">✕</span></div>
+  <aside class="card glass" id="cardA">
+    <div class="top"><h4>Edit</h4><span class="sp"></span><span class="btn">✦ Auto</span><span class="btn">Compare</span></div>
+    <div class="hist"><svg viewBox="0 0 256 64" preserveAspectRatio="none"><path d="M0 64 L0 60 C30 58 40 30 70 34 S110 10 130 22 S170 50 190 40 S230 8 256 30 L256 64Z" fill="currentColor" opacity=".35"/></svg><span class="h" style="left:6%"></span><span class="h w" style="left:94%"></span></div>
+    <div class="sec">LIGHT</div>
+    <div class="sl"><label>Exposure</label><input type="range" min="-16" max="16" value="0"><output>0</output></div>
+    <div class="sl"><label>Contrast</label><input type="range" min="-16" max="16" value="0"><output>0</output></div>
+    <div class="sl"><label>Highlights</label><input type="range" min="-16" max="16" value="0"><output>0</output></div>
+    <div class="sl"><label>Shadows</label><input type="range" min="-16" max="16" value="0"><output>0</output></div>
+    <div class="sec">COLOUR</div>
+    <div class="sl"><label>Temperature</label><input type="range" min="-16" max="16" value="0"><output>0</output></div>
+    <div class="sl"><label>Tint</label><input type="range" min="-16" max="16" value="0"><output>0</output></div>
+    <div class="sl"><label>Saturation</label><input type="range" min="-16" max="16" value="0"><output>0</output></div>
+    <div class="sec">TOOLS</div>
+    <div class="tools"><span class="btn">⌗ Crop and straighten</span><span class="btn">◉ Red-eye</span></div>
+    <div class="foot"><span class="btn danger">Revert to original</span><span class="sp"></span><span class="btn primary">Done</span></div>
+  </aside>
+</div>
+<p class="caption">✎ Edit sits with the viewer's other actions, centred in the header, and toggles a frosted card where the inspector opens. The picture keeps its size and stays visible beside the card. Every change applies live and is one undo step (Ctrl+Z). <b>Done</b> closes the card, and Esc does the same: nothing needs saving. <b>Revert to original</b> clears every edit after a confirmation, and is undoable too. ⓘ and Edit replace each other, since both use the right-hand side. The filmstrip stays available, so the next photo can be edited without closing the card.</p>
+</section>
+
+<!-- B -->
+<section class="mock" id="mB">
+<div class="win">
+  <div class="pic"><svg><use href="#land"/></svg></div>
+  <div class="hb glass"><span class="round">‹</span><span class="title">Sat 28 Nov 2026 · 18:42</span>
+    <span class="mid"><span class="btn">♡</span><span class="btn">⟲</span><span class="btn">⟳</span><span class="btn on">✎ Edit</span><span class="btn">Share ▾</span><span class="btn danger">🗑</span></span>
+    <span class="sp"></span><span class="btn">☺</span><span class="btn">ⓘ</span><span class="btn">☰</span><span class="round">–</span><span class="round">✕</span></div>
+  <aside class="card glass" id="cardB">
+    <div class="top"><div class="tabrow"><span class="on">Light</span><span>Colour</span><span>⌗ Crop</span><span>◉ Red-eye</span></div><span class="sp"></span><span class="btn">✦ Auto</span><span class="btn">Compare</span><span class="btn danger">Revert</span><span class="btn primary">Done</span></div>
+    <div class="cols">
+      <div>
+        <div class="hist" style="height:52px"><svg viewBox="0 0 256 64" preserveAspectRatio="none"><path d="M0 64 L0 60 C30 58 40 30 70 34 S110 10 130 22 S170 50 190 40 S230 8 256 30 L256 64Z" fill="currentColor" opacity=".35"/></svg><span class="h" style="left:6%"></span><span class="h w" style="left:94%"></span></div>
+        <div class="sl"><label>Exposure</label><input type="range" min="-16" max="16" value="0"><output>0</output></div>
+      </div>
+      <div>
+        <div class="sl"><label>Contrast</label><input type="range" min="-16" max="16" value="0"><output>0</output></div>
+        <div class="sl"><label>Highlights</label><input type="range" min="-16" max="16" value="0"><output>0</output></div>
+        <div class="sl"><label>Shadows</label><input type="range" min="-16" max="16" value="0"><output>0</output></div>
+      </div>
+    </div>
+  </aside>
+</div>
+<p class="caption">The same tools in a wide card over the bottom of the picture, in place of the filmstrip, one tab at a time. It hides less of the picture's sides, which suits portrait photos, but it covers the bottom third, where horizons and faces often sit. Tabs also mean one more click to go from Light to Colour.</p>
+</section>
+
+<!-- C -->
+<section class="mock" id="mC">
+<div class="win">
+  <div class="pic"><svg style="transform:rotate(-2.5deg) scale(1.08)"><use href="#land"/></svg></div>
+  <div class="crop"><b></b><i></i><i></i><i></i><i></i></div>
+  <div class="hb glass"><span class="round">‹</span><span class="title">Crop and straighten</span>
+    <span class="sp"></span><span class="btn">☰</span><span class="round">–</span><span class="round">✕</span></div>
+  <div class="card glass mode"><span class="btn">Free ▾</span><span class="btn">⇄ Portrait</span>
+    <div class="sl"><label>Straighten</label><input type="range" min="-45" max="45" value="-3" step=".5"><output>−2.5°</output></div>
+    <span class="btn">Reset</span><span class="btn">Cancel</span><span class="btn primary">Apply</span></div>
+</div>
+<p class="caption">Crop and straighten is a mode, reached from either card. The card shrinks to one bar of controls: the ratio (Free, Original, Square, 3:2, 4:3, 16:9, 5:4), portrait or landscape, and the angle. The picture gets the handles and a rule-of-thirds grid while you drag. The header keeps only the title and the window buttons. Apply and Enter return to the card, and Cancel and Esc return with nothing changed.</p>
+</section>
+
+<!-- D -->
+<section class="mock" id="mD">
+<div class="win">
+  <div class="pic"><svg><use href="#face"/></svg></div>
+  <div class="fixed" style="left:calc(50% - 85px);top:315px"></div>
+  <div class="eye" style="left:calc(50% - 98px);top:302px;width:56px;height:56px"></div>
+  <div class="cursor" style="left:calc(50% + 48px);top:308px"></div>
+  <div class="hb glass"><span class="round">‹</span><span class="title">Red-eye</span>
+    <span class="sp"></span><span class="btn">☰</span><span class="round">–</span><span class="round">✕</span></div>
+  <div class="card glass mode"><span>Click each red eye.</span>
+    <div class="sl"><label>Size</label><input type="range" min="8" max="80" value="44"><output>44</output></div>
+    <span class="btn">Clear</span><span class="btn">Cancel</span><span class="btn primary">Apply</span></div>
+</div>
+<p class="caption">Red-eye works like Shotwell's: a circle follows the pointer, a click marks an eye (dashed), and the fix shows at once. The faces Glister already found could pre-place the circles over the eyes as an improvement, but only once the result is better than clicking.</p>
+</section>
+
+<h2>3. Decisions</h2>
+<ol>
+<li><b>Layout:</b> A (card at the right) or B (card at the bottom). A is recommended: every tool shows at once, and the picture's centre and bottom stay free.</li>
+<li><b>Where edits live:</b> in the library, as Shotwell's do now, and mirrored into the XMP sidecar where a standard exists (crop and orientation; Camera Raw's <code>crs:</code> keys for the rest, which darktable and digiKam read only in part). Or the library only.</li>
+<li><b>Batch:</b> "Copy edits" and "Paste edits" on a selection, later or with the first version.</li>
+<li><b>Auto:</b> port Shotwell's auto-enhance, which keeps results identical to an edit made there, or write our own.</li>
+</ol>
+</main>
+<script>
+const show=id=>{
+  document.querySelectorAll('.tabs button').forEach(x=>x.setAttribute('aria-selected',x.dataset.m===id));
+  document.querySelectorAll('.mock').forEach(m=>m.classList.toggle('on',m.id===id));
+};
+document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{show(b.dataset.m);history.replaceState(null,'','#'+b.dataset.m)});
+if(document.getElementById(location.hash.slice(1))) show(location.hash.slice(1));
+</script>
+</body>
+</html>
