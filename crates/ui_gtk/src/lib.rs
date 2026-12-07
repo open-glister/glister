@@ -73,7 +73,7 @@ mod widget_tests;
 
 use std::rc::Rc;
 
-use gtk::{glib, prelude::*};
+use gtk::{gio, glib, prelude::*};
 
 use crate::{device_source::DeviceSource, people_source::PeopleSource, source::LibrarySource};
 
@@ -90,6 +90,51 @@ pub fn build_window(
     devices: Option<Rc<dyn DeviceSource>>,
 ) -> gtk::ApplicationWindow {
     main_window::build(app, source, people, devices, None)
+}
+
+/// For a launch that found the library open in another process: brings
+/// up that Glister's window, as any second launch does. When no window
+/// answers (the library is open in a command such as `--people-scan`, or
+/// a Glister still closing), says why and fails.
+pub fn activate_running() -> glib::ExitCode {
+    // A launcher only: it never becomes the primary instance, so it cannot
+    // take the activation of a Glister whose window is still to come.
+    let launcher = gtk::Application::builder()
+        .application_id(APPLICATION_ID)
+        .flags(gio::ApplicationFlags::IS_LAUNCHER)
+        .build();
+    // Fails when no instance is registered to answer.
+    if launcher.register(None::<&gio::Cancellable>).is_ok() {
+        return launcher.run_with_args::<&str>(&[]);
+    }
+    eprintln!("glister: another Glister has this library open");
+    alert(
+        "This library is in use",
+        "Another Glister has it open, without a window. Try again once it has finished.",
+    );
+    glib::ExitCode::FAILURE
+}
+
+/// Shows `message` and `detail` in an alert of their own, without a
+/// window, until dismissed: for a launch that cannot open the library.
+pub fn alert(message: &str, detail: &str) {
+    // Never the primary instance: the Glister that is is left alone.
+    let app = gtk::Application::builder()
+        .application_id(APPLICATION_ID)
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    let (message, detail) = (message.to_owned(), detail.to_owned());
+    app.connect_activate(move |app| {
+        let hold = app.hold();
+        gtk::AlertDialog::builder()
+            .message(message.as_str())
+            .detail(detail.as_str())
+            .build()
+            .choose(None::<&gtk::Window>, None::<&gio::Cancellable>, move |_| {
+                drop(hold);
+            });
+    });
+    app.run_with_args::<&str>(&[]);
 }
 
 /// Run the application over `source` until its window closes, with

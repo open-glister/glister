@@ -9,12 +9,13 @@
 //! the user interface never touches the disk, and writes never contend
 //! with reads for the database.
 //!
-//! One process at a time opens a library: the thread holds an exclusive
-//! lock on `library.db.lock`, beside the database, while it runs. A second
-//! launch, which only hands over to the running Glister, cannot take it
-//! and leaves the library alone: above all, it never undoes the running
-//! one's replacement under way ([`crate::replace`]). The kernel releases
-//! the lock when the process ends, however it ends.
+//! One process at a time opens a library: the thread holds its
+//! [`LibraryLock`] while it runs, taken before the database is opened.
+//! `main` takes it first of all, before anything opens the database, and
+//! hands it to the thread: a second launch, which only hands over to the
+//! running Glister, or a command run meanwhile, leaves the library alone.
+//! Above all, it never migrates the database under the running one, nor
+//! undoes its replacement under way ([`crate::replace`]).
 //!
 //! The [`Indexer`] reads the files the library has not read yet (see
 //! [`crate::facts`]) on a thread of its own, newest first, and stores what
@@ -70,13 +71,31 @@ impl Library {
         path: PathBuf,
         first_read: impl FnOnce(&mut Opened) -> Result<T, String> + Send + 'static,
     ) -> (Self, async_channel::Receiver<Result<T, String>>) {
+        Self::spawn(path, None, first_read)
+    }
+
+    /// [`Self::open`] with the library's lock, already taken.
+    pub fn open_with<T: Send + 'static>(
+        lock: LibraryLock,
+        path: PathBuf,
+        first_read: impl FnOnce(&mut Opened) -> Result<T, String> + Send + 'static,
+    ) -> (Self, async_channel::Receiver<Result<T, String>>) {
+        Self::spawn(path, Some(lock), first_read)
+    }
+
+    /// The library thread, which takes the lock first unless given it.
+    fn spawn<T: Send + 'static>(
+        path: PathBuf,
+        lock: Option<LibraryLock>,
+        first_read: impl FnOnce(&mut Opened) -> Result<T, String> + Send + 'static,
+    ) -> (Self, async_channel::Receiver<Result<T, String>>) {
         let (jobs, queue) = mpsc::channel::<Job>();
         let (reply, result) = async_channel::bounded(1);
         thread::Builder::new()
             .name("glister-library".to_owned())
             .spawn(move || {
                 // Held until the thread ends.
-                let (_owner, mut opened) = match open(path) {
+                let (_lock, mut opened) = match open(path, lock) {
                     Ok(opened) => opened,
                     Err(error) => {
                         let _ =
@@ -124,7 +143,61 @@ impl Library {
 }
 
 /// Why a library is not opened while another process has it open.
-pub(crate) const ALREADY_OPEN: &str = "another Glister has this library open";
+pub const ALREADY_OPEN: &str = "another Glister has this library open";
+
+/// What makes this process the one with a library open: an exclusive lock
+/// on `library.db.lock`, beside the database (not the database itself,
+/// whose locks are SQLite's). The kernel releases it when the process
+/// ends, however it ends.
+#[must_use = "the library is no longer this process's once the lock is dropped"]
+pub struct LibraryLock {
+    /// Held, never read: closing it releases the lock.
+    _file: File,
+}
+
+/// Why [`LibraryLock::acquire`] did not take the lock.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LockError {
+    /// Another process holds it: [`ALREADY_OPEN`].
+    Held,
+    /// The lock file cannot be created or locked.
+    Failed(String),
+}
+
+impl std::fmt::Display for LockError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Held => f.write_str(ALREADY_OPEN),
+            Self::Failed(error) => f.write_str(error),
+        }
+    }
+}
+
+impl LibraryLock {
+    /// Takes the lock of the library at `database`, creating its folder
+    /// on a first run, without waiting.
+    pub fn acquire(database: &Path) -> Result<Self, LockError> {
+        let mut name = database.as_os_str().to_owned();
+        name.push(".lock");
+        let name = PathBuf::from(name);
+        let failed =
+            |error: std::io::Error| LockError::Failed(format!("{}: {error}", name.display()));
+        if let Some(folder) = name.parent() {
+            std::fs::create_dir_all(folder).map_err(failed)?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&name)
+            .map_err(failed)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { _file: file }),
+            Err(TryLockError::WouldBlock) => Err(LockError::Held),
+            Err(TryLockError::Error(error)) => Err(failed(error)),
+        }
+    }
+}
 
 /// Opens the library at `database`, as the next start does, once the
 /// thread of one this process dropped has ended and released its lock.
@@ -141,28 +214,14 @@ pub(crate) fn open_when_released(database: &Path) -> Library {
     unreachable!("the library's lock was never released")
 }
 
-/// The lock that makes this process the one with `database` open, taken.
-fn owner_lock(database: &Path) -> Result<File, String> {
-    let mut name = database.as_os_str().to_owned();
-    name.push(".lock");
-    let file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&name)
-        .map_err(|error| format!("{}: {error}", Path::new(&name).display()))?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(ALREADY_OPEN.to_owned()),
-        Err(TryLockError::Error(error)) => Err(format!("{}: {error}", Path::new(&name).display())),
-    }
-}
-
-fn open(path: PathBuf) -> Result<(File, Opened), String> {
+fn open(path: PathBuf, lock: Option<LibraryLock>) -> Result<(LibraryLock, Opened), String> {
     let started = Instant::now();
     // Before the database: only the process that has it open may touch
     // the library's files.
-    let owner = owner_lock(&path)?;
+    let lock = match lock {
+        Some(lock) => lock,
+        None => LibraryLock::acquire(&path).map_err(|error| error.to_string())?,
+    };
     let mut store = LibraryStore::open(&path).map_err(|error| error.to_string())?;
     let root = store.library_root().map_err(|error| error.to_string())?;
     // Before any job: nothing else reads the library, or its files, yet.
@@ -171,7 +230,7 @@ fn open(path: PathBuf) -> Result<(File, Opened), String> {
         "library: opened in {:.1}ms",
         started.elapsed().as_secs_f64() * 1000.0
     );
-    Ok((owner, Opened { store, root }))
+    Ok((lock, Opened { store, root }))
 }
 
 /// Work that runs on a thread of its own, one run at a time: asked while
@@ -316,4 +375,34 @@ fn index_unread(library: &Library, changed: &async_channel::Sender<Reload>) {
         files.len(),
         started.elapsed().as_secs_f64() * 1000.0
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_process_part_holds_a_library_at_a_time() {
+        let folder = tempfile::tempdir().expect("folder");
+        // A first run: the library's folder does not exist yet.
+        let database = folder.path().join("glister").join("library.db");
+        let first = LibraryLock::acquire(&database).expect("taken");
+        assert_eq!(LibraryLock::acquire(&database).err(), Some(LockError::Held));
+        // The library thread cannot take it either, nor open the database.
+        let (_library, opened) = Library::open(database.clone(), |_| Ok(()));
+        let error = opened
+            .recv_blocking()
+            .expect("answer")
+            .expect_err("refused");
+        assert!(error.ends_with(ALREADY_OPEN), "{error}");
+        assert!(!database.exists());
+
+        drop(first);
+        let lock = LibraryLock::acquire(&database).expect("released");
+        let (_library, opened) = Library::open_with(lock, database.clone(), |_| Ok(()));
+        opened.recv_blocking().expect("answer").expect("opened");
+        assert!(database.is_file());
+        // Its thread holds the lock while it runs.
+        assert_eq!(LibraryLock::acquire(&database).err(), Some(LockError::Held));
+    }
 }

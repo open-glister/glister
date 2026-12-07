@@ -10,7 +10,12 @@ use std::{
     rc::Rc,
 };
 
-use glister_app::{data_dir, database_path, import, people, places, source::StoreSource};
+use glister_app::{
+    data_dir, database_path, import,
+    library::{LibraryLock, LockError},
+    people, places,
+    source::StoreSource,
+};
 use glister_library_store::LibraryStore;
 use glister_media::ThumbnailCache;
 use glister_ui_gtk::demo::DemoSource;
@@ -146,6 +151,9 @@ fn main() -> ExitCode {
     }
     let database = database_path(&data_dir());
     if let Some(shotwell) = &options.import_shotwell {
+        let Some(_lock) = command_lock(&database) else {
+            return ExitCode::FAILURE;
+        };
         return import_shotwell(&database, options.library_root, shotwell);
     }
     if let Some(command) = options.people {
@@ -158,6 +166,10 @@ fn main() -> ExitCode {
             );
             return ExitCode::from(2);
         }
+        // Even reading the counts may migrate the database.
+        let Some(_lock) = command_lock(&database) else {
+            return ExitCode::FAILURE;
+        };
         let done = match command {
             PeopleCommand::Scan => people::scan(&database, options.models),
             PeopleCommand::Stats => people::stats(&database),
@@ -171,6 +183,17 @@ fn main() -> ExitCode {
             }
         };
     }
+    // First of all: only the process holding it opens the library. Another
+    // has it: its window comes up instead, and this process leaves.
+    let lock = match LibraryLock::acquire(&database) {
+        Ok(lock) => lock,
+        Err(LockError::Held) => return glister_ui_gtk::activate_running().into(),
+        Err(LockError::Failed(error)) => {
+            eprintln!("glister: cannot lock the library: {error}");
+            glister_ui_gtk::alert("Glister cannot open its library", &error);
+            return ExitCode::FAILURE;
+        }
+    };
     // A first run creates the library, empty, here and once: the library,
     // People's changes and the face scanner each open it from a thread of
     // their own, and two connections cannot create one database at once.
@@ -184,7 +207,8 @@ fn main() -> ExitCode {
     // Before any background job, at idle priority, can be the first to use
     // glycin: its loaders would all run idle, thumbnails included.
     glister_media::start_decoders();
-    let source = Rc::new(StoreSource::open(
+    let source = Rc::new(StoreSource::open_locked(
+        lock,
         database.clone(),
         ThumbnailCache::in_user_cache(),
         import::shotwell_databases(),
@@ -217,6 +241,18 @@ fn main() -> ExitCode {
     source.stop_naming();
     source.stop_describing();
     exit.into()
+}
+
+/// The library's lock for a command run instead of the window; `None`,
+/// said, when it cannot be taken: another Glister has the library open.
+fn command_lock(database: &Path) -> Option<LibraryLock> {
+    match LibraryLock::acquire(database) {
+        Ok(lock) => Some(lock),
+        Err(error) => {
+            eprintln!("glister: {error}");
+            None
+        }
+    }
 }
 
 fn import_shotwell(database: &Path, library_root: Option<PathBuf>, shotwell: &Path) -> ExitCode {

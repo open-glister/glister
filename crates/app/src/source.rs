@@ -54,7 +54,7 @@ use crate::{
     export,
     folder_import::{self, Failure, ImportError},
     heavy, heavy_videos, import,
-    library::{Indexer, Library, Opened},
+    library::{Indexer, Library, LibraryLock, Opened},
     missing, now_unix, organise,
     people_source::StorePeople,
     photo_edits::{self, EditedPhoto},
@@ -153,6 +153,28 @@ impl StoreSource {
     /// library to import looked for at `shotwell`, first found first. Must
     /// be called on the GTK main thread.
     pub fn open(database: PathBuf, cache: ThumbnailCache, shotwell: Vec<PathBuf>) -> Self {
+        Self::opening(Library::open(database, read_timeline), cache, shotwell)
+    }
+
+    /// [`Self::open`] with the library's lock, already taken.
+    pub fn open_locked(
+        lock: LibraryLock,
+        database: PathBuf,
+        cache: ThumbnailCache,
+        shotwell: Vec<PathBuf>,
+    ) -> Self {
+        Self::opening(
+            Library::open_with(lock, database, read_timeline),
+            cache,
+            shotwell,
+        )
+    }
+
+    fn opening(
+        (library, first_timeline): (Library, async_channel::Receiver<TimelineRead>),
+        cache: ThumbnailCache,
+        shotwell: Vec<PathBuf>,
+    ) -> Self {
         let (pool, results) = ThumbnailPool::new(cache.clone(), PoolConfig::default());
         let waiting = Waiting::default();
         // Hand each finished thumbnail to the request waiting for it, if
@@ -167,7 +189,6 @@ impl StoreSource {
             }
         });
         let (changed, changes) = async_channel::unbounded();
-        let (library, first_timeline) = Library::open(database, read_timeline);
         // After the first timeline, so the window never waits for it.
         let expired = cache.clone();
         drop(library.run(move |opened| empty_expired_trash(opened, &expired)));
