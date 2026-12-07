@@ -39,10 +39,10 @@ use glister_ui_gtk::source::{
     ExportFailure, ExportMetadata, ExportProgress, ExportReport, ExportSettings, FolderFailure,
     FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, HeavyItem, ImportFrom,
     ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime,
-    LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport, PhotoEditor, PhotoEncoding,
-    PhotoRescaling, Relinked, RemovedDuplicates, Rotated, ScannedFile, ShotwellLibrary,
-    ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredEye,
-    StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoCodec, VideoRescaling,
+    LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling,
+    Relinked, RemovedDuplicates, Rotated, ScannedFile, ShotwellLibrary, ShotwellSearch,
+    ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredEye, StoredOrientation, Tag,
+    TagId, TimelineItem, Turn, VideoRescaling,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -189,9 +189,14 @@ impl StoreSource {
             }
         });
         let (changed, changes) = async_channel::unbounded();
-        // After the first timeline, so the window never waits for it.
-        let expired = cache.clone();
-        drop(library.run(move |opened| empty_expired_trash(opened, &expired)));
+        // After the first timeline, so the window never waits for it;
+        // under the files lock, as every deletion of files is.
+        let (emptying, expired) = (library.clone(), cache.clone());
+        drop(on_thread("glister-trash", move || {
+            let _files = emptying.lock_files();
+            let emptied = emptying.run(move |opened| empty_expired_trash(opened, &expired));
+            let _ = emptied.recv_blocking();
+        }));
         let sidecars = SidecarWriter::default();
         // Each gets a message after each batch of photos signed.
         let (signer, signed) = async_channel::unbounded();
@@ -1125,58 +1130,6 @@ fn replaced(
     }
 }
 
-/// The interface's view of "Settings → Background work".
-fn ui_background_usage(
-    usage: glister_domain::BackgroundUsage,
-) -> glister_ui_gtk::source::BackgroundUsage {
-    use glister_domain::BackgroundUsage as Stored;
-    use glister_ui_gtk::source::BackgroundUsage as Shown;
-    match usage {
-        Stored::Innocuous => Shown::Innocuous,
-        Stored::Balanced => Shown::Balanced,
-        Stored::Aggressive => Shown::Aggressive,
-    }
-}
-
-/// The library's "Settings → Background work".
-fn stored_background_usage(
-    usage: glister_ui_gtk::source::BackgroundUsage,
-) -> glister_domain::BackgroundUsage {
-    use glister_domain::BackgroundUsage as Stored;
-    use glister_ui_gtk::source::BackgroundUsage as Shown;
-    match usage {
-        Shown::Innocuous => Stored::Innocuous,
-        Shown::Balanced => Stored::Balanced,
-        Shown::Aggressive => Stored::Aggressive,
-    }
-}
-
-/// The interface's view of how heavy pictures are shrunk.
-fn photo_rescaling(rescaling: glister_domain::PhotoRescaling) -> PhotoRescaling {
-    use glister_domain::PhotoEncoding as Stored;
-    PhotoRescaling {
-        encoding: match rescaling.encoding {
-            Stored::Jpeg => PhotoEncoding::Jpeg,
-            Stored::JpegXl => PhotoEncoding::JpegXl,
-            Stored::JpegXlLossless => PhotoEncoding::JpegXlLossless,
-        },
-        long_edge: rescaling.long_edge,
-    }
-}
-
-/// The library's view of how heavy pictures are shrunk.
-fn stored_rescaling(rescaling: PhotoRescaling) -> glister_domain::PhotoRescaling {
-    use glister_domain::PhotoEncoding as Stored;
-    glister_domain::PhotoRescaling {
-        encoding: match rescaling.encoding {
-            PhotoEncoding::Jpeg => Stored::Jpeg,
-            PhotoEncoding::JpegXl => Stored::JpegXl,
-            PhotoEncoding::JpegXlLossless => Stored::JpegXlLossless,
-        },
-        long_edge: rescaling.long_edge,
-    }
-}
-
 /// What [`StoreSource::shrink_heavy`] runs: a job of [`heavy`] or
 /// [`heavy_videos`], given the library, the thumbnail cache, the items,
 /// the cancel and where progress goes.
@@ -1291,30 +1244,6 @@ impl StoreSource {
                 cancelled: report.cancelled,
             })
         })
-    }
-}
-
-/// The interface's view of how heavy videos are re-encoded.
-fn video_rescaling(rescaling: glister_domain::VideoRescaling) -> VideoRescaling {
-    VideoRescaling {
-        codec: match rescaling.codec {
-            glister_domain::VideoCodec::Hevc => VideoCodec::Hevc,
-            glister_domain::VideoCodec::Av1 => VideoCodec::Av1,
-        },
-        quality: rescaling.quality,
-        max_short_side: rescaling.max_short_side,
-    }
-}
-
-/// The library's view of how heavy videos are re-encoded.
-fn stored_video_rescaling(rescaling: VideoRescaling) -> glister_domain::VideoRescaling {
-    glister_domain::VideoRescaling {
-        codec: match rescaling.codec {
-            VideoCodec::Hevc => glister_domain::VideoCodec::Hevc,
-            VideoCodec::Av1 => glister_domain::VideoCodec::Av1,
-        },
-        quality: rescaling.quality,
-        max_short_side: rescaling.max_short_side,
     }
 }
 
@@ -1718,7 +1647,6 @@ impl LibrarySource for StoreSource {
             read.recv()
                 .await
                 .map_err(|_| "The library is not open.".to_owned())?
-                .map(ui_background_usage)
                 .map_err(|error| format!("Cannot read the settings: {error}"))
         })
     }
@@ -1727,7 +1655,6 @@ impl LibrarySource for StoreSource {
         &self,
         usage: glister_ui_gtk::source::BackgroundUsage,
     ) -> LocalFuture<Result<(), String>> {
-        let usage = stored_background_usage(usage);
         let write = self
             .library
             .run(move |opened| opened.store.set_background_usage(usage));
@@ -1741,10 +1668,7 @@ impl LibrarySource for StoreSource {
     }
 
     fn background_threads(&self, usage: glister_ui_gtk::source::BackgroundUsage) -> (usize, usize) {
-        (
-            stored_background_usage(usage).threads_here(),
-            glister_domain::processors_here(),
-        )
+        (usage.threads_here(), glister_domain::processors_here())
     }
 
     fn set_play_videos_on_hover(&self, on: bool) -> LocalFuture<Result<(), String>> {
@@ -2566,13 +2490,11 @@ impl LibrarySource for StoreSource {
             read.recv()
                 .await
                 .map_err(|_| "The library is not open.".to_owned())?
-                .map(photo_rescaling)
                 .map_err(|error| format!("Cannot read the settings: {error}"))
         })
     }
 
     fn set_photo_rescaling(&self, rescaling: PhotoRescaling) -> LocalFuture<Result<(), String>> {
-        let rescaling = stored_rescaling(rescaling);
         let write = self
             .library
             .run(move |opened| opened.store.set_photo_rescaling(rescaling));
@@ -2653,13 +2575,11 @@ impl LibrarySource for StoreSource {
             read.recv()
                 .await
                 .map_err(|_| "The library is not open.".to_owned())?
-                .map(video_rescaling)
                 .map_err(|error| format!("Cannot read the settings: {error}"))
         })
     }
 
     fn set_video_rescaling(&self, rescaling: VideoRescaling) -> LocalFuture<Result<(), String>> {
-        let rescaling = stored_video_rescaling(rescaling);
         let write = self
             .library
             .run(move |opened| opened.store.set_video_rescaling(rescaling));
@@ -3322,19 +3242,29 @@ impl LibrarySource for StoreSource {
 
     fn delete_for_good(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>> {
         let items = media_items(&items);
-        let cache = self.cache.clone();
-        let deletion = self.library.run(move |opened| {
-            // A library without a root has no item to delete.
-            let Some(root) = opened.root.clone() else {
-                return Ok(trash::Emptied::default());
-            };
-            let emptied = trash::delete_for_good(&mut opened.store, &root, &cache, &items);
-            if let Ok(emptied) = &emptied
-                && (emptied.kept() > 0 || emptied.sidecars_kept > 0)
-            {
-                trash::log("Delete permanently", emptied);
-            }
-            emptied
+        let (library, cache) = (self.library.clone(), self.cache.clone());
+        // On a thread of its own, to wait for the files lock: no file is
+        // deleted while another change (a file put back, a move) is
+        // between a file's names. The lock is taken before the library
+        // thread is asked, never on it: its holders wait for that thread.
+        let deletion = on_thread("glister-trash", move || {
+            let _files = library.lock_files();
+            let deleting = library.run(move |opened| {
+                // A library without a root has no item to delete.
+                let Some(root) = opened.root.clone() else {
+                    return Ok(trash::Emptied::default());
+                };
+                let emptied = trash::delete_for_good(&mut opened.store, &root, &cache, &items);
+                if let Ok(emptied) = &emptied
+                    && (emptied.kept() > 0 || emptied.sidecars_kept > 0)
+                {
+                    trash::log("Delete permanently", emptied);
+                }
+                emptied
+            });
+            deleting
+                .recv_blocking()
+                .map_err(|_| "The library is not open.".to_owned())?
         });
         let files = Rc::clone(&self.files);
         Box::pin(async move {

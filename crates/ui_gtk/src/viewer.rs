@@ -1787,12 +1787,11 @@ impl Viewer {
         }
     }
 
-    /// The largest thumbnail of `id` at hand, if any.
+    /// The largest thumbnail of `id` at hand, if any: one asked for, or
+    /// the one its tile showed as the viewer opened, whose size is the
+    /// picture's own, not always a step of the sizes asked for.
     fn best_thumbnail(&self, id: ItemId) -> Option<gdk::Texture> {
-        let mut cache = self.thumbnails.borrow_mut();
-        [PREVIEW_EDGE, 256, 128]
-            .into_iter()
-            .find_map(|edge| cache.get(id, edge))
+        self.thumbnails.borrow_mut().largest(id)
     }
 
     /// Decodes the full picture of `id`, and copies it to the screen's

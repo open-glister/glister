@@ -99,6 +99,15 @@ fn nothing_starts_while_people_is_off() {
 }
 
 #[test]
+fn no_worker_starts_when_nothing_is_left_to_scan() {
+    let folder = tempfile::tempdir().expect("folder");
+    let database = library(folder.path(), folder.path(), &[], true);
+    // A worker that does not exist would fail to spawn.
+    let report = scan(&config(database, folder.path().join("missing")), |_| {}).expect("scan");
+    assert_eq!(report.outcome, Outcome::Finished);
+}
+
+#[test]
 fn every_photo_is_scanned_and_recorded() {
     let folder = tempfile::tempdir().expect("folder");
     let database = library(folder.path(), folder.path(), &FILES, true);

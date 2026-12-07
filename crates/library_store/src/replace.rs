@@ -451,8 +451,16 @@ impl LibraryStore {
                 "UPDATE media_items SET relative_path = X'' WHERE id = ?1",
                 [file.get()],
             )?;
+            let turned = item_values[5].clone();
             write_file_values(transaction, item, file_values)?;
             write_file_values(transaction, file, item_values)?;
+            // As when its file was replaced: a photo rotated in Glister
+            // stays as the user turned it.
+            transaction.execute(
+                "UPDATE media_items SET orientation = ?2 \
+                 WHERE id = ?1 AND kind = 0 AND edited & ?3 <> 0",
+                params![item.get(), turned, EditedFacts::ORIENTATION.bits()],
+            )?;
             transaction.execute(
                 "UPDATE media_items SET trashed_at_unix = ?2 WHERE id = ?1",
                 params![file.get(), now_unix],

@@ -829,7 +829,7 @@ impl FaceSet {
             if labelled[seed] || !is_core(seed) {
                 continue;
             }
-            let mut members = vec![points[seed].id];
+            let mut members = vec![seed];
             let mut photos = BTreeSet::from([points[seed].photo]);
             labelled[seed] = true;
             let mut queue = VecDeque::from([seed]);
@@ -840,14 +840,24 @@ impl FaceSet {
                     }
                     labelled[next] = true;
                     photos.insert(points[next].photo);
-                    members.push(points[next].id);
+                    members.push(next);
                     if is_core(next) {
                         queue.push_back(next);
                     }
                 }
             }
             if members.len() >= MIN_CLUSTER {
-                clusters.push(members);
+                clusters.push(
+                    members
+                        .into_iter()
+                        .map(|member| points[member].id)
+                        .collect(),
+                );
+            } else {
+                // Too few to be a group: its faces are free for a later one.
+                for member in members {
+                    labelled[member] = false;
+                }
             }
         }
         clusters

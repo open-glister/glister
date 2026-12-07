@@ -393,11 +393,12 @@ pub(crate) fn record_facts(
                 changed |= take_edits.execute(params![id.get(), edits])? > 0;
             }
             if let Some(file) = facts.orientation.filter(|_| !already_read) {
-                rotated_in_shotwell.execute(params![
+                // Shown turned from now on: a change to the timeline too.
+                changed |= rotated_in_shotwell.execute(params![
                     id.get(),
                     file.exif(),
                     EditedFacts::ORIENTATION.bits(),
-                ])?;
+                ])? > 0;
             }
             changed |= read(&mut timeline_columns)? != before;
         }

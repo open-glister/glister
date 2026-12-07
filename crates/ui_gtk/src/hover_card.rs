@@ -8,7 +8,7 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gtk::{gdk, glib, prelude::*};
@@ -34,7 +34,6 @@ pub struct HoverCard {
     facts: ItemFacts,
     /// The item whose card is shown or about to be.
     pending: Cell<Option<ItemId>>,
-    timer: RefCell<Option<glib::SourceId>>,
     request: RefCell<Option<glib::JoinHandle<()>>>,
 }
 
@@ -59,7 +58,6 @@ impl HoverCard {
             popover,
             facts,
             pending: Cell::new(None),
-            timer: RefCell::new(None),
             request: RefCell::new(None),
         })
     }
@@ -74,25 +72,25 @@ impl HoverCard {
     ) {
         self.dismiss();
         self.pending.set(Some(item.id));
+        let started = Instant::now();
+        // Asked for as the wait starts, and read meanwhile: the card
+        // shows at its delay, not a library read later.
+        let details = source.details(item.id);
         let card = Rc::downgrade(self);
-        let timer = glib::timeout_add_local_once(HOVER_DELAY, move || {
-            let Some(card) = card.upgrade() else {
-                return;
-            };
-            card.timer.take();
-            let details = source.details(item.id);
-            let card_for_details = Rc::downgrade(&card);
-            let request = glib::spawn_future_local(async move {
-                let details = details.await;
-                if let (Some(card), Some(details)) = (card_for_details.upgrade(), details)
-                    && card.pending.get() == Some(item.id)
-                {
-                    card.show(&item, &details, target);
-                }
-            });
-            card.request.replace(Some(request));
+        let request = glib::spawn_future_local(async move {
+            glib::timeout_future(HOVER_DELAY).await;
+            let details = details.await;
+            if let (Some(card), Some(details)) = (card.upgrade(), details)
+                && card.pending.get() == Some(item.id)
+            {
+                card.show(&item, &details, target);
+                glister_profiler::profile!(
+                    "hover card: shown {:.1}ms after the pointer came to rest",
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+            }
         });
-        self.timer.replace(Some(timer));
+        self.request.replace(Some(request));
     }
 
     /// The item whose card is shown or about to be.
@@ -103,9 +101,6 @@ impl HoverCard {
     /// Hide the card, and forget any card about to appear.
     pub fn dismiss(&self) {
         self.pending.set(None);
-        if let Some(timer) = self.timer.take() {
-            timer.remove();
-        }
         if let Some(request) = self.request.take() {
             request.abort();
         }

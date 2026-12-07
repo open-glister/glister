@@ -85,6 +85,7 @@ pub(super) fn probe(path: &Path, run: &Run) -> Result<Probe, Kept> {
              stream_disposition=attached_pic:stream_side_data",
         )
         .args(["-of", "flat"])
+        .args(super::LOCAL_FILES)
         .arg(path);
     let mut probe = Probe::default();
     let mut rates = Rates::new();
@@ -222,7 +223,10 @@ pub(super) fn packets(path: &Path, stream: u32, hashed: bool, run: &Run) -> Resu
     } else {
         command.arg("packet=pts,dts,duration");
     }
-    command.args(["-of", "compact=p=0"]).arg(path);
+    command
+        .args(["-of", "compact=p=0"])
+        .args(super::LOCAL_FILES)
+        .arg(path);
     let mut packets = Packets::default();
     run.lines(command, "ffprobe", &mut |line| {
         let mut time = None;

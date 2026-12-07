@@ -81,6 +81,17 @@ fn tree(folder: &Path) -> BTreeMap<String, Vec<u8>> {
     files
 }
 
+/// How many folders of a check of the disk are in `root`.
+fn probe_folders(root: &Path) -> usize {
+    fs::read_dir(root)
+        .expect("list")
+        .filter(|entry| {
+            let name = entry.as_ref().expect("entry").file_name();
+            name.to_string_lossy().starts_with(".glister-probe-")
+        })
+        .count()
+}
+
 /// A library in a temporary folder, its files written.
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -514,11 +525,15 @@ fn a_disk_that_cannot_move_files_safely_is_refused() {
             "{refused:?}"
         );
         assert_eq!(tree(&fixture.root), before);
-        assert!(!fixture.root.join(".glister-probe").exists());
+        assert_eq!(probe_folders(&fixture.root), 0);
     }
-    // The computer's own disk passes.
-    let fixture = Fixture::new(&[], &[], &[]);
+    // The computer's own disk passes, and what looks like a check's
+    // folder, made by someone else, keeps its files.
+    let fixture = Fixture::new(&[], &[], &[".glister-probe/file", ".glister-probe-1/link"]);
+    let before = tree(&fixture.root);
     assert_eq!(check(&fixture.library, &Disk), Ok(()));
+    assert_eq!(tree(&fixture.root), before);
+    assert_eq!(probe_folders(&fixture.root), 1);
 }
 
 #[test]
@@ -558,7 +573,11 @@ fn a_crash_at_any_step_leaves_every_item_resolvable_and_the_next_run_finishes() 
         fixture.run(&Disk).expect("the next run");
 
         assert_eq!(fixture.paths(), paths, "crash at change {at}");
-        assert_eq!(tree(&fixture.root), files, "crash at change {at}");
+        // A crash during the check of the disk leaves its folder: no
+        // later check removes what it did not make itself.
+        let mut left = tree(&fixture.root);
+        left.retain(|name, _| !name.starts_with(".glister-probe-"));
+        assert_eq!(left, files, "crash at change {at}");
         assert!(fixture.journal().is_empty(), "crash at change {at}");
         if !crashed {
             break;
@@ -744,4 +763,103 @@ fn a_name_is_removed_only_while_the_files_other_name_holds_it() {
     );
     assert!(!old.exists() && !aside.exists());
     assert_eq!(fs::read(&new).expect("moved"), b"bytes");
+}
+
+/// A disk that names no picture a second time and renames nothing: a
+/// sidecar is linked, its picture is not, and no name is removed.
+struct Stuck;
+
+impl FileSystem for Stuck {
+    fn kind(&self, folder: &Path) -> io::Result<u32> {
+        Disk.kind(folder)
+    }
+    fn make_folder(&self, folder: &Path) -> io::Result<()> {
+        Disk.make_folder(folder)
+    }
+    fn remove_folder(&self, folder: &Path) -> io::Result<()> {
+        Disk.remove_folder(folder)
+    }
+    fn write_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        Disk.write_new(path, bytes)
+    }
+    fn link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if from.extension().is_some_and(|extension| extension == "jpg") {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        Disk.link(from, to)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        // The check of the disk passes: only pictures are stuck.
+        if from.ends_with("file") {
+            return Disk.rename(from, to);
+        }
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    }
+    fn unlink(&self, path: &Path) -> io::Result<()> {
+        Disk.unlink(path)
+    }
+    fn sync_folder(&self, folder: &Path) -> io::Result<()> {
+        Disk.sync_folder(folder)
+    }
+}
+
+#[test]
+fn a_move_that_cannot_be_settled_stays_journaled_until_a_run_settles_it() {
+    let fixture = Fixture::new(&[item("a/x.jpg", Some(SUMMER))], &["a/x.jpg"], &[]);
+    fixture.keep_organised(true);
+    let first = fixture.paths();
+
+    // The sidecar got its new name, the picture did not, and the
+    // sidecar's new name cannot be removed: the move is not settled.
+    // The run after plans no second move for the item.
+    for _ in 0..2 {
+        let report = fixture.run(&Stuck).expect("run");
+        assert_eq!(report.moved, 0);
+        assert!(!report.failed.is_empty());
+        assert_eq!(fixture.journal().len(), 1);
+        assert_eq!(fixture.paths(), first);
+        assert!(fixture.root.join("2024/07/14/x.jpg.xmp").exists());
+    }
+
+    // A disk that works again settles it, then moves the picture.
+    let report = fixture.run(&Disk).expect("settled");
+    assert_eq!(report.moved, 1);
+    assert!(report.failed.is_empty());
+    assert!(fixture.journal().is_empty());
+    assert_eq!(
+        tree(&fixture.root).into_keys().collect::<Vec<_>>(),
+        ["2024/07/14/x.jpg", "2024/07/14/x.jpg.xmp"]
+    );
+}
+
+#[test]
+fn a_file_in_a_folder_linked_from_outside_the_library_stays() {
+    let fixture = Fixture::new(&[item("inside/a.jpg", Some(SUMMER))], &[], &[]);
+    // Beside the library folder, on the same disk, and linked into it.
+    let outside = fixture.root.parent().expect("parent").join("outside");
+    fs::create_dir_all(outside.join("deep")).expect("folders");
+    fs::write(outside.join("deep/b.jpg"), b"outside").expect("write");
+    std::os::unix::fs::symlink(&outside, fixture.root.join("linked")).expect("link");
+    let linked = fixture
+        .library
+        .run(|opened| {
+            opened
+                .store
+                .insert_items(&[item("linked/deep/b.jpg", Some(SUMMER))])
+        })
+        .recv_blocking()
+        .expect("library")
+        .expect("insert")[0];
+    fixture.keep_organised(true);
+
+    let report = fixture.run(&Disk).expect("organised");
+
+    assert_eq!((report.moved, report.failed.len()), (1, 1));
+    assert_eq!(fixture.paths()[&linked], "linked/deep/b.jpg");
+    assert_eq!(
+        fs::read(outside.join("deep/b.jpg")).expect("kept"),
+        b"outside"
+    );
+    assert!(!fixture.root.join("2024/07/14/b.jpg").exists());
+    assert!(fixture.journal().is_empty());
 }

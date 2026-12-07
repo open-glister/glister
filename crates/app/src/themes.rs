@@ -42,12 +42,17 @@ use glister_media::ThumbnailCache;
 
 use crate::{
     heavy::background_threads,
-    library::{INDEX_BATCH, Library, Rerun},
+    library::{Library, Rerun},
     source::{item_id, thumbnail_key},
 };
 
 /// The worker executable, installed beside `glister`.
 const WORKER_NAME: &str = "glister-themes-worker";
+
+/// Photos described between two looks at the settings and the power: few
+/// enough that turning suggestions off, or quitting, stops the work
+/// within seconds.
+const BATCH: usize = 32;
 
 /// The tag's photos a candidate is compared with, its closest ones.
 pub(crate) const CLOSEST: usize = 3;
@@ -150,9 +155,14 @@ fn describe_undescribed(
     }
     let mut worker: Option<Worker> = None;
     let mut described = 0;
-    for batch in files.chunks(INDEX_BATCH) {
-        // Turned off meanwhile: the rest waits to be turned on.
-        if stop.load(Ordering::Relaxed) || !enabled(library) {
+    for batch in files.chunks(BATCH) {
+        // Turned off meanwhile: the rest waits to be turned on. On
+        // battery, as the face scanner pauses: the rest waits for the
+        // next pass (the next photos read, the next start).
+        if stop.load(Ordering::Relaxed)
+            || !enabled(library)
+            || glister_face_scanner::power::on_battery()
+        {
             break;
         }
         // The setting is read again before each batch: a worker started

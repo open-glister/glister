@@ -46,9 +46,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use glister_domain::MediaItemId;
-use glister_faces::Face;
 use glister_faces::people::{FaceId, Thresholds};
 use glister_faces::protocol::{Request, Response};
+use glister_faces::{Face, Models};
 use glister_library_store::{FaceToEmbed, LibraryStore, StoreError, UnscannedPhoto};
 
 use crate::worker::{Event, Worker};
@@ -383,6 +383,15 @@ impl Session<'_> {
         root: &Path,
         progress: &mut dyn FnMut(&Progress),
     ) -> Result<Outcome, ScanError> {
+        // Nothing to analyse, as at most starts: no worker, whose models
+        // take time and memory to load. The worker is this build's, and
+        // so is its embedder.
+        if store.unscanned_photos(Models::EMBEDDER_ID)?.is_empty()
+            && store.unembedded_faces(Models::EMBEDDER_ID)?.is_empty()
+        {
+            progress(&self.progress);
+            return Ok(Outcome::Finished);
+        }
         let Some(ready) = self.start_worker()? else {
             return Ok(Outcome::Stopped);
         };

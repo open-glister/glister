@@ -104,22 +104,30 @@ fn run() -> Result<(), String> {
     for mut engine in engines {
         let (shared, results) = (Arc::clone(&shared), results.clone());
         std::thread::spawn(move || {
-            while let Some((id, job)) = shared.next() {
-                let response = match job {
-                    Job::Analyze(path) => engine
-                        .analyze_file(&path)
-                        .map(|faces| Response::Faces { id, faces }),
-                    Job::Embed(path, bounds) => engine
-                        .embed_box_in_file(&path, bounds)
-                        .map(|face| Response::Embedded { id, face }),
+            // A thread that panics leaves its request unanswered, which
+            // the scanner would await for ever: the worker ends instead,
+            // and the scanner, seeing it gone, starts another.
+            let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                while let Some((id, job)) = shared.next() {
+                    let response = match job {
+                        Job::Analyze(path) => engine
+                            .analyze_file(&path)
+                            .map(|faces| Response::Faces { id, faces }),
+                        Job::Embed(path, bounds) => engine
+                            .embed_box_in_file(&path, bounds)
+                            .map(|face| Response::Embedded { id, face }),
+                    }
+                    .unwrap_or_else(|error| Response::Failed {
+                        id,
+                        error: error.to_string(),
+                    });
+                    if results.send(response).is_err() {
+                        return;
+                    }
                 }
-                .unwrap_or_else(|error| Response::Failed {
-                    id,
-                    error: error.to_string(),
-                });
-                if results.send(response).is_err() {
-                    return;
-                }
+            }));
+            if answered.is_err() {
+                std::process::exit(1);
             }
         });
     }

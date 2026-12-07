@@ -466,7 +466,15 @@ impl SettingsPage {
                             .show("All face data deleted. People is off.");
                         enabled(false);
                     }
-                    Err(error) => context.notifications.show(&error),
+                    Err(error) => {
+                        context.notifications.show(&error);
+                        // Part of it may be done: People off, as the
+                        // library says.
+                        if let Ok(on) = context.source.enabled().await {
+                            page.set_enabled(on);
+                            enabled(on);
+                        }
+                    }
                 }
             });
         });

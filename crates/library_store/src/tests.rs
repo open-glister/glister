@@ -624,6 +624,11 @@ fn shotwell_tag_paths_become_a_tree_and_a_removed_tag_stays_off() {
             name: "/Places".to_owned(),
             members: vec![member(1)],
         },
+        // A tag without a name is left out, the import going on.
+        ShotwellTag {
+            name: String::new(),
+            members: vec![member(1)],
+        },
     ];
     let mut store = LibraryStore::open_in_memory().expect("store");
     let counts = store

@@ -4,7 +4,9 @@
 //! Keeping the library organised ("Keep my library organised"): each
 //! item's file, with its XMP sidecar, moves into the Year/Month/Day folder
 //! of its date under the library folder. Items in the Trash stay where
-//! they are; a file already in its day folder stays, whatever its name.
+//! they are; a file already in its day folder stays, whatever its name,
+//! and so does one in a folder that a symbolic link leads to, out of the
+//! library folder.
 //!
 //! An item's date is its capture time; an item without one is dated, as
 //! an import dates a file, by when its file was last modified, on this
@@ -26,8 +28,10 @@
 //!    links. No byte is copied, and a name that is taken is never
 //!    replaced: that move fails and is not made.
 //! 4. **Settle**: see below.
-//! 5. **Forget**: the moves leave the journal; folders the files left
-//!    empty are removed.
+//! 5. **Forget**: the settled moves leave the journal; folders the files
+//!    left empty are removed. A move a step of settling failed for stays
+//!    journaled: the next run settles it again, and until then its item
+//!    gets no other move.
 //!
 //! Settling a move finds where its file is by its identity: at its new
 //! name (linked), else at its old one. The folders of both names are
@@ -219,10 +223,19 @@ pub fn run(
         return Ok(report);
     }
     let zone = TimeZone::system();
-    let placed = on_library(library, |opened| opened.store.placed_items())?;
+    // An item whose move could not be settled keeps it: no other is
+    // planned for it.
+    let (placed, unsettled) = on_library(library, |opened| {
+        Ok((
+            opened.store.placed_items()?,
+            opened.store.journaled_moves()?,
+        ))
+    })?;
+    let unsettled: HashSet<MediaItemId> =
+        unsettled.iter().map(|file_move| file_move.item).collect();
     let due: Vec<MediaItemId> = placed
         .iter()
-        .filter(|item| !in_its_folder(&root, &zone, item))
+        .filter(|item| !unsettled.contains(&item.id) && !in_its_folder(&root, &zone, item))
         .map(|item| item.id)
         .collect();
     let mut done = Progress {
@@ -279,8 +292,8 @@ fn same_root(library: &Library, root: &Path) -> Result<bool, OrganiseError> {
     Ok(library_folder(now).is_ok_and(|now| now == root))
 }
 
-/// Settles `moves`, forgets them, and removes the folders the files
-/// moved left empty.
+/// Settles `moves`, forgets those settled, and removes the folders the
+/// files moved left empty.
 fn finish(
     library: &Library,
     files: &dyn FileSystem,
@@ -288,8 +301,12 @@ fn finish(
     moves: &[FileMove],
     report: &mut Report,
 ) -> Result<(), OrganiseError> {
-    let moved = settle(library, files, root, moves, report)?;
-    let items: Vec<MediaItemId> = moves.iter().map(|file_move| file_move.item).collect();
+    let (moved, unsettled) = settle(library, files, root, moves, report)?;
+    let items: Vec<MediaItemId> = moves
+        .iter()
+        .map(|file_move| file_move.item)
+        .filter(|item| !unsettled.contains(item))
+        .collect();
     on_library(library, move |opened| opened.store.forget_moves(&items))?;
     report.moved += moved.len();
     let left: BTreeSet<PathBuf> = moved
@@ -351,6 +368,19 @@ fn plan(
     let mut wanted = Vec::with_capacity(items.len());
     for item in items {
         let path = item.path.resolve(root);
+        // A folder a symbolic link leads to, out of the library folder,
+        // is not Glister's to take files from.
+        let outside = path
+            .parent()
+            .and_then(|folder| folder.canonicalize().ok())
+            .is_some_and(|folder| !folder.starts_with(root));
+        if outside {
+            report.failed.push((
+                Failure::Write,
+                "its folder is outside the library folder".to_owned(),
+            ));
+            continue;
+        }
         let file = match lookup(&path) {
             Ok(Entry::File(identity)) => identity,
             Ok(Entry::Nothing) => {
@@ -492,16 +522,18 @@ enum End {
 }
 
 /// Settles `moves` (see the module's documentation). Returns those whose
-/// file and item are at their new name now. A step that fails for one
-/// move leaves its file at a name its item knows, and is reported; a
-/// folder that cannot be synced stops everything, the moves journaled.
+/// file and item are at their new name now, and the items of those a
+/// step failed for: such a move leaves its file at a name its item
+/// knows, is reported, and is not settled. A folder that cannot be
+/// synced stops everything, the moves journaled.
 fn settle(
     library: &Library,
     files: &dyn FileSystem,
     root: &Path,
     moves: &[FileMove],
     report: &mut Report,
-) -> Result<Vec<FileMove>, OrganiseError> {
+) -> Result<(Vec<FileMove>, HashSet<MediaItemId>), OrganiseError> {
+    let mut unsettled = HashSet::new();
     // Names set aside when a crash came go back.
     for file_move in moves {
         let (from, to) = (file_move.from.resolve(root), file_move.to.resolve(root));
@@ -514,6 +546,7 @@ fn settle(
                 let aside = aside(path, file_move.item, is_sidecar);
                 if let Err(error) = files::put_back(files, path, &aside, other, identity) {
                     report.failed.push((Failure::Write, error.to_string()));
+                    unsettled.insert(file_move.item);
                 }
             }
         }
@@ -574,11 +607,14 @@ fn settle(
         match follow(files, root, file_move, at, other) {
             Ok(()) if end == End::To && pointed => moved.push(file_move.clone()),
             Ok(()) => {}
-            Err(error) => report.failed.push((Failure::Write, error.to_string())),
+            Err(error) => {
+                report.failed.push((Failure::Write, error.to_string()));
+                unsettled.insert(file_move.item);
+            }
         }
     }
     sync_folders(files, root, moves)?;
-    Ok(moved)
+    Ok((moved, unsettled))
 }
 
 /// Leaves `file_move`'s file at `at` only, its sidecar beside it: the

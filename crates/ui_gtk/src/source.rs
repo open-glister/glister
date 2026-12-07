@@ -965,93 +965,13 @@ pub struct ExportReport {
     pub elapsed: Duration,
 }
 
-/// How much of the machine background work may use, as "Settings →
-/// Background work" says: the library's `glister_domain::BackgroundUsage`.
-/// Only the number of threads changes; the work always runs at idle
-/// priority.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum BackgroundUsage {
-    Innocuous,
-    #[default]
-    Balanced,
-    Aggressive,
-}
-
-/// What heavy pictures become, as "Settings → Rescaling → Photos" says:
-/// the library's `glister_domain::PhotoEncoding`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PhotoEncoding {
-    /// JPEG, downscaled to the long edge.
-    Jpeg,
-    /// JPEG XL, visually lossless, downscaled to the long edge.
-    JpegXl,
-    /// JPEG XL lossless, at full size.
-    #[default]
-    JpegXlLossless,
-}
-
-impl PhotoEncoding {
-    /// Whether it downscales to the long edge.
-    pub fn downscales(self) -> bool {
-        self != Self::JpegXlLossless
-    }
-}
-
-/// The long edges the setting offers, in pixels: from, to, by.
-pub const LONG_EDGES: (u32, u32, u32) = (2048, 8192, 256);
-
-/// How heavy pictures are shrunk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PhotoRescaling {
-    pub encoding: PhotoEncoding,
-    /// The long edge the downscaling modes fit pictures to: one of
-    /// [`LONG_EDGES`].
-    pub long_edge: u32,
-}
-
-impl Default for PhotoRescaling {
-    fn default() -> Self {
-        Self {
-            encoding: PhotoEncoding::default(),
-            long_edge: 4096,
-        }
-    }
-}
-
-/// What heavy videos are re-encoded as, as "Settings → Rescaling →
-/// Videos" says: the library's `glister_domain::VideoCodec`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum VideoCodec {
-    #[default]
-    Hevc,
-    Av1,
-}
-
-/// The highest quality level the setting offers; the lowest is 0.
-pub const MAX_VIDEO_QUALITY: u8 = 9;
-/// The resolution caps the setting offers, by the short side, in pixels.
-pub const VIDEO_SHORT_SIDES: [u32; 4] = [720, 1080, 1440, 2160];
-
-/// How heavy videos are re-encoded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct VideoRescaling {
-    pub codec: VideoCodec,
-    /// From 0, the smallest files, to [`MAX_VIDEO_QUALITY`].
-    pub quality: u8,
-    /// The short side larger videos are scaled down to, one of
-    /// [`VIDEO_SHORT_SIDES`]; `None` keeps their size.
-    pub max_short_side: Option<u32>,
-}
-
-impl Default for VideoRescaling {
-    fn default() -> Self {
-        Self {
-            codec: VideoCodec::default(),
-            quality: 3,
-            max_short_side: None,
-        }
-    }
-}
+/// The settings the library defines, shown and set as they are: how much
+/// of the machine background work may use, and how heavy pictures and
+/// heavy videos are shrunk, with the values each offers.
+pub use glister_domain::{
+    BackgroundUsage, LONG_EDGE_STEP, MAX_LONG_EDGE, MAX_VIDEO_QUALITY, MIN_LONG_EDGE,
+    PhotoEncoding, PhotoRescaling, VIDEO_SHORT_SIDES, VideoCodec, VideoRescaling,
+};
 
 /// Heavy pictures or Heavy videos.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

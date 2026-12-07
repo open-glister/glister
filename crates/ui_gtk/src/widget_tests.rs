@@ -6606,6 +6606,18 @@ fn a_tag_is_given_listed_renamed_and_deleted_without_its_pictures() {
     ));
     assert_eq!(sidebar_tags(&root), [("Trip".to_owned(), 0)]);
 
+    // Nor a control character, which no sidecar can store.
+    header_button(&root, "Rename…")
+        .expect("Rename")
+        .emit_clicked();
+    run_for(Duration::from_millis(50));
+    answer_popover(&root, "Day\u{b}Night");
+    assert!(label_shown(
+        &root,
+        "A tag name cannot hold control characters; the text pasted hides one."
+    ));
+    assert_eq!(sidebar_tags(&root), [("Trip".to_owned(), 0)]);
+
     header_button(&root, "Rename…")
         .expect("Rename")
         .emit_clicked();

@@ -571,3 +571,22 @@ fn psnr_statistics_and_progress_lines_are_read() {
     assert_eq!(reached("out_time_us=N/A", Some(3.0)), None);
     assert_eq!(reached("progress=end", Some(3.0)), None);
 }
+
+#[test]
+fn a_box_whose_size_is_impossible_is_refused() {
+    let dir = tempfile::tempdir().expect("temporary folder");
+    let file = dir.path().join("odd.mp4");
+    // A 64-bit size smaller than its own 16-byte header, then one that
+    // wraps around the end of the file.
+    for size in [9_u64, u64::MAX - 7] {
+        let mut bytes = b"\0\0\0\x08free\0\0\0\x01free".to_vec();
+        bytes.extend(size.to_be_bytes());
+        bytes.extend([0; 16]);
+        std::fs::write(&file, &bytes).expect("write");
+        let read = movie::metadata_of(&file);
+        assert!(
+            read.is_err_and(|error| error.kind() == std::io::ErrorKind::InvalidData),
+            "size {size}"
+        );
+    }
+}

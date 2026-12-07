@@ -16,6 +16,7 @@ async-channel = "2"
 fast_image_resize = "6.2"
 # Reads the day watch's timer on the main loop.
 gio-unix = "0.22"
+glister-domain = { path = "../domain" }
 glister-profiler = { path = "../profiler" }
 # Video playback in the viewer: playbin into gtk4paintablesink
 # (gstreamer1.0-gtk4), found at run time.

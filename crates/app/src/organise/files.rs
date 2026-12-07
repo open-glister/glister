@@ -10,7 +10,8 @@
 //! Ported from Sustain's managed library (`file_ops.rs`, `capabilities.rs`):
 //! hard links that never replace a name, `renameat2` with
 //! `RENAME_NOREPLACE` to set a name aside before removing it, and a probe
-//! that tries each primitive in a hidden folder of the library folder.
+//! that tries each primitive in a hidden folder of the library folder,
+//! here one made for each check: nothing found there is ever removed.
 //! Sustain's `RENAME_EXCHANGE` replaces a file's content in place; nothing
 //! here replaces a file, so nothing needs it.
 
@@ -20,6 +21,7 @@ use std::{
     io::{self, Write},
     os::unix::fs::MetadataExt,
     path::Path,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use glister_library_store::FileIdentity;
@@ -236,19 +238,21 @@ fn refused(kind: u32) -> Option<&'static str> {
     }
 }
 
-/// The probe's folder in the library folder: hidden, so that nothing
-/// lists it. One a crash left is removed by the next probe.
-const PROBE_FOLDER: &str = ".glister-probe";
+/// What the name of a probe's folder in the library folder starts with:
+/// hidden, so that nothing lists it.
+const PROBE_PREFIX: &str = ".glister-probe-";
 
 /// The names the probe makes in its folder.
 const PROBE_NAMES: [&str; 3] = ["file", "link", "other"];
 
 /// Checks that organising can move files in `root` safely: its file
-/// system is not one refused by kind, and in a hidden folder of its own,
-/// each primitive does what it says: a file is written and synced, a
-/// hard link names the same file, a link and a rename onto a taken name
-/// fail and leave it, removing a name leaves the file at the other, and
-/// a folder's names are synced. The folder is removed afterwards.
+/// system is not one refused by kind, and in a hidden folder it makes
+/// for this check alone, each primitive does what it says: a file is
+/// written and synced, a hard link names the same file, a link and a
+/// rename onto a taken name fail and leave it, removing a name leaves
+/// the file at the other, and a folder's names are synced. The folder is
+/// removed afterwards; nothing the check did not make is ever removed,
+/// so a folder a crash left stays.
 pub fn check(files: &dyn FileSystem, root: &Path) -> Result<(), Unsupported> {
     let kind = files
         .kind(root)
@@ -256,21 +260,19 @@ pub fn check(files: &dyn FileSystem, root: &Path) -> Result<(), Unsupported> {
     if let Some(name) = refused(kind) {
         return Err(Unsupported::Kind(name));
     }
-    let folder = root.join(PROBE_FOLDER);
-    let clear = || {
-        for name in PROBE_NAMES {
-            let _ = files.unlink(&folder.join(name));
-        }
-        files.remove_folder(&folder)
-    };
-    if lookup(&folder).is_ok_and(|entry| entry != Entry::Nothing) {
-        let _ = clear();
-    }
+    // A name no earlier check took: making the folder fails on one taken.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let folder = root.join(format!("{PROBE_PREFIX}{}-{now}", std::process::id()));
     files
         .make_folder(&folder)
         .map_err(|error| Unsupported::Probe("making a folder", error.to_string()))?;
     let probed = probe(files, &folder);
-    let removed = clear();
+    for name in PROBE_NAMES {
+        let _ = files.unlink(&folder.join(name));
+    }
+    let removed = files.remove_folder(&folder);
     probed?;
     removed.map_err(|error| Unsupported::Probe("removing a folder", error.to_string()))
 }

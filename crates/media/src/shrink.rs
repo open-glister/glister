@@ -634,23 +634,26 @@ fn encode_jpeg_xl(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    match run(request, command) {
+    if let Err(refusal) = run(request, command)? {
         // libjxl reads the colours a profile describes and refuses one it
         // cannot work out, such as some scanners' table-based profiles;
         // a JPEG carries any profile as it is.
-        Err(Kept::Failed(_)) if carried.icc.is_some() => {
-            return Err(Kept::Refused(
+        return Err(if carried.icc.is_some() {
+            Kept::Refused(
                 "JPEG XL cannot store its colour profile; shrink it to JPEG instead".into(),
-            ));
-        }
-        result => result?,
+            )
+        } else {
+            Kept::Failed(refusal)
+        });
     }
     drop((pixels, keep));
     Ok(output)
 }
 
-/// Runs `command` to its end, or kills it on a cancel.
-fn run(request: &Request, mut command: Command) -> Result<(), Kept> {
+/// Runs `command`, cjxl, to its end, or kills it on a cancel. The inner
+/// error is cjxl's own, when it ran and refused the picture: not one of
+/// running it (cjxl missing, say).
+fn run(request: &Request, mut command: Command) -> Result<Result<(), String>, Kept> {
     let mut child = command.spawn().map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             Kept::Failed("cjxl is not installed (Debian package libjxl-tools)".into())
@@ -672,14 +675,14 @@ fn run(request: &Request, mut command: Command) -> Result<(), Kept> {
         }
     };
     if status.success() {
-        return Ok(());
+        return Ok(Ok(()));
     }
     let mut message = String::new();
     if let Some(mut stderr) = child.stderr.take() {
         let _ = stderr.read_to_string(&mut message);
     }
     let last = message.lines().rev().find(|line| !line.trim().is_empty());
-    Err(Kept::Failed(format!(
+    Ok(Err(format!(
         "cjxl failed ({status}){}",
         last.map(|line| format!(": {line}")).unwrap_or_default()
     )))

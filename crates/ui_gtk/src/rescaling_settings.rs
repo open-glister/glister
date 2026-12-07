@@ -19,7 +19,9 @@ use gtk::{glib, prelude::*};
 use crate::{
     notifications::Notifications,
     sidebar::thousands,
-    source::{LONG_EDGES, LibrarySource, PhotoEncoding, PhotoRescaling},
+    source::{
+        LONG_EDGE_STEP, LibrarySource, MAX_LONG_EDGE, MIN_LONG_EDGE, PhotoEncoding, PhotoRescaling,
+    },
 };
 
 /// How long the slider rests before its value is stored.
@@ -57,7 +59,7 @@ fn edge_text(edge: u32) -> String {
 
 /// `value` brought to the nearest long edge the slider offers.
 fn snapped(value: f64) -> u32 {
-    let (from, to, by) = LONG_EDGES;
+    let (from, to, by) = (MIN_LONG_EDGE, MAX_LONG_EDGE, LONG_EDGE_STEP);
     let steps = ((value - f64::from(from)) / f64::from(by)).round().max(0.0) as u32;
     (from + steps * by).min(to)
 }
@@ -112,7 +114,7 @@ pub(crate) fn rescaling_card(
         toggles.push((encoding, toggle));
     }
 
-    let (from, to, by) = LONG_EDGES;
+    let (from, to, by) = (MIN_LONG_EDGE, MAX_LONG_EDGE, LONG_EDGE_STEP);
     let scale = gtk::Scale::with_range(
         gtk::Orientation::Horizontal,
         f64::from(from),

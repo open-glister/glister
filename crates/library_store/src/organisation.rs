@@ -19,7 +19,7 @@
 //! by capture time ([`LibraryStore::group_into_events`]); events already
 //! there, Shotwell's among them, are never touched.
 
-use std::rc::Rc;
+use std::{collections::HashSet, rc::Rc};
 
 use glister_domain::{Event, EventId, LocalDateTime, MediaItemId};
 use rusqlite::{params, types::Value, vtab::array::Array};
@@ -308,10 +308,9 @@ impl LibraryStore {
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        if let Some(missing) = items
-            .iter()
-            .find(|item| !before.iter().any(|(known, _)| known == *item))
-        {
+        // A set: a selection may be the whole library.
+        let known: HashSet<MediaItemId> = before.iter().map(|(item, _)| *item).collect();
+        if let Some(missing) = items.iter().find(|item| !known.contains(item)) {
             return Err(StoreError::UnknownItem(missing.get()));
         }
         transaction.execute(

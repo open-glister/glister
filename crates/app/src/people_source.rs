@@ -477,9 +477,6 @@ fn spawn_writer(
     notify: async_channel::Sender<()>,
 ) -> mpsc::Sender<WriteJob> {
     let recompute = spawn_recompute(database.clone(), notify.clone());
-    // Once at start: this build's rules may assign differently from the
-    // build that stored the last recompute.
-    let _ = recompute.send(());
     let (jobs, queue) = mpsc::channel::<WriteJob>();
     std::thread::Builder::new()
         .name("glister-people-changes".to_owned())
@@ -494,6 +491,13 @@ fn spawn_writer(
                     return;
                 }
             };
+            // Once at start, and when People is turned on: this build's
+            // rules may assign differently from the build that stored
+            // the last recompute. Not while People is off: nothing shows
+            // its data, kept or not.
+            if store.people_enabled() == Ok(true) {
+                let _ = recompute.send(());
+            }
             for job in queue {
                 let started = std::time::Instant::now();
                 let result = in_original_frame(job.write, job.edited.as_ref())
@@ -607,13 +611,21 @@ fn apply(store: &mut LibraryStore, crops: &CropEraser, write: Write) -> Result<b
             .collect::<Vec<_>>()
     };
     let result = match write {
-        Write::Enable(enabled) => store.set_people_enabled(enabled).map(|()| false),
+        Write::Enable(enabled) => store.set_people_enabled(enabled).map(|()| enabled),
         Write::DeleteAll => {
             let emptied = store.delete_all_face_data();
             // The crops go too, whatever the database said.
             let erased = crops.erase();
             return match (emptied, erased) {
-                (Ok(_), Ok(())) => Ok(false),
+                (Ok(true), Ok(())) => Ok(false),
+                // The rows are gone, zeroed, but the log could not be
+                // emptied while another connection read the library.
+                (Ok(false), Ok(())) => Err(
+                    "The face data was deleted from the library and People is off, but the \
+                     library was being read: its write-ahead log keeps older pages on the disk \
+                     until later changes replace them."
+                        .to_owned(),
+                ),
                 (Ok(_), Err(crops)) => Err(format!(
                     "The face data was deleted from the library and People is off, but {crops}."
                 )),

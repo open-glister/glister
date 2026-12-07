@@ -540,3 +540,35 @@ fn a_photo_rotated_in_glister_stays_turned_once_replaced() {
             .contains(EditedFacts::ORIENTATION)
     );
 }
+
+#[test]
+fn a_photo_rotated_after_its_file_was_replaced_stays_turned_once_put_back() {
+    let (mut store, id) = library();
+    let file = replace(&mut store, id, "2020/a.png");
+    // Turned upside down from what the new file says, which is neither
+    // file's own orientation.
+    let mut turned = Orientation::Normal;
+    for _ in 0..2 {
+        turned = store
+            .rotate(&[id], glister_domain::QuarterTurn::Clockwise, &[])
+            .expect("rotate")[0]
+            .after
+            .orientation;
+    }
+    let original = store.item(file).expect("item").expect("exists").orientation;
+    assert_ne!(turned, original);
+
+    store
+        .journal_replacement(&Replacement {
+            item: id,
+            from: path("2020/a.png"),
+            to: path("2020/a.jpg"),
+            placed: None,
+            sidecar: None,
+        })
+        .expect("journal");
+    store.put_back(file, 200).expect("put back");
+
+    let after = store.item(id).expect("item").expect("exists");
+    assert_eq!(after.orientation, turned);
+}

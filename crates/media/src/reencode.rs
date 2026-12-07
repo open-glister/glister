@@ -114,6 +114,11 @@ const ENCODE_SHARE: f64 = 0.8;
 /// How often a running subprocess is checked for a cancel.
 const POLL: Duration = Duration::from_millis(50);
 
+/// Given to `ffmpeg` and `ffprobe` before each file they read: whatever
+/// the file says, nothing is read but files on this computer, and so
+/// nothing over the network, on any version's defaults.
+const LOCAL_FILES: [&str; 2] = ["-protocol_whitelist", "file"];
+
 /// The audio codecs MP4 holds as they are, by ffmpeg's names.
 const MP4_AUDIO: [&str; 7] = ["aac", "mp3", "ac3", "eac3", "opus", "flac", "alac"];
 /// The audio codecs QuickTime holds as they are, by ffmpeg's names.
@@ -592,6 +597,7 @@ fn encode(
     if request.encoder == Encoder::HevcVulkan {
         command.args(["-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk"]);
     }
+    command.args(LOCAL_FILES);
     command.args(["-threads", &threads, "-noautorotate", "-i"]);
     command.arg(request.source);
     // Every stream, copied as it is but the video; the frames keep their
@@ -854,6 +860,7 @@ fn check_decode(
         "-xerror",
     ]);
     for input in [result, request.source] {
+        command.args(LOCAL_FILES);
         command.args(["-threads", &threads, "-noautorotate", "-i"]);
         command.arg(input);
     }

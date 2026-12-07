@@ -3072,20 +3072,26 @@ impl Navigation {
     }
 }
 
-/// `what` as a sentence: "moved 2 photos to the Trash" becomes "Moved 2
-/// photos to the Trash."
 /// Whether the tag name the user typed is refused, saying why: `|` is
 /// the level separator of the paths other programs read from sidecars
-/// (`lr:hierarchicalSubject`). A name the library holds already, imported
-/// or brought back by an undo, may have one.
+/// (`lr:hierarchicalSubject`), and a control character (pasted text may
+/// hide one) cannot be written to a sidecar at all, which is XML. A name
+/// the library holds already, imported or brought back by an undo, may
+/// have either.
 fn refuse_typed_tag_name(notifications: &Notifications, name: &str) -> bool {
-    let refused = name.contains('|');
-    if refused {
-        notifications.show("A tag name cannot hold “|”, which other programs read as a level.");
-    }
-    refused
+    let why = if name.contains('|') {
+        "A tag name cannot hold “|”, which other programs read as a level."
+    } else if name.chars().any(char::is_control) {
+        "A tag name cannot hold control characters; the text pasted hides one."
+    } else {
+        return false;
+    };
+    notifications.show(why);
+    true
 }
 
+/// `what` as a sentence: "moved 2 photos to the Trash" becomes "Moved 2
+/// photos to the Trash."
 fn sentence(what: &str) -> String {
     let mut characters = what.chars();
     let first = characters

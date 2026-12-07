@@ -705,10 +705,15 @@ fn patch_block(block: &mut [u8], stored: (u32, u32), target: (u32, u32)) -> Resu
             }
             _ => continue,
         };
-        if kind != 5 {
-            return Err("a resolution is not a rational".into());
+        // One rational, stored after the header: a count of 0 with an
+        // offset of 0 would have the header itself patched.
+        if kind != 5 || read32(block, value - 4) != Some(1) {
+            return Err("a resolution is not one rational".into());
         }
         let at = read32(block, value).ok_or_else(truncated)? as usize;
+        if at < 8 {
+            return Err("a resolution is stored in the header".into());
+        }
         let num = read32(block, at).ok_or_else(truncated)?;
         let denom = read32(block, at + 4).ok_or_else(truncated)?;
         let new = scaled(Rational { num, denom }, ratio.0, ratio.1);
@@ -716,4 +721,39 @@ fn patch_block(block: &mut [u8], stored: (u32, u32), target: (u32, u32)) -> Resu
         write32(block, at + 4, new.denom);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::patch_block;
+
+    /// A little-endian EXIF block of one entry: XResolution as `count`
+    /// rationals at `offset`, then one rational (72/1) at byte 26.
+    fn block(count: u32, offset: u32) -> Vec<u8> {
+        let mut block = b"II\x2A\0\x08\0\0\0".to_vec();
+        block.extend(1_u16.to_le_bytes());
+        block.extend(282_u16.to_le_bytes());
+        block.extend(5_u16.to_le_bytes());
+        block.extend(count.to_le_bytes());
+        block.extend(offset.to_le_bytes());
+        block.extend(0_u32.to_le_bytes());
+        block.extend(72_u32.to_le_bytes());
+        block.extend(1_u32.to_le_bytes());
+        block
+    }
+
+    #[test]
+    fn a_resolution_is_scaled_where_it_is_stored_and_never_in_the_header() {
+        let mut good = block(1, 26);
+        patch_block(&mut good, (4000, 3000), (2000, 1500)).expect("patched");
+        assert_eq!(good[26..34], [36, 0, 0, 0, 1, 0, 0, 0]);
+
+        // No rational at all, its offset left at 0: the header's bytes.
+        for (count, offset) in [(0, 0), (1, 0), (2, 26)] {
+            let mut odd = block(count, offset);
+            let before = odd.clone();
+            assert!(patch_block(&mut odd, (4000, 3000), (2000, 1500)).is_err());
+            assert_eq!(odd, before, "count {count} at {offset}");
+        }
+    }
 }

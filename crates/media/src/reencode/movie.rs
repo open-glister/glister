@@ -96,13 +96,15 @@ fn movie_box(file: &mut File) -> io::Result<(u64, Vec<u8>)> {
         let mut size = u64::from(u32::from_be_bytes([
             header[0], header[1], header[2], header[3],
         ]));
+        let mut header_len = 8;
         if size == 1 {
             file.read_exact(&mut header[8..])?;
             size = u64::from_be_bytes(header[8..].try_into().map_err(invalid)?);
+            header_len = 16;
         } else if size == 0 {
             size = length - at;
         }
-        if size < 8 {
+        if size < header_len {
             return Err(invalid("a box smaller than its header"));
         }
         if &header[4..8] == b"moov" {
@@ -114,7 +116,9 @@ fn movie_box(file: &mut File) -> io::Result<(u64, Vec<u8>)> {
             file.read_exact(&mut data)?;
             return Ok((at, data));
         }
-        at += size;
+        at = at
+            .checked_add(size)
+            .ok_or_else(|| invalid("a box past the end of the file"))?;
     }
     Err(invalid("no movie box"))
 }

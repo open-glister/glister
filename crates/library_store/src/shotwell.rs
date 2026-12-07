@@ -439,6 +439,10 @@ fn merge_tags(
         "INSERT INTO item_tags (tag_id, item_id) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
     )?;
     for tag in tags {
+        // A tag without a name is none here: the rest is imported.
+        if tag.name.is_empty() {
+            continue;
+        }
         let (id, made) = shotwell_tag(transaction, &tag.name, counts)?;
         for member in &tag.members {
             if let Some(item) = items.get(member)

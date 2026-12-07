@@ -1113,6 +1113,7 @@ dependencies = [
  "fast_image_resize",
  "gio-unix",
  "glib-build-tools",
+ "glister-domain",
  "glister-profiler",
  "gstreamer",
  "gstreamer-app",

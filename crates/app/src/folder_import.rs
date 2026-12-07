@@ -1102,8 +1102,12 @@ pub fn import(
         return Err(ImportError::NotEnoughSpace { needed, available });
     }
     // The copies are made in the library folder, then moved to their day
-    // folder: those a crash left half made go first.
-    remove_leftovers(&root);
+    // folder: those a crash left half made go first, under the files
+    // lock, which a replacement writing its own copy there holds.
+    {
+        let _files = library.lock_files();
+        remove_leftovers(&root);
+    }
     let mut run = Run {
         library,
         root,
@@ -1366,12 +1370,14 @@ impl Run<'_> {
             &self.zone,
         )
         .ok_or_else(|| Stop::Failed(Failure::Write, "the copy cannot be read".to_owned()))?;
+        // No file is added from the library folder, nor moved into its
+        // day folder, between the copy taking its name and its item; and
+        // a day folder's leftovers are removed while no replacement
+        // writes its own copy there.
+        let _files = self.library.lock_files();
         let day = self.day_folder(file, &facts)?;
         let folder = day.resolve(&self.root);
         let (hash, length) = (copied.hash, copied.length);
-        // No file is added from the library folder, nor moved into its
-        // day folder, between the copy taking its name and its item.
-        let _files = self.library.lock_files();
         let placed = self.place(&folder, &day, name, copied, sidecar)?;
         let (path, sidecar, found) = match placed {
             Placed::Duplicate => return Ok(Outcome::Duplicate),

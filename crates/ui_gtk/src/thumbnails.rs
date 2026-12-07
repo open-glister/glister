@@ -101,6 +101,19 @@ impl ThumbnailCache {
         self.entries.get(&(id, edge)).cloned()
     }
 
+    /// The largest thumbnail of `id` kept, whatever its size, marked as
+    /// just used. Looks at every thumbnail kept: for a cache of a few
+    /// hundred, not the grid's.
+    pub fn largest(&mut self, id: ItemId) -> Option<gdk::Texture> {
+        self.refresh();
+        let edge = self
+            .entries
+            .iter()
+            .filter_map(|(&(of, edge), _)| (of == id).then_some(edge))
+            .max()?;
+        self.entries.get(&(id, edge)).cloned()
+    }
+
     /// Whether the thumbnail of `id` at `edge` is kept, without marking it
     /// as used.
     pub fn contains(&self, id: ItemId, edge: u32) -> bool {
@@ -179,6 +192,22 @@ mod tests {
         timeline.insert(ItemId(1), 128, texture(16));
         assert!(timeline.get(ItemId(1), 128).is_some());
         assert_eq!(timeline.bytes, 16 * 16 * 4);
+    }
+
+    #[test]
+    fn the_largest_thumbnail_of_an_item_is_found_whatever_its_size() {
+        let mut cache = ThumbnailCache::default();
+        assert!(cache.largest(ItemId(1)).is_none());
+        // A tile's thumbnail, a pixel over its step, and a smaller one.
+        cache.insert(ItemId(1), 128, texture(8));
+        cache.insert(ItemId(1), 257, texture(16));
+        cache.insert(ItemId(2), 512, texture(32));
+        assert_eq!(
+            cache.largest(ItemId(1)).map(|found| found.width()),
+            Some(16)
+        );
+        cache.forget(|id| id == ItemId(1));
+        assert!(cache.largest(ItemId(1)).is_none());
     }
 
     #[test]
