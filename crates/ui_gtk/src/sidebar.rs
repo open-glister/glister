@@ -11,7 +11,8 @@
 //! done when it is empty, as Shotwell's "No Event". On this day shows only
 //! on days with something from earlier years: an empty row would invite a
 //! click to nothing every other day. Hidden shows only while something is
-//! hidden.
+//! hidden. A folder shows under Recently imported while it is read or
+//! imported: the way back to its page.
 //! Smart albums, which save a search, sit among the albums by name, with an
 //! icon of their own.
 
@@ -37,6 +38,7 @@ const TAG_INDENT: i32 = 14;
 /// A row of the sidebar: a name, and a count once known.
 struct Row {
     row: gtk::ListBoxRow,
+    name: gtk::Label,
     count: gtk::Label,
 }
 
@@ -85,7 +87,18 @@ fn new_row(icon: &str, name: &str, enabled: bool) -> Row {
     // Rows of views that do not exist yet show what will be there, but
     // cannot be chosen.
     row.set_sensitive(enabled);
-    Row { row, count }
+    Row { row, name, count }
+}
+
+/// The green badge that turns on a row while its files are copied, as in
+/// Sustain while a CD is ripped.
+fn transfer_badge() -> gtk::Image {
+    let badge = gtk::Image::from_icon_name("view-refresh-symbolic");
+    badge.set_pixel_size(12);
+    badge.add_css_class("sidebar-transfer-badge");
+    badge.set_tooltip_text(Some("Importing"));
+    badge.set_valign(gtk::Align::Center);
+    badge
 }
 
 /// Told the device whose eject button is clicked.
@@ -103,6 +116,8 @@ pub enum Destination {
     /// The items captured on today's month and day in earlier years.
     OnThisDay,
     RecentlyImported,
+    /// The folder being read or imported.
+    FolderImport,
     NoDate,
     /// The photos worth shrinking, largest first.
     HeavyPictures,
@@ -134,6 +149,9 @@ pub struct Sidebar {
     favourites: Row,
     on_this_day: Row,
     recently_imported: Row,
+    /// The folder being read or imported, under Recently imported: shows
+    /// only then, as the way back to it.
+    folder_import: Row,
     no_date: Row,
     heavy_pictures: Row,
     heavy_videos: Row,
@@ -192,6 +210,11 @@ impl Sidebar {
             "Recently imported",
             true,
         );
+        let folder_import = row(&list, "folder-symbolic", "", true);
+        if let Some(content) = folder_import.row.child().and_downcast::<gtk::Box>() {
+            content.append(&transfer_badge());
+        }
+        folder_import.row.set_visible(false);
         let no_date = row(&list, "appointment-missed-symbolic", "No date", true);
         no_date.row.set_visible(false);
         let missing = row(&list, "image-missing-symbolic", "Missing files", true);
@@ -227,6 +250,7 @@ impl Sidebar {
             favourites,
             on_this_day,
             recently_imported,
+            folder_import,
             no_date,
             heavy_pictures,
             heavy_videos,
@@ -282,13 +306,7 @@ impl Sidebar {
             };
             let row = new_row(icon, &device.name, true).row;
             row.set_tooltip_text(Some(&format!("Import from {}", device.name)));
-            // While its files are copied, a green badge turns, as in
-            // Sustain while a CD is ripped.
-            let badge = gtk::Image::from_icon_name("view-refresh-symbolic");
-            badge.set_pixel_size(12);
-            badge.add_css_class("sidebar-transfer-badge");
-            badge.set_tooltip_text(Some("Importing"));
-            badge.set_valign(gtk::Align::Center);
+            let badge = transfer_badge();
             badge.set_visible(self.importing.get() == Some(device.id));
             // A button of its own: a click ejects, without opening the
             // device as a click on its row does.
@@ -319,6 +337,17 @@ impl Sidebar {
         self.importing.set(device);
         for (id, _, badge) in self.devices.borrow().iter() {
             badge.set_visible(Some(*id) == device);
+        }
+    }
+
+    /// Shows the row of the folder named `name` while it is read or
+    /// imported, and none without.
+    pub fn set_folder_import(&self, name: Option<&str>) {
+        let row = &self.folder_import;
+        row.row.set_visible(name.is_some());
+        if let Some(name) = name {
+            row.name.set_label(name);
+            row.row.set_tooltip_text(Some(&format!("Importing {name}")));
         }
     }
 
@@ -501,6 +530,8 @@ impl Sidebar {
                 Destination::OnThisDay
             } else if *row == sidebar.recently_imported.row {
                 Destination::RecentlyImported
+            } else if *row == sidebar.folder_import.row {
+                Destination::FolderImport
             } else if *row == sidebar.no_date.row {
                 Destination::NoDate
             } else if *row == sidebar.heavy_pictures.row {
@@ -541,6 +572,11 @@ impl Sidebar {
             Some(Destination::Videos) => Some(self.videos.row.clone()),
             Some(Destination::OnThisDay) => Some(self.on_this_day.row.clone()),
             Some(Destination::RecentlyImported) => Some(self.recently_imported.row.clone()),
+            Some(Destination::FolderImport) => self
+                .folder_import
+                .row
+                .get_visible()
+                .then(|| self.folder_import.row.clone()),
             Some(Destination::NoDate) => Some(self.no_date.row.clone()),
             Some(Destination::HeavyPictures) => Some(self.heavy_pictures.row.clone()),
             Some(Destination::HeavyVideos) => Some(self.heavy_videos.row.clone()),

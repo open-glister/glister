@@ -21,8 +21,10 @@
 //! deleted only once its copy is verified and stored.
 //!
 //! Reading and copying run on the source's threads. Leaving the page
-//! stops neither: it shows where they are when opened again. Cancel stops
-//! after the current file, keeping what was copied.
+//! stops neither: it shows where they are when opened again, from the
+//! folder's sidebar row or the device's, and the timeline shows each file
+//! once stored. Cancel stops after the current file, keeping what was
+//! copied.
 
 use std::{
     cell::{Cell, RefCell},
@@ -646,6 +648,11 @@ impl FolderImportPage {
     /// Whether a folder is being read or imported.
     pub fn busy(&self) -> bool {
         matches!(self.state.get(), State::Scanning | State::Importing)
+    }
+
+    /// The name of the folder, not a device, being read or imported.
+    pub fn busy_folder(&self) -> Option<String> {
+        (self.busy() && self.device.borrow().is_none()).then(|| self.name.borrow().clone())
     }
 
     fn show_state(&self, state: State) {

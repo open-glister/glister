@@ -277,7 +277,8 @@ impl Page {
             Page::Trash => Some(Destination::Trash),
             Page::Album(album) => Some(Destination::Album(album)),
             Page::Tag(tag) | Page::TagSuggestions(tag) => Some(Destination::Tag(tag)),
-            Page::Settings | Page::Import | Page::FolderImport | Page::Search => None,
+            Page::FolderImport => Some(Destination::FolderImport),
+            Page::Settings | Page::Import | Page::Search => None,
             Page::DeviceImport(device) => Some(Destination::Device(device)),
             Page::People | Page::Person(_) | Page::Group(_) => Some(Destination::People),
         }
@@ -2953,8 +2954,9 @@ impl Navigation {
         });
     }
 
-    /// The import page changed: its title shows if it is in sight, and
-    /// the device imported from shows its badge.
+    /// The import page changed: its title shows if it is in sight, the
+    /// device imported from shows its badge, and the folder read or
+    /// imported its row.
     fn import_changed(&self) {
         if matches!(
             self.current.get(),
@@ -2967,6 +2969,10 @@ impl Navigation {
             _ => None,
         };
         self.sidebar.set_importing(importing);
+        self.sidebar
+            .set_folder_import(self.folder_import.busy_folder().as_deref());
+        // The folder's row, shown, is where the page is.
+        self.sidebar.select(self.current.get().destination());
     }
 
     /// Ejects `device`, from its sidebar row, unless it is being read or
@@ -3709,6 +3715,7 @@ pub fn build_with(
                 Destination::Videos => navigation.go_top(Page::Videos),
                 Destination::OnThisDay => navigation.go_top(Page::OnThisDay),
                 Destination::RecentlyImported => navigation.go_top(Page::RecentlyImported),
+                Destination::FolderImport => navigation.go_top(Page::FolderImport),
                 Destination::NoDate => navigation.go_top(Page::NoDate),
                 Destination::HeavyPictures => {
                     navigation.go_top(Page::HeavyPictures);
@@ -3827,7 +3834,10 @@ pub fn build_with(
                 navigation.timeline_changed();
                 // Imports, dates and relinks change the groups.
                 navigation.look_for_duplicates(false);
-                if looked_for.replace(count) != Some(count) {
+                // Not each second while an import adds files, which are
+                // never missing: once it is done.
+                if looked_for != Some(count) && !navigation.folder_import.importing() {
+                    looked_for = Some(count);
                     navigation.look_for_missing();
                 }
                 // Once, when the library opens.

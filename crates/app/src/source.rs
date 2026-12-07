@@ -2369,6 +2369,7 @@ impl LibrarySource for StoreSource {
         // Only the last step counts; each file held, every one.
         let (steps, stepped) = async_channel::bounded(1);
         let (holds, held) = async_channel::unbounded();
+        let stored = self.changed.clone();
         let import = on_thread("glister-import", move || {
             let report = folder_import::import(
                 &library,
@@ -2380,6 +2381,9 @@ impl LibrarySource for StoreSource {
                 &|done| {
                     if let Some(index) = done.held {
                         let _ = holds.try_send(numbers[index]);
+                        // The timeline shows each file as it is stored,
+                        // a second's worth at a time.
+                        let _ = stored.try_send(Reload::Soon);
                     }
                     let _ = steps.force_send(FolderProgress {
                         files_done: count(done.files_done),

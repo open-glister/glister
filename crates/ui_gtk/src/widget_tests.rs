@@ -3753,6 +3753,23 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
         green
     };
     assert_eq!(green(), [0, 1]);
+    // Left, the import goes on: the folder's row, under Recently
+    // imported, leads back to it.
+    let folder_row_shown = || {
+        descendants::<gtk::ListBoxRow>(&root).iter().any(|row| {
+            row.has_css_class("sidebar-row")
+                && row.is_visible()
+                && descendants::<gtk::Label>(row.upcast_ref())
+                    .iter()
+                    .any(|label| label.label() == "DCIM")
+        })
+    };
+    assert!(folder_row_shown());
+    choose_in_sidebar(&root, "Photos");
+    assert_eq!(header_title(&root), "Photos");
+    choose_in_sidebar(&root, "DCIM");
+    assert_eq!(header_title(&root), "DCIM");
+    assert!(progress.is_drawable());
     let cancel = header_button(&root, "Cancel").expect("Cancel");
     cancel.emit_clicked();
     assert_eq!(
@@ -3783,6 +3800,10 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
     }
     assert_eq!(green(), [0, 1]);
     assert!(!progress.is_drawable());
+    assert!(
+        !folder_row_shown(),
+        "the folder's row goes once it is imported"
+    );
     assert!(header_button(&root, "Cancel").is_none());
     header_button(&root, "Show Imported")
         .expect("Show Imported")
