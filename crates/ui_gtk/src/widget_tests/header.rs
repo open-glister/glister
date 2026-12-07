@@ -147,7 +147,7 @@ fn linked_group(root: &gtk::Widget, text: &str) -> Vec<String> {
 }
 
 #[gtk::test]
-fn face_actions_take_the_accent_and_the_negative_and_person_ones_link() {
+fn face_actions_take_the_accent_and_link_as_the_person_ones_do() {
     let items = generate_items(20, 7);
     let (window, root) = people_window(Rc::new(FakePeople::new(&items)));
     open_people(&root);
@@ -164,8 +164,8 @@ fn face_actions_take_the_accent_and_the_negative_and_person_ones_link() {
         let button = header_button(&root, text).expect(text);
         assert!(!button.has_css_class("suggested-action"), "{text} plain");
     }
-    let negative = ["Not them", "Not a face", "Ignore"];
-    assert_eq!(linked_group(&root, "Not a face"), negative);
+    let answers = ["Confirm", "Not them", "Not a face", "Ignore"];
+    assert_eq!(linked_group(&root, "Not a face"), answers);
     assert_eq!(linked_group(&root, "Hide"), ["Rename…", "Merge…", "Hide"]);
     // The count stays with the faces' actions.
     let actions = header_actions(&root);

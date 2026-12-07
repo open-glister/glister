@@ -1236,8 +1236,9 @@ impl PersonPage {
             });
         }));
         let [not_face, ignore] = common_actions(context, grid);
-        grid.action(HeaderItem::Button(confirm));
-        grid.action(HeaderItem::Group(linked(&[&not_them, &not_face, &ignore])));
+        grid.action(HeaderItem::Group(linked(&[
+            &confirm, &not_them, &not_face, &ignore,
+        ])));
         grid.action(HeaderItem::Button(move_to));
         self.add_main_face_actions(context);
     }
