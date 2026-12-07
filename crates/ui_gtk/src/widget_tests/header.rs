@@ -164,8 +164,15 @@ fn face_actions_take_the_accent_and_link_as_the_person_ones_do() {
         let button = header_button(&root, text).expect(text);
         assert!(!button.has_css_class("suggested-action"), "{text} plain");
     }
-    let answers = ["Confirm", "Not them", "Not a face", "Ignore"];
-    assert_eq!(linked_group(&root, "Not a face"), answers);
+    let selection = [
+        "Confirm",
+        "Not them",
+        "Not a face",
+        "Ignore",
+        "Move to…",
+        "Use as main face",
+    ];
+    assert_eq!(linked_group(&root, "Not a face"), selection);
     assert_eq!(linked_group(&root, "Hide"), ["Rename…", "Merge…", "Hide"]);
     // The count stays with the faces' actions.
     let actions = header_actions(&root);
@@ -329,7 +336,11 @@ fn a_short_label_shows_before_its_group_folds() {
     };
     let group_widget: gtk::Widget = group.clone().upcast();
     let more: gtk::Widget = actions.more().upcast();
-    let (minimum, natural, _, _) = group.measure(gtk::Orientation::Horizontal, -1);
+    let (first, natural, _, _) = group.measure(gtk::Orientation::Horizontal, -1);
+    // Its minimum is its first button, short: the others may fold.
+    let short_width = |button: &gtk::Button| button.measure(gtk::Orientation::Horizontal, -1).0;
+    assert_eq!(first, short_width(&suggest));
+    let minimum = short_width(&suggest) + short_width(&rename);
     assert!(minimum < natural);
 
     let all = actions.measure(gtk::Orientation::Horizontal, -1).1;
@@ -344,16 +355,37 @@ fn a_short_label_shows_before_its_group_folds() {
         [true, false]
     );
     assert!(shown("Suggestions") && !shown("Find suggestions"));
-    // Shorter still: the group folds whole; the menu names it in full.
+    // Shorter still: the group's last button folds first, its first
+    // stays, followed by the menu.
     let short = all - (natural - minimum);
+    let (suggest_widget, rename_widget): (gtk::Widget, gtk::Widget) =
+        (suggest.clone().upcast(), rename.clone().upcast());
+    let parts = [&group_widget, &suggest_widget, &rename_widget, &more];
     assert_eq!(
-        shown_at(&actions, short - 1, &[&group_widget, &more]),
-        [false, true]
+        shown_at(&actions, short - 1, &parts),
+        [true, true, false, true]
     );
-    actions.more().popup();
-    run_for(Duration::from_millis(50));
-    assert!(button_labelled(actions.upcast_ref(), "Find suggestions").is_some());
-    actions.more().popdown();
+    let menu_entries = || {
+        actions.more().popup();
+        run_for(Duration::from_millis(50));
+        let popover = actions.more().popover().expect("the menu");
+        let entries: Vec<String> = descendants::<gtk::Button>(popover.upcast_ref())
+            .iter()
+            .rev()
+            .map(|entry| entry.label().unwrap_or_default().to_string())
+            .collect();
+        actions.more().popdown();
+        entries
+    };
+    assert_eq!(menu_entries(), ["Rename…"]);
+    // Room for the menu alone: the whole group in it, named in full.
+    let width = |widget: &gtk::Widget| widget.measure(gtk::Orientation::Horizontal, -1).1;
+    let bare = width(label.upcast_ref()) + width(&more) + 6;
+    assert_eq!(
+        shown_at(&actions, bare, &parts),
+        [false, false, false, true]
+    );
+    assert_eq!(menu_entries(), ["Find suggestions", "Rename…"]);
 
     // A group that folds leaves room: the label shown is whole again.
     let delete = gtk::Button::with_label("Delete tag…");
@@ -362,7 +394,6 @@ fn a_short_label_shows_before_its_group_folds() {
         HeaderItem::Group(group.clone()),
         HeaderItem::Group(linked(&[&delete])),
     ]);
-    let width = |widget: &gtk::Widget| widget.measure(gtk::Orientation::Horizontal, -1).1;
     let room = width(label.upcast_ref()) + natural + width(&more) + 2 * 6;
     assert_eq!(
         shown_at(&actions, room, &[&group_widget, &more]),

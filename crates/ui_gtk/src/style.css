@@ -176,23 +176,18 @@ scrubber {
 }
 
 /* Linked actions (header_actions.rs): one glass shape, a hairline
-   between its buttons. */
+   between its buttons. The group rounds itself, clipping the buttons
+   shown, however many of them fit. */
+.header-actions .linked {
+    border-radius: 8px;
+}
+
 .header-actions .linked > button {
     border-radius: 0;
 }
 
 .header-actions .linked > button:not(:first-child) {
     border-left: 1px solid alpha(@theme_fg_color, 0.14);
-}
-
-.header-actions .linked > button:first-child {
-    border-top-left-radius: 8px;
-    border-bottom-left-radius: 8px;
-}
-
-.header-actions .linked > button:last-child {
-    border-top-right-radius: 8px;
-    border-bottom-right-radius: 8px;
 }
 
 /* Sets apart the actions on the selection from those on the person. */

@@ -442,7 +442,7 @@ pub struct SelectionActions {
     buttons: Vec<(Action, gtk::Button)>,
     /// The header's buttons that file or change the items, linked: the
     /// date, Share, Add and Remove.
-    filing: gtk::Box,
+    filing: crate::header_actions::LinkedGroup,
 }
 
 impl SelectionActions {

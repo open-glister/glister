@@ -737,15 +737,18 @@ impl FaceGrid {
     /// Adds an action on the selected faces: a button or a linked group.
     fn action(&self, item: HeaderItem) {
         self.add_action(FaceAction {
-            item,
+            widget: item.widget().clone(),
+            item: Some(item),
             one_face: false,
         });
     }
 
-    /// Adds an action on exactly one selected face.
-    fn one_face_action(&self, item: HeaderItem) {
+    /// Shows `button`, in a group added already, only while exactly one
+    /// face is selected.
+    fn one_face_button(&self, button: &gtk::Button) {
         self.add_action(FaceAction {
-            item,
+            item: None,
+            widget: button.clone().upcast(),
             one_face: true,
         });
     }
@@ -762,7 +765,7 @@ impl FaceGrid {
                 self.actions
                     .borrow()
                     .iter()
-                    .map(|action| action.item.clone()),
+                    .filter_map(|action| action.item.clone()),
             )
             .collect()
     }
@@ -959,9 +962,11 @@ fn deselect_gesture(view: &gtk::GridView) -> gtk::GestureClick {
     click
 }
 
-/// An action on the selected faces, and whether it takes exactly one.
+/// An action on the selected faces, and whether it takes exactly one:
+/// an item of the header, or a button within one.
 struct FaceAction {
-    item: HeaderItem,
+    item: Option<HeaderItem>,
+    widget: gtk::Widget,
     one_face: bool,
 }
 
@@ -975,7 +980,7 @@ fn show_selection(label: &gtk::Label, actions: &[FaceAction], active: bool, coun
         } else {
             count > 0
         };
-        action.item.widget().set_visible(active && applies);
+        action.widget.set_visible(active && applies);
     }
 }
 
@@ -1044,7 +1049,7 @@ pub struct PersonPage {
     merge: gtk::Button,
     hide: gtk::Button,
     /// Rename, Merge and Hide, linked.
-    person_actions: gtk::Box,
+    person_actions: header_actions::LinkedGroup,
     /// "Use automatic main face", shown with the faces while the user's
     /// choice stands.
     automatic: gtk::Button,
@@ -1236,15 +1241,17 @@ impl PersonPage {
             });
         }));
         let [not_face, ignore] = common_actions(context, grid);
+        let choose = self.main_face_actions(context);
+        // Every action on the selection, one group.
         grid.action(HeaderItem::Group(linked(&[
-            &confirm, &not_them, &not_face, &ignore,
+            &confirm, &not_them, &not_face, &ignore, &move_to, &choose,
         ])));
-        grid.action(HeaderItem::Button(move_to));
-        self.add_main_face_actions(context);
+        grid.one_face_button(&choose);
     }
 
-    /// "Use as main face" on one selected face, and back to automatic.
-    fn add_main_face_actions(self: &Rc<Self>, context: &Rc<PeopleContext>) {
+    /// "Use as main face" on one selected face, returned, and back to
+    /// automatic.
+    fn main_face_actions(self: &Rc<Self>, context: &Rc<PeopleContext>) -> gtk::Button {
         let choose = action_button("Use as main face");
         choose.add_css_class("suggested-action");
         choose.set_tooltip_text(Some("Show this face for them in People"));
@@ -1280,7 +1287,7 @@ impl PersonPage {
                 context.change(change, done, |_| {});
             }
         });
-        self.grid.one_face_action(HeaderItem::Button(choose));
+        choose
     }
 
     /// The page's actions, for the header: those on the selected photos or

@@ -1512,6 +1512,12 @@
   window closes while the group's faces are read. Two gate runs each had one popover test fail
   under load (header `the_add_menu…`, smart albums `a_search_is_saved…`), both passing alone
   3/3: timing-sensitive, watch them.
+- 2026-12-07: header folding (Julien's idea): a linked group (`LinkedGroup`, in place of a
+  `gtk::Box`) moves its last buttons to "More actions" first and keeps its first longest; the
+  menu follows what is left; the group rounds itself (overflow clip). A person's faces put
+  all six selection actions in one group, Confirm first. Sol review: fixed the group's
+  minimum (its first button, short); declined the separator's few pixels reserved while it
+  folds (as before).
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

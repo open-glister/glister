@@ -10,7 +10,9 @@
 //! the last ones move to the "More actions" menu, which takes the place of
 //! the first of them, so the first buttons, the most used, stay in sight.
 //! Before any moves, the buttons with a short label ([`FittingLabel`])
-//! show it. A group of linked buttons moves as one, never split. Nothing is
+//! show it. A group of linked buttons ([`LinkedGroup`]) moves its last
+//! buttons first, its first one last, so that it keeps its main action in
+//! sight longest; the menu follows what is left of it. Nothing is
 //! clipped: the minimum width holds the pinned items, the separators and
 //! the menu; only then does the title shorten. Hidden items take no part,
 //! and a separator shows only between two items shown, before the menu.
@@ -19,7 +21,7 @@
 //! Every button here is as tall as the toggle groups: the stylesheet sizes
 //! `.header-actions` and the view's controls once for all of them.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use gtk::{glib, prelude::*, subclass::prelude::*};
 
@@ -33,9 +35,9 @@ pub enum HeaderItem {
     Pinned(gtk::Widget),
     /// Shown while it fits, else in the "More actions" menu.
     Button(gtk::Button),
-    /// Buttons linked in a box ([`linked`]): shown together while they
-    /// fit, else all in the menu.
-    Group(gtk::Box),
+    /// Buttons linked as one shape ([`linked`]): the first ones that fit
+    /// shown, the others in the menu.
+    Group(LinkedGroup),
     /// Sets apart the items that act on different things.
     Separator(gtk::Separator),
     /// Always in the "More actions" menu, never in the row.
@@ -69,13 +71,142 @@ impl HeaderItem {
 }
 
 /// `buttons` side by side as one group, as GTK links them.
-pub fn linked(buttons: &[&gtk::Button]) -> gtk::Box {
-    let group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    group.add_css_class("linked");
+pub fn linked(buttons: &[&gtk::Button]) -> LinkedGroup {
+    let group: LinkedGroup = glib::Object::new();
     for button in buttons {
-        group.append(*button);
+        button.set_parent(&group);
     }
     group
+}
+
+mod group {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct LinkedGroup {
+        /// How many of its buttons shown show in the row; `None`, all.
+        pub(super) shown: Cell<Option<usize>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for LinkedGroup {
+        const NAME: &'static str = "GlisterLinkedGroup";
+        type Type = super::LinkedGroup;
+        type ParentType = gtk::Widget;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.set_css_name("box");
+        }
+    }
+
+    impl ObjectImpl for LinkedGroup {
+        fn constructed(&self) {
+            self.parent_constructed();
+            let group = self.obj();
+            group.add_css_class("linked");
+            // Its rounded shape clips the buttons shown, however many.
+            group.set_overflow(gtk::Overflow::Hidden);
+        }
+
+        fn dispose(&self) {
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for LinkedGroup {
+        /// Across, at least its first button, short: the others may go to
+        /// the menu.
+        fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
+            let sizes: Vec<(i32, i32)> = self
+                .obj()
+                .buttons()
+                .into_iter()
+                .map(|button| {
+                    let (minimum, natural, _, _) = button.measure(orientation, -1);
+                    (minimum, natural)
+                })
+                .collect();
+            let (minimum, natural) = if orientation == gtk::Orientation::Horizontal {
+                let first = sizes.first().map_or(0, |(minimum, _)| *minimum);
+                (first, sizes.iter().map(|(_, natural)| natural).sum())
+            } else {
+                sizes
+                    .iter()
+                    .fold((0, 0), |(a, b), (c, d)| (a.max(*c), b.max(*d)))
+            };
+            (minimum, natural, -1, -1)
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            let buttons = self.obj().buttons();
+            let count = self.shown.get().unwrap_or(buttons.len()).min(buttons.len());
+            // Their whole labels if they fit, else their short ones.
+            let natural: i32 = buttons[..count]
+                .iter()
+                .map(|button| natural_width(button.upcast_ref()))
+                .sum();
+            let mut x = 0;
+            for (index, button) in buttons.iter().enumerate() {
+                let shown = index < count;
+                button.set_child_visible(shown);
+                if shown {
+                    let (minimum, natural_width, _, _) =
+                        button.measure(gtk::Orientation::Horizontal, -1);
+                    let child = if natural <= width {
+                        natural_width
+                    } else {
+                        minimum
+                    };
+                    let child = child.min(width - x).max(0);
+                    button.size_allocate(&gtk::Allocation::new(x, 0, child, height), baseline);
+                    x += child;
+                }
+            }
+        }
+    }
+}
+
+glib::wrapper! {
+    /// Buttons side by side as one shape ([`linked`]). In the header, the
+    /// first of them that fit show, the others go to the menu.
+    pub struct LinkedGroup(ObjectSubclass<group::LinkedGroup>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl LinkedGroup {
+    /// Its buttons shown, in order.
+    pub fn buttons(&self) -> Vec<gtk::Button> {
+        let mut buttons = Vec::new();
+        let mut child = self.first_child();
+        while let Some(current) = child {
+            child = current.next_sibling();
+            if current.is_visible()
+                && let Ok(button) = current.downcast::<gtk::Button>()
+            {
+                buttons.push(button);
+            }
+        }
+        buttons
+    }
+
+    /// Shows only its first `count` buttons, or all of them.
+    fn show_first(&self, count: Option<usize>) {
+        self.imp().shown.set(count);
+    }
+
+    /// The widths of its buttons, their short labels if `short`.
+    fn widths(&self, short: bool) -> Vec<i32> {
+        self.buttons()
+            .iter()
+            .map(|button| {
+                let (minimum, natural, _, _) = button.measure(gtk::Orientation::Horizontal, -1);
+                if short { minimum } else { natural }
+            })
+            .collect()
+    }
 }
 
 /// A button labelled `label`, `icon` before it.
@@ -269,10 +400,11 @@ mod imp {
             let width_of = |item: &HeaderItem, short: bool| {
                 let (minimum, natural, _, _) =
                     item.widget().measure(gtk::Orientation::Horizontal, -1);
-                if short && item.folds() {
-                    minimum
-                } else {
-                    natural
+                match item {
+                    // Whole, with every short label.
+                    HeaderItem::Group(group) if short => group.widths(true).iter().sum(),
+                    _ if short && item.folds() => minimum,
+                    _ => natural,
                 }
             };
             let all = |short: bool| {
@@ -285,6 +417,12 @@ mod imp {
             };
             let mut short = all(false) > width;
             let mut fits = vec![true; shown.len()];
+            // How many of a group's first buttons show, when not all.
+            let mut part: Vec<Option<usize>> = vec![None; shown.len()];
+            // The width of the first `count` buttons of `group`.
+            let first = |group: &LinkedGroup, count: usize, short: bool| -> i32 {
+                group.widths(short).iter().take(count).sum()
+            };
             if all(short) > width {
                 // What is left for the buttons once the pinned items, the
                 // separators and the menu have their room; the first
@@ -295,14 +433,33 @@ mod imp {
                 }
                 let mut full = false;
                 for (index, item) in shown.iter().enumerate() {
-                    if item.folds() {
-                        let needed = width_of(item, short) + SPACING;
-                        full |= needed > room;
-                        if full {
-                            fits[index] = false;
-                        } else {
-                            room -= needed;
+                    if !item.folds() {
+                        continue;
+                    }
+                    let needed = width_of(item, short) + SPACING;
+                    if !full && needed > room {
+                        full = true;
+                        // A group keeps the first of its buttons that fit.
+                        if let HeaderItem::Group(group) = item {
+                            let mut used = SPACING;
+                            let count = group
+                                .widths(short)
+                                .iter()
+                                .take_while(|width| {
+                                    used += **width;
+                                    used <= room
+                                })
+                                .count();
+                            if count > 0 {
+                                part[index] = Some(count);
+                                continue;
+                            }
                         }
+                    }
+                    if full {
+                        fits[index] = false;
+                    } else {
+                        room -= needed;
                     }
                 }
                 // Those left may have room for their whole labels.
@@ -310,8 +467,12 @@ mod imp {
                     shown
                         .iter()
                         .zip(&fits)
-                        .filter(|(_, fits)| **fits)
-                        .map(|(item, _)| width_of(item, false))
+                        .zip(&part)
+                        .filter(|((_, fits), _)| **fits)
+                        .map(|((item, _), part)| match (item, part) {
+                            (HeaderItem::Group(group), Some(count)) => first(group, *count, false),
+                            _ => width_of(item, false),
+                        })
                         .chain(std::iter::once(more)),
                 );
                 short &= kept > width;
@@ -320,11 +481,23 @@ mod imp {
             // fit; a separator after it would set nothing apart.
             let mut row: Vec<(&gtk::Widget, i32)> = Vec::new();
             let mut collapsed = false;
-            for (item, fits) in shown.iter().zip(&fits) {
+            for ((item, fits), part) in shown.iter().zip(&fits).zip(&part) {
                 let fits = *fits && !(collapsed && matches!(item, HeaderItem::Separator(_)));
                 item.widget().set_child_visible(fits);
+                if let HeaderItem::Group(group) = item {
+                    group.show_first(*part);
+                }
                 if fits {
-                    row.push((item.widget(), width_of(item, short)));
+                    let width = match (item, part) {
+                        (HeaderItem::Group(group), Some(count)) => first(group, *count, short),
+                        _ => width_of(item, short),
+                    };
+                    row.push((item.widget(), width));
+                    // The menu follows what is left of a group.
+                    if part.is_some() && !collapsed {
+                        collapsed = true;
+                        row.push((self.more.upcast_ref(), more));
+                    }
                 } else if !collapsed {
                     collapsed = true;
                     row.push((self.more.upcast_ref(), more));
@@ -388,26 +561,21 @@ impl HeaderActions {
         }
         let mut folded: Vec<gtk::Button> = Vec::new();
         for item in imp.items.borrow().iter() {
-            let folded_away = item.folds() && !item.widget().is_child_visible();
-            if !item.widget().is_visible() || !(folded_away || item.in_menu_only()) {
+            if !item.widget().is_visible() {
                 continue;
             }
+            let folded_away = item.folds() && !item.widget().is_child_visible();
             match item {
-                HeaderItem::Button(button) | HeaderItem::Menu(button) => {
-                    folded.push(button.clone())
-                }
-                HeaderItem::Group(group) => {
-                    let mut child = group.first_child();
-                    while let Some(current) = child {
-                        child = current.next_sibling();
-                        if let Ok(button) = current.downcast::<gtk::Button>()
-                            && button.is_visible()
-                        {
-                            folded.push(button);
-                        }
-                    }
-                }
-                HeaderItem::Pinned(_) | HeaderItem::Separator(_) => {}
+                HeaderItem::Button(button) if folded_away => folded.push(button.clone()),
+                HeaderItem::Menu(button) => folded.push(button.clone()),
+                // All of a group moved, or its last buttons.
+                HeaderItem::Group(group) => folded.extend(
+                    group
+                        .buttons()
+                        .into_iter()
+                        .filter(|button| folded_away || !button.is_child_visible()),
+                ),
+                _ => {}
             }
         }
         for button in folded {
@@ -440,14 +608,17 @@ impl HeaderActions {
 /// actions" menu while the button, or its group, is in it.
 pub fn anchor(button: &gtk::Button) -> gtk::Widget {
     let mut item: gtk::Widget = button.clone().upcast();
+    // The button, or the group holding it, moved to the menu.
+    let mut moved = !item.is_child_visible();
     while let Some(parent) = item.parent() {
         if let Some(actions) = parent.downcast_ref::<HeaderActions>() {
-            if !item.is_child_visible() {
+            if moved {
                 return actions.imp().more.clone().upcast();
             }
             break;
         }
         item = parent;
+        moved |= !item.is_child_visible();
     }
     button.clone().upcast()
 }
