@@ -1529,10 +1529,18 @@
   grid, again for Duplicates (128 px) and the tag themes (256 px): these two now read its
   cached thumbnail, unedited (`ThumbnailCache::unedited_picture`), or render and cache it.
   JPEGs are unchanged. Signatures from the thumbnail are 1 level from the original's in every
-  test scene. Also found: glycin's shared loader takes the scheduling class of the first
+  test scene. Astra review: 2 fixed (a rendered copy is read back through the cache's JPEG, so
+  a hit and a miss sign the same pixels; it is written without replacing a thumbnail the grid
+  stored meanwhile). Also found: glycin's shared loader takes the scheduling class of the first
   thread that used it, so an idle background job can leave thumbnails at idle priority for the
-  session (reproduced). Fable second opinion: fix by a warm-up from a normal thread at start
-  (next commit), not by separate pools, since glycin's own thread pools leak the class too.
+  session (reproduced). Fable second opinion: fix by a warm-up from a normal thread at start,
+  not by separate pools, since glycin's own thread pools leak the class too.
+  `glister_media::start_decoders`, in `main` before the store opens, polls the load of a 1 × 1
+  PNG once: that first step creates glycin's thread, from the main thread (astra review: a
+  warm-up on a thread of its own could still lose the race). `faces/tests/glycin_priority.rs`
+  fails without it (the HEIF loader at `SCHED_IDLE`).
+  Still caller-dependent: the `blocking` pool glycin's client converts frames on (an ICC
+  transform), which grows from whichever thread asks.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

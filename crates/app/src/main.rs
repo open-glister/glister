@@ -181,6 +181,9 @@ fn main() -> ExitCode {
         eprintln!("glister: cannot create the library: {error}");
         return ExitCode::FAILURE;
     }
+    // Before any background job, at idle priority, can be the first to use
+    // glycin: its loaders would all run idle, thumbnails included.
+    glister_media::start_decoders();
     let source = Rc::new(StoreSource::open(
         database.clone(),
         ThumbnailCache::in_user_cache(),

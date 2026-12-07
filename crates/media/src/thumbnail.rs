@@ -347,6 +347,32 @@ pub fn decode_picture(
 /// The sRGB frame of an untrusted original, decoded in a glycin sandbox,
 /// in one of `formats`, `upright` (oriented) or as stored. `fit` is a size
 /// hint some loaders honour (SVG, some HEIF); most decode full size anyway.
+/// A 1 × 1 grey PNG, what [`start_decoders`] decodes.
+const WARM_UP_PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x68, 0x68, 0x68, 0x00,
+    0x00, 0x03, 0x04, 0x01, 0x81, 0x4b, 0xd3, 0xd2, 0x10, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+    0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+/// Starts glycin from the calling thread, which must run at normal
+/// priority, before any other thread can use it. Takes microseconds.
+///
+/// Glycin runs every load on a thread of its own, created by the first
+/// load in the process, and spawns its sandboxed loaders from there: they
+/// inherit that thread's scheduling class. Were the first load one of the
+/// background jobs', which run at idle priority, every loader would run
+/// idle for the rest of the session, the grid's thumbnails included, and
+/// get the processor only when nothing else wants it. A load's first step
+/// creates that thread, before it waits for anything: this takes that step
+/// for a tiny picture and drops the rest.
+pub fn start_decoders() {
+    let mut loader = Loader::new_vec(WARM_UP_PNG.to_vec());
+    loader.main_context_selector(MainContextSelector::Managed);
+    let _ = futures_lite::future::block_on(futures_lite::future::poll_once(loader.load()));
+}
+
 fn decode_frame(
     path: &Path,
     cancellable: &gio::Cancellable,
