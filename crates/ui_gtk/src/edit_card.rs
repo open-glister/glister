@@ -208,6 +208,7 @@ impl EditCard {
         }
 
         let levels = gtk::DrawingArea::new();
+        levels.add_css_class("levels");
         levels.set_content_height(HISTOGRAM_HEIGHT + HANDLE_HEIGHT as i32);
         levels.set_hexpand(true);
         levels.set_focusable(true);
@@ -227,7 +228,6 @@ impl EditCard {
             scale.set_round_digits(0);
             // Centred on rest: no fill from one end.
             scale.set_has_origin(false);
-            scale.add_mark(0.0, gtk::PositionType::Bottom, None);
             let value = gtk::Label::new(Some("0"));
             value.set_width_chars(3);
             value.set_xalign(1.0);
@@ -820,7 +820,11 @@ impl EditCard {
         height: f64,
     ) {
         let state = self.state.borrow();
-        let colour = area.color();
+        // The histogram in the card's text colour, the handles in the
+        // levels' own: the accent (style.css).
+        let colour = area
+            .parent()
+            .map_or_else(|| area.color(), |card| card.color());
         let (red, green, blue) = (
             f64::from(colour.red()),
             f64::from(colour.green()),
@@ -861,18 +865,21 @@ impl EditCard {
         cairo.rectangle(x_of(white), 0.0, left + span - x_of(white), top);
         let _ = cairo.fill();
 
-        // A black handle and a white one, outlined in the text's colour.
-        for (level, fill) in [(black, 0.0), (white, 1.0)] {
+        // The black and white points' handles, in the accent.
+        let accent = area.color();
+        cairo.set_source_rgba(
+            f64::from(accent.red()),
+            f64::from(accent.green()),
+            f64::from(accent.blue()),
+            f64::from(accent.alpha()),
+        );
+        for level in [black, white] {
             let x = x_of(level);
             cairo.move_to(x, top);
             cairo.line_to(x + HANDLE_HALF_WIDTH, height - 0.5);
             cairo.line_to(x - HANDLE_HALF_WIDTH, height - 0.5);
             cairo.close_path();
-            cairo.set_source_rgb(fill, fill, fill);
-            let _ = cairo.fill_preserve();
-            cairo.set_source_rgba(red, green, blue, 0.7);
-            cairo.set_line_width(1.0);
-            let _ = cairo.stroke();
+            let _ = cairo.fill();
         }
     }
 }

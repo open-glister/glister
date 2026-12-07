@@ -371,7 +371,6 @@ impl CropMode {
         angle.set_digits(1);
         angle.set_round_digits(1);
         angle.set_has_origin(false);
-        angle.add_mark(0.0, gtk::PositionType::Bottom, None);
         angle.set_size_request(220, -1);
         angle.update_relation(&[gtk::accessible::Relation::LabelledBy(&[
             straighten.upcast_ref()

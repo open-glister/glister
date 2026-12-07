@@ -241,8 +241,8 @@ scrubber {
     margin: 0;
 }
 
-/* An upright pill in the accent, ringed to stand apart from the highlight
-   it ends; the vertical margins let it overhang the thin trough. */
+/* An upright pill in the accent; the vertical margins let it overhang
+   the thin trough. */
 .glass-header scale slider,
 .edit-card scale slider,
 .mode-bar scale slider {
@@ -253,13 +253,19 @@ scrubber {
     background-image: none;
     background-color: @glister_accent_bg_color;
     border: none;
-    box-shadow: 0 0 0 1px alpha(white, 0.75), 0 1px 3px alpha(black, 0.30);
+    box-shadow: 0 1px 3px alpha(black, 0.30);
 }
 
 .glass-header scale slider:hover,
 .edit-card scale slider:hover,
 .mode-bar scale slider:hover {
     background-color: shade(@glister_accent_bg_color, 1.10);
+}
+
+/* The Edit card's levels (edit_card.rs): its handles take the widget's
+   colour, the histogram the card's. */
+.edit-card .levels {
+    color: @glister_accent_bg_color;
 }
 
 /* The radius matches the bubble's pane in main_window.rs. */

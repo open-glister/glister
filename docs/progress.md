@@ -1520,7 +1520,9 @@
   folds (as before). Only Confirm keeps the accent in that group; Use as main face is plain
   (Julien).
 - 2026-12-07: slider knobs on the glass are accent pills; the Edit card and the crop and
-  red-eye bars sit 24 px above the bottom edge (Julien).
+  red-eye bars sit 24 px above the bottom edge (Julien). Then (Julien): pill everywhere,
+  header included, without the white ring; no rest mark under the card's and the straighten
+  sliders; both levels handles in the accent (`.edit-card .levels` colour).
 - 2026-12-07: HEIF thumbnails slow at the office (Julien). Measured on synthetic 12 MP HEICs
   (512 px tiles, as phones write them): about 280 ms each through glycin (its HEIF loader
   ignores the size asked and decodes in full), about 14.5 a second with 8 renderers, against
