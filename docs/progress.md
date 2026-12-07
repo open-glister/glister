@@ -1473,6 +1473,25 @@
   the editor maps clicks through crop, straightening and orientation (round trip tested in the six
   orientations, and a click on a straightened, cropped photo fixes that spot). The crop and
   red-eye modes share the viewer's way in and out. Reviewed by Claude Fable 5.2 medium: no defect.
+- 2026-12-07: a photo's edits in its sidecar (865a9a0, 57eca5b). Glister's edits go under its own
+  namespace (`glister:Straighten`, `Crop`, `RedEyes` and the nine sliders), Shotwell's exact
+  values, the one exception to "standard tags only" (AGENTS.md). A crop on a photo not
+  straightened also goes under Camera Raw's `crs:HasCrop`/`CropLeft`…`CropAngle`, as fractions of
+  the stored pixels; a straightened one does not: Adobe documents neither the frame nor the sign
+  of `crs:CropAngle` (darktable's importer reads the keys as two corners of the tilted box, and
+  importers reverse-engineered the sign), so the plan's "matches ours exactly" was wrong. Mirrored
+  through `photo_edits.sidecar_transformations` and the existing due query, no schema change;
+  Shotwell's own edits are never written. A file read takes a sidecar's edits as made in Glister
+  unless the photo holds some already (even reverted or undone), so a rebuild restores them.
+  Reviews, one round each. Claude Fable 5.2 medium on the writer: no defect; fixed its
+  observation that another program's `crs:` crop would be overwritten then removed (now kept
+  unless it is exactly the one Glister wrote). gpt-6.2-astra high on the read-back: fixed 2 (an
+  adopted edit now reloads the timeline, else the next edit started from the uncropped state;
+  "Replace with…" now keeps the sidecar's record with the item, so the old file's crop comes back
+  out of the sidecar that follows the item, and a replaced file in the Trash gets none); declined
+  3 (out-of-range or sentinel values only a hand-edited sidecar holds, a red-eye radius 0 that
+  drops its group, and properties nested in `xmpMM:Pantry`, which the reader already shares
+  with the title and date).
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
