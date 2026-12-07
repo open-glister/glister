@@ -115,6 +115,8 @@ fn the_add_menu_offers_an_album_or_a_tag_from_one_button() {
     let (window, root) = people_window_of(Rc::new(FakePeople::new(&items)), Some(1000));
     let view = shown_timeline(&root);
     click(&view, photos(&view)[0] as usize, NONE);
+    // The header folds what does not fit at its next layout.
+    run_for(Duration::from_millis(100));
     assert!(!header_button(&root, "Add").expect("Add").is_drawable());
     more_entries(&root)
         .into_iter()
