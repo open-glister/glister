@@ -14,10 +14,13 @@
 //! noise recompression adds. Two pictures are copies when no cell differs
 //! by more than [`MAX_CELL_DIFFERENCE`] levels ([`signatures_match`]).
 //!
-//! It is computed from the original, decoded at a reduced size as for a
-//! thumbnail ([`crate::thumbnail::decode_original`]: JPEGs at a reduced DCT
-//! scale in process, the rest in glycin's sandbox), not from the cached
-//! thumbnail: the cache may not hold one yet, and it shows Shotwell's edits.
+//! A JPEG's is computed from the original, decoded in process at a reduced
+//! DCT scale ([`picture_signature`]). Any other picture decodes at full
+//! size in glycin's sandbox however small the copy asked (a HEIC costs
+//! hundreds of milliseconds), so Duplicates signs it from its cached
+//! thumbnail, unedited (`ThumbnailCache::unedited_picture`), rendering and
+//! caching one if needed: 1 level from its original's signature in every
+//! test scene, the next frame of a burst still 5 or more away.
 //!
 //! # Why not a 64-bit hash
 //!

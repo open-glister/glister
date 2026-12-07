@@ -36,11 +36,13 @@ use glister_faces::{
     theme::{THEME_EMBEDDER_ID, ThemeEmbedder},
 };
 use glister_library_store::{LibraryStore, StoreResult, UnreadFile};
-use glister_media::ThumbnailError;
+use glister_media::{ThumbnailCache, ThumbnailError};
+use gtk::gio;
 
 use crate::{
     heavy::background_threads,
     library::{INDEX_BATCH, Library, Rerun},
+    source::{item_id, thumbnail_key},
 };
 
 /// The tag's photos a candidate is compared with, its closest ones.
@@ -55,15 +57,26 @@ pub(crate) const MAX_SUGGESTIONS: usize = 200;
 /// Describes the photos not described yet, on threads of its own at idle
 /// priority. One pass runs at a time: asked while it runs, it looks again
 /// once done.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Describer {
     rerun: Rerun,
     /// The model file, once known.
     model: Arc<Mutex<Option<PathBuf>>>,
     stop: Arc<AtomicBool>,
+    /// The grid's thumbnails, which describe a picture other than a JPEG.
+    thumbnails: ThumbnailCache,
 }
 
 impl Describer {
+    pub(crate) fn new(thumbnails: ThumbnailCache) -> Self {
+        Self {
+            rerun: Rerun::default(),
+            model: Arc::default(),
+            stop: Arc::default(),
+            thumbnails,
+        }
+    }
+
     /// Uses the model at `model`, if it exists, from now on.
     pub(crate) fn use_model(&self, model: PathBuf, library: &Library) {
         if !model.is_file() {
@@ -87,14 +100,18 @@ impl Describer {
         else {
             return;
         };
-        let (library, stop) = (library.clone(), Arc::clone(&self.stop));
+        let (library, stop, thumbnails) = (
+            library.clone(),
+            Arc::clone(&self.stop),
+            self.thumbnails.clone(),
+        );
         self.rerun.request("glister-themes", move || {
             // Only when nothing else wants the processor or the disk; the
             // decoders' and ONNX Runtime's threads inherit it.
             if let Err(error) = glister_faces::priority::make_current_thread_idle() {
                 eprintln!("glister: tag suggestions run at normal priority: {error}");
             }
-            describe_undescribed(&library, &model, &stop);
+            describe_undescribed(&library, &model, &stop, &thumbnails);
         });
     }
 
@@ -105,7 +122,12 @@ impl Describer {
     }
 }
 
-fn describe_undescribed(library: &Library, model: &Path, stop: &AtomicBool) {
+fn describe_undescribed(
+    library: &Library,
+    model: &Path,
+    stop: &AtomicBool,
+    thumbnails: &ThumbnailCache,
+) {
     let started = Instant::now();
     let pending = library.run(|opened| {
         opened
@@ -146,7 +168,7 @@ fn describe_undescribed(library: &Library, model: &Path, stop: &AtomicBool) {
             }
         }
         let using = threads.min(embedders.len());
-        let themes = describe(&mut embedders[..using], &root, batch);
+        let themes = describe(&mut embedders[..using], &root, batch, thumbnails);
         let count = themes.len();
         let recorded =
             library.run(move |opened| opened.store.record_themes(THEME_EMBEDDER_ID, &themes));
@@ -171,6 +193,7 @@ fn describe(
     embedders: &mut [ThemeEmbedder],
     root: &Path,
     files: &[UnreadFile],
+    thumbnails: &ThumbnailCache,
 ) -> Vec<(MediaItemId, Option<Vec<f32>>)> {
     let share = files.len().div_ceil(embedders.len().max(1)).max(1);
     std::thread::scope(|scope| {
@@ -181,7 +204,7 @@ fn describe(
                 scope.spawn(move || {
                     files
                         .iter()
-                        .filter_map(|file| theme(embedder, root, file))
+                        .filter_map(|file| theme(embedder, root, file, thumbnails))
                         .collect::<Vec<_>>()
                 })
             })
@@ -199,6 +222,7 @@ fn theme(
     embedder: &mut ThemeEmbedder,
     root: &Path,
     file: &UnreadFile,
+    thumbnails: &ThumbnailCache,
 ) -> Option<(MediaItemId, Option<Vec<f32>>)> {
     let path = file.path.resolve(root);
     // The sandboxed decoders report a missing file as one they cannot
@@ -206,7 +230,15 @@ fn theme(
     if !path.is_file() {
         return None;
     }
-    match embedder.embed_file(&path) {
+    // A picture other than a JPEG from its cached thumbnail: one decode
+    // for the grid, Duplicates and this.
+    let key = thumbnail_key(item_id(file.id));
+    let described = match thumbnails.unedited_picture(&key, &path, &gio::Cancellable::new()) {
+        Ok(Some(picture)) => embedder.embed(&picture),
+        Ok(None) => embedder.embed_file(&path),
+        Err(error) => Err(FaceError::Decode(error)),
+    };
+    match described {
         Ok(vector) => Some((file.id, Some(vector.as_slice().to_vec()))),
         Err(FaceError::Decode(ThumbnailError::Decode(_))) => Some((file.id, None)),
         Err(FaceError::Decode(_)) => None,

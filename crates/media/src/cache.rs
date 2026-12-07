@@ -55,6 +55,14 @@ impl SourceFingerprint {
     }
 }
 
+/// What [`ThumbnailCache::write`] does to a thumbnail already there.
+#[derive(Clone, Copy)]
+enum Existing {
+    Replace,
+    /// Keeps it: the grid's, maybe made with the photo's edits, wins.
+    Keep,
+}
+
 #[derive(Clone, Debug)]
 pub struct ThumbnailCache {
     root: PathBuf,
@@ -113,15 +121,68 @@ impl ThumbnailCache {
         image: &Thumbnail,
     ) -> Result<(), ThumbnailError> {
         let jpeg = thumbnail::encode(image, header(key, fingerprint))?;
+        self.write(key, &jpeg, Existing::Replace)
+    }
+
+    /// Writes `jpeg` as the thumbnail for `key`, through a temporary file
+    /// renamed into place.
+    fn write(&self, key: &str, jpeg: &[u8], existing: Existing) -> Result<(), ThumbnailError> {
         let path = self.path_for(key);
         let directory = path.parent().expect("cache paths have a parent");
         fs::create_dir_all(directory)?;
         let mut temporary = tempfile::Builder::new()
             .prefix(".tmp-")
             .tempfile_in(directory)?;
-        temporary.write_all(&jpeg)?;
-        temporary.persist(&path).map_err(|error| error.error)?;
-        Ok(())
+        temporary.write_all(jpeg)?;
+        match existing {
+            Existing::Replace => temporary.persist(&path).map(drop),
+            Existing::Keep => match temporary.persist_noclobber(&path) {
+                Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+                other => other.map(drop),
+            },
+        }
+        .map_err(|error| error.error.into())
+    }
+
+    /// The picture at `path`, upright and unedited, at the cached size, for
+    /// the background jobs that look at a reduced copy (Duplicates'
+    /// signatures, tags' themes): its thumbnail cached under `key` when it
+    /// was made from this version of the file, else one rendered now.
+    ///
+    /// `None` for a JPEG, which decodes in process at a reduced DCT scale
+    /// as fast as this would read the cache. Anything else (a HEIC, a PNG)
+    /// decodes at full size however small the copy asked: once per photo
+    /// for the grid and these jobs together, not once each.
+    ///
+    /// A rendered copy is cached only when `key` has no thumbnail at all,
+    /// even one written meanwhile: one made with the photo's edits shares
+    /// the file, and is left alone.
+    pub fn unedited_picture(
+        &self,
+        key: &str,
+        path: &Path,
+        cancellable: &gio::Cancellable,
+    ) -> Result<Option<Thumbnail>, ThumbnailError> {
+        let mut head = [0; 3];
+        if io::Read::read_exact(&mut fs::File::open(path)?, &mut head).is_ok()
+            && crate::jpeg::is_jpeg(&head)
+        {
+            return Ok(None);
+        }
+        let fingerprint = SourceFingerprint::of(path)?;
+        if let Some(image) = self.load(key, fingerprint) {
+            return Ok(Some(image));
+        }
+        let rendered = thumbnail::render_photo(path, cancellable)?;
+        // Read back through the cache's JPEG, as a later call would read
+        // it: two copies of one picture never differ by which call
+        // rendered it.
+        let jpeg = thumbnail::encode(&rendered, header(key, fingerprint))?;
+        let image = thumbnail::decode(&jpeg).unwrap_or(rendered);
+        // A failed store (disk full, read-only cache) only costs the grid
+        // its own render later.
+        let _ = self.write(key, &jpeg, Existing::Keep);
+        Ok(Some(image))
     }
 
     /// Forgets `key` (its item left the library).
@@ -251,6 +312,61 @@ mod tests {
         cache.remove("item-1").expect("remove");
         cache.remove("item-1").expect("removing twice is fine");
         assert!(cache.load("item-1", touched).is_none());
+    }
+
+    #[test]
+    fn an_unedited_picture_is_read_from_the_cache_or_cached() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let cache = ThumbnailCache::new(dir.path().join("cache"));
+        let samples = crate::synthetic::format_samples().expect("samples");
+        let write = |extension: &str| {
+            let sample = samples
+                .iter()
+                .find(|sample| sample.extension == extension)
+                .expect(extension);
+            let path = dir.path().join(format!("photo.{extension}"));
+            fs::write(&path, &sample.bytes).expect("write");
+            path
+        };
+        let cancellable = gio::Cancellable::new();
+        let picture = |key: &str, path: &Path| {
+            cache
+                .unedited_picture(key, path, &cancellable)
+                .expect("picture")
+        };
+
+        // A JPEG decodes faster in process: nothing read, nothing cached.
+        assert!(picture("jpeg", &write("jpg")).is_none());
+        assert!(!cache.path_for("jpeg").exists());
+
+        // A HEIC is rendered upright, cached, then read from the cache.
+        let heic = write("heic");
+        let rendered = picture("heic", &heic).expect("rendered");
+        assert_eq!((rendered.width, rendered.height), (64, 128));
+        let fingerprint = SourceFingerprint::of(&heic).expect("fingerprint");
+        // The same pixels as the cache gives back.
+        assert_eq!(cache.load("heic", fingerprint), Some(rendered));
+        let marked = Thumbnail {
+            width: 4,
+            height: 4,
+            pixels: vec![9; 48],
+        };
+        cache.store("heic", fingerprint, &marked).expect("store");
+        assert_eq!(
+            picture("heic", &heic),
+            Some(cache.load("heic", fingerprint).expect("hit"))
+        );
+
+        // A thumbnail made with the photo's edits is left in place.
+        let edited = SourceFingerprint {
+            edits: Some(7),
+            ..fingerprint
+        };
+        cache.store("edited", edited, &marked).expect("store");
+        let unedited = picture("edited", &heic).expect("rendered");
+        assert_eq!((unedited.width, unedited.height), (64, 128));
+        assert!(cache.load("edited", edited).is_some());
+        assert!(cache.load("edited", fingerprint).is_none());
     }
 
     #[test]

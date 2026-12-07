@@ -1519,6 +1519,20 @@
   minimum (its first button, short); declined the separator's few pixels reserved while it
   folds (as before). Only Confirm keeps the accent in that group; Use as main face is plain
   (Julien).
+- 2026-12-07: slider knobs on the glass are accent pills; the Edit card and the crop and
+  red-eye bars sit 24 px above the bottom edge (Julien).
+- 2026-12-07: HEIF thumbnails slow at the office (Julien). Measured on synthetic 12 MP HEICs
+  (512 px tiles, as phones write them): about 280 ms each through glycin (its HEIF loader
+  ignores the size asked and decodes in full), about 14.5 a second with 8 renderers, against
+  about 340 a second for JPEGs in process. libheif's ffmpeg decoder is about 30 % faster but
+  libheif prefers libde265 when both are installed. Each such photo was decoded once for the
+  grid, again for Duplicates (128 px) and the tag themes (256 px): these two now read its
+  cached thumbnail, unedited (`ThumbnailCache::unedited_picture`), or render and cache it.
+  JPEGs are unchanged. Signatures from the thumbnail are 1 level from the original's in every
+  test scene. Also found: glycin's shared loader takes the scheduling class of the first
+  thread that used it, so an idle background job can leave thumbnails at idle priority for the
+  session (reproduced). Fable second opinion: fix by a warm-up from a normal thread at start
+  (next commit), not by separate pools, since glycin's own thread pools leak the class too.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

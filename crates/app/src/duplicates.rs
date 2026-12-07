@@ -6,7 +6,9 @@
 //! `glister_library_store`'s `duplicates` module for what a copy is).
 //!
 //! The [`Signer`] decodes each photo not signed yet, newest first, at a
-//! reduced size, on a thread of its own at idle CPU and I/O priority, and
+//! reduced size (a picture other than a JPEG from its cached thumbnail,
+//! `ThumbnailCache::unedited_picture`), on a thread of its own at idle CPU
+//! and I/O priority, and
 //! stores the signatures in batches. The indexer asks it to run once it
 //! has read the files, so new imports are signed too, and tells the
 //! interface after each batch, without reading the timeline again. A
@@ -20,7 +22,7 @@ use glister_domain::{MediaItem, MediaItemId};
 use glister_library_store::{
     LibraryStore, OrientationChanged, PictureSignature, StoreResult, Unmerged, UnreadFile,
 };
-use glister_media::ThumbnailError;
+use glister_media::{ThumbnailCache, ThumbnailError};
 use glister_ui_gtk::source::{
     DuplicateGroup, DuplicateItem, DuplicateRemoval, ItemId, RemovedDuplicates,
 };
@@ -29,7 +31,7 @@ use gtk::gio;
 use crate::{
     details::format_name,
     library::{INDEX_BATCH, Library, Rerun},
-    source::{item_id, media_items},
+    source::{item_id, media_items, thumbnail_key},
 };
 
 /// Signs the photos not signed yet, on a thread of its own at idle
@@ -41,32 +43,43 @@ pub(crate) struct Signer {
     /// Gets a message after each batch stored, so the interface looks for
     /// copies again.
     signed: async_channel::Sender<()>,
+    /// The grid's thumbnails, which sign a picture other than a JPEG.
+    thumbnails: ThumbnailCache,
 }
 
 impl Signer {
-    pub(crate) fn new(signed: async_channel::Sender<()>) -> Self {
+    pub(crate) fn new(signed: async_channel::Sender<()>, thumbnails: ThumbnailCache) -> Self {
         Self {
             rerun: Rerun::default(),
             signed,
+            thumbnails,
         }
     }
 
     /// Signs the photos not signed yet.
     pub(crate) fn request(&self, library: &Library) {
-        let (library, changed) = (library.clone(), self.signed.clone());
+        let (library, changed, thumbnails) = (
+            library.clone(),
+            self.signed.clone(),
+            self.thumbnails.clone(),
+        );
         self.rerun.request("glister-signer", move || {
             // Only when nothing else wants the processor or the disk; the
             // decoders' threads and processes inherit it.
             if let Err(error) = glister_faces::priority::make_current_thread_idle() {
                 eprintln!("glister: the signer runs at normal priority: {error}");
             }
-            sign_unsigned(&library, &changed);
+            sign_unsigned(&library, &changed, &thumbnails);
         });
     }
 }
 
 /// Signs the photos not signed yet.
-fn sign_unsigned(library: &Library, changed: &async_channel::Sender<()>) {
+fn sign_unsigned(
+    library: &Library,
+    changed: &async_channel::Sender<()>,
+    thumbnails: &ThumbnailCache,
+) {
     let started = Instant::now();
     let unsigned = library.run(|opened| {
         opened
@@ -88,7 +101,7 @@ fn sign_unsigned(library: &Library, changed: &async_channel::Sender<()>) {
     for batch in files.chunks(INDEX_BATCH) {
         let signatures: Vec<_> = batch
             .iter()
-            .filter_map(|file| signature(&root, file, &cancellable))
+            .filter_map(|file| signature(&root, file, thumbnails, &cancellable))
             .collect();
         let count = signatures.len();
         let recorded = library.run(move |opened| opened.store.record_signatures(&signatures));
@@ -122,6 +135,7 @@ fn sign_unsigned(library: &Library, changed: &async_channel::Sender<()>) {
 fn signature(
     root: &Path,
     file: &UnreadFile,
+    thumbnails: &ThumbnailCache,
     cancellable: &gio::Cancellable,
 ) -> Option<(MediaItemId, Option<PictureSignature>)> {
     let path = file.path.resolve(root);
@@ -130,7 +144,13 @@ fn signature(
     if !path.is_file() {
         return None;
     }
-    match glister_media::picture_signature(&path, cancellable) {
+    let key = thumbnail_key(item_id(file.id));
+    let signed = match thumbnails.unedited_picture(&key, &path, cancellable) {
+        Ok(Some(picture)) => Ok(glister_media::signature_of(&picture)),
+        Ok(None) => glister_media::picture_signature(&path, cancellable),
+        Err(error) => Err(error),
+    };
+    match signed {
         Ok(signature) => Some((file.id, Some(signature))),
         Err(ThumbnailError::Decode(_)) => Some((file.id, None)),
         Err(ThumbnailError::Io(_) | ThumbnailError::Cancelled) => None,

@@ -49,7 +49,7 @@ use gtk::{gdk, gio, glib, prelude::*};
 use crate::{
     changed,
     details::{item_details, timeline_item},
-    duplicates,
+    duplicates::{self, Signer},
     editor::{self, Editor},
     export,
     folder_import::{self, Failure, ImportError},
@@ -172,9 +172,11 @@ impl StoreSource {
         let expired = cache.clone();
         drop(library.run(move |opened| empty_expired_trash(opened, &expired)));
         let sidecars = SidecarWriter::default();
+        // Each gets a message after each batch of photos signed.
         let (signer, signed) = async_channel::unbounded();
+        let signer = Signer::new(signer, cache.clone());
         let namer = Namer::default();
-        let describer = Describer::default();
+        let describer = Describer::new(cache.clone());
         Self {
             library,
             pool,

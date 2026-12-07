@@ -234,17 +234,16 @@ pub struct Indexer {
 }
 
 impl Indexer {
-    /// `signed` gets a message after each batch of photos signed.
     pub(crate) fn new(
         sidecars: SidecarWriter,
-        signed: async_channel::Sender<()>,
+        signer: Signer,
         namer: Namer,
         describer: Describer,
     ) -> Self {
         Self {
             rerun: Rerun::default(),
             sidecars,
-            signer: Signer::new(signed),
+            signer,
             namer,
             describer,
         }

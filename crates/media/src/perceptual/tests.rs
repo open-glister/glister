@@ -311,3 +311,41 @@ fn a_plain_picture_has_plain_cells() {
     };
     assert_eq!(signature_of(&grey), [100; SIGNATURE_BYTES]);
 }
+
+/// `image` as the thumbnail cache gives it back: at the cached size,
+/// through its JPEG.
+fn cached(image: &Thumbnail) -> Thumbnail {
+    let dir = tempfile::tempdir().expect("dir");
+    let cache = crate::ThumbnailCache::new(dir.path().to_path_buf());
+    let fingerprint = crate::SourceFingerprint {
+        size: 1,
+        mtime_ns: 1,
+        edits: None,
+    };
+    let (width, height) = crate::thumbnail::fit(
+        image.width,
+        image.height,
+        crate::thumbnail::THUMBNAIL_SHORT_EDGE,
+    );
+    let small = resample(&image.pixels, image.width, image.height, width, height);
+    cache.store("item", fingerprint, &small).expect("store");
+    cache.load("item", fingerprint).expect("load")
+}
+
+/// Duplicates signs a picture other than a JPEG from its cached thumbnail
+/// (`ThumbnailCache::unedited_picture`): 1 level from its original's
+/// signature in every scene, so a messenger's copy still matches it and
+/// the next frame of a burst still does not.
+#[test]
+fn a_cached_thumbnail_signs_as_its_original() {
+    let compared = compared(|_, original| cached(original));
+    assert!(compared.iter().all(|(_, by)| *by <= 1), "{compared:?}");
+    for seed in 0..SCENES {
+        let scene = Scene::new(seed);
+        let thumbnail = signature_of(&cached(&photo(&scene)));
+        let messenger = signature_of(&recompressed(&resized(&photo(&scene), 160), 30));
+        assert!(signatures_match(&thumbnail, &messenger), "scene {seed}");
+        let burst = signature_of(&next_frame(&scene, 0.0, 0.01));
+        assert!(!signatures_match(&thumbnail, &burst), "scene {seed}");
+    }
+}
