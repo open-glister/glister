@@ -321,6 +321,11 @@ scrubber {
     color: alpha(@theme_fg_color, 0.55);
 }
 
+/* A header button standing for a feature that is turned off in Settings. */
+.feature-off {
+    opacity: 0.5;
+}
+
 .sidebar-count {
     font-size: 0.9em;
     opacity: 0.7;

@@ -1628,6 +1628,38 @@ impl LibrarySource for StoreSource {
         })
     }
 
+    fn tag_suggestions_enabled(&self) -> LocalFuture<Result<bool, String>> {
+        let read = self
+            .library
+            .run(|opened| opened.store.tag_suggestions_enabled());
+        Box::pin(async move {
+            read.recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot read the settings: {error}"))
+        })
+    }
+
+    fn set_tag_suggestions_enabled(&self, on: bool) -> LocalFuture<Result<(), String>> {
+        let write = self
+            .library
+            .run(move |opened| opened.store.set_tag_suggestions_enabled(on));
+        let (describer, library) = (self.describer.clone(), self.library.clone());
+        Box::pin(async move {
+            write
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot store the setting: {error}"))?;
+            // Turned on: the photos are described from now. Turned off,
+            // the pass under way sees it before its next batch.
+            if on {
+                describer.request(&library);
+            }
+            Ok(())
+        })
+    }
+
     fn remove_all_metadata(&self) -> LocalFuture<Result<bool, String>> {
         let read = self
             .library

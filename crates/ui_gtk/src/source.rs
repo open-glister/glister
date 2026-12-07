@@ -1167,6 +1167,13 @@ pub trait LibrarySource {
 
     fn set_remove_location(&self, on: bool) -> LocalFuture<Result<(), String>>;
 
+    /// Whether tag suggestions are on: the photos are then described in
+    /// the background, so that a tag finds the photos that look like its
+    /// own.
+    fn tag_suggestions_enabled(&self) -> LocalFuture<Result<bool, String>>;
+
+    fn set_tag_suggestions_enabled(&self, on: bool) -> LocalFuture<Result<(), String>>;
+
     /// Whether exported copies carry no metadata at all.
     fn remove_all_metadata(&self) -> LocalFuture<Result<bool, String>>;
 

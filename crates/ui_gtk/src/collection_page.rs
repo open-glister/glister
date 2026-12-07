@@ -165,6 +165,9 @@ fn by_import<'a>(items: impl Iterator<Item = &'a TimelineItem>) -> Vec<TimelineI
     items
 }
 
+/// What a tag says in place of its suggestions while they are off.
+pub const SUGGESTIONS_OFF: &str = "Tag suggestions are off. Turn them on in Settings.";
+
 pub struct CollectionPage {
     /// The pictures, or the hint while there are none.
     pub widget: gtk::Stack,
@@ -178,6 +181,8 @@ pub struct CollectionPage {
     pub delete_tag: gtk::Button,
     /// Opens the tag's suggestions.
     pub suggest: gtk::Button,
+    /// In its place while tag suggestions are off: says so.
+    pub suggest_off: gtk::Button,
     /// Adds the selected suggestions to their tag.
     pub accept_suggestions: gtk::Button,
     pub empty_trash: gtk::Button,
@@ -189,6 +194,7 @@ pub struct CollectionPage {
     pub shrink_progress: gtk::ProgressBar,
     pub stop_shrinking: gtk::Button,
     shown: std::cell::Cell<Option<Collection>>,
+    suggestions_on: std::cell::Cell<bool>,
 }
 
 impl CollectionPage {
@@ -239,6 +245,13 @@ impl CollectionPage {
                 "Find suggestions",
                 "Suggestions",
             ),
+            suggest_off: {
+                let notice =
+                    fitting_icon_button("glister-sparkles-symbolic", "Suggestions are off", "Off");
+                notice.add_css_class("feature-off");
+                notice.set_tooltip_text(Some(SUGGESTIONS_OFF));
+                notice
+            },
             accept_suggestions: gtk::Button::with_label("Add to tag"),
             empty_trash: destructive_button(None, "Empty Trash…"),
             save_search: gtk::Button::with_label("Save as smart album…"),
@@ -246,6 +259,7 @@ impl CollectionPage {
             shrink_progress,
             stop_shrinking,
             shown: std::cell::Cell::new(None),
+            suggestions_on: std::cell::Cell::new(false),
         }
     }
 
@@ -371,6 +385,12 @@ impl CollectionPage {
         });
     }
 
+    /// Tag suggestions were turned on or off: a tag offers them, or says
+    /// they are off ([`Self::header_items`]).
+    pub fn set_suggestions_enabled(&self, on: bool) {
+        self.suggestions_on.set(on);
+    }
+
     /// The page's actions, for the header: `selection`'s, then an event's,
     /// an album's, a tag's, the Trash's or the search's own, or Heavy
     /// pictures' or videos' progress.
@@ -389,7 +409,10 @@ impl CollectionPage {
             }
             Some(Collection::Event(_)) => vec![&self.rename],
             Some(Collection::Search) => vec![&self.save_search],
-            Some(Collection::Tag(_)) => vec![&self.suggest, &self.rename, &self.delete_tag],
+            Some(Collection::Tag(_)) if self.suggestions_on.get() => {
+                vec![&self.suggest, &self.rename, &self.delete_tag]
+            }
+            Some(Collection::Tag(_)) => vec![&self.suggest_off, &self.rename, &self.delete_tag],
             Some(Collection::TagSuggestions(_)) => vec![&self.accept_suggestions],
             Some(Collection::Trash) => vec![&self.empty_trash],
             _ => Vec::new(),

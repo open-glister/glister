@@ -17,7 +17,7 @@ use rusqlite::{Connection, Transaction};
 
 use crate::{
     StoreError, StoreResult,
-    schema::{SCHEMA_V1_SQL, SCHEMA_V2_SQL},
+    schema::{SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL},
 };
 
 struct Migration {
@@ -42,9 +42,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V2_SQL,
         then: None,
     },
+    Migration {
+        version: 3,
+        description: "tag suggestions on or off",
+        sql: SCHEMA_V3_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -375,6 +381,18 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         crate::LibraryStore::open(dir.path().join("library.db")).expect("create");
         assert!(copies(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_version_2_library_upgrades_with_tag_suggestions_off() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 2).expect("version 2");
+        let mut store = crate::LibraryStore::from_connection(connection, None).expect("upgrade");
+
+        assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
+        assert_eq!(store.tag_suggestions_enabled(), Ok(false));
+        store.set_tag_suggestions_enabled(true).expect("on");
+        assert_eq!(store.tag_suggestions_enabled(), Ok(true));
     }
 
     #[test]

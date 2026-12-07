@@ -90,7 +90,7 @@ pub(crate) use heavy::confirmation_text as shrink_confirmation;
 
 use crate::{
     about, albums,
-    collection_page::{Collection, CollectionPage},
+    collection_page::{Collection, CollectionPage, SUGGESTIONS_OFF},
     date_dialog,
     device_source::{Device, DeviceId, DeviceSource},
     duplicates_page::DuplicatesPage,
@@ -3375,6 +3375,11 @@ pub fn build_with(
             navigation.merge_events();
         }
     });
+    let said = notifications.clone();
+    navigation
+        .collection
+        .suggest_off
+        .connect_clicked(move |_| said.show(SUGGESTIONS_OFF));
     let weak = Rc::downgrade(&navigation);
     navigation.collection.suggest.connect_clicked(move |_| {
         if let Some(navigation) = weak.upgrade()
@@ -3482,6 +3487,21 @@ pub fn build_with(
             move |on| {
                 if let Some(navigation) = weak.upgrade() {
                     navigation.remove_all_metadata.set(on);
+                }
+            }
+        },
+        {
+            let weak = Rc::downgrade(&navigation);
+            move |on| {
+                if let Some(navigation) = weak.upgrade() {
+                    navigation.collection.set_suggestions_enabled(on);
+                    if !on {
+                        // Back leads to the tag, not to its suggestions.
+                        navigation
+                            .history
+                            .borrow_mut()
+                            .retain(|page| !matches!(page, Page::TagSuggestions(_)));
+                    }
                 }
             }
         },

@@ -7,7 +7,7 @@
 //! whether exported copies carry no metadata, and whether they list tags; how heavy pictures are
 //! shrunk (`rescaling_settings`) and heavy videos re-encoded
 //! (`video_rescaling_settings`); how many processors background work
-//! uses (`background_settings`); People on or off, the scan's progress,
+//! uses (`background_settings`); tag suggestions on or off; People on or off, the scan's progress,
 //! and deleting every face data.
 
 use std::{cell::RefCell, rc::Rc};
@@ -141,6 +141,27 @@ fn setting_card(
         changed(on);
     });
     card
+}
+
+/// The tag suggestions card; `suggestions` is told whether they are on,
+/// once read and each time it changes.
+fn suggestions_card(
+    source: &Rc<dyn LibrarySource>,
+    notifications: &Notifications,
+    suggestions: impl Fn(bool) + 'static,
+) -> gtk::Box {
+    let store = Rc::clone(source);
+    setting_card(
+        "Suggest photos for tags",
+        "Glister describes each photo locally, on this computer, in the background, so \
+         that a tag can find the photos that look like its own. The first pass over a \
+         large library takes a while. Turned off, what it described is kept.",
+        source.tag_suggestions_enabled(),
+        false,
+        move |on| store.set_tag_suggestions_enabled(on),
+        notifications,
+        suggestions,
+    )
 }
 
 /// The browsing card: whether a video plays in its tile while the pointer
@@ -288,8 +309,8 @@ impl SettingsPage {
     /// once how heavy pictures or videos are shrunk changed; `location`
     /// whether shared copies leave without their location, and
     /// `all_metadata` whether exported copies carry no metadata, once read
-    /// and on each change. Without `people`, the page has no People
-    /// section.
+    /// and on each change; `suggestions` whether tag suggestions are on,
+    /// likewise. Without `people`, the page has no People section.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         source: Rc<dyn LibrarySource>,
@@ -302,6 +323,7 @@ impl SettingsPage {
         rescaled: impl Fn() + 'static,
         location: impl Fn(bool) + 'static,
         all_metadata: impl Fn(bool) + 'static,
+        suggestions: impl Fn(bool) + 'static,
     ) -> Rc<Self> {
         let (row, switch) = switch_row("Recognise people");
         let status = gtk::Label::new(None);
@@ -349,6 +371,8 @@ impl SettingsPage {
         }
         content.append(&heading("Background work"));
         content.append(&background_card(&source, notifications));
+        content.append(&heading("Tag suggestions"));
+        content.append(&suggestions_card(&source, notifications, suggestions));
         if people.is_some() {
             content.append(&heading("People"));
             content.append(&card);

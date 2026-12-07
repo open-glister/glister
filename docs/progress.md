@@ -1574,6 +1574,12 @@
   that panicked left the pass waiting for ever, fixed (the worker exits); declined: GLib debug
   messages on the worker's output, starting with fewer models when one fails to load, running
   on when idle priority is refused (the face worker does not either).
+- 2026-12-07: tag suggestions have a switch in Settings (#87, Julien), off in a new library and,
+  through migration 3 (`preferences.tag_suggestions`), in an existing one: nothing is described
+  until it is turned on, and what was described is kept. The pass reads the setting before each
+  batch. While they are off a tag shows a dimmed "Suggestions are off" in place of "Find
+  suggestions", and while People is off the viewer shows a dimmed face button in place of "Faces
+  in this photo"; both say where to turn the feature on, through the notification path.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

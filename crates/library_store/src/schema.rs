@@ -562,6 +562,14 @@ INSERT INTO face_index (id) VALUES (1);
 INSERT INTO preferences (id) VALUES (1);
 "#;
 
+/// Migration 3: tag suggestions on or off (`crate::themes`).
+pub(crate) const SCHEMA_V3_SQL: &str = r#"
+-- 1 when the user turned tag suggestions on: the photos are then described
+-- in the background (photo_themes). 0, the default: none is described, and
+-- what was described is kept.
+ALTER TABLE preferences ADD COLUMN tag_suggestions INTEGER NOT NULL DEFAULT 0 CHECK (tag_suggestions IN (0, 1));
+"#;
+
 /// Migration 2: the edits made in Glister (`crate::photo_edits`).
 pub(crate) const SCHEMA_V2_SQL: &str = r#"
 -- A photo's edits made in Glister, in the form Shotwell stores its own

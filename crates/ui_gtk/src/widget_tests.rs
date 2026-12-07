@@ -100,6 +100,7 @@ struct SmallLibrary {
     export_tags: Cell<bool>,
     remove_location: Cell<bool>,
     remove_all_metadata: Cell<bool>,
+    tag_suggestions: Cell<bool>,
     play_videos_on_hover: Cell<bool>,
     background_usage: Cell<crate::source::BackgroundUsage>,
     person_page_faces: Cell<bool>,
@@ -227,6 +228,7 @@ impl SmallLibrary {
             export_tags: Cell::new(false),
             remove_location: Cell::new(true),
             remove_all_metadata: Cell::new(false),
+            tag_suggestions: Cell::new(true),
             play_videos_on_hover: Cell::new(true),
             background_usage: Cell::default(),
             person_page_faces: Cell::new(false),
@@ -645,6 +647,15 @@ impl LibrarySource for SmallLibrary {
 
     fn set_remove_location(&self, on: bool) -> LocalFuture<Result<(), String>> {
         self.remove_location.set(on);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn tag_suggestions_enabled(&self) -> LocalFuture<Result<bool, String>> {
+        Box::pin(std::future::ready(Ok(self.tag_suggestions.get())))
+    }
+
+    fn set_tag_suggestions_enabled(&self, on: bool) -> LocalFuture<Result<(), String>> {
+        self.tag_suggestions.set(on);
         Box::pin(std::future::ready(Ok(())))
     }
 
@@ -2877,6 +2888,76 @@ fn the_viewer_keeps_the_focus_and_gives_it_back() {
         GtkWindowExt::focus(&window),
         Some(view.clone().upcast::<gtk::Widget>())
     );
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// Turns off the Settings switch whose row is titled `title`, then
+/// leaves Settings.
+fn turn_off_in_settings(window: &gtk::ApplicationWindow, root: &gtk::Widget, title: &str) {
+    WidgetExt::activate_action(window, "win.settings", None).expect("settings");
+    run_for(Duration::from_millis(100));
+    descendants::<gtk::Switch>(root)
+        .into_iter()
+        .find(|switch| {
+            switch.is_drawable() && switch.parent().is_some_and(|row| label_shown(&row, title))
+        })
+        .expect("the switch")
+        .set_active(false);
+    run_for(Duration::from_millis(100));
+    press_escape(window);
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_tag_says_that_suggestions_are_off_instead_of_offering_them() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(8)));
+    let all: Vec<ItemId> = library.items.iter().map(|item| item.id).collect();
+    library.tags.create("Cars", None, &all[..3]).expect("Cars");
+    let (window, root) = small_window(Rc::clone(&library));
+
+    turn_off_in_settings(&window, &root, "Suggest photos for tags");
+    assert!(!library.tag_suggestions.get());
+    choose_in_sidebar(&root, "Cars");
+    assert!(header_button(&root, "Find suggestions").is_none());
+    let notice = header_button(&root, "Suggestions are off").expect("the notice");
+    assert!(!label_shown(&root, crate::collection_page::SUGGESTIONS_OFF));
+    notice.emit_clicked();
+    run_for(Duration::from_millis(50));
+    assert!(label_shown(&root, crate::collection_page::SUGGESTIONS_OFF));
+    assert!(label_shown(&root, "Cars"), "still on the tag");
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn the_viewer_says_that_people_is_off_instead_of_offering_faces() {
+    const PEOPLE_OFF: &str = "People is off. Turn it on in Settings to see the faces in a photo.";
+    let items = generate_items(20, 7);
+    let (window, root) = people_window(Rc::new(FakePeople::new(&items)));
+    let notice = || {
+        descendants::<gtk::Button>(&root)
+            .into_iter()
+            .find(|button| button.tooltip_text().as_deref() == Some(PEOPLE_OFF))
+            .expect("the notice")
+    };
+    let faces = || {
+        descendants::<gtk::ToggleButton>(&root)
+            .into_iter()
+            .find(|button| button.tooltip_text().as_deref() == Some("Faces in this photo"))
+            .expect("the faces toggle")
+    };
+
+    open_first_photo(&root);
+    assert!(faces().is_visible() && !notice().is_visible());
+    press_escape(&window);
+    turn_off_in_settings(&window, &root, "Recognise people");
+    open_first_photo(&root);
+    assert!(!faces().is_visible() && notice().is_visible());
+    notice().emit_clicked();
+    run_for(Duration::from_millis(50));
+    assert!(label_shown(&root, PEOPLE_OFF));
+    assert!(viewer_shown(&root));
     window.close();
     run_for(Duration::from_millis(50));
 }

@@ -12,7 +12,8 @@
 //! each batch, at idle CPU and I/O priority. The indexer asks it to run once it has read the
 //! files, so new imports are described too. A photo that cannot be
 //! decoded is recorded as such; one whose file is not there now is tried
-//! again next time. Without the model, nothing is described.
+//! again next time. Nothing is described without the model, nor while
+//! tag suggestions are off in the settings: what was described is kept.
 //!
 //! [`suggestions`] ranks the photos without a tag by how much they look
 //! like the photos that have it: the mean of their [`CLOSEST`] best
@@ -126,6 +127,9 @@ fn describe_undescribed(
     stop: &AtomicBool,
     thumbnails: &ThumbnailCache,
 ) {
+    if !enabled(library) {
+        return;
+    }
     let started = Instant::now();
     let pending = library.run(|opened| {
         opened
@@ -147,7 +151,8 @@ fn describe_undescribed(
     let mut worker: Option<Worker> = None;
     let mut described = 0;
     for batch in files.chunks(INDEX_BATCH) {
-        if stop.load(Ordering::Relaxed) {
+        // Turned off meanwhile: the rest waits to be turned on.
+        if stop.load(Ordering::Relaxed) || !enabled(library) {
             break;
         }
         // The setting is read again before each batch: a worker started
@@ -192,6 +197,14 @@ fn describe_undescribed(
         files.len(),
         started.elapsed().as_secs_f64() * 1000.0
     );
+}
+
+/// Whether tag suggestions are on in the settings.
+fn enabled(library: &Library) -> bool {
+    library
+        .run(|opened| opened.store.tag_suggestions_enabled())
+        .recv_blocking()
+        .is_ok_and(|enabled| enabled.unwrap_or(false))
 }
 
 /// What to record of photos: each one's theme, or none if it cannot be

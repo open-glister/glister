@@ -18,6 +18,22 @@ use glister_domain::MediaItemId;
 pub const THEME_VALUES: usize = 384;
 
 impl LibraryStore {
+    /// Whether the user turned tag suggestions on. Off in a new library.
+    pub fn tag_suggestions_enabled(&self) -> StoreResult<bool> {
+        Ok(self
+            .connection
+            .query_row("SELECT tag_suggestions FROM preferences", [], |row| {
+                row.get(0)
+            })?)
+    }
+
+    /// Turning them off keeps what was described.
+    pub fn set_tag_suggestions_enabled(&mut self, on: bool) -> StoreResult<()> {
+        self.connection
+            .execute("UPDATE preferences SET tag_suggestions = ?1", [on])?;
+        Ok(())
+    }
+
     /// The photos out of the Trash without a theme by `embedder`: the
     /// tagged ones first, the examples every tag's suggestions start from,
     /// then newest first, so the top of the timeline comes first.

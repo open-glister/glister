@@ -97,6 +97,9 @@ use crate::{
     video_player::VideoPlayback,
 };
 
+/// What the viewer says in place of "Faces in this photo" while People
+/// is off.
+const PEOPLE_OFF: &str = "People is off. Turn it on in Settings to see the faces in a photo.";
 /// How long the header stays without pointer movement.
 const HEADER_IDLE: Duration = Duration::from_secs(1);
 
@@ -234,6 +237,8 @@ pub struct Viewer {
     header: gtk::WindowHandle,
     title: gtk::Label,
     faces_button: gtk::ToggleButton,
+    /// In its place while People is off: says so.
+    faces_off: gtk::Button,
     info_button: gtk::ToggleButton,
     /// Rotate the photo shown.
     rotate: RotateButtons,
@@ -327,11 +332,16 @@ impl Viewer {
         picture.update_relation(&[gtk::accessible::Relation::LabelledBy(&[title.upcast_ref()])]);
         let faces_button = toggle("auth-face-symbolic", "Faces in this photo");
         faces_button.set_visible(false);
+        let faces_off = icon_button("auth-face-symbolic", PEOPLE_OFF);
+        faces_off.add_css_class("feature-off");
+        faces_off.set_focus_on_click(false);
+        faces_off.set_visible(false);
         let info_button = toggle("help-about-symbolic", "Information");
         let rotate = RotateButtons::default();
         let controls = view_controls();
         controls.append(&rotate.widget);
         controls.append(&faces_button);
+        controls.append(&faces_off);
         controls.append(&info_button);
         let header_controls = controls.clone();
         let heart = gtk::Button::from_icon_name("glister-heart-outline-symbolic");
@@ -459,6 +469,7 @@ impl Viewer {
             header,
             title,
             faces_button,
+            faces_off,
             info_button,
             rotate,
             rotatable: Cell::new(true),
@@ -1178,6 +1189,9 @@ impl Viewer {
                 back();
             }
         });
+        let notifications = self.notifications.clone();
+        self.faces_off
+            .connect_clicked(move |_| notifications.show(PEOPLE_OFF));
         let weak = Rc::downgrade(self);
         self.faces_button.connect_toggled(move |button| {
             if let Some(viewer) = weak.upgrade() {
@@ -2054,11 +2068,13 @@ impl Viewer {
         let photo = self
             .current()
             .is_some_and(|item| item.kind == MediaKind::Photo);
-        let available = self.faces.is_some() && self.people_on.get() && photo;
+        let offered = self.faces.is_some() && photo;
+        let available = offered && self.people_on.get();
         if !available {
             self.faces_button.set_active(false);
         }
         self.faces_button.set_visible(available);
+        self.faces_off.set_visible(offered && !available);
     }
 
     /// Reads the inspector's facts about the item, while it is shown.
