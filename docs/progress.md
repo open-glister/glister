@@ -1559,6 +1559,21 @@
   scroll controller on the pages stack, so the page does not scroll meanwhile; the viewer, an
   overlay outside it, keeps its own Ctrl + scroll zoom. Checked with real wheel events under
   Xvfb. Sol review: the test now checks the controller's handler is connected.
+- 2026-12-07: memory of the main process (Julien: about 3 GB, never given back). Cause: the
+  tag-suggestion pass loaded one DINOv2 model per background thread in the window's process and
+  decoded there; glibc then kept what was freed in its per-thread arenas. The pass now runs in
+  `glister-themes-worker` (JSON lines on pipes, a model per thread, idle priority), started for
+  a pass and gone with it; a worker that dies ends the pass, and the photos left are described
+  at the next start. Measured (3,000 synthetic photos, JPEGs of 4 to 6 MB, Xvfb, release,
+  balanced, AC, load average 12 to 16 from other agents, 10 background threads), anonymous
+  memory of `glister`: 2.04 GB while describing and 1.24 GB after, now 0.57 GB and 0.56 GB, as
+  without the model; the pass takes 124 to 133 s (131 s before). The worker holds about 1.4 GB
+  while it runs. Tried and dropped: fixed glibc thresholds (`M_MMAP_THRESHOLD` 128 KiB: 0.26 GB
+  after, but warm thumbnails 2,100 → 1,200/s), `arena_max` 2 or 4 (more kept), one model fed
+  batches in process (1.31 GB after, the pass 181 s). Review (gpt-6.2-astra): a worker thread
+  that panicked left the pass waiting for ever, fixed (the worker exits); declined: GLib debug
+  messages on the worker's output, starting with fewer models when one fails to load, running
+  on when idle priority is refused (the face worker does not either).
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

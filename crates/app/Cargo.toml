@@ -41,6 +41,8 @@ assets = [
     ["target/release/glister", "usr/bin/", "755"],
     # The face scanner starts the worker found beside `glister`.
     ["target/release/glister-faces-worker", "usr/bin/", "755"],
+    # Tag suggestions start theirs the same way.
+    ["target/release/glister-themes-worker", "usr/bin/", "755"],
     ["../../data/io.github.open_glister.glister.desktop", "usr/share/applications/", "644"],
     ["../../data/icons/hicolor/scalable/apps/io.github.open_glister.glister.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
     # Fetched, not committed: `cargo xtask fetch-models` and

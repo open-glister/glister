@@ -71,7 +71,7 @@ pub enum Response {
 }
 
 /// A path as its raw bytes.
-mod path_bytes {
+pub(crate) mod path_bytes {
     use std::ffi::OsString;
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     use std::path::{Path, PathBuf};

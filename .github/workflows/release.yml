@@ -149,11 +149,12 @@ jobs:
           set -euo pipefail
           test -x /usr/bin/glister
           test -x /usr/bin/glister-faces-worker
+          test -x /usr/bin/glister-themes-worker
           test -f /usr/share/applications/io.github.open_glister.glister.desktop
           test -f /usr/share/icons/hicolor/scalable/apps/io.github.open_glister.glister.svg
           test -f /usr/share/glister/places.bin
           ls /usr/share/glister/models/*.onnx
-          if ldd /usr/bin/glister /usr/bin/glister-faces-worker | grep 'not found'; then
+          if ldd /usr/bin/glister /usr/bin/glister-faces-worker /usr/bin/glister-themes-worker | grep 'not found'; then
             exit 1
           fi
           # Loaded at run time, so not seen by ldd.

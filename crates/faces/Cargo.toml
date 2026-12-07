@@ -15,6 +15,10 @@ path = "src/lib.rs"
 name = "glister-faces-worker"
 path = "src/bin/worker.rs"
 
+[[bin]]
+name = "glister-themes-worker"
+path = "src/bin/themes_worker.rs"
+
 [dependencies]
 # Downscales photos for detection (SIMD, pure Rust; glister-media uses it too).
 fast_image_resize = "6.2"

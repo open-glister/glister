@@ -5,9 +5,11 @@
 //! and the photos that look like a tag's own.
 //!
 //! The [`Describer`] gives each photo out of the Trash a theme vector
-//! (`glister_faces::theme`), newest first, on as many threads as "Settings
-//! → Background work" gives, read again before each batch, at idle CPU
-//! and I/O priority. The indexer asks it to run once it has read the
+//! (`glister_faces::theme`), newest first, in a `glister-themes-worker`
+//! process that lives as long as the pass: what the models and the
+//! decoding held goes back to the system with it. The worker runs as
+//! many threads as "Settings → Background work" gives, read again before
+//! each batch, at idle CPU and I/O priority. The indexer asks it to run once it has read the
 //! files, so new imports are described too. A photo that cannot be
 //! decoded is recorded as such; one whose file is not there now is tried
 //! again next time. Without the model, nothing is described.
@@ -22,7 +24,9 @@
 //! scoring [`MIN_SIMILARITY`] are offered.
 
 use std::{
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -31,19 +35,18 @@ use std::{
 };
 
 use glister_domain::MediaItemId;
-use glister_faces::{
-    FaceError,
-    theme::{THEME_EMBEDDER_ID, ThemeEmbedder},
-};
+use glister_faces::theme::{self, Describe, Described, THEME_EMBEDDER_ID, Theme};
 use glister_library_store::{LibraryStore, StoreResult, UnreadFile};
-use glister_media::{ThumbnailCache, ThumbnailError};
-use gtk::gio;
+use glister_media::ThumbnailCache;
 
 use crate::{
     heavy::background_threads,
     library::{INDEX_BATCH, Library, Rerun},
     source::{item_id, thumbnail_key},
 };
+
+/// The worker executable, installed beside `glister`.
+const WORKER_NAME: &str = "glister-themes-worker";
 
 /// The tag's photos a candidate is compared with, its closest ones.
 pub(crate) const CLOSEST: usize = 3;
@@ -54,9 +57,9 @@ pub(crate) const MIN_SIMILARITY: f32 = 0.7;
 /// Photos offered at most at once, best first: more than a review takes.
 pub(crate) const MAX_SUGGESTIONS: usize = 200;
 
-/// Describes the photos not described yet, on threads of its own at idle
-/// priority. One pass runs at a time: asked while it runs, it looks again
-/// once done.
+/// Describes the photos not described yet, in a `glister-themes-worker`
+/// process at idle priority. One pass runs at a time: asked while it
+/// runs, it looks again once done.
 #[derive(Clone)]
 pub(crate) struct Describer {
     rerun: Rerun,
@@ -106,11 +109,6 @@ impl Describer {
             self.thumbnails.clone(),
         );
         self.rerun.request("glister-themes", move || {
-            // Only when nothing else wants the processor or the disk; the
-            // decoders' and ONNX Runtime's threads inherit it.
-            if let Err(error) = glister_faces::priority::make_current_thread_idle() {
-                eprintln!("glister: tag suggestions run at normal priority: {error}");
-            }
             describe_undescribed(&library, &model, &stop, &thumbnails);
         });
     }
@@ -146,29 +144,33 @@ fn describe_undescribed(
     if files.is_empty() {
         return;
     }
-    // One model per thread; more are loaded when the setting asks for more.
-    let mut embedders: Vec<ThemeEmbedder> = Vec::new();
+    let mut worker: Option<Worker> = None;
     let mut described = 0;
     for batch in files.chunks(INDEX_BATCH) {
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        // A model per photo at most: an import of one photo loads one.
-        let threads = background_threads(library).min(batch.len());
-        while embedders.len() < threads {
-            match ThemeEmbedder::new(model, 1) {
-                Ok(embedder) => embedders.push(embedder),
+        // The setting is read again before each batch: a worker started
+        // for another number of threads is replaced.
+        let threads = background_threads(library);
+        if worker
+            .as_ref()
+            .is_some_and(|worker| worker.threads != threads)
+        {
+            worker = None;
+        }
+        let worker = match &mut worker {
+            Some(worker) => worker,
+            // A model per photo at most: an import of one photo loads one.
+            none => match Worker::start(model, thumbnails, threads, batch.len()) {
+                Ok(worker) => none.insert(worker),
                 Err(error) => {
-                    eprintln!("glister: cannot load the theme model: {error}");
-                    if embedders.is_empty() {
-                        return;
-                    }
+                    eprintln!("glister: cannot start {WORKER_NAME}: {error}");
                     break;
                 }
-            }
-        }
-        let using = threads.min(embedders.len());
-        let themes = describe(&mut embedders[..using], &root, batch, thumbnails);
+            },
+        };
+        let (themes, complete) = worker.describe(&root, batch);
         let count = themes.len();
         let recorded =
             library.run(move |opened| opened.store.record_themes(THEME_EMBEDDER_ID, &themes));
@@ -180,6 +182,10 @@ fn describe_undescribed(
             }
             Err(_) => break,
         }
+        if !complete {
+            eprintln!("glister: {WORKER_NAME} stopped: the photos left are described next time");
+            break;
+        }
     }
     glister_profiler::profile!(
         "themes: {described} of {} photos described in {:.0}ms",
@@ -188,64 +194,105 @@ fn describe_undescribed(
     );
 }
 
-/// The themes of `files`, shared among `embedders`, one thread each.
-fn describe(
-    embedders: &mut [ThemeEmbedder],
-    root: &Path,
-    files: &[UnreadFile],
-    thumbnails: &ThumbnailCache,
-) -> Vec<(MediaItemId, Option<Vec<f32>>)> {
-    let share = files.len().div_ceil(embedders.len().max(1)).max(1);
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = embedders
-            .iter_mut()
-            .zip(files.chunks(share))
-            .map(|(embedder, files)| {
-                scope.spawn(move || {
-                    files
-                        .iter()
-                        .filter_map(|file| theme(embedder, root, file, thumbnails))
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|handle| handle.join().unwrap_or_default())
-            .collect()
-    })
+/// What to record of photos: each one's theme, or none if it cannot be
+/// decoded.
+type Themes = Vec<(MediaItemId, Option<Vec<f32>>)>;
+
+/// A `glister-themes-worker` process: dropping this closes its input,
+/// which ends it, and waits for it.
+struct Worker {
+    child: Child,
+    requests: Option<ChildStdin>,
+    answers: BufReader<ChildStdout>,
+    /// What "Settings → Background work" gave when it started.
+    threads: usize,
 }
 
-/// What to record of `file`: its theme, or none if it cannot be decoded;
-/// nothing if it cannot be read now.
-fn theme(
-    embedder: &mut ThemeEmbedder,
-    root: &Path,
-    file: &UnreadFile,
-    thumbnails: &ThumbnailCache,
-) -> Option<(MediaItemId, Option<Vec<f32>>)> {
-    let path = file.path.resolve(root);
-    // The sandboxed decoders report a missing file as one they cannot
-    // decode: it is tried again next time instead.
-    if !path.is_file() {
-        return None;
+impl Worker {
+    /// Starts the worker beside the running executable, with a model per
+    /// thread, `photos` at most.
+    fn start(
+        model: &Path,
+        thumbnails: &ThumbnailCache,
+        threads: usize,
+        photos: usize,
+    ) -> std::io::Result<Self> {
+        let mut child = Command::new(std::env::current_exe()?.with_file_name(WORKER_NAME))
+            .arg("--model")
+            .arg(model)
+            .arg("--thumbnails")
+            .arg(thumbnails.root())
+            .arg("--threads")
+            .arg(threads.min(photos).max(1).to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        Ok(Self {
+            requests: child.stdin.take(),
+            answers: BufReader::new(child.stdout.take().expect("piped")),
+            child,
+            threads,
+        })
     }
-    // A picture other than a JPEG from its cached thumbnail: one decode
-    // for the grid, Duplicates and this.
-    let key = thumbnail_key(item_id(file.id));
-    let described = match thumbnails.unedited_picture(&key, &path, &gio::Cancellable::new()) {
-        Ok(Some(picture)) => embedder.embed(&picture),
-        Ok(None) => embedder.embed_file(&path),
-        Err(error) => Err(FaceError::Decode(error)),
-    };
-    match described {
-        Ok(vector) => Some((file.id, Some(vector.as_slice().to_vec()))),
-        Err(FaceError::Decode(ThumbnailError::Decode(_))) => Some((file.id, None)),
-        Err(FaceError::Decode(_)) => None,
-        Err(error) => {
-            eprintln!("glister: the theme model failed: {error}");
-            None
-        }
+
+    /// What to record of `files`: a photo's theme, or none if it cannot
+    /// be decoded; nothing if it cannot be read now. And whether the
+    /// worker answered for every file: it did not if it died.
+    fn describe(&mut self, root: &Path, files: &[UnreadFile]) -> (Themes, bool) {
+        let (Some(requests), answers, child) =
+            (self.requests.as_mut(), &mut self.answers, &mut self.child)
+        else {
+            return (Vec::new(), false);
+        };
+        let mut themes = Vec::with_capacity(files.len());
+        // Sent from a thread of its own: the worker answers the first
+        // photos while the last are still being sent, and neither pipe
+        // may fill while its other end waits.
+        let complete = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                for (id, file) in (0..).zip(files) {
+                    let request = Describe {
+                        id,
+                        path: file.path.resolve(root),
+                        key: thumbnail_key(item_id(file.id)),
+                    };
+                    // A worker that died takes nothing more.
+                    if requests.write_all(&theme::line(&request)).is_err() {
+                        break;
+                    }
+                }
+            });
+            let mut line = String::new();
+            for _ in files {
+                line.clear();
+                let answer = match answers.read_line(&mut line) {
+                    Ok(read) if read > 0 => theme::message::<Described>(&line),
+                    _ => None,
+                };
+                let Some((file, theme)) = answer.and_then(|answer| {
+                    Some((files.get(usize::try_from(answer.id).ok()?)?, answer.theme))
+                }) else {
+                    // Its output ended, or is not an answer. Killed, it
+                    // takes no request either, which ends the sending.
+                    let _ = child.kill();
+                    return false;
+                };
+                match theme {
+                    Theme::Vector(vector) => themes.push((file.id, Some(vector))),
+                    Theme::Undecodable => themes.push((file.id, None)),
+                    Theme::Unread => {}
+                }
+            }
+            true
+        });
+        (themes, complete)
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.requests = None;
+        let _ = self.child.wait();
     }
 }
 

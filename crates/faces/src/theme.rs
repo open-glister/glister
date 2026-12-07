@@ -11,14 +11,63 @@
 //! deviation. The vector is the class token of the model's normalised
 //! last hidden state (what Transformers calls its pooled output), 384
 //! values, scaled to unit length.
+//!
+//! The application never loads the model: it starts
+//! `glister-themes-worker` for a pass and sends it one [`Describe`] per
+//! line, a JSON object; the worker answers each with one [`Described`]
+//! line carrying the same `id`, in completion order, and exits once its
+//! input closes. What the pass held goes back to the system with it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use fast_image_resize as resize;
 use glister_media::Thumbnail;
 use ort::{session::Session, value::TensorRef};
+use serde::{Deserialize, Serialize};
 
 use crate::{Embedding, FaceError};
+
+/// A photo for `glister-themes-worker` to describe.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Describe {
+    pub id: u64,
+    /// As bytes: Linux file names need not be UTF-8.
+    #[serde(with = "crate::protocol::path_bytes")]
+    pub path: PathBuf,
+    /// The photo's key in the thumbnail cache, which describes a picture
+    /// other than a JPEG.
+    pub key: String,
+}
+
+/// The worker's answer to a [`Describe`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Described {
+    pub id: u64,
+    pub theme: Theme,
+}
+
+/// What the worker found of a photo.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    Vector(Vec<f32>),
+    /// The photo cannot be decoded: not to be tried again.
+    Undecodable,
+    /// The photo could not be read now: to be tried again.
+    Unread,
+}
+
+/// A message as its line.
+pub fn line(message: &impl Serialize) -> Vec<u8> {
+    let mut line = serde_json::to_vec(message).expect("messages serialise");
+    line.push(b'\n');
+    line
+}
+
+/// The message `line` holds, if it is one.
+pub fn message<T: for<'de> Deserialize<'de>>(line: &str) -> Option<T> {
+    serde_json::from_str(line).ok()
+}
 
 /// Identifies the model and its preprocessing: vectors of different
 /// identifiers are not comparable.
@@ -119,6 +168,30 @@ fn model_input(image: &Thumbnail) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn messages_round_trip_as_lines() {
+        use std::os::unix::ffi::OsStrExt;
+        let request = Describe {
+            id: 7,
+            // Not UTF-8: Latin-1 "café".
+            path: PathBuf::from(std::ffi::OsStr::from_bytes(b"/photos/caf\xe9.jpg")),
+            key: "item-7".into(),
+        };
+        let sent = String::from_utf8(line(&request)).expect("JSON is UTF-8");
+        assert!(sent.ends_with('\n') && !sent.trim_end().contains('\n'));
+        assert_eq!(message::<Describe>(&sent), Some(request));
+        for theme in [
+            Theme::Vector(vec![0.25, -1.0e-7, 0.123_456_79]),
+            Theme::Undecodable,
+            Theme::Unread,
+        ] {
+            let answer = Described { id: 7, theme };
+            let sent = String::from_utf8(line(&answer)).expect("JSON is UTF-8");
+            assert_eq!(message::<Described>(&sent), Some(answer));
+        }
+        assert_eq!(message::<Described>("not an answer\n"), None);
+    }
 
     #[test]
     fn the_model_sees_the_centre_square() {

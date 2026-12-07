@@ -14,7 +14,7 @@ One package holds everything:
 
 | Installed | What |
 |---|---|
-| `/usr/bin/glister`, `/usr/bin/glister-faces-worker` | The application and its face worker |
+| `/usr/bin/glister`, `/usr/bin/glister-faces-worker`, `/usr/bin/glister-themes-worker` | The application, its face worker and its tag-suggestion worker |
 | `/usr/share/glister/models/` | The two face models and the theme model (`docs/models.md`), about 128 MB |
 | `/usr/share/glister/places.bin` | The place index (`docs/places.md`) |
 | `/usr/share/doc/glister/NOTICE` | The notices GeoNames and the models require |
