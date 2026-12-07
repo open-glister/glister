@@ -1496,7 +1496,7 @@
   an Export-style render swapped in through "Replace with…", the original to the Trash (never
   deleted at once), Motion Photo treated as a video, Ultra HDR as an ordinary photo where
   possible. Open: output format and quality (the reason for the delay), the original's camera
-  fields, clearing the rotation once baked, and #82. Dedicated issue split from #27, pending.
+  fields, clearing the rotation once baked, and #82. Issue #84, split from #27.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
