@@ -1092,6 +1092,7 @@ fn read_facts() -> FileFacts {
         sidecar_title: None,
         sidecar_comment: None,
         sidecar_orientation: None,
+        sidecar_edits: None,
     }
 }
 

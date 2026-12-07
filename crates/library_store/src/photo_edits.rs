@@ -397,6 +397,51 @@ mod tests {
     }
 
     #[test]
+    fn a_sidecars_edits_are_taken_unless_glister_holds_some() {
+        let mut store = LibraryStore::open_in_memory().expect("store");
+        store
+            .merge_shotwell(&crate::tests::shotwell_batch(), Path::new("/shotwell"))
+            .expect("merge");
+        let (first, second) = (imported(&store, 1), imported(&store, 2));
+        let reverted = store
+            .set_edits(second, "", Orientation::Normal)
+            .expect("revert")
+            .expect("a photo");
+        let crop = "[crop]\nleft=1\ntop=2\nright=30\nbottom=40\n\n";
+        let read = |id| {
+            (
+                id,
+                crate::FileFacts {
+                    sidecar_edits: Some(crop.to_owned()),
+                    ..crate::FileFacts::default()
+                },
+            )
+        };
+        let changed = store
+            .record_file_facts(&[read(first), read(second)], &jiff::tz::TimeZone::UTC)
+            .expect("read");
+        assert!(changed, "shown otherwise");
+
+        assert_eq!(shown(&store, first), Some((crop.to_owned(), true)));
+        assert_eq!(shown(&store, second), Some((String::new(), true)));
+        assert_eq!(
+            store
+                .edited_photo(second)
+                .expect("edit")
+                .map(|photo| photo.transformations),
+            reverted.after.transformations
+        );
+        // Its sidecar holds them already.
+        assert!(
+            store
+                .sidecars_due()
+                .expect("due")
+                .iter()
+                .all(|due| due.wanted.transformations == due.written.transformations)
+        );
+    }
+
+    #[test]
     fn a_photo_shown_as_its_file_is_edited_in_that_orientation() {
         let mut store = LibraryStore::open_in_memory().expect("store");
         let mut batch = crate::tests::shotwell_batch();

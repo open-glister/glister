@@ -4,6 +4,8 @@
 //! XMP packet reading: simple properties (in attribute or element form) and
 //! the GContainer directory, matched by namespace URI.
 
+use glister_shotwell_edits::{Adjustments, CropBox, Edits, RedEye};
+
 use super::{CaptureTime, Orientation};
 
 const NS_RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
@@ -14,6 +16,8 @@ pub(crate) const NS_TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
 pub(crate) const NS_PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
 pub(crate) const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
 pub(crate) const NS_LIGHTROOM: &str = "http://ns.adobe.com/lightroom/1.0/";
+/// Glister's namespace, where it writes a photo's edits.
+const NS_GLISTER: &str = "https://open-glister.github.io/glister/ns/edits/1.0/";
 const NS_XML: &str = "http://www.w3.org/XML/1998/namespace";
 /// Adobe gain map namespace used by Ultra HDR.
 pub(crate) const NS_HDRGM: &str = "http://ns.adobe.com/hdr-gain-map/1.0/";
@@ -249,6 +253,72 @@ impl Xmp {
         self.description
             .as_deref()
             .filter(|description| !description.trim().is_empty())
+    }
+
+    /// The edits an XMP sidecar states under Glister's namespace, as
+    /// Shotwell's `transformations` text: `glister:Straighten` in degrees,
+    /// `glister:Crop` (`left top right bottom`), `glister:RedEyes`
+    /// (`x,y,radius` separated by spaces) and the colour sliders. A value
+    /// that does not read, or lies out of Shotwell's range, is left out;
+    /// `None` when no edit is left.
+    pub(crate) fn sidecar_edits(&self) -> Option<String> {
+        let value = |name| self.property(NS_GLISTER, name);
+        let integers = |text: &str, separator: char| -> Option<Vec<i32>> {
+            text.split(separator)
+                .map(|number| number.trim().parse().ok())
+                .collect()
+        };
+        let mut edits = Edits {
+            straighten_degrees: value("Straighten").and_then(|text| text.trim().parse().ok()),
+            crop: value("Crop").and_then(|text| match integers(text.trim(), ' ')?.as_slice() {
+                [left, top, right, bottom] => Some(CropBox::new(*left, *top, *right, *bottom)),
+                _ => None,
+            }),
+            ..Edits::default()
+        };
+        if let Some(text) = value("RedEyes") {
+            edits.red_eyes = text
+                .split_ascii_whitespace()
+                .filter_map(|eye| match integers(eye, ',')?.as_slice() {
+                    [center_x, center_y, radius] => Some(RedEye {
+                        center_x: *center_x,
+                        center_y: *center_y,
+                        radius: *radius,
+                    }),
+                    _ => None,
+                })
+                .collect();
+        }
+        let mut adjustments = Adjustments::default();
+        let mut adjusted = false;
+        for (name, slider) in [
+            ("Exposure", &mut adjustments.exposure),
+            ("Contrast", &mut adjustments.contrast),
+            ("Highlights", &mut adjustments.highlights),
+            ("Shadows", &mut adjustments.shadows),
+            ("Temperature", &mut adjustments.temperature),
+            ("Tint", &mut adjustments.tint),
+            ("Saturation", &mut adjustments.saturation),
+        ] {
+            if let Some(number) = value(name).and_then(|text| text.trim().parse().ok()) {
+                *slider = number;
+                adjusted = true;
+            }
+        }
+        for (name, point) in [
+            ("BlackPoint", &mut adjustments.black_point),
+            ("WhitePoint", &mut adjustments.white_point),
+        ] {
+            if let Some(number) = value(name).and_then(|text| text.trim().parse().ok()) {
+                *point = number;
+                adjusted = true;
+            }
+        }
+        edits.adjustments = adjusted.then_some(adjustments);
+        // Through Shotwell's text and back: its reading leaves out any
+        // value out of its range.
+        let (edits, _) = Edits::from_shotwell(&edits.to_shotwell());
+        (!edits.is_empty()).then(|| edits.to_shotwell())
     }
 }
 

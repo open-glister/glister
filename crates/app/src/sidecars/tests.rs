@@ -538,3 +538,42 @@ fn a_photos_edits_go_to_its_sidecar_and_come_back_out_once_undone() {
     assert_eq!(sidecar(&library.paths[0]), None);
     library.assert_pictures_untouched();
 }
+
+#[test]
+fn a_rebuilt_library_reads_a_photos_edits_back_from_the_sidecar() {
+    let library = Library::untouched(1, None);
+    let edits = "[crop]\nleft=1000\ntop=750\nright=2999\nbottom=2249\n\n\
+                 [straighten]\nangle=-2.5\n\n";
+    library
+        .store()
+        .set_edits(library.ids[0], edits, Orientation::Normal)
+        .expect("edit")
+        .expect("a photo");
+    library.write_all(&library.open());
+
+    // The database is lost: a new one, over the same files.
+    let rebuilt = tempfile::tempdir().expect("temporary folder");
+    let mut store = LibraryStore::open(rebuilt.path().join("library.db")).expect("store");
+    store.set_library_root(&library.root()).expect("root");
+    let ids = store.insert_items(&[photo("album/0.jpg")]).expect("items");
+    let facts = crate::facts::read_file(
+        &library.paths[0],
+        glister_domain::MediaKind::Photo,
+        &jiff::tz::TimeZone::UTC,
+    )
+    .expect("facts");
+    store
+        .record_file_facts(&[(ids[0], facts)], &jiff::tz::TimeZone::UTC)
+        .expect("read");
+
+    let photo = store.edited_photo(ids[0]).expect("read").expect("edited");
+    assert_eq!(photo.transformations, edits);
+    // Its sidecar holds them already.
+    let due = store.sidecars_due().expect("due");
+    assert!(
+        due.iter()
+            .all(|due| due.wanted.transformations == due.written.transformations),
+        "{due:?}"
+    );
+    library.assert_pictures_untouched();
+}

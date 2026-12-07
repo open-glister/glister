@@ -101,6 +101,10 @@ pub fn read_file_and_sidecar(
             .filter(|_| kind == MediaKind::Photo)
             .and_then(|sidecar| sidecar.orientation)
             .and_then(|orientation| Orientation::from_exif(orientation.exif_value())),
+        sidecar_edits: sidecar
+            .as_ref()
+            .filter(|_| kind == MediaKind::Photo)
+            .and_then(|sidecar| sidecar.edits.clone()),
         // A description that only copies the file's EXIF ImageDescription,
         // as darktable's does, is the camera's text, such as "OLYMPUS
         // DIGITAL CAMERA", not the owner's comment.
@@ -145,6 +149,7 @@ fn photo_facts(path: &Path, name: &OsStr, metadata: &PhotoMetadata) -> FileFacts
         sidecar_title: None,
         sidecar_comment: None,
         sidecar_orientation: None,
+        sidecar_edits: None,
         capture: Some(CaptureFacts {
             camera_make: metadata.camera_make.clone(),
             camera_model: metadata.camera_model.clone(),

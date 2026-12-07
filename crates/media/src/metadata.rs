@@ -315,6 +315,9 @@ pub struct SidecarMetadata {
     /// `tiff:Orientation`: how a photo is shown, when not as its file
     /// says.
     pub orientation: Option<Orientation>,
+    /// A photo's edits made in Glister, as Shotwell's `transformations`
+    /// text.
+    pub edits: Option<String>,
 }
 
 /// What the XMP sidecar at `sidecar` (see
@@ -337,6 +340,7 @@ pub fn read_sidecar(sidecar: &Path) -> Option<SidecarMetadata> {
         title: xmp.sidecar_title().map(str::to_owned),
         description: xmp.sidecar_description().map(str::to_owned),
         orientation: xmp.sidecar_orientation(),
+        edits: xmp.sidecar_edits(),
     })
 }
 

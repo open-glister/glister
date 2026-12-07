@@ -76,6 +76,9 @@ pub struct FileFacts {
     /// The orientation a photo's XMP sidecar states (`tiff:Orientation`),
     /// if any.
     pub sidecar_orientation: Option<Orientation>,
+    /// The edits made in Glister a photo's XMP sidecar states, as
+    /// Shotwell's `transformations` text, if any.
+    pub sidecar_edits: Option<String>,
 }
 
 /// The timeline columns of one item, compared before and after an update.
@@ -130,7 +133,7 @@ impl LibraryStore {
 
     /// Store what reading each file established and mark the items read,
     /// in one transaction. Returns whether the timeline changed: an item's
-    /// time, shape or duration.
+    /// time, shape, duration or edits.
     ///
     /// On an item's first read, an imported capture time, location, title
     /// or comment that the file contradicts or lacks is kept as the user's
@@ -142,7 +145,9 @@ impl LibraryStore {
     /// user made: the photo keeps it. On its first read, a photo from
     /// Shotwell whose orientation there is not its file's was rotated
     /// there: it is marked rotated, as by [`LibraryStore::rotate`], so the
-    /// rotation is shown, exported and mirrored to the sidecar.
+    /// rotation is shown, exported and mirrored to the sidecar. The edits
+    /// a photo's sidecar states become its own, as made in Glister, unless
+    /// it holds some made in Glister already, even reverted or undone.
     pub fn record_file_facts(
         &mut self,
         facts: &[(MediaItemId, FileFacts)],
@@ -234,6 +239,12 @@ pub(crate) fn record_facts(
             "UPDATE media_items \
              SET sidecar_captured_local = ?2, sidecar_captured_utc_offset = ?3 \
              WHERE id = ?1",
+        )?;
+        // The sidecar holds them already: no write is due.
+        let mut take_edits = transaction.prepare_cached(
+            "INSERT INTO photo_edits (item_id, transformations, sidecar_transformations) \
+             SELECT id, ?2, ?2 FROM media_items WHERE id = ?1 AND kind = 0 \
+             ON CONFLICT (item_id) DO NOTHING",
         )?;
         let mut take_orientation = transaction.prepare_cached(
             "UPDATE media_items SET orientation = ?2, sidecar_orientation = ?2 WHERE id = ?1",
@@ -375,6 +386,11 @@ pub(crate) fn record_facts(
             ])?;
             if let Some(orientation) = orientation_from_sidecar {
                 take_orientation.execute(params![id.get(), orientation.exif()])?;
+            }
+            // Shown edited from now on: as a change to the timeline, its
+            // pictures are loaded again.
+            if let Some(edits) = &facts.sidecar_edits {
+                changed |= take_edits.execute(params![id.get(), edits])? > 0;
             }
             if let Some(file) = facts.orientation.filter(|_| !already_read) {
                 rotated_in_shotwell.execute(params![

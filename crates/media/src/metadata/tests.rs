@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 
+use glister_shotwell_edits::{Adjustments, CropBox, Edits, RedEye};
+
 use super::*;
 use crate::synthetic;
 
@@ -561,6 +563,7 @@ fn a_sidecar_states_its_title_and_description_as_written() {
             title: Some(title.to_owned()),
             description: Some("Beach".to_owned()),
             orientation: None,
+            edits: None,
         })
     );
 
@@ -654,4 +657,75 @@ fn brotli_large_window_streams_are_refused() {
         .expect("the decoder's default accepts large windows");
     assert!(default.is_empty());
     assert_eq!(container::decompress_brotli(&large), None);
+}
+
+#[test]
+fn a_sidecar_states_the_edits_glister_wrote_there() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let sidecar = |name: &str, properties: &str| {
+        write_fixture(
+            &dir,
+            name,
+            format!(
+                "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF \
+                 xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+                 <rdf:Description rdf:about=\"\" \
+                 xmlns:glister=\"https://open-glister.github.io/glister/ns/edits/1.0/\" \
+                 {properties}/></rdf:RDF></x:xmpmeta>"
+            )
+            .as_bytes(),
+        )
+    };
+    let edits = |path: PathBuf| read_sidecar(&path).expect("a sidecar").edits;
+
+    let all = sidecar(
+        "all.jpg.xmp",
+        "glister:Straighten=\"-2.5\" glister:Crop=\"100 30 299 269\" \
+         glister:RedEyes=\"120,80,9 40,41,5\" glister:BlackPoint=\"12\" \
+         glister:WhitePoint=\"255\" glister:Exposure=\"0.5\" glister:Contrast=\"0\" \
+         glister:Highlights=\"0\" glister:Shadows=\"0\" glister:Temperature=\"0\" \
+         glister:Tint=\"0\" glister:Saturation=\"0\"",
+    );
+    let wanted = Edits {
+        red_eyes: vec![
+            RedEye {
+                center_x: 120,
+                center_y: 80,
+                radius: 9,
+            },
+            RedEye {
+                center_x: 40,
+                center_y: 41,
+                radius: 5,
+            },
+        ],
+        straighten_degrees: Some(-2.5),
+        crop: Some(CropBox::new(100, 30, 299, 269)),
+        adjustments: Some(Adjustments {
+            black_point: 12,
+            exposure: 0.5,
+            ..Adjustments::default()
+        }),
+    };
+    assert_eq!(edits(all), Some(wanted.to_shotwell()));
+
+    // A value that does not read, or out of Shotwell's range, is left out.
+    let odd = sidecar(
+        "odd.jpg.xmp",
+        "glister:Straighten=\"200\" glister:Crop=\"1 2 3\" glister:RedEyes=\"5,6,7 x,1,2\"",
+    );
+    let eye = Edits {
+        red_eyes: vec![RedEye {
+            center_x: 5,
+            center_y: 6,
+            radius: 7,
+        }],
+        ..Edits::default()
+    };
+    assert_eq!(edits(odd), Some(eye.to_shotwell()));
+    let none = sidecar(
+        "none.jpg.xmp",
+        "glister:Straighten=\"0\" glister:Exposure=\"0\"",
+    );
+    assert_eq!(edits(none), None);
 }
