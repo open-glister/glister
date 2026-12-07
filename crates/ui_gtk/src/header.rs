@@ -34,7 +34,7 @@ pub const HEADER_HEIGHT: i32 = 50;
 /// The tile sizes the slider spans, and its steps.
 pub const TILE_SIZE_MIN: f64 = 72.0;
 const TILE_SIZE_MAX: f64 = 360.0;
-const TILE_SIZE_STEP: f64 = 24.0;
+pub(crate) const TILE_SIZE_STEP: f64 = 24.0;
 
 /// The style the timeline opens with, as in mockup A.
 pub const DEFAULT_STYLE: TileStyle = TileStyle::Mosaic;

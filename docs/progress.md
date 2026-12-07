@@ -1554,6 +1554,11 @@
   starting; a lock failure was only on stderr; the test now checks the thread holds the lock).
   Declined: the lock dropped when the database fails to open (as before), and a people command
   during a first run's creation reporting no library.
+- 2026-12-07: Ctrl + scroll over a page that shows the thumbnail slider steps it, a step a wheel
+  notch, larger upwards; a touchpad's pixels count 50 to the step (Julien). A capture-phase
+  scroll controller on the pages stack, so the page does not scroll meanwhile; the viewer, an
+  overlay outside it, keeps its own Ctrl + scroll zoom. Checked with real wheel events under
+  Xvfb. Sol review: the test now checks the controller's handler is connected.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

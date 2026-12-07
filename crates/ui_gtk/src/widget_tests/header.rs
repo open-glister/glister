@@ -7,9 +7,9 @@
 //! by a separator, the thumbnail slider sizing faces, and a person's page
 //! opening on the view last chosen.
 
-use std::{rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
-use gtk::prelude::*;
+use gtk::{glib, prelude::*};
 
 use super::{
     FakePeople, NONE, SmallLibrary, add_from_header, bounds_in, button_labelled, click,
@@ -21,6 +21,7 @@ use crate::{
     demo::generate_items,
     face_avatar::FaceAvatar,
     header_actions::{HeaderActions, HeaderItem, fitting_icon_button, linked},
+    main_window::size_by_notches,
     people_pages::grid_face,
     people_source::{PeopleChange, PersonId},
 };
@@ -450,6 +451,60 @@ fn the_thumbnail_slider_sizes_the_faces_of_every_grid() {
     scale.set_value(72.0);
     run_for(Duration::from_millis(100));
     assert_eq!(face_widths(&root), [64, 64]);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn ctrl_and_the_wheel_size_the_thumbnails_as_the_slider_does() {
+    let items = generate_items(20, 7);
+    let (window, root) = people_window(Rc::new(FakePeople::new(&items)));
+    let scale = descendants::<gtk::Scale>(&root)
+        .into_iter()
+        .find(|scale| scale.is_drawable())
+        .expect("the thumbnail size");
+    let pages = descendants::<gtk::Stack>(&root)
+        .into_iter()
+        .find(|stack| stack.has_css_class("pages"))
+        .expect("the pages");
+    let scroll = pages
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .find_map(|controller| controller.downcast::<gtk::EventControllerScroll>().ok())
+        .expect("the pages' scrolling");
+    assert_eq!(
+        scroll.propagation_phase(),
+        gtk::PropagationPhase::Capture,
+        "before the page scrolls"
+    );
+    let wired = glib::subclass::signal::SignalId::lookup(
+        "scroll",
+        gtk::EventControllerScroll::static_type(),
+    )
+    .is_some_and(|signal| glib::signal::signal_has_handler_pending(&scroll, signal, None, false));
+    assert!(wired, "it sizes on scrolling");
+    assert_eq!(scale.value(), 140.0);
+    assert!(
+        !scroll.emit_by_name::<bool>("scroll", &[&0.0f64, &-1.0f64]),
+        "without Ctrl, the page scrolls"
+    );
+    assert_eq!(scale.value(), 140.0);
+
+    let pending = Cell::new(0.0);
+    let notches = |notches: f64| size_by_notches(&scale, &pending, true, notches);
+    assert_eq!(
+        notches(-1.0),
+        glib::Propagation::Stop,
+        "the page does not scroll"
+    );
+    assert_eq!(scale.value(), 164.0, "up enlarges them by a step");
+    notches(2.0);
+    assert_eq!(scale.value(), 116.0, "down shrinks them");
+    notches(-0.5);
+    assert_eq!(scale.value(), 116.0, "half a notch waits for the next");
+    notches(-0.5);
+    assert_eq!(scale.value(), 140.0);
     window.close();
     run_for(Duration::from_millis(50));
 }

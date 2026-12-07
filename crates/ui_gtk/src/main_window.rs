@@ -3774,6 +3774,7 @@ pub fn build_with(
             people.set_tile_size(scale.value());
         }
     });
+    stack.add_controller(size_by_scrolling(&header.tile_size));
     let sidebar_widget = sidebar.widget.clone();
     header.sidebar_toggle.connect_toggled(move |toggle| {
         sidebar_widget.set_visible(toggle.is_active());
@@ -3907,4 +3908,55 @@ fn watch_people(
             glib::timeout_future(PEOPLE_READ_PAUSE).await;
         }
     });
+}
+
+/// How far a touchpad scrolls, in pixels, for one step of the thumbnails'
+/// size: about what a wheel notch scrolls a page.
+const SCROLL_PER_SIZE_STEP: f64 = 50.0;
+
+/// Ctrl + scroll over a page sizes its thumbnails as `slider` does, a
+/// step a wheel notch, larger upwards: on a page that shows the slider.
+/// It comes before the page scrolls, which it then does not.
+fn size_by_scrolling(slider: &gtk::Scale) -> gtk::EventControllerScroll {
+    let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let pending = Rc::new(Cell::new(0.0));
+    let ended = Rc::clone(&pending);
+    scroll.connect_scroll_end(move |_| ended.set(0.0));
+    let slider = slider.downgrade();
+    scroll.connect_scroll(move |scroll, _, dy| {
+        let Some(slider) = slider.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        let ctrl = scroll
+            .current_event_state()
+            .contains(gtk::gdk::ModifierType::CONTROL_MASK);
+        let notches = match scroll.unit() {
+            gtk::gdk::ScrollUnit::Surface => dy / SCROLL_PER_SIZE_STEP,
+            _ => dy,
+        };
+        size_by_notches(&slider, &pending, ctrl, notches)
+    });
+    scroll
+}
+
+/// Moves `slider` a step for each whole notch scrolled with Ctrl held, up
+/// for larger, when it shows; `pending` keeps the fraction of a notch a
+/// touchpad or a fine wheel leaves, for the next scroll.
+pub(crate) fn size_by_notches(
+    slider: &gtk::Scale,
+    pending: &Cell<f64>,
+    ctrl: bool,
+    notches: f64,
+) -> glib::Propagation {
+    if !ctrl || !slider.is_mapped() || !slider.is_sensitive() {
+        return glib::Propagation::Proceed;
+    }
+    let total = pending.get() - notches;
+    let whole = total.trunc();
+    pending.set(total - whole);
+    if whole != 0.0 {
+        slider.set_value(slider.value() + whole * crate::header::TILE_SIZE_STEP);
+    }
+    glib::Propagation::Stop
 }
