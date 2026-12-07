@@ -3612,7 +3612,6 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Delete",
             "Export to a folder…",
             "F5",
-            "Faces in this photo…",
             "Hide",
             "Move to Trash",
             "Open",
@@ -3635,7 +3634,10 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
     // The menu key opens it on the picture last clicked.
     assert!(press_own_shortcut(view.upcast_ref(), "Menu|<Shift>F10"));
     run_for(Duration::from_millis(100));
-    assert!(menu_entries(&root).contains(&"Faces in this photo…".to_owned()));
+    let entries = menu_entries(&root);
+    assert!(entries.contains(&"Open with…".to_owned()));
+    // A photo's faces are the header's.
+    assert!(!entries.contains(&"Faces in this photo…".to_owned()));
 
     // Its entries act on the selection.
     WidgetExt::activate_action(&window, "selection.faces", None).expect("faces");
@@ -7249,4 +7251,67 @@ fn show_in_library_selects_the_picture_in_photos() {
     press_escape(&window);
     assert_eq!(shown_timeline(&root), favourites);
     window.close();
+}
+
+#[gtk::test]
+fn the_menu_lists_its_sections_in_order_without_the_faces() {
+    let actions = crate::selection_actions::SelectionActions::new(|_| {});
+    let menu = &actions.menu;
+    let sections: Vec<Vec<String>> = (0..menu.n_items())
+        .map(|index| {
+            let section = menu
+                .item_link(index, gtk::gio::MENU_LINK_SECTION)
+                .expect("a section");
+            (0..section.n_items())
+                .filter_map(|item| {
+                    section
+                        .item_attribute_value(item, "label", Some(glib::VariantTy::STRING))
+                        .and_then(|label| label.get::<String>())
+                })
+                .collect()
+        })
+        .collect();
+    let expected: [&[&str]; 5] = [
+        &[
+            "Open",
+            "Open with…",
+            "Show in folder",
+            "Show in library",
+            "Slideshow",
+            "Select all",
+            "Select none",
+        ],
+        &[
+            "Add to favourites",
+            "Remove from favourites",
+            "Add to album…",
+            "Remove from album",
+            "Add tag…",
+            "Remove tag",
+            "Set as event cover",
+            "Move to new event",
+        ],
+        &[
+            "Change date…",
+            "Replace with…",
+            "Rebuild thumbnails",
+            "Shrink…",
+        ],
+        &[
+            "Copy",
+            "Export to a folder…",
+            "Send by email…",
+            "Print…",
+            "Set as wallpaper…",
+        ],
+        &[
+            "Hide",
+            "Unhide",
+            "Move to Trash",
+            "Restore",
+            "Delete permanently…",
+            "Remove from library…",
+        ],
+    ];
+    assert_eq!(sections, expected);
 }

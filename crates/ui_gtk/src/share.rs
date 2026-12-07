@@ -112,6 +112,13 @@ impl Share {
         matches!(self, Share::Email | Share::OpenWith)
     }
 
+    /// Whether the Share menus, the header's and the viewer's, offer it:
+    /// what sends pictures out. Copying and opening with another
+    /// application are the picture's menu's, and Ctrl+C's.
+    pub fn in_share_menu(self) -> bool {
+        matches!(self, Share::Export | Share::Email | Share::Wallpaper)
+    }
+
     /// The menus' section: the ways to send pictures away, then those to
     /// open them elsewhere on this computer.
     pub fn section(self) -> u8 {
@@ -734,7 +741,9 @@ impl Default for ShareMenu {
             if let Some(accel) = share.accel() {
                 item.set_attribute_value("accel", Some(&accel.to_variant()));
             }
-            sections[usize::from(share.section())].append_item(&item);
+            if share.in_share_menu() {
+                sections[usize::from(share.section())].append_item(&item);
+            }
             actions.push((share, action));
         }
         for section in &sections {
@@ -773,7 +782,7 @@ impl ShareMenu {
         for (share, action) in &self.actions {
             let applies = shareable && item.is_some() && share.applies(1, item);
             action.set_enabled(applies);
-            any |= applies;
+            any |= applies && share.in_share_menu();
         }
         self.button.set_visible(any);
     }

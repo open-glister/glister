@@ -414,9 +414,19 @@ fn the_share_actions_ask_the_desktop_for_what_they_suit() {
     assert!(share_button(&root).is_none(), "nothing selected");
     click(&view, photo, NONE);
     let menu = open_menu(&root, &share_button(&root).expect("the Share button"));
-    for entry in ["Export to a folder…", "Send by email…", "Copy"] {
+    for entry in ["Export to a folder…", "Send by email…", "Set as wallpaper…"] {
         assert!(menu_entry(&menu, entry).is_drawable(), "{entry}");
     }
+    // Copying and opening elsewhere are the picture's menu's.
+    let labels: Vec<String> = descendants::<gtk::Label>(menu.upcast_ref())
+        .into_iter()
+        .map(|label| label.label().to_string())
+        .collect();
+    assert!(
+        !labels
+            .iter()
+            .any(|label| label == "Copy" || label == "Open with…")
+    );
     assert!(descendants::<gtk::CheckButton>(menu.upcast_ref()).is_empty());
     close_menu(&menu);
     for name in ["email", "open-with", "set-wallpaper"] {

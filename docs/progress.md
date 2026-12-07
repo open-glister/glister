@@ -1605,6 +1605,11 @@
   application is not covered by a test (the test's clipboard is Glister's own).
 - 2026-12-07: "Show in library" in the picture's menu, outside Photos and the Trash (#83):
   Photos, the picture selected alone and scrolled to. "Show event" is not built.
+- 2026-12-07: the picture's menu in five sections, in Julien's order (#83): open and show, file,
+  change, send out, put away. "Faces in this photo" left the menu; the header and the viewer keep
+  it. The Share menus, the header's and the viewer's, offer only what sends pictures out: export,
+  email, wallpaper. Copy (Ctrl+C) and "Open with" are the picture's menu's; the viewer has no
+  "Open with" any more.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

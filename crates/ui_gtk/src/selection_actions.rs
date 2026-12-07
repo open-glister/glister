@@ -3,17 +3,16 @@
 
 //! What can be done with the selection of the timeline shown: one list,
 //! [`Action::ALL`], which feeds both the header (while something is
-//! selected) and the pictures' context menu: open, play a slideshow,
-//! change the date, replace a photo's file (the menu only), print the
-//! photos (the menu only), share (export copies to a folder, send by
-//! email, copy the originals, open with, set as wallpaper:
-//! [`crate::share`]), mark as favourites,
-//! hide or show again, make the cover of the event shown or move to a new
-//! event (the menu only), add to an album
-//! or take out of the album shown, tag or take the tag shown off, move to
-//! the Trash (or, in the Trash, restore or delete for good), remove from
-//! the library those whose original is missing, shrink heavy pictures,
-//! rebuild thumbnails (the menu only), select.
+//! selected) and the pictures' context menu. The menu's sections: open
+//! and show the pictures (open, open with, show in the folder or in the
+//! library, play a slideshow, select); file them (favourites, albums,
+//! tags, the event's cover or a new event); change them (the date, a
+//! photo's file, the thumbnails, shrinking heavy ones); send them out
+//! (copy the originals, export copies, send by email, print, set as
+//! wallpaper: [`crate::share`]); put them away (hide or show again, move
+//! to the Trash or, in the Trash, restore or delete for good, remove from
+//! the library those whose original is missing). The faces of a photo are
+//! the header's only.
 //!
 //! Each action is a window action, `selection.<name>`, enabled while it
 //! applies to the selection: the menu hides the others, and so does the
@@ -80,16 +79,12 @@ enum InHeader {
     /// An icon with the header's label as tooltip, always shown.
     Icon(&'static str),
     /// In the Share menu, whose button, among those with a label, shows
-    /// while one of them applies: while copying does.
+    /// while one of them applies: while exporting does.
     Share,
     /// In the Add menu, whose button, among those with a label, shows
     /// while one of them applies.
     Add,
 }
-
-/// The menu's section of the actions on the selection itself: their icons
-/// come first in the header, next to the count.
-const SELECTION_SECTION: u8 = 5;
 
 /// The selection an action may apply to.
 pub struct Selected {
@@ -134,36 +129,36 @@ impl Action {
     /// Every action, in the menu's order; the header keeps it.
     pub const ALL: [Action; 31] = [
         Action::Open,
+        Action::Share(Share::OpenWith),
         Action::ShowInFolder,
         Action::ShowInLibrary,
         Action::Faces,
         Action::Slideshow,
-        Action::ChangeDate,
-        Action::ReplaceWith,
-        Action::Print,
-        Action::Share(Share::Export),
-        Action::Share(Share::Email),
-        Action::Share(Share::Copy),
-        Action::Share(Share::OpenWith),
-        Action::Share(Share::Wallpaper),
+        Action::SelectAll,
+        Action::SelectNone,
         Action::AddFavourite,
         Action::RemoveFavourite,
-        Action::Hide,
-        Action::Unhide,
-        Action::SetEventCover,
-        Action::MoveToNewEvent,
         Action::AddToAlbum,
         Action::RemoveFromAlbum,
         Action::AddTag,
         Action::RemoveTag,
+        Action::SetEventCover,
+        Action::MoveToNewEvent,
+        Action::ChangeDate,
+        Action::ReplaceWith,
+        Action::RebuildThumbnails,
+        Action::Shrink,
+        Action::Share(Share::Copy),
+        Action::Share(Share::Export),
+        Action::Share(Share::Email),
+        Action::Print,
+        Action::Share(Share::Wallpaper),
+        Action::Hide,
+        Action::Unhide,
         Action::MoveToTrash,
         Action::Restore,
         Action::DeleteForGood,
         Action::RemoveFromLibrary,
-        Action::Shrink,
-        Action::RebuildThumbnails,
-        Action::SelectAll,
-        Action::SelectNone,
     ];
 
     pub fn name(self) -> &'static str {
@@ -240,38 +235,50 @@ impl Action {
         }
     }
 
-    /// The menu's section: opening the pictures, sharing them (sending
-    /// them away, then opening them elsewhere), organising them, the
-    /// Trash, then the selection itself.
+    /// The menu's section: opening and showing the pictures, filing
+    /// them, changing them, sending them out, then putting them away.
     fn section(self) -> u8 {
         match self {
             Action::Open
+            | Action::Share(Share::OpenWith)
             | Action::ShowInFolder
             | Action::ShowInLibrary
             | Action::Faces
             | Action::Slideshow
-            | Action::ChangeDate
-            | Action::ReplaceWith
-            | Action::Print => 0,
-            Action::Share(share) => 1 + share.section(),
+            | Action::SelectAll
+            | Action::SelectNone => 0,
             Action::AddFavourite
             | Action::RemoveFavourite
-            | Action::Hide
-            | Action::Unhide
-            | Action::SetEventCover
-            | Action::MoveToNewEvent
             | Action::AddToAlbum
             | Action::RemoveFromAlbum
             | Action::AddTag
-            | Action::RemoveTag => 3,
-            Action::MoveToTrash
+            | Action::RemoveTag
+            | Action::SetEventCover
+            | Action::MoveToNewEvent => 1,
+            Action::ChangeDate
+            | Action::ReplaceWith
+            | Action::RebuildThumbnails
+            | Action::Shrink => 2,
+            Action::Share(_) | Action::Print => 3,
+            Action::Hide
+            | Action::Unhide
+            | Action::MoveToTrash
             | Action::Restore
             | Action::DeleteForGood
-            | Action::RemoveFromLibrary
-            | Action::Shrink
-            | Action::RebuildThumbnails => 4,
-            Action::SelectAll | Action::SelectNone => SELECTION_SECTION,
+            | Action::RemoveFromLibrary => 4,
         }
+    }
+
+    /// Whether the pictures' menu offers it. A photo's faces are the
+    /// header's and the viewer's.
+    fn in_menu(self) -> bool {
+        self != Action::Faces
+    }
+
+    /// Whether it acts on the selection itself: its icon comes first in
+    /// the header, next to the count.
+    fn on_selection(self) -> bool {
+        matches!(self, Action::SelectAll | Action::SelectNone)
     }
 
     /// Shown in the danger colour: it deletes, or takes the items out of
@@ -297,18 +304,22 @@ impl Action {
         }
     }
 
-    /// In the header's linked group of the actions that file or change
-    /// the items.
+    /// The header's linked group of the actions that file or change the
+    /// items, in its order: the date, Share, Add and Remove.
+    const FILING: [Action; 8] = [
+        Action::ChangeDate,
+        Action::Share(Share::Export),
+        Action::Share(Share::Email),
+        Action::Share(Share::Wallpaper),
+        Action::AddToAlbum,
+        Action::AddTag,
+        Action::RemoveFromAlbum,
+        Action::RemoveTag,
+    ];
+
+    /// In [`Self::FILING`].
     fn files(self) -> bool {
-        matches!(
-            self,
-            Action::ChangeDate
-                | Action::Share(_)
-                | Action::AddToAlbum
-                | Action::AddTag
-                | Action::RemoveFromAlbum
-                | Action::RemoveTag
-        )
+        Self::FILING.contains(&self)
     }
 
     /// The icon before the header's label, for those it helps tell apart.
@@ -353,7 +364,9 @@ impl Action {
             | Action::Print
             | Action::RebuildThumbnails => InHeader::No,
             Action::SelectNone => InHeader::Icon("window-close-symbolic"),
-            Action::Share(_) => InHeader::Share,
+            Action::Share(way) if way.in_share_menu() => InHeader::Share,
+            // Not sharing: the menu offers them, and Ctrl+C copies.
+            Action::Share(_) => InHeader::No,
         }
     }
 
@@ -470,11 +483,21 @@ impl SelectionActions {
         let mut section = gio::Menu::new();
         let mut actions = Vec::new();
         let mut buttons = Vec::new();
-        // The header's Share menu: its two sections, as in the menu.
+        // The header's Share menu, in its own order and two sections, as
+        // the viewer's.
         let share_menu = gio::Menu::new();
         let share_sections = [gio::Menu::new(), gio::Menu::new()];
         for share_section in &share_sections {
             share_menu.append_section(None, share_section);
+        }
+        for way in Share::ALL.into_iter().filter(|way| way.in_share_menu()) {
+            let entry =
+                gio::MenuItem::new(Some(way.label()), Some(&format!("{GROUP}.{}", way.name())));
+            entry.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+            if let Some(accel) = way.accel() {
+                entry.set_attribute_value("accel", Some(&accel.to_variant()));
+            }
+            share_sections[usize::from(way.section())].append_item(&entry);
         }
         // The header's Add menu, and its button.
         let add_menu = gio::Menu::new();
@@ -492,7 +515,8 @@ impl SelectionActions {
             crate::share::popup_menu(entries.upcast_ref(), button);
         });
         share.set_visible(false);
-        for (position, action) in Action::ALL.into_iter().enumerate() {
+        let mut last_section = None;
+        for action in Action::ALL {
             let simple = gio::SimpleAction::new(action.name(), None);
             simple.set_enabled(false);
             let act = Rc::clone(&act);
@@ -501,23 +525,23 @@ impl SelectionActions {
             actions.push((action, simple));
 
             let detailed = format!("{GROUP}.{}", action.name());
-            if position > 0 && Action::ALL[position - 1].section() != action.section() {
-                menu.append_section(None, &section);
-                section = gio::Menu::new();
-            }
             let item = gio::MenuItem::new(Some(action.label()), Some(&detailed));
             item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
             if let Some(accel) = action.accel() {
                 item.set_attribute_value("accel", Some(&accel.to_variant()));
             }
-            section.append_item(&item);
+            if action.in_menu() {
+                if last_section.is_some_and(|last| last != action.section()) {
+                    menu.append_section(None, &section);
+                    section = gio::Menu::new();
+                }
+                last_section = Some(action.section());
+                section.append_item(&item);
+            }
 
             let button = match action.in_header() {
                 InHeader::No => continue,
                 InHeader::Share => {
-                    if let Action::Share(way) = action {
-                        share_sections[usize::from(way.section())].append_item(&item);
-                    }
                     buttons.push((action, share.clone()));
                     continue;
                 }
@@ -558,8 +582,9 @@ impl SelectionActions {
         }
         menu.append_section(None, &section);
         let mut filed: Vec<gtk::Button> = Vec::new();
-        for (action, button) in &buttons {
-            if action.files() && !filed.contains(button) {
+        for action in Action::FILING {
+            let button = buttons.iter().find(|(known, _)| *known == action);
+            if let Some((_, button)) = button.filter(|(_, button)| !filed.contains(button)) {
                 filed.push(button.clone());
             }
         }
@@ -590,7 +615,7 @@ impl SelectionActions {
                 .iter()
                 .filter(move |(action, _)| {
                     matches!(action.in_header(), InHeader::Icon(_))
-                        && (action.section() == SELECTION_SECTION) == of_selection
+                        && action.on_selection() == of_selection
                 })
                 .map(|(_, button)| HeaderItem::Pinned(button.clone().upcast()))
         };
@@ -727,25 +752,25 @@ mod tests {
             applying(&selected(1, photo.clone(), true)),
             [
                 Open,
+                open_with,
                 ShowInFolder,
                 Faces,
                 Slideshow,
-                ChangeDate,
-                ReplaceWith,
-                Print,
-                export,
-                email,
-                copy,
-                open_with,
-                wallpaper,
+                SelectAll,
+                SelectNone,
                 AddFavourite,
-                Hide,
                 AddToAlbum,
                 AddTag,
-                MoveToTrash,
+                ChangeDate,
+                ReplaceWith,
                 RebuildThumbnails,
-                SelectAll,
-                SelectNone
+                copy,
+                export,
+                email,
+                Print,
+                wallpaper,
+                Hide,
+                MoveToTrash
             ]
         );
         // Faces needs People, and a photo.
@@ -753,82 +778,82 @@ mod tests {
             applying(&selected(1, photo.clone(), false)),
             [
                 Open,
+                open_with,
                 ShowInFolder,
                 Slideshow,
-                ChangeDate,
-                ReplaceWith,
-                Print,
-                export,
-                email,
-                copy,
-                open_with,
-                wallpaper,
+                SelectAll,
+                SelectNone,
                 AddFavourite,
-                Hide,
                 AddToAlbum,
                 AddTag,
-                MoveToTrash,
+                ChangeDate,
+                ReplaceWith,
                 RebuildThumbnails,
-                SelectAll,
-                SelectNone
+                copy,
+                export,
+                email,
+                Print,
+                wallpaper,
+                Hide,
+                MoveToTrash
             ]
         );
         assert_eq!(
             applying(&selected(1, video, true)),
             [
                 Open,
+                open_with,
                 ShowInFolder,
                 Slideshow,
-                ChangeDate,
-                export,
-                email,
-                copy,
-                open_with,
+                SelectAll,
+                SelectNone,
                 AddFavourite,
-                Hide,
                 AddToAlbum,
                 AddTag,
-                MoveToTrash,
+                ChangeDate,
                 RebuildThumbnails,
-                SelectAll,
-                SelectNone
+                copy,
+                export,
+                email,
+                Hide,
+                MoveToTrash
             ]
         );
         assert_eq!(
             applying(&selected(3, None, true)),
             [
                 Slideshow,
-                ChangeDate,
-                Print,
-                export,
-                email,
-                copy,
+                SelectAll,
+                SelectNone,
                 AddFavourite,
-                Hide,
                 AddToAlbum,
                 AddTag,
-                MoveToTrash,
+                ChangeDate,
                 RebuildThumbnails,
-                SelectAll,
-                SelectNone
+                copy,
+                export,
+                email,
+                Print,
+                Hide,
+                MoveToTrash
             ]
         );
         assert_eq!(
             applying(&selected(10, None, true)),
             [
                 Slideshow,
-                ChangeDate,
-                Print,
-                export,
-                email,
-                copy,
+                SelectNone,
                 AddFavourite,
-                Hide,
                 AddToAlbum,
                 AddTag,
-                MoveToTrash,
+                ChangeDate,
                 RebuildThumbnails,
-                SelectNone
+                copy,
+                export,
+                email,
+                Print,
+                Hide,
+                MoveToTrash
             ]
         );
         // In the Trash: open, restore or delete for good; never a
@@ -841,10 +866,10 @@ mod tests {
             [
                 Open,
                 ShowInFolder,
-                Restore,
-                DeleteForGood,
                 SelectAll,
-                SelectNone
+                SelectNone,
+                Restore,
+                DeleteForGood
             ]
         );
         assert_eq!(
