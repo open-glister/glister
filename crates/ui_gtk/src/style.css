@@ -46,9 +46,12 @@ scrubber {
 
 /* Controls on the glass are glass too: translucent fills of the text
    colour instead of the theme's opaque buttons, stronger on hover. Small
-   dialogs' buttons look the same. */
+   dialogs' buttons look the same, and the frosted Edit card's and mode
+   bars', larger. */
 .glass-header button,
-.small-dialog button {
+.small-dialog button,
+.edit-card button,
+.mode-bar button {
     background-image: none;
     background-color: alpha(@theme_fg_color, 0.08);
     border: none;
@@ -60,43 +63,59 @@ scrubber {
 }
 
 .glass-header button.flat,
-.small-dialog button.flat {
+.small-dialog button.flat,
+.edit-card button.flat,
+.mode-bar button.flat {
     background-color: transparent;
 }
 
 .glass-header button:hover,
-.small-dialog button:hover {
+.small-dialog button:hover,
+.edit-card button:hover,
+.mode-bar button:hover {
     background-color: alpha(@theme_fg_color, 0.14);
 }
 
 .glass-header button:active,
 .glass-header button:checked,
 .small-dialog button:active,
-.small-dialog button:checked {
+.small-dialog button:checked,
+.edit-card button:active,
+.edit-card button:checked,
+.mode-bar button:active,
+.mode-bar button:checked {
     background-color: alpha(@theme_fg_color, 0.18);
 }
 
 /* The page's main action, in the accent colour as the theme draws it. */
 .glass-header button.suggested-action,
-.small-dialog button.suggested-action {
+.small-dialog button.suggested-action,
+.edit-card button.suggested-action,
+.mode-bar button.suggested-action {
     background-color: alpha(@glister_accent_bg_color, 0.82);
     color: @glister_accent_fg_color;
 }
 
 .glass-header button.suggested-action:hover,
-.small-dialog button.suggested-action:hover {
+.small-dialog button.suggested-action:hover,
+.edit-card button.suggested-action:hover,
+.mode-bar button.suggested-action:hover {
     background-color: @glister_accent_bg_color;
 }
 
 /* An action that deletes for good, in the theme's error colour. */
 .glass-header button.destructive-action,
-.small-dialog button.destructive-action {
+.small-dialog button.destructive-action,
+.edit-card button.destructive-action,
+.mode-bar button.destructive-action {
     background-color: alpha(@error_color, 0.82);
     color: @theme_selected_fg_color;
 }
 
 .glass-header button.destructive-action:hover,
-.small-dialog button.destructive-action:hover {
+.small-dialog button.destructive-action:hover,
+.edit-card button.destructive-action:hover,
+.mode-bar button.destructive-action:hover {
     background-color: @error_color;
 }
 
@@ -208,14 +227,18 @@ scrubber {
     color: @glister_accent_fg_color;
 }
 
-.glass-header scale trough {
+.glass-header scale trough,
+.edit-card scale trough,
+.mode-bar scale trough {
     background-image: none;
     background-color: alpha(@theme_fg_color, 0.16);
     border: none;
     box-shadow: none;
 }
 
-.glass-header scale highlight {
+.glass-header scale highlight,
+.edit-card scale highlight,
+.mode-bar scale highlight {
     background-image: none;
     background-color: alpha(@glister_accent_bg_color, 0.82);
     border: none;
@@ -223,7 +246,9 @@ scrubber {
     margin: 0;
 }
 
-.glass-header scale slider {
+.glass-header scale slider,
+.edit-card scale slider,
+.mode-bar scale slider {
     background-image: none;
     background-color: mix(@theme_bg_color, @theme_fg_color, 0.08);
     border: 1px solid alpha(@theme_fg_color, 0.16);
@@ -757,6 +782,39 @@ eventcover {
     border-radius: 14px;
     background-color: @glister_veil;
     border: 1px solid alpha(@theme_fg_color, 0.10);
+}
+
+/* The card's and the bars' buttons: the header's glass (above), larger,
+   for a card held lower on the picture. */
+.edit-card button,
+.mode-bar button {
+    min-height: 34px;
+    padding: 0 16px;
+    border-radius: 10px;
+}
+
+/* Linked buttons, the tabs and portrait or landscape: one glass shape, a
+   hairline between them, as in the header. */
+.edit-card .linked > button,
+.mode-bar .linked > button {
+    border-radius: 0;
+}
+
+.edit-card .linked > button:not(:first-child),
+.mode-bar .linked > button:not(:first-child) {
+    border-left: 1px solid alpha(@theme_fg_color, 0.14);
+}
+
+.edit-card .linked > button:first-child,
+.mode-bar .linked > button:first-child {
+    border-top-left-radius: 10px;
+    border-bottom-left-radius: 10px;
+}
+
+.edit-card .linked > button:last-child,
+.mode-bar .linked > button:last-child {
+    border-top-right-radius: 10px;
+    border-bottom-right-radius: 10px;
 }
 
 /* In place of a picture whose original is missing (missing_original.rs). */

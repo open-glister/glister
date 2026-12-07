@@ -5,8 +5,9 @@
 //! straightened, uncropped, with a box over it, and a frosted bar under it
 //! holding the box's ratio, portrait or landscape, and the straightening.
 //!
-//! The box's corners resize it from the opposite corner, keeping its
-//! ratio unless Free; a drag inside it moves it. It never leaves the
+//! The box opens on the whole photo, or its crop, the ratio Free. Its
+//! corners resize it from the opposite corner, keeping its ratio unless
+//! Free; a drag inside it moves it. It never leaves the
 //! photo, whose corners turn with the straightening: changing the angle,
 //! or the ratio, fits the largest box that stays within it. A
 //! rule-of-thirds grid shows while dragging. Apply and Enter store the
@@ -527,12 +528,12 @@ impl CropMode {
             state.rect = Some(rect);
         }
         self.loading.set(true);
-        // An uncropped photo keeps its own shape; a cropped one is free.
-        let (choice, tall) = match crop.rect {
-            None => (1, original < 1.0),
-            Some(_) => (0, rect.height() > rect.width()),
+        // Free, unconstrained: a ratio is chosen to keep one.
+        let tall = match crop.rect {
+            None => original < 1.0,
+            Some(_) => rect.height() > rect.width(),
         };
-        self.ratio.set_selected(choice);
+        self.ratio.set_selected(0);
         self.portrait.set_active(tall);
         self.landscape.set_active(!tall);
         self.angle.set_value(degrees);
@@ -730,17 +731,21 @@ impl CropMode {
         self.render();
     }
 
-    /// The whole photo, unturned, of its own shape.
+    /// The whole photo, unturned, the ratio Free.
     fn reset(self: &Rc<Self>) {
         let original = {
-            let state = self.state.borrow();
+            let mut state = self.state.borrow_mut();
             let Some(editor) = &state.editor else {
                 return;
             };
-            editor.crop_frame(0.0).original_aspect
+            let original = editor.crop_frame(0.0).original_aspect;
+            // Free keeps the box's shape: the photo's, which then fills
+            // it unturned.
+            state.rect = Some(Rect::around((original / 2.0, 0.5), original, 1.0));
+            original
         };
         self.loading.set(true);
-        self.ratio.set_selected(1);
+        self.ratio.set_selected(0);
         self.portrait.set_active(original < 1.0);
         self.landscape.set_active(original >= 1.0);
         self.angle.set_value(0.0);

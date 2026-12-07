@@ -50,6 +50,8 @@ fn the_viewers_crop_button_opens_the_mode_and_apply_is_one_step() {
     assert!(label_shown(&root, TITLE));
     assert!(button_labelled(&root, "Edit").is_none());
     assert!(button_labelled(&root, "Back").is_none());
+    // Unconstrained until a ratio is chosen.
+    assert_eq!(control::<gtk::DropDown>(&root).selected(), 0);
 
     control::<gtk::Scale>(&root).set_value(5.0);
     run_for(Duration::from_millis(50));

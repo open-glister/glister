@@ -1497,6 +1497,14 @@
   deleted at once), Motion Photo treated as a video, Ultra HDR as an ordinary photo where
   possible. Open: output format and quality (the reason for the delay), the original's camera
   fields, clearing the rotation once baked, and #82. Issue #84, split from #27.
+- 2026-12-07: #85 (Julien, office test): while a folder is read or imported, a row under Recently
+  imported leads back to its page; Photos and Recently imported fill as each file is stored (a
+  reload at most once a second); events still come at the end. Astra high: 2 fixed (the missing
+  files check no longer runs on each of those reloads; the row's selection uses its own
+  visibility); declined 2 already caused by the indexer's reloads (a hover card closed, a held
+  press on a tile that moved). Editor, Julien's asks: crop opens on Free; the scroll wheel sizes
+  the red-eye circle; the Edit card's and mode bars' buttons and sliders are the header's
+  glass, larger. Fable medium: no defect.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

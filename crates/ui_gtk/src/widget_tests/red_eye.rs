@@ -3,7 +3,8 @@
 
 //! The red-eye mode: the Edit card's ◉ Red-eye opens it, its header keeps
 //! only its title. A click fixes the eye under it, a click on a mark takes
-//! it back, Clear takes back every fix. Apply stores the fixes as one step
+//! it back, Clear takes back every fix, the scroll wheel sizes the
+//! circle. Apply stores the fixes as one step
 //! to undo; Cancel, Esc and an Apply that changes nothing store nothing,
 //! and the card comes back.
 
@@ -42,15 +43,20 @@ fn open_mode(root: &gtk::Widget) {
     run_for(Duration::from_millis(100));
 }
 
-/// Clicks the middle of the photo, as the mode shows it above its bar.
-fn click_middle(root: &gtk::Widget) {
-    let area = descendants::<gtk::DrawingArea>(root)
+/// The mode's area, over the photo.
+fn mode_area(root: &gtk::Widget) -> gtk::DrawingArea {
+    descendants::<gtk::DrawingArea>(root)
         .into_iter()
         .find(|area| {
             area.is_drawable()
                 && area.cursor().and_then(|cursor| cursor.name()).as_deref() == Some("crosshair")
         })
-        .expect("the red-eye mode's area");
+        .expect("the red-eye mode's area")
+}
+
+/// Clicks the middle of the photo, as the mode shows it above its bar.
+fn click_middle(root: &gtk::Widget) {
+    let area = mode_area(root);
     let picture = descendants::<PictureView>(root)
         .into_iter()
         .find(|picture| picture.is_drawable())
@@ -170,6 +176,38 @@ fn clear_takes_back_the_photos_own_fixes() {
         .emit_clicked();
     run_for(Duration::from_millis(100));
     assert_eq!(*library.eyes_stored.borrow(), [(photo, Vec::new())]);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn the_scroll_wheel_sizes_the_circle_within_its_range() {
+    let library = Rc::new(SmallLibrary::new(photos()));
+    let (window, root) = small_window(Rc::clone(&library));
+    open_mode(&root);
+    let size = descendants::<gtk::Scale>(&root)
+        .into_iter()
+        .find(|scale| scale.is_drawable())
+        .expect("Size");
+    let scroll = mode_area(&root)
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .find_map(|controller| controller.downcast::<gtk::EventControllerScroll>().ok())
+        .expect("the mode's scrolling");
+    let notches = |dy: f64| {
+        scroll.emit_by_name::<bool>("scroll", &[&0.0f64, &dy]);
+    };
+    assert_eq!(size.value(), 44.0);
+    notches(1.0);
+    assert_eq!(size.value(), 40.0, "down shrinks it");
+    notches(-2.0);
+    assert_eq!(size.value(), 48.0, "up grows it");
+    assert!(label_shown(&root, "48"));
+    notches(100.0);
+    assert_eq!(size.value(), 8.0, "down to the smallest");
+    notches(-100.0);
+    assert_eq!(size.value(), 80.0, "up to the largest");
     window.close();
     run_for(Duration::from_millis(50));
 }

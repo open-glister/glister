@@ -4,7 +4,8 @@
 //! The viewer's red-eye mode (`docs/editing.html`, mockup D), from the
 //! Edit card: as in Shotwell, a circle follows the pointer, and a click
 //! fixes the eye under it, at once. Each eye fixed is marked by a dashed
-//! circle; a click on a mark takes it back. Size sets the circle's, Clear
+//! circle; a click on a mark takes it back. Size, or the scroll wheel
+//! over the photo, sets the circle's; Clear
 //! takes back every fix of the photo, Shotwell's too. Apply and Enter
 //! store the fixes as one step to undo; Cancel and Esc leave the photo as
 //! it was.
@@ -29,6 +30,9 @@ use crate::{
 /// size it starts at.
 const SIZES: (f64, f64) = (8.0, 80.0);
 const SIZE: f64 = 44.0;
+/// How much one notch of the scroll wheel changes the diameter, in
+/// pixels of the screen.
+const SIZE_STEP: f64 = 4.0;
 
 #[derive(Default)]
 struct State {
@@ -473,6 +477,20 @@ impl RedEyeMode {
             }
         });
         self.area.add_controller(motion);
+
+        // Down shrinks the circle, up grows it; a touchpad's scrolling
+        // adds up to whole notches.
+        let scroll = gtk::EventControllerScroll::new(
+            gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
+        );
+        let weak = Rc::downgrade(self);
+        scroll.connect_scroll(move |_, _, dy| {
+            if let Some(mode) = weak.upgrade() {
+                mode.size.set_value(mode.size.value() - dy * SIZE_STEP);
+            }
+            glib::Propagation::Stop
+        });
+        self.area.add_controller(scroll);
     }
 
     fn draw(&self, cairo: &gtk::cairo::Context) {
