@@ -1505,6 +1505,13 @@
   press on a tile that moved). Editor, Julien's asks: crop opens on Free; the scroll wheel sizes
   the red-eye circle; the Edit card's and mode bars' buttons and sliders are the header's
   glass, larger. Fable medium: no defect.
+- 2026-12-07: People (Julien): a group's "Is this X?" is answered from its card's menu (a
+  secondary click) in the overview too, and the groups to confirm come first in "Who is this?".
+  Sol review: 2 fixed (an answer whose suggestion changed since the menu opened is refused; a
+  card loses its menu when the overview is read again); declined the answer lost when the
+  window closes while the group's faces are read. Two gate runs each had one popover test fail
+  under load (header `the_add_menu…`, smart albums `a_search_is_saved…`), both passing alone
+  3/3: timing-sensitive, watch them.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

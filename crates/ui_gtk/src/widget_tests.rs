@@ -1904,6 +1904,84 @@ fn people_shows_everyone_and_opens_a_person_and_a_group() {
 }
 
 #[gtk::test]
+fn a_groups_question_is_answered_from_its_card_too() {
+    let items = generate_items(20, 7);
+    let people = Rc::new(FakePeople::new(&items));
+    // A larger group, unnamed, read first.
+    let cover = people.faces[2].face;
+    people.overview.borrow_mut().groups.insert(
+        0,
+        Group {
+            id: GroupId(8),
+            faces: 5,
+            cover,
+            suggestion: None,
+        },
+    );
+    let (window, root) = people_window(Rc::clone(&people));
+    open_people(&root);
+    // Those to confirm come first.
+    let groups = descendants::<gtk::FlowBox>(&root)
+        .into_iter()
+        .find(|flow| label_shown(flow.upcast_ref(), "Grace?"))
+        .expect("Who is this?");
+    let titles: Vec<String> = (0..)
+        .map_while(|index| groups.child_at_index(index))
+        .map(|child| {
+            descendants::<gtk::Label>(child.upcast_ref())
+                .into_iter()
+                .find(|label| label.has_css_class("card-title"))
+                .expect("a title")
+                .label()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(titles, ["Grace?", "Unnamed"]);
+    let card = button_labelled(&root, "Grace?").expect("Grace?");
+    let ask = |card: &gtk::Button| {
+        card.observe_controllers()
+            .iter::<glib::Object>()
+            .flatten()
+            .filter_map(|controller| controller.downcast::<gtk::GestureClick>().ok())
+            .find(|gesture| gesture.button() == gdk::BUTTON_SECONDARY)
+            .expect("the card's menu")
+            .emit_by_name::<()>("pressed", &[&1i32, &10.0f64, &10.0f64]);
+        run_for(Duration::from_millis(50));
+    };
+
+    // A secondary click: the answers, without opening the group.
+    ask(&card);
+    let menu = open_menu_under(&root);
+    menu_entry(&menu, "Yes, it is Grace");
+    menu_entry(&menu, "No, not Grace").emit_by_name::<()>("clicked", &[]);
+    run_for(Duration::from_millis(100));
+    assert!(label_shown(&root, "Ada"), "still on everyone");
+    assert_eq!(
+        *people.changes.borrow(),
+        [PeopleChange::Reject {
+            faces: vec![FaceId(3), FaceId(4)],
+            person: PersonId(2),
+        }]
+    );
+    assert!(label_shown(&root, "Not Grace."));
+
+    // Once answered, the card has no question: no menu.
+    people.overview.borrow_mut().groups[1].suggestion = None;
+    people.changed.0.send_blocking(()).expect("changed");
+    // Read again once People settles, half a second later.
+    run_for(Duration::from_millis(700));
+    let card = button_labelled(&root, "Unnamed").expect("Unnamed");
+    ask(&card);
+    assert!(
+        descendants::<gtk::PopoverMenu>(&root)
+            .iter()
+            .all(|menu| !menu.is_visible())
+    );
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
 fn a_change_waiting_for_the_database_leaves_the_window_usable() {
     let items = generate_items(20, 7);
     let people = Rc::new(FakePeople::new(&items));

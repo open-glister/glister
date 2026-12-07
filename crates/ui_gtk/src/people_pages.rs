@@ -2,7 +2,9 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! The People pages: everyone, then the unnamed groups to name; a
-//! person's photos and faces; an unnamed group's faces. A page's actions,
+//! person's photos and faces; an unnamed group's faces. A group's "Is
+//! this X?" is answered on its page or from its card's menu (a secondary
+//! click) in the overview. A page's actions,
 //! those on the selected faces included, live in the header
 //! ([`PersonPage::header_items`], [`GroupPage::header_items`]), not in the
 //! page.
@@ -30,8 +32,8 @@ use crate::{
     name_chooser::{self, Choice},
     notifications::Notifications,
     people_source::{
-        FaceInfo, FaceRef, GroupId, PeopleChange, PeopleOverview, PeopleSource, Person, PersonId,
-        ScanStatus,
+        FaceInfo, FaceRef, Group, GroupId, PeopleChange, PeopleOverview, PeopleSource, Person,
+        PersonId, ScanStatus,
     },
     sidebar::Sidebar,
     source::{ItemId, LibrarySource, LocalFuture, TimelineItem},
@@ -223,6 +225,52 @@ impl PeopleContext {
         }
     }
 
+    /// Answers "Is this `person`?" for `faces`: they are, or they are not.
+    pub fn answer(self: &Rc<Self>, faces: Vec<FaceInfo>, person: PersonId, yes: bool) {
+        if yes {
+            self.assign(faces, Choice::Existing(person));
+        } else {
+            let done = format!("Not {}.", self.name_of(person));
+            self.change(
+                PeopleChange::Reject {
+                    faces: ids(&faces),
+                    person,
+                },
+                done,
+                |_| {},
+            );
+        }
+    }
+
+    /// Answers "Is this `person`?" for the faces of `group`, read first,
+    /// while the group still asks it: a scan may have changed it since.
+    fn answer_group(self: &Rc<Self>, group: GroupId, person: PersonId, yes: bool) {
+        if self.suggestion(group) != Some(person) {
+            self.notifications
+                .show("The group changed since: look at it again.");
+            return;
+        }
+        let faces = self.source.group_faces(group);
+        let context = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            match faces.await {
+                Ok(faces) if !faces.is_empty() => context.answer(faces, person, yes),
+                Ok(_) => {}
+                Err(error) => context.notifications.show(&error),
+            }
+        });
+    }
+
+    /// The person suggested for `group` in the last overview, if any.
+    fn suggestion(&self, group: GroupId) -> Option<PersonId> {
+        self.overview
+            .borrow()
+            .groups
+            .iter()
+            .find(|candidate| candidate.id == group)?
+            .suggestion
+    }
+
     fn set_pending(&self, delta: i32) {
         let count = self.pending_count.get().saturating_add_signed(delta);
         self.pending_count.set(count);
@@ -294,6 +342,22 @@ impl Card {
         button.add_css_class("flat");
         button.add_css_class("person-card");
         button.set_child(Some(&content));
+        if let CardKey::Group(group) = key {
+            // "Is this X?" answered from the overview too, as in the
+            // group's page.
+            let answers = gtk::GestureClick::new();
+            answers.set_button(gdk::BUTTON_SECONDARY);
+            let (weak, card) = (Rc::downgrade(context), button.downgrade());
+            answers.connect_pressed(move |gesture, _, _, _| {
+                if let (Some(context), Some(card)) = (weak.upgrade(), card.upgrade())
+                    && let Some(person) = context.suggestion(group)
+                {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    show_answers(&context, &card, group, person);
+                }
+            });
+            button.add_controller(answers);
+        }
         let context = Rc::downgrade(context);
         button.connect_clicked(move |_| {
             if let Some(context) = context.upgrade() {
@@ -311,12 +375,49 @@ impl Card {
         }
     }
 
-    /// Takes the card out of the flow box holding it, to put it in again.
+    /// Takes the card out of the flow box holding it, to put it in again,
+    /// without the menu it may hold.
     fn detach(&self) {
+        let mut child = self.button.first_child();
+        while let Some(current) = child {
+            child = current.next_sibling();
+            if current.is::<gtk::PopoverMenu>() {
+                current.unparent();
+            }
+        }
         if let Some(child) = self.button.parent().and_downcast::<gtk::FlowBoxChild>() {
             child.set_child(None::<&gtk::Widget>);
         }
     }
+}
+
+/// The answers to "Is this `person`?" for `group`, in a menu over its
+/// `card`.
+fn show_answers(context: &Rc<PeopleContext>, card: &gtk::Button, group: GroupId, person: PersonId) {
+    let name = context.name_of(person);
+    let actions = gio::SimpleActionGroup::new();
+    for (action, yes) in [("yes", true), ("no", false)] {
+        let action = gio::SimpleAction::new(action, None);
+        let weak = Rc::downgrade(context);
+        action.connect_activate(move |_, _| {
+            if let Some(context) = weak.upgrade() {
+                context.answer_group(group, person, yes);
+            }
+        });
+        actions.add_action(&action);
+    }
+    card.insert_action_group("answer", Some(&actions));
+    let menu = gio::Menu::new();
+    menu.append(Some(&format!("Yes, it is {name}")), Some("answer.yes"));
+    menu.append(Some(&format!("No, not {name}")), Some("answer.no"));
+    let popover = gtk::PopoverMenu::from_model(Some(&menu));
+    popover.set_has_arrow(false);
+    popover.set_parent(card);
+    popover.connect_closed(|popover| {
+        let popover = popover.clone();
+        glib::idle_add_local_once(move || popover.unparent());
+    });
+    popover.popup();
 }
 
 /// Everyone, then the unnamed groups, then the hidden people.
@@ -432,14 +533,21 @@ impl OverviewPage {
                 person.cover,
             );
         }
-        for group in &overview.groups {
-            let title = group
+        // Those with a name to confirm first, to answer quickly; each
+        // part keeps the largest first.
+        let suggested = |group: &&Group| {
+            group
                 .suggestion
                 .and_then(|person| overview.person(person))
-                .map_or_else(
-                    || "Unnamed".to_owned(),
-                    |person| format!("{}?", person.name),
-                );
+                .map(|person| person.name.clone())
+        };
+        let (asked, unnamed): (Vec<&Group>, Vec<&Group>) = overview
+            .groups
+            .iter()
+            .partition(|group| suggested(group).is_some());
+        for group in asked.into_iter().chain(unnamed) {
+            let title =
+                suggested(&group).map_or_else(|| "Unnamed".to_owned(), |name| format!("{name}?"));
             place(
                 CardKey::Group(group.id),
                 &self.groups,
@@ -1380,20 +1488,7 @@ impl GroupPage {
                 let Some(person) = page.suggested.get() else {
                     return;
                 };
-                let faces = page.grid.all();
-                if yes {
-                    context.assign(faces, Choice::Existing(person));
-                } else {
-                    let done = format!("Not {}.", context.name_of(person));
-                    context.change(
-                        PeopleChange::Reject {
-                            faces: ids(&faces),
-                            person,
-                        },
-                        done,
-                        |_| {},
-                    );
-                }
+                context.answer(page.grid.all(), person, yes);
             });
         }
         let [not_face, ignore] = common_actions(context, &page.grid);
@@ -1441,15 +1536,7 @@ impl GroupPage {
     }
 
     fn show(&self, context: &PeopleContext, faces: Vec<FaceInfo>) {
-        let suggested = self.group.get().and_then(|group| {
-            context
-                .overview
-                .borrow()
-                .groups
-                .iter()
-                .find(|candidate| candidate.id == group)?
-                .suggestion
-        });
+        let suggested = self.group.get().and_then(|group| context.suggestion(group));
         self.suggested.set(suggested);
         self.show_suggestion(suggested.map(|person| context.name_of(person)));
         self.grid.set_faces(faces);
