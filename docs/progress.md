@@ -1543,6 +1543,17 @@
   fails without it (the HEIF loader at `SCHED_IDLE`).
   Still caller-dependent: the `blocking` pool glycin's client converts frames on (an ICC
   transform), which grows from whichever thread asks.
+- 2026-12-07: one Glister per library (#86, Fable's plan, agreed by Julien). `main` takes the
+  library's lock (`LibraryLock`, `library.db.lock`) before anything opens the database, first
+  run included, and hands it to the library thread; `--import-shotwell` and the people
+  commands take it too. A launch that finds it held registers as a launcher only (never the
+  primary instance) to raise the running window; when none answers (a command, or a Glister
+  closing) it shows "This library is in use" in a non-unique application and fails. An
+  unlockable lock file is shown in an alert. Astra review: 3 fixed (the launch that found the
+  lock held could become the primary instance and take the activation of a Glister still
+  starting; a lock failure was only on stderr; the test now checks the thread holds the lock).
+  Declined: the lock dropped when the database fails to open (as before), and a people command
+  during a first run's creation reporting no library.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
