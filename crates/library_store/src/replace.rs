@@ -480,9 +480,11 @@ impl LibraryStore {
     }
 }
 
-/// Gives `a`'s edits made in Glister to `b` and `b`'s to `a`, each with
-/// what its sidecar holds. Both rows may exist, and the item id is the
-/// key: they are taken out, then put back swapped.
+/// Gives `a`'s edits made in Glister to `b` and `b`'s to `a`. What each
+/// one's sidecar holds stays its own: the sidecar goes with the item, not
+/// the file, so the writer takes the old file's edits back out of it.
+/// Both rows may exist, and the item id is the key: they are taken out,
+/// then put back swapped.
 fn swap_edits(transaction: &Transaction<'_>, a: MediaItemId, b: MediaItemId) -> StoreResult<()> {
     let rows: Vec<(i64, Option<String>, Option<String>)> = transaction
         .prepare_cached(
@@ -497,9 +499,16 @@ fn swap_edits(transaction: &Transaction<'_>, a: MediaItemId, b: MediaItemId) -> 
         "INSERT INTO photo_edits (item_id, transformations, sidecar_transformations) \
          VALUES (?1, ?2, ?3)",
     )?;
+    let (mut edits, mut sidecars) = ([None, None], [None, None]);
     for (id, transformations, sidecar) in rows {
-        let other = if id == a.get() { b } else { a };
-        insert.execute(params![other.get(), transformations, sidecar])?;
+        let index = usize::from(id != a.get());
+        edits[1 - index] = transformations;
+        sidecars[index] = sidecar;
+    }
+    for ((id, transformations), sidecar) in [a, b].into_iter().zip(edits).zip(sidecars) {
+        if transformations.is_some() || sidecar.is_some() {
+            insert.execute(params![id.get(), transformations, sidecar])?;
+        }
     }
     Ok(())
 }

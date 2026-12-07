@@ -13,6 +13,8 @@ path = "src/lib.rs"
 
 [dependencies]
 glister-domain = { path = "../domain" }
+# Shotwell's edits, which a photo's sidecar mirrors.
+glister-shotwell-edits = { path = "../shotwell_edits" }
 # Calendar fields of a wall-clock time, for the XMP date.
 jiff = "1.1.0"
 # `O_NOFOLLOW` and `O_NONBLOCK`, to open an existing sidecar without

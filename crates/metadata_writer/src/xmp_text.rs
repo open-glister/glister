@@ -30,6 +30,10 @@ const NS_PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
 const NS_TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
 const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
 const NS_LIGHTROOM: &str = "http://ns.adobe.com/lightroom/1.0/";
+const NS_CAMERA_RAW: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
+/// Glister's own namespace, for the edits no standard property states
+/// exactly (`AGENTS.md`).
+const NS_GLISTER: &str = "https://open-glister.github.io/glister/ns/edits/1.0/";
 /// The namespace of `xml:lang`, which every XML document declares.
 const NS_XML: &str = "http://www.w3.org/XML/1998/namespace";
 
@@ -39,7 +43,7 @@ const MAX_NODES: u32 = 100_000;
 
 /// An XMP property: its namespace, the prefix it gets when the
 /// document does not declare that namespace yet, and its name.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Property {
     namespace: &'static str,
     prefix: &'static str,
@@ -104,6 +108,51 @@ pub(crate) const HIERARCHICAL_SUBJECT: Property = Property {
     name: "hierarchicalSubject",
 };
 
+/// A Camera Raw setting (`crs:`), as Lightroom writes them and darktable
+/// reads them.
+const fn camera_raw(name: &'static str) -> Property {
+    Property {
+        namespace: NS_CAMERA_RAW,
+        prefix: "crs",
+        name,
+    }
+}
+
+/// One of Glister's edits (`glister:`).
+const fn glister(name: &'static str) -> Property {
+    Property {
+        namespace: NS_GLISTER,
+        prefix: "glister",
+        name,
+    }
+}
+
+/// A photo's crop, as Camera Raw states it: whether it has one, and its
+/// edges as fractions of the stored pixels, before any orientation.
+pub(crate) const HAS_CROP: Property = camera_raw("HasCrop");
+pub(crate) const CROP_LEFT: Property = camera_raw("CropLeft");
+pub(crate) const CROP_TOP: Property = camera_raw("CropTop");
+pub(crate) const CROP_RIGHT: Property = camera_raw("CropRight");
+pub(crate) const CROP_BOTTOM: Property = camera_raw("CropBottom");
+pub(crate) const CROP_ANGLE: Property = camera_raw("CropAngle");
+
+/// Shotwell's edits, exactly: the straightening in degrees, clockwise;
+/// the crop box in the stored pixels once straightened, inclusive
+/// (`left top right bottom`); the red-eye fixes in the stored pixels
+/// (`x,y,radius`, separated by spaces); and the colour adjustments.
+pub(crate) const STRAIGHTEN: Property = glister("Straighten");
+pub(crate) const CROP: Property = glister("Crop");
+pub(crate) const RED_EYES: Property = glister("RedEyes");
+pub(crate) const BLACK_POINT: Property = glister("BlackPoint");
+pub(crate) const WHITE_POINT: Property = glister("WhitePoint");
+pub(crate) const EXPOSURE: Property = glister("Exposure");
+pub(crate) const CONTRAST: Property = glister("Contrast");
+pub(crate) const HIGHLIGHTS: Property = glister("Highlights");
+pub(crate) const SHADOWS: Property = glister("Shadows");
+pub(crate) const TEMPERATURE: Property = glister("Temperature");
+pub(crate) const TINT: Property = glister("Tint");
+pub(crate) const SATURATION: Property = glister("Saturation");
+
 /// A new sidecar, before its properties are added. Both namespaces Glister
 /// writes are declared, so the properties line up below them.
 pub(crate) const NEW_SIDECAR: &str = concat!(
@@ -117,24 +166,20 @@ pub(crate) const NEW_SIDECAR: &str = concat!(
     "</x:xmpmeta>\n",
 );
 
-/// [`NEW_SIDECAR`] once an orientation was written there and taken back
-/// out: the declaration of its namespace stays.
-const NEW_SIDECAR_ONCE_TURNED: &str = concat!(
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
-    "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n",
-    " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n",
-    "  <rdf:Description rdf:about=\"\"\n",
-    "    xmlns:exif=\"http://ns.adobe.com/exif/1.0/\"\n",
-    "    xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\"\n",
-    "    xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\"/>\n",
-    " </rdf:RDF>\n",
-    "</x:xmpmeta>\n",
-);
-
 /// Whether `text` is a sidecar exactly as Glister creates one, holding
-/// nothing.
+/// nothing: [`NEW_SIDECAR`], with at most the declarations of the
+/// namespaces of the properties Glister added to it and took back out,
+/// which stay.
 pub(crate) fn holds_nothing(text: &str) -> bool {
-    text == NEW_SIDECAR || text == NEW_SIDECAR_ONCE_TURNED
+    let mut rest = text.to_owned();
+    for (prefix, namespace) in [
+        ("tiff", NS_TIFF),
+        ("crs", NS_CAMERA_RAW),
+        ("glister", NS_GLISTER),
+    ] {
+        rest = rest.replacen(&format!("\n    xmlns:{prefix}=\"{namespace}\""), "", 1);
+    }
+    rest == NEW_SIDECAR
 }
 
 /// Why an XMP document cannot be edited safely.
@@ -163,13 +208,21 @@ impl std::fmt::Display for Unsupported {
         f.write_str(match self {
             Self::NotXml => "not well-formed XML",
             Self::NotXmp => "not an XMP document",
-            Self::PropertyForm => {
-                "a date, title, description or keyword property in a form Glister does not edit"
-            }
+            Self::PropertyForm => "a property Glister writes, in a form Glister does not edit",
             Self::PrefixTaken => "a namespace prefix used for another namespace",
             Self::NotVerified => "the edit did not read back as intended",
         })
     }
+}
+
+/// The value of `property` in `text`, `None` when it is missing.
+pub(crate) fn property_value(
+    text: &str,
+    property: Property,
+) -> Result<Option<String>, Unsupported> {
+    let document = parse(text)?;
+    let descriptions = top_level_descriptions(&document)?;
+    Ok(find(text, &descriptions, property)?.map(|found| found.value))
 }
 
 /// `text` with `property` set to `value`, or `None` when it holds exactly

@@ -29,16 +29,24 @@
 //! sidecar mirrors all of them, and is due whenever they differ from the
 //! keywords last written there.
 //!
+//! A photo's edits made in Glister (`photo_edits`) are always mirrored,
+//! as Shotwell's `transformations` text: the writer states them in the
+//! sidecar. Shotwell's own edits are not, nor those of a replaced file in
+//! the Trash, which has no sidecar: the item's kept it.
+//!
 //! A value no longer to mirror (its change was undone, or a Shotwell
 //! import cleared it) while the sidecar holds the one Glister wrote is due
 //! too: that value comes back out of the sidecar.
 
-use glister_domain::{CaptureTime, MediaItemId, Orientation, RelativePath};
+use glister_domain::{CaptureTime, MediaItemId, Orientation, PixelSize, RelativePath};
 use rusqlite::{Connection, params};
 
 use crate::{
     EditedFacts, LibraryStore, StoreResult,
-    codec::{captured_from_db, id_from_db, optional_orientation_from_db, path_from_db},
+    codec::{
+        captured_from_db, id_from_db, optional_orientation_from_db, path_from_db,
+        pixel_size_from_db,
+    },
     items::id_array,
 };
 
@@ -51,6 +59,9 @@ pub struct SidecarValues {
     pub comment: Option<String>,
     /// The orientation of a photo rotated in Glister.
     pub orientation: Option<Orientation>,
+    /// The edits of a photo edited in Glister, as Shotwell's
+    /// `transformations` text; `None` once reverted or undone.
+    pub transformations: Option<String>,
 }
 
 /// An item whose sidecar does not hold what the library says yet.
@@ -58,6 +69,8 @@ pub struct SidecarValues {
 pub struct SidecarDue {
     pub id: MediaItemId,
     pub path: RelativePath,
+    /// Its stored pixel size, which its edits are stated in.
+    pub pixel_size: Option<PixelSize>,
     /// What its sidecar is to hold of Glister's.
     pub wanted: SidecarValues,
     /// What Glister last wrote there, to take back out where no longer
@@ -128,19 +141,25 @@ impl LibraryStore {
                      CASE WHEN edited & ?4 <> 0 THEN orientation \
                           WHEN file_facts_read = 0 THEN sidecar_orientation END \
                          AS wanted_orientation, \
+                     CASE WHEN id IN (SELECT file_id FROM replaced_files) \
+                          THEN g.sidecar_transformations \
+                          ELSE NULLIF(g.transformations, '') END AS wanted_transformations, \
                      sidecar_captured_local, sidecar_captured_utc_offset, \
-                     sidecar_title, sidecar_comment, sidecar_orientation \
-                 FROM media_items) \
+                     sidecar_title, sidecar_comment, sidecar_orientation, \
+                     g.sidecar_transformations, width, height \
+                 FROM media_items LEFT JOIN photo_edits g ON g.item_id = id) \
              SELECT id, relative_path, wanted_local, wanted_offset, wanted_title, \
-                    wanted_comment, wanted_orientation, \
+                    wanted_comment, wanted_orientation, wanted_transformations, \
                     sidecar_captured_local, sidecar_captured_utc_offset, \
-                    sidecar_title, sidecar_comment, sidecar_orientation \
+                    sidecar_title, sidecar_comment, sidecar_orientation, \
+                    sidecar_transformations, width, height \
              FROM mirror \
              WHERE wanted_local IS NOT sidecar_captured_local \
                 OR wanted_offset IS NOT sidecar_captured_utc_offset \
                 OR wanted_title IS NOT sidecar_title \
                 OR wanted_comment IS NOT sidecar_comment \
                 OR wanted_orientation IS NOT sidecar_orientation \
+                OR wanted_transformations IS NOT sidecar_transformations \
              ORDER BY id",
         )?;
         let due = statement
@@ -158,13 +177,15 @@ impl LibraryStore {
                             title: row.get(first + 2)?,
                             comment: row.get(first + 3)?,
                             orientation: optional_orientation_from_db(row, first + 4)?,
+                            transformations: row.get(first + 5)?,
                         })
                     };
                     Ok(SidecarDue {
                         id: id_from_db(row, 0, MediaItemId::new)?,
                         path: path_from_db(row, 1)?,
+                        pixel_size: pixel_size_from_db(row, 14)?,
                         wanted: values(2)?,
-                        written: values(7)?,
+                        written: values(8)?,
                     })
                 },
             )?
@@ -184,7 +205,11 @@ impl LibraryStore {
                      sidecar_title = ?4, sidecar_comment = ?5, sidecar_orientation = ?6 \
                  WHERE id = ?1",
             )?;
+            let mut record_edits = transaction.prepare_cached(
+                "UPDATE photo_edits SET sidecar_transformations = ?2 WHERE item_id = ?1",
+            )?;
             for (id, values) in written {
+                record_edits.execute(params![id.get(), values.transformations])?;
                 record.execute(params![
                     id.get(),
                     values.captured.map(|captured| captured.local.seconds()),

@@ -341,7 +341,7 @@ With the option on, a file is deleted from the phone only after its library copy
 
 <h3>Decided (N2)</h3>
 <ul>
-  <li><b>Metadata:</b> SQLite stays the source of truth, as in Sustain. Originals stay untouched: metadata changes go to an XMP sidecar next to the file, with standard tags only. Favourites stay database-only. Dates are standard full dates.</li>
+  <li><b>Metadata:</b> SQLite stays the source of truth, as in Sustain. Originals stay untouched: metadata changes go to an XMP sidecar next to the file, with standard tags only, except a photo's edits, which no standard tag states exactly (<code>editing.html</code>). Favourites stay database-only. Dates are standard full dates.</li>
   <li><b>Flatten</b> (as in Ableton Live): writes a picture's edits into the file and keeps only the flattened result, trading the original for space. Writes go to a temporary file that then replaces the original in one step, never edited in place. Formats that cannot be written safely cannot be flattened. See <code>docs/research/metadata-writer.md</code>.</li>
 </ul>
 <p class="warn"><b>Pitfall:</b> Pixel JPEGs can carry an Ultra HDR gain map (a second image inside the file) and a Motion Photo video appended after the picture.

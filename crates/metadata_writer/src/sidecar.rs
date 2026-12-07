@@ -6,9 +6,12 @@
 //! file name tells `photo.jpg` and `photo.cr2` apart; `photo.xmp`
 //! (Lightroom's name) would describe both.
 //!
-//! Glister writes only standard properties there, and never the picture
+//! Glister writes standard properties there, and never the picture
 //! itself: the capture time, title, comment and orientation
-//! ([`write_values`]) and the keywords ([`write_keywords`]). An existing sidecar is edited as text
+//! ([`write_values`]) and the keywords ([`write_keywords`]). A photo's
+//! edits are the one exception: no standard property states Shotwell's
+//! exactly, so they go under Glister's own namespace ([`PhotoEdits`]),
+//! and a plain crop under Camera Raw's too. An existing sidecar is edited as text
 //! ([`crate::xmp_text`]): every byte other programs wrote stays. A sidecar
 //! that cannot be edited safely is left as it is, and the write refused.
 //!
@@ -51,13 +54,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use glister_domain::{CaptureTime, Orientation, RelativePath};
+use glister_domain::{CaptureTime, Orientation, PixelSize, RelativePath};
+use glister_shotwell_edits::Edits;
 use jiff::{SignedDuration, civil};
 use tempfile::TempPath;
 
 use crate::xmp_text::{
-    self, DATE_CREATED, DATE_TIME_ORIGINAL, DESCRIPTION, HIERARCHICAL_SUBJECT, MAX_DOCUMENT_BYTES,
-    ORIENTATION, SUBJECT, TITLE, Unsupported,
+    self, BLACK_POINT, CONTRAST, CROP, CROP_ANGLE, CROP_BOTTOM, CROP_LEFT, CROP_RIGHT, CROP_TOP,
+    DATE_CREATED, DATE_TIME_ORIGINAL, DESCRIPTION, EXPOSURE, HAS_CROP, HIERARCHICAL_SUBJECT,
+    HIGHLIGHTS, MAX_DOCUMENT_BYTES, ORIENTATION, Property, RED_EYES, SATURATION, SHADOWS,
+    STRAIGHTEN, SUBJECT, TEMPERATURE, TINT, TITLE, Unsupported, WHITE_POINT,
 };
 
 /// The sidecar of the file at `file`: the same path with `.xmp` added.
@@ -178,14 +184,130 @@ pub struct Values {
     /// How a photo rotated in Glister is shown, as `tiff:Orientation`:
     /// the Exif orientation, 1 to 8. The picture file keeps its own.
     pub orientation: Option<Orientation>,
+    /// The edits of a photo edited in Glister.
+    pub edits: Option<PhotoEdits>,
 }
 
-impl Values {
-    pub fn is_empty(&self) -> bool {
-        self.captured.is_none()
-            && self.title.is_none()
-            && self.description.is_none()
-            && self.orientation.is_none()
+/// A photo's edits made in Glister, as the library holds them. Its
+/// sidecar states them under Glister's namespace, exactly: a rebuilt
+/// library reads them back. A crop on a photo not straightened is stated
+/// under Camera Raw's too (`crs:CropLeft` and the like), which darktable
+/// and Lightroom read, unless the sidecar holds another program's crop
+/// there. Their own form of a straightened crop is not documented, and is
+/// left out.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct PhotoEdits {
+    /// Shotwell's `transformations` text.
+    pub transformations: String,
+    /// The photo's stored size, which Camera Raw's crop is fractions of.
+    pub stored: Option<PixelSize>,
+}
+
+/// Camera Raw's crop: another program's stays as it is.
+const CAMERA_RAW_CROP: [Property; 6] = [
+    HAS_CROP,
+    CROP_LEFT,
+    CROP_TOP,
+    CROP_RIGHT,
+    CROP_BOTTOM,
+    CROP_ANGLE,
+];
+
+/// Every property stating a photo's edits.
+const EDIT_PROPERTIES: [Property; 18] = [
+    STRAIGHTEN,
+    CROP,
+    RED_EYES,
+    BLACK_POINT,
+    WHITE_POINT,
+    EXPOSURE,
+    CONTRAST,
+    HIGHLIGHTS,
+    SHADOWS,
+    TEMPERATURE,
+    TINT,
+    SATURATION,
+    HAS_CROP,
+    CROP_LEFT,
+    CROP_TOP,
+    CROP_RIGHT,
+    CROP_BOTTOM,
+    CROP_ANGLE,
+];
+
+impl PhotoEdits {
+    /// The properties stating these edits, each with its value: those of
+    /// the edits that change something.
+    fn properties(&self) -> Vec<(Property, String)> {
+        let (edits, _) = Edits::from_shotwell(&self.transformations);
+        let mut properties = Vec::new();
+        let straightened = edits.straighten_degrees.filter(|degrees| *degrees != 0.0);
+        if let Some(degrees) = straightened {
+            properties.push((STRAIGHTEN, degrees.to_string()));
+        }
+        if let Some(crop) = edits.crop {
+            properties.push((
+                CROP,
+                format!("{} {} {} {}", crop.left, crop.top, crop.right, crop.bottom),
+            ));
+            if straightened.is_none()
+                && let Some(size) = self.stored
+                && let Some((left, top, width, height)) = crop.region(size.width(), size.height())
+            {
+                let fraction =
+                    |pixels: u32, of: u32| format!("{:.6}", f64::from(pixels) / f64::from(of));
+                properties.extend([
+                    (HAS_CROP, "True".to_owned()),
+                    (CROP_LEFT, fraction(left, size.width())),
+                    (CROP_TOP, fraction(top, size.height())),
+                    (CROP_RIGHT, fraction(left + width, size.width())),
+                    (CROP_BOTTOM, fraction(top + height, size.height())),
+                    (CROP_ANGLE, "0".to_owned()),
+                ]);
+            }
+        }
+        if !edits.red_eyes.is_empty() {
+            let eyes: Vec<String> = edits
+                .red_eyes
+                .iter()
+                .map(|eye| format!("{},{},{}", eye.center_x, eye.center_y, eye.radius))
+                .collect();
+            properties.push((RED_EYES, eyes.join(" ")));
+        }
+        if let Some(adjustments) = edits.adjustments.filter(|it| !it.is_identity()) {
+            properties.extend([
+                (BLACK_POINT, adjustments.black_point.to_string()),
+                (WHITE_POINT, adjustments.white_point.to_string()),
+                (EXPOSURE, adjustments.exposure.to_string()),
+                (CONTRAST, adjustments.contrast.to_string()),
+                (HIGHLIGHTS, adjustments.highlights.to_string()),
+                (SHADOWS, adjustments.shadows.to_string()),
+                (TEMPERATURE, adjustments.temperature.to_string()),
+                (TINT, adjustments.tint.to_string()),
+                (SATURATION, adjustments.saturation.to_string()),
+            ]);
+        }
+        properties
+    }
+}
+
+/// The properties stating `edits`, none for none.
+fn edit_properties(edits: Option<&PhotoEdits>) -> Vec<(Property, String)> {
+    edits.map(PhotoEdits::properties).unwrap_or_default()
+}
+
+/// `text` with `property` set to the value `wanted`, or else without the
+/// value `written`, if it still holds it; `None` when nothing changes.
+fn set_or_remove(
+    text: &str,
+    property: Property,
+    wanted: Option<&str>,
+    written: Option<&str>,
+) -> Result<Option<String>, Unsupported> {
+    match (wanted, written) {
+        (Some(value), _) => xmp_text::set_property(text, property, value),
+        (None, Some(value)) => xmp_text::remove_property(text, property, value),
+        (None, None) => Ok(None),
     }
 }
 
@@ -214,32 +336,64 @@ pub fn write_values(
     let (wanted_date, written_date) = (date(wanted.captured)?, date(written.captured)?);
     let turned = |orientation: Option<Orientation>| orientation.map(|it| it.exif().to_string());
     let (wanted_turn, written_turn) = (turned(wanted.orientation), turned(written.orientation));
+    let (wanted_edits, written_edits) = (
+        edit_properties(wanted.edits.as_ref()),
+        edit_properties(written.edits.as_ref()),
+    );
+    let mut simple = vec![
+        (
+            DATE_TIME_ORIGINAL,
+            wanted_date.clone(),
+            written_date.clone(),
+        ),
+        (DATE_CREATED, wanted_date, written_date),
+        (ORIENTATION, wanted_turn, written_turn),
+    ];
+    for property in EDIT_PROPERTIES {
+        let value = |properties: &[(Property, String)]| {
+            properties
+                .iter()
+                .find(|(each, _)| *each == property)
+                .map(|(_, value)| value.clone())
+        };
+        simple.push((property, value(&wanted_edits), value(&written_edits)));
+    }
+    // A Camera Raw crop is Glister's when it is exactly the one Glister
+    // wrote; else another program's.
+    let crop_written: Vec<Option<String>> = CAMERA_RAW_CROP
+        .into_iter()
+        .map(|property| {
+            written_edits
+                .iter()
+                .find(|(each, _)| *each == property)
+                .map(|(_, value)| value.clone())
+        })
+        .collect();
+    let wants_nothing = wanted.title.is_none()
+        && wanted.description.is_none()
+        && simple.iter().all(|(_, wanted, _)| wanted.is_none());
     let (folder, name) = sidecar_location(root, file)?;
     update(&folder, &name, |current| {
-        if current.is_none() && wanted.is_empty() {
+        if current.is_none() && wants_nothing {
             return Ok(Edit::Keep);
         }
         let mut text = current.unwrap_or(xmp_text::NEW_SIDECAR).to_owned();
         let mut changed = current.is_none();
-        for property in [DATE_TIME_ORIGINAL, DATE_CREATED] {
-            let edited = match (&wanted_date, &written_date) {
-                (Some(value), _) => xmp_text::set_property(&text, property, value)?,
-                (None, Some(value)) => xmp_text::remove_property(&text, property, value)?,
-                (None, None) => None,
-            };
-            if let Some(edited) = edited {
+        let crop_held = CAMERA_RAW_CROP
+            .into_iter()
+            .map(|property| xmp_text::property_value(&text, property))
+            .collect::<Result<Vec<_>, _>>()?;
+        let foreign_crop = crop_held != crop_written && crop_held.iter().any(Option::is_some);
+        for (property, wanted, written) in &simple {
+            if foreign_crop && CAMERA_RAW_CROP.contains(property) {
+                continue;
+            }
+            if let Some(edited) =
+                set_or_remove(&text, *property, wanted.as_deref(), written.as_deref())?
+            {
                 text = edited;
                 changed = true;
             }
-        }
-        let edited = match (&wanted_turn, &written_turn) {
-            (Some(value), _) => xmp_text::set_property(&text, ORIENTATION, value)?,
-            (None, Some(value)) => xmp_text::remove_property(&text, ORIENTATION, value)?,
-            (None, None) => None,
-        };
-        if let Some(edited) = edited {
-            text = edited;
-            changed = true;
         }
         for (property, wanted, written) in [
             (TITLE, &wanted.title, &written.title),

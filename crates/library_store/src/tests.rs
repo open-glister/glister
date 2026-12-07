@@ -2608,12 +2608,14 @@ fn edited_capture_times_are_due_in_sidecars_until_written() {
             SidecarDue {
                 id: ids[0],
                 path: RelativePath::new("tokyo.jpg").expect("path"),
+                pixel_size: PixelSize::new(4000, 3000),
                 wanted: dated(captured_at(time, Some(9))),
                 written: SidecarValues::default(),
             },
             SidecarDue {
                 id: ids[1],
                 path: RelativePath::new("scan.jpg").expect("path"),
+                pixel_size: PixelSize::new(4000, 3000),
                 wanted: dated(captured_at(time, None)),
                 written: SidecarValues::default(),
             },
@@ -2939,6 +2941,7 @@ fn an_undone_capture_time_comes_back_out_of_its_sidecar() {
         [SidecarDue {
             id: ids[0],
             path: RelativePath::new("tokyo.jpg").expect("path"),
+            pixel_size: PixelSize::new(4000, 3000),
             wanted: SidecarValues::default(),
             written: dated(written),
         }]
@@ -2979,6 +2982,7 @@ fn a_sidecar_waits_for_its_file_to_be_read_before_losing_its_date() {
         [SidecarDue {
             id: ids[0],
             path: RelativePath::new("tokyo.jpg").expect("path"),
+            pixel_size: PixelSize::new(4000, 3000),
             wanted: SidecarValues::default(),
             written: dated(written),
         }]
@@ -3107,22 +3111,26 @@ fn titles_and_comments_are_due_only_once_the_user_changes_the_item() {
             SidecarDue {
                 id: ids[0],
                 path: RelativePath::new("0.jpg").expect("path"),
+                pixel_size: PixelSize::new(4000, 3000),
                 wanted: SidecarValues {
                     captured: Some(captured_at(time, None)),
                     title: Some("Harbour 0".to_owned()),
                     comment: Some("Boats at dusk".to_owned()),
                     orientation: None,
+                    transformations: None,
                 },
                 written: SidecarValues::default(),
             },
             SidecarDue {
                 id: ids[1],
                 path: RelativePath::new("1.jpg").expect("path"),
+                pixel_size: PixelSize::new(4000, 3000),
                 wanted: SidecarValues {
                     captured: None,
                     title: Some("Harbour 1".to_owned()),
                     comment: Some("Boats at dusk".to_owned()),
                     orientation: None,
+                    transformations: None,
                 },
                 written: SidecarValues::default(),
             },
@@ -3173,12 +3181,14 @@ fn a_title_or_comment_no_longer_edited_comes_back_out_of_the_sidecar() {
         [SidecarDue {
             id: ids[0],
             path: RelativePath::new("0.jpg").expect("path"),
+            pixel_size: PixelSize::new(4000, 3000),
             wanted: SidecarValues::default(),
             written: SidecarValues {
                 captured: None,
                 title: Some("Harbour 0".to_owned()),
                 comment: Some("Boats at dusk".to_owned()),
                 orientation: None,
+                transformations: None,
             },
         }]
     );

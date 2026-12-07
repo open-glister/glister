@@ -344,6 +344,59 @@ mod tests {
     }
 
     #[test]
+    fn glister_edits_are_due_in_the_sidecar_and_shotwells_never() {
+        let mut store = LibraryStore::open_in_memory().expect("store");
+        store
+            .merge_shotwell(&crate::tests::shotwell_batch(), Path::new("/shotwell"))
+            .expect("merge");
+        let id = imported(&store, 2);
+        let edits_due = |store: &LibraryStore| {
+            store
+                .sidecars_due()
+                .expect("due")
+                .into_iter()
+                .find(|due| due.id == id)
+                .map(|due| (due.wanted.transformations, due.written.transformations))
+        };
+        assert_eq!(edits_due(&store), None, "Shotwell's edits stay its own");
+
+        let crop = "[crop]\nleft=1\ntop=2\nright=30\nbottom=40\n\n";
+        let change = store
+            .set_edits(id, crop, Orientation::Normal)
+            .expect("edit")
+            .expect("a photo");
+        assert_eq!(edits_due(&store), Some((Some(crop.to_owned()), None)));
+        let wanted = |store: &LibraryStore| {
+            store
+                .sidecars_due()
+                .expect("due")
+                .into_iter()
+                .find(|due| due.id == id)
+                .expect("due")
+                .wanted
+        };
+        let written = wanted(&store);
+        store
+            .record_sidecars(&[(id, written.clone())])
+            .expect("record");
+        assert_eq!(edits_due(&store), None);
+
+        // Reverted, then undone back to Shotwell's: either way, Glister's
+        // come back out.
+        store
+            .set_edits(id, "", Orientation::Normal)
+            .expect("revert");
+        assert_eq!(edits_due(&store), Some((None, Some(crop.to_owned()))));
+        store.restore_edits(&change.before).expect("undo");
+        assert_eq!(edits_due(&store), Some((None, Some(crop.to_owned()))));
+        store
+            .record_sidecars(&[(id, wanted(&store))])
+            .expect("record");
+        assert_eq!(edits_due(&store), None);
+        assert_eq!(written.transformations.as_deref(), Some(crop));
+    }
+
+    #[test]
     fn a_photo_shown_as_its_file_is_edited_in_that_orientation() {
         let mut store = LibraryStore::open_in_memory().expect("store");
         let mut batch = crate::tests::shotwell_batch();

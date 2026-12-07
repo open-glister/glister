@@ -99,7 +99,8 @@ Privacy is a feature, like performance.
 - SQLite is the source of truth for every value the library holds.
 - Originals stay untouched. Metadata changes go to an XMP sidecar next to the
   file, with standard tags only (no custom tags); favourites stay
-  database-only.
+  database-only. Exception: a photo's edits, which no standard tag states
+  exactly, also go under Glister's own namespace (`glister:`).
 - "Flatten" (as in Ableton Live) writes a picture's edits into the file itself
   and keeps only the flattened result, trading the original for space; the
   maintainer will use it. Write to a temporary file and atomically replace,

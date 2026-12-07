@@ -451,8 +451,8 @@ fn a_change_committed_before_glister_stopped_is_written_at_the_next_start() {
     write_values(
         &root,
         &due[0].path,
-        &values(&due[0].wanted),
-        &values(&due[0].written),
+        &values(&due[0].wanted, due[0].pixel_size),
+        &values(&due[0].written, due[0].pixel_size),
     )
     .expect("written");
     let written = sidecar(&library.paths[0]).expect("sidecar");
@@ -506,5 +506,35 @@ fn a_rebuilt_library_reads_the_title_and_comment_back_from_the_sidecar() {
         Some(LocalDateTime::from_seconds(637_243_200)),
         "1990-03-12 12:00:00"
     );
+    library.assert_pictures_untouched();
+}
+
+#[test]
+fn a_photos_edits_go_to_its_sidecar_and_come_back_out_once_undone() {
+    let library = Library::untouched(1, None);
+    let crop = "[crop]\nleft=1000\ntop=750\nright=2999\nbottom=2249\n\n";
+    let change = library
+        .store()
+        .set_edits(library.ids[0], crop, Orientation::Normal)
+        .expect("edit")
+        .expect("a photo");
+    let (counts, _) = library.write_all(&library.open());
+
+    assert_eq!(counts.written, 1, "{counts:?}");
+    assert_eq!(library.due(), 0);
+    let text = sidecar(&library.paths[0]).expect("sidecar");
+    assert!(
+        text.contains("glister:Crop=\"1000 750 2999 2249\""),
+        "{text}"
+    );
+    // Fractions of the 4000 × 3000 stored pixels.
+    assert!(text.contains("crs:CropLeft=\"0.250000\""), "{text}");
+    assert!(text.contains("crs:CropBottom=\"0.750000\""), "{text}");
+
+    library.store().restore_edits(&change.before).expect("undo");
+    let (counts, _) = library.write_all(&library.open());
+    assert_eq!(counts.written, 1, "{counts:?}");
+    assert_eq!(library.due(), 0);
+    assert_eq!(sidecar(&library.paths[0]), None);
     library.assert_pictures_untouched();
 }

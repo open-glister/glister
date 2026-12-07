@@ -37,10 +37,10 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use glister_domain::MediaItemId;
+use glister_domain::{MediaItemId, PixelSize};
 use glister_library_store::{KeywordsDue, KeywordsWritten, SidecarKeywords, SidecarValues};
 use glister_metadata_writer::{
-    Keywords, SidecarError, Values, Written, write_keywords, write_values,
+    Keywords, PhotoEdits, SidecarError, Values, Written, write_keywords, write_values,
 };
 
 use crate::library::{Library, Rerun};
@@ -134,8 +134,8 @@ pub(crate) fn write_due(
             match write_values(
                 &root,
                 &item.path,
-                &values(&item.wanted),
-                &values(&item.written),
+                &values(&item.wanted, item.pixel_size),
+                &values(&item.written, item.pixel_size),
             ) {
                 Ok(Written::Unchanged) => counts.unchanged += 1,
                 Ok(Written::Created | Written::Updated | Written::Deleted) => counts.written += 1,
@@ -268,12 +268,20 @@ fn write_item_keywords(
     )
 }
 
-fn values(values: &SidecarValues) -> Values {
+/// The values to write for an item of `pixel_size`.
+fn values(values: &SidecarValues, pixel_size: Option<PixelSize>) -> Values {
     Values {
         captured: values.captured,
         title: values.title.clone(),
         description: values.comment.clone(),
         orientation: values.orientation,
+        edits: values
+            .transformations
+            .as_ref()
+            .map(|transformations| PhotoEdits {
+                transformations: transformations.clone(),
+                stored: pixel_size,
+            }),
     }
 }
 

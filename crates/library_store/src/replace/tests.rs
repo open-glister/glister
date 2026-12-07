@@ -418,9 +418,28 @@ fn glisters_edits_go_with_the_file_they_were_made_on() {
         edits
     };
 
+    let written = store.sidecars_due().expect("due");
+    store
+        .record_sidecars(&[(id, written[0].wanted.clone())])
+        .expect("written");
+
     let file = replace(&mut store, id, "2020/a.png");
-    // The crop is the old file's.
+    // The crop is the old file's, and comes back out of the item's
+    // sidecar; the old file gets none.
     assert_eq!(edits(&store), [(file, crop.to_owned())]);
+    let due: Vec<_> = store
+        .sidecars_due()
+        .expect("due")
+        .into_iter()
+        .map(|due| {
+            (
+                due.id,
+                due.wanted.transformations,
+                due.written.transformations,
+            )
+        })
+        .collect();
+    assert_eq!(due, [(id, None, Some(crop.to_owned()))]);
 
     // The new file edited too: putting back swaps both.
     let exposure = "[adjustments]\nexposure=1\n\n";

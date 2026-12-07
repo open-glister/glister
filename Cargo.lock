@@ -1074,6 +1074,7 @@ name = "glister-metadata-writer"
 version = "0.1.0-alpha.3"
 dependencies = [
  "glister-domain",
+ "glister-shotwell-edits",
  "jiff",
  "libc",
  "roxmltree",

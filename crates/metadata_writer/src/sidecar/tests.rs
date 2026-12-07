@@ -730,7 +730,7 @@ fn described(title: &str, comment: &str) -> Values {
         captured: Some(date()),
         title: Some(title.to_owned()),
         description: Some(comment.to_owned()),
-        orientation: None,
+        ..Values::default()
     }
 }
 
@@ -996,4 +996,193 @@ fn a_rotation_is_written_as_the_tiff_orientation_and_taken_back_out() {
     let text = read(&library.sidecar());
     assert!(!text.contains("tiff:Orientation"));
     assert!(text.contains("darktable:operation=\"exposure\""));
+}
+
+/// The values holding these edits of a 400 × 300 photo.
+fn edited(edits: &Edits) -> Values {
+    Values {
+        edits: Some(PhotoEdits {
+            transformations: edits.to_shotwell(),
+            stored: PixelSize::new(400, 300),
+        }),
+        ..Values::default()
+    }
+}
+
+#[test]
+fn a_photos_edits_are_written_exactly_and_a_plain_crop_as_camera_raws() {
+    let library = Library::new();
+    let cropped = Edits {
+        crop: Some(glister_shotwell_edits::CropBox::new(100, 30, 299, 269)),
+        ..Edits::default()
+    };
+    assert_eq!(
+        library
+            .write_values(&edited(&cropped), &Values::default())
+            .expect("written"),
+        Written::Created
+    );
+    let text = read(&library.sidecar());
+    for property in [
+        "xmlns:glister=\"https://open-glister.github.io/glister/ns/edits/1.0/\"",
+        "glister:Crop=\"100 30 299 269\"",
+        "xmlns:crs=\"http://ns.adobe.com/camera-raw-settings/1.0/\"",
+        "crs:HasCrop=\"True\"",
+        "crs:CropLeft=\"0.250000\"",
+        "crs:CropTop=\"0.100000\"",
+        "crs:CropRight=\"0.750000\"",
+        "crs:CropBottom=\"0.900000\"",
+        "crs:CropAngle=\"0\"",
+    ] {
+        assert!(text.contains(property), "{property} in {text}");
+    }
+    assert!(!text.contains("glister:Straighten"));
+
+    // Straightened, the crop is Glister's alone: Camera Raw's goes.
+    let straightened = Edits {
+        straighten_degrees: Some(-2.5),
+        red_eyes: vec![glister_shotwell_edits::RedEye {
+            center_x: 120,
+            center_y: 80,
+            radius: 9,
+        }],
+        adjustments: Some(glister_shotwell_edits::Adjustments {
+            exposure: 0.5,
+            black_point: 12,
+            ..glister_shotwell_edits::Adjustments::default()
+        }),
+        ..cropped.clone()
+    };
+    assert_eq!(
+        library
+            .write_values(&edited(&straightened), &edited(&cropped))
+            .expect("written"),
+        Written::Updated
+    );
+    let text = read(&library.sidecar());
+    for property in [
+        "glister:Straighten=\"-2.5\"",
+        "glister:Crop=\"100 30 299 269\"",
+        "glister:RedEyes=\"120,80,9\"",
+        "glister:BlackPoint=\"12\"",
+        "glister:WhitePoint=\"255\"",
+        "glister:Exposure=\"0.5\"",
+        "glister:Saturation=\"0\"",
+    ] {
+        assert!(text.contains(property), "{property} in {text}");
+    }
+    assert!(!text.contains("crs:Crop"));
+    assert!(!text.contains("crs:HasCrop"));
+
+    // Undone, beside a rotation: once both are gone, so is the sidecar.
+    let turned = Values {
+        orientation: Some(Orientation::Rotate90),
+        ..edited(&straightened)
+    };
+    assert_eq!(
+        library
+            .write_values(&turned, &edited(&straightened))
+            .expect("written"),
+        Written::Updated
+    );
+    let unturned = Values {
+        orientation: Some(Orientation::Rotate90),
+        ..Values::default()
+    };
+    assert_eq!(
+        library.write_values(&unturned, &turned).expect("removed"),
+        Written::Updated
+    );
+    assert!(!read(&library.sidecar()).contains("glister:"));
+    assert_eq!(
+        library
+            .write_values(&Values::default(), &unturned)
+            .expect("removed"),
+        Written::Deleted
+    );
+    library.assert_untouched();
+}
+
+#[test]
+fn edits_another_program_changed_since_stay_and_nothing_to_state_writes_nothing() {
+    let library = Library::new();
+    let cropped = Edits {
+        crop: Some(glister_shotwell_edits::CropBox::new(0, 0, 199, 149)),
+        ..Edits::default()
+    };
+    fs::write(library.sidecar(), DARKTABLE).expect("sidecar");
+    library
+        .write_values(&edited(&cropped), &Values::default())
+        .expect("written");
+    // Another program changed Camera Raw's crop.
+    let changed =
+        read(&library.sidecar()).replace("crs:CropRight=\"0.500000\"", "crs:CropRight=\"0.6\"");
+    fs::write(library.sidecar(), &changed).expect("sidecar");
+
+    assert_eq!(
+        library
+            .write_values(&Values::default(), &edited(&cropped))
+            .expect("removed"),
+        Written::Updated
+    );
+    let text = read(&library.sidecar());
+    // Its crop is now that program's, whole.
+    assert!(text.contains("crs:CropRight=\"0.6\""));
+    assert!(text.contains("crs:CropLeft=\"0.000000\""));
+    assert!(text.contains("crs:HasCrop=\"True\""));
+    assert!(!text.contains("glister:Crop"));
+    assert!(text.contains("darktable:operation=\"exposure\""));
+
+    // Edits that change nothing state nothing: no sidecar for them.
+    fs::remove_file(library.sidecar()).expect("removed");
+    let level = Edits {
+        straighten_degrees: Some(0.0),
+        adjustments: Some(glister_shotwell_edits::Adjustments::default()),
+        ..Edits::default()
+    };
+    assert_eq!(
+        library
+            .write_values(&edited(&level), &Values::default())
+            .expect("nothing"),
+        Written::Unchanged
+    );
+    assert!(!library.sidecar().exists());
+}
+
+#[test]
+fn another_programs_camera_raw_crop_stays() {
+    let library = Library::new();
+    let foreign = concat!(
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n",
+        " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n",
+        "  <rdf:Description rdf:about=\"\"\n",
+        "    xmlns:crs=\"http://ns.adobe.com/camera-raw-settings/1.0/\"\n",
+        "    crs:HasCrop=\"True\"\n",
+        "    crs:CropLeft=\"0.1\"/>\n",
+        " </rdf:RDF>\n",
+        "</x:xmpmeta>\n",
+    );
+    fs::write(library.sidecar(), foreign).expect("sidecar");
+    let cropped = Edits {
+        crop: Some(glister_shotwell_edits::CropBox::new(100, 30, 299, 269)),
+        ..Edits::default()
+    };
+    library
+        .write_values(&edited(&cropped), &Values::default())
+        .expect("written");
+    let text = read(&library.sidecar());
+    assert!(text.contains("glister:Crop=\"100 30 299 269\""), "{text}");
+    assert!(text.contains("crs:CropLeft=\"0.1\""), "{text}");
+    assert!(!text.contains("crs:CropTop"), "{text}");
+
+    library
+        .write_values(&Values::default(), &edited(&cropped))
+        .expect("removed");
+    assert_eq!(
+        read(&library.sidecar()).replace(
+            "\n    xmlns:glister=\"https://open-glister.github.io/glister/ns/edits/1.0/\"",
+            ""
+        ),
+        foreign
+    );
 }

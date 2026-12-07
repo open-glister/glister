@@ -270,6 +270,8 @@ pub(crate) fn record_facts(
                         title: row.get(10)?,
                         comment: row.get(11)?,
                         orientation: optional_orientation_from_db(row, 12)?,
+                        // Not a fact of the file.
+                        transformations: None,
                     };
                     Ok((row.get::<_, bool>(0)?, described, edited, written))
                 })
