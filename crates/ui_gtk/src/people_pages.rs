@@ -1253,7 +1253,6 @@ impl PersonPage {
     /// automatic.
     fn main_face_actions(self: &Rc<Self>, context: &Rc<PeopleContext>) -> gtk::Button {
         let choose = action_button("Use as main face");
-        choose.add_css_class("suggested-action");
         choose.set_tooltip_text(Some("Show this face for them in People"));
         let page = Rc::downgrade(self);
         let weak_context = Rc::downgrade(context);

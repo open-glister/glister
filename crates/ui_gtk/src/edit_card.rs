@@ -307,7 +307,7 @@ impl EditCard {
         widget.append(&stack);
         widget.set_halign(gtk::Align::Center);
         widget.set_valign(gtk::Align::End);
-        widget.set_margin_bottom(12);
+        widget.set_margin_bottom(24);
         widget.set_margin_start(12);
         widget.set_margin_end(12);
         widget.set_visible(false);

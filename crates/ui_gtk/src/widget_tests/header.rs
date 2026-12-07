@@ -153,14 +153,12 @@ fn face_actions_take_the_accent_and_link_as_the_person_ones_do() {
     open_people(&root);
     select_adas_second_face(&root);
 
-    for text in ["Confirm", "Use as main face"] {
-        let button = header_button(&root, text).expect(text);
-        assert!(
-            button.has_css_class("suggested-action"),
-            "{text} in the accent"
-        );
-    }
-    for text in ["Not them", "Move to…", "Rename…"] {
+    let confirm = header_button(&root, "Confirm").expect("Confirm");
+    assert!(
+        confirm.has_css_class("suggested-action"),
+        "Confirm in the accent"
+    );
+    for text in ["Not them", "Move to…", "Use as main face", "Rename…"] {
         let button = header_button(&root, text).expect(text);
         assert!(!button.has_css_class("suggested-action"), "{text} plain");
     }

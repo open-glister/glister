@@ -121,7 +121,7 @@ impl RedEyeMode {
         }
         bar.set_halign(gtk::Align::Center);
         bar.set_valign(gtk::Align::End);
-        bar.set_margin_bottom(12);
+        bar.set_margin_bottom(24);
         bar.set_margin_start(12);
         bar.set_margin_end(12);
         bar.set_visible(false);

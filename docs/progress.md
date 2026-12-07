@@ -1517,7 +1517,8 @@
   menu follows what is left; the group rounds itself (overflow clip). A person's faces put
   all six selection actions in one group, Confirm first. Sol review: fixed the group's
   minimum (its first button, short); declined the separator's few pixels reserved while it
-  folds (as before).
+  folds (as before). Only Confirm keeps the accent in that group; Use as main face is plain
+  (Julien).
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

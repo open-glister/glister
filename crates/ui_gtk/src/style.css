@@ -241,13 +241,25 @@ scrubber {
     margin: 0;
 }
 
+/* An upright pill in the accent, ringed to stand apart from the highlight
+   it ends; the vertical margins let it overhang the thin trough. */
 .glass-header scale slider,
 .edit-card scale slider,
 .mode-bar scale slider {
+    min-width: 10px;
+    min-height: 22px;
+    margin: -9px 0;
+    border-radius: 999px;
     background-image: none;
-    background-color: mix(@theme_bg_color, @theme_fg_color, 0.08);
-    border: 1px solid alpha(@theme_fg_color, 0.16);
-    box-shadow: 0 1px 2px alpha(black, 0.18);
+    background-color: @glister_accent_bg_color;
+    border: none;
+    box-shadow: 0 0 0 1px alpha(white, 0.75), 0 1px 3px alpha(black, 0.30);
+}
+
+.glass-header scale slider:hover,
+.edit-card scale slider:hover,
+.mode-bar scale slider:hover {
+    background-color: shade(@glister_accent_bg_color, 1.10);
 }
 
 /* The radius matches the bubble's pane in main_window.rs. */
