@@ -203,6 +203,8 @@ struct State {
     /// Where the next layout puts the content's top, when new items
     /// replaced the ones the current layout was made for.
     pending_anchor: Option<Anchor>,
+    /// The item to scroll to at the next layout ([`TimelineView::reveal`]).
+    pending_reveal: Option<ItemId>,
     /// The scroll offset last placed, and whether it last moved up.
     last_offset: f32,
     scrolling_up: bool,
@@ -633,6 +635,11 @@ mod imp {
             let view = self.obj();
             let layout_changed = view.update_layout(width as f32);
             view.update_adjustments(width, height);
+            let pending = self.state.borrow_mut().pending_reveal.take();
+            if let Some(id) = pending {
+                // The view is being allocated: it follows the scroll here.
+                view.with_blocked_handler(|| view.reveal(id));
+            }
             if layout_changed {
                 view.emit_by_name::<()>("layout-changed", &[]);
             }
@@ -921,10 +928,14 @@ impl TimelineView {
     }
 
     /// Scrolls the tile of `id` into the middle of the view, unless it is
-    /// in view already.
+    /// in view already; once the items are laid out, if they are not yet.
     pub fn reveal(&self, id: ItemId) {
         let imp = self.imp();
-        let state = imp.state.borrow();
+        let mut state = imp.state.borrow_mut();
+        if state.layout.is_none() {
+            state.pending_reveal = Some(id);
+            return;
+        }
         let Some(rect) = state
             .items
             .iter()
@@ -1631,6 +1642,20 @@ impl TimelineView {
         state.selection.select_all(&state.items);
         drop(guard);
         self.selection_changed();
+    }
+
+    /// Selects the item `id` alone: whether the view holds it.
+    pub fn select_only(&self, id: ItemId) -> bool {
+        let mut guard = self.imp().state.borrow_mut();
+        let state = &mut *guard;
+        let Some(index) = state.items.iter().position(|item| item.id == id) else {
+            return false;
+        };
+        state.selection.select_only(&state.items, index as u32);
+        state.current = Some(index as u32);
+        drop(guard);
+        self.selection_changed();
+        true
     }
 
     /// Clears the selection. Whether anything was selected.

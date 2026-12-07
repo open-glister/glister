@@ -2172,6 +2172,7 @@ impl Navigation {
             single: view.single_selected().map(|(_, item)| item),
             favourites: view.selected_favourites(),
             hidden: view.selected_hidden(),
+            library: view == self.photos,
             event: view == self.collection.timeline && matches!(self.current.get(), Page::Event(_)),
             // A smart album's pictures never leave it by hand.
             album: view == self.collection.timeline
@@ -2560,6 +2561,16 @@ impl Navigation {
             Action::ShowInFolder => {
                 if let Some((_, item)) = view.single_selected() {
                     self.show_in_folder(&item);
+                }
+            }
+            Action::ShowInLibrary => {
+                if let Some((_, item)) = view.single_selected() {
+                    if self.photos.select_only(item.id) {
+                        self.go(Page::Photos);
+                        self.photos.reveal(item.id);
+                    } else {
+                        self.notifications.show("Photos does not show this one.");
+                    }
                 }
             }
             Action::Print => self.print(view.selected_items()),

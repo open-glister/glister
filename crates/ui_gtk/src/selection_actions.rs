@@ -42,6 +42,8 @@ pub enum Action {
     Open,
     /// The file manager, on the picture's file.
     ShowInFolder,
+    /// Photos, on the picture, among those of its day.
+    ShowInLibrary,
     Faces,
     Slideshow,
     ChangeDate,
@@ -103,6 +105,8 @@ pub struct Selected {
     pub favourites: usize,
     /// How many of the selected items are hidden.
     pub hidden: usize,
+    /// Whether the timeline shown is Photos, the whole library.
+    pub library: bool,
     /// Whether the timeline shown is an event's.
     pub event: bool,
     /// Whether the timeline shown is an album's made by hand: a smart
@@ -128,9 +132,10 @@ pub struct Selected {
 
 impl Action {
     /// Every action, in the menu's order; the header keeps it.
-    pub const ALL: [Action; 30] = [
+    pub const ALL: [Action; 31] = [
         Action::Open,
         Action::ShowInFolder,
+        Action::ShowInLibrary,
         Action::Faces,
         Action::Slideshow,
         Action::ChangeDate,
@@ -165,6 +170,7 @@ impl Action {
         match self {
             Action::Open => "open",
             Action::ShowInFolder => "show-in-folder",
+            Action::ShowInLibrary => "show-in-library",
             Action::Faces => "faces",
             Action::Slideshow => "slideshow",
             Action::ChangeDate => "change-date",
@@ -196,6 +202,7 @@ impl Action {
         match self {
             Action::Open => "Open",
             Action::ShowInFolder => "Show in folder",
+            Action::ShowInLibrary => "Show in library",
             Action::Faces => "Faces in this photo…",
             Action::Slideshow => "Slideshow",
             Action::ChangeDate => "Change date…",
@@ -240,6 +247,7 @@ impl Action {
         match self {
             Action::Open
             | Action::ShowInFolder
+            | Action::ShowInLibrary
             | Action::Faces
             | Action::Slideshow
             | Action::ChangeDate
@@ -338,6 +346,7 @@ impl Action {
             Action::Hide
             | Action::Unhide
             | Action::ShowInFolder
+            | Action::ShowInLibrary
             | Action::SetEventCover
             | Action::MoveToNewEvent
             | Action::ReplaceWith
@@ -378,6 +387,13 @@ impl Action {
             Action::Open => selected.single.is_some(),
             // One file, there to be shown; the Trash keeps files in place.
             Action::ShowInFolder => selected.single.is_some() && selected.originals_missing == 0,
+            // One picture Photos shows, seen from elsewhere.
+            Action::ShowInLibrary => {
+                selected.single.is_some()
+                    && !selected.library
+                    && !selected.trash
+                    && selected.hidden == 0
+            }
             Action::Faces => {
                 selected.people
                     && !selected.trash
@@ -667,6 +683,7 @@ mod tests {
             single,
             favourites: 0,
             hidden: 0,
+            library: true,
             event: false,
             album: false,
             tag: false,
@@ -837,6 +854,30 @@ mod tests {
             }),
             [SelectAll]
         );
+    }
+
+    #[test]
+    fn a_picture_is_shown_in_the_library_from_elsewhere() {
+        let items = generate_items(200, 3);
+        let offered = |selected: Selected| applying(&selected).contains(&Action::ShowInLibrary);
+        let elsewhere = |count, single| Selected {
+            library: false,
+            ..selected(count, single, false)
+        };
+        assert!(offered(elsewhere(1, Some(items[0].clone()))));
+        // Photos shows it already; one picture at a time.
+        assert!(!offered(selected(1, Some(items[0].clone()), false)));
+        assert!(!offered(elsewhere(2, None)));
+        // Photos shows neither the Trash's nor the hidden ones.
+        assert!(!offered(Selected {
+            trash: true,
+            ..elsewhere(1, Some(items[0].clone()))
+        }));
+        assert!(!offered(Selected {
+            hidden: 1,
+            ..elsewhere(1, Some(items[0].clone()))
+        }));
+        assert!(matches!(Action::ShowInLibrary.in_header(), InHeader::No));
     }
 
     #[test]

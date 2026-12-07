@@ -7223,3 +7223,30 @@ fn files_dropped_are_listed_to_import_and_glisters_own_are_not_pasted() {
     assert!(library.chosen.borrow().is_empty());
     window.close();
 }
+
+#[gtk::test]
+fn show_in_library_selects_the_picture_in_photos() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let photos = photos(&view);
+    let id = view.items()[photos[1] as usize].id;
+    click(&view, photos[1] as usize, NONE);
+    assert!(press_shortcut(&window, "<Control>d"));
+    click(&view, photos[0] as usize, NONE);
+
+    // From Favourites: Photos, the picture alone selected; back returns.
+    choose_in_sidebar(&root, "Favourites");
+    let favourites = shown_timeline(&root);
+    assert_ne!(favourites, view);
+    click(&favourites, 0, NONE);
+    WidgetExt::activate_action(&window, "selection.show-in-library", None).expect("show");
+    run_for(Duration::from_millis(50));
+    assert_eq!(shown_timeline(&root), view);
+    assert_eq!(selected(&view), [photos[1] as usize]);
+    assert_eq!(view.single_selected().map(|(_, item)| item.id), Some(id));
+    press_escape(&window);
+    press_escape(&window);
+    assert_eq!(shown_timeline(&root), favourites);
+    window.close();
+}

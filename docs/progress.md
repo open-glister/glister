@@ -1580,6 +1580,31 @@
   batch. While they are off a tag shows a dimmed "Suggestions are off" in place of "Find
   suggestions", and while People is off the viewer shows a dimmed face button in place of "Faces
   in this photo"; both say where to turn the feature on, through the notification path.
+- 2026-12-07: audit round (#89 to #106, opened by Gemini 4 Neon, audited by gpt-6.2-sol, triaged
+  on each issue). Fixed: the Trash's deletions take the files lock (#89); a move the organiser
+  could not settle stays journaled, and its item is left out of the next plan (#90); an import
+  takes the files lock before it makes a day folder (#91); shrink says "colour profile" only when
+  cjxl refused, and scales a resolution only where it is stored (#92); ffmpeg and ffprobe read
+  local files only, and a box with an impossible size is refused (#93); deleting the face data
+  says when the write-ahead log keeps older pages, and Settings shows what the library says
+  (#95); a faces worker thread that panics ends the worker, and a cluster too small unlabels its
+  faces (#96); no worker starts when nothing is left to scan, and no recompute while People is
+  off (#97); the tag suggestions pass stops on battery (#98); the organiser leaves a file whose
+  folder leads outside the library (#99); a photo put back keeps a rotation made since, empty
+  Shotwell tag names are skipped, a typed tag name holds no control character (#100); the viewer
+  opens on the largest thumbnail kept, and the hover card reads its details during its delay
+  (#101); a set lookup in "Move to new event" (#103); the settings' types come from the domain
+  crate, without conversions (#105); the organiser's probe makes its own folder (#106). Closed
+  without a change: #94, #104. Left to measure first: #102, and the recompute's cadence (#97).
+  Not measured: the viewer's first frame and the hover card's landmark, before and after.
+  Reviewed by gpt-6.2-astra high, one round: 4 fixes, 2 declined (a tab in a tag name is
+  refused on purpose; the viewer's cache holds a few hundred thumbnails).
+- 2026-12-07: files and folders dropped on the window, or pasted with Ctrl+V, open the import
+  page with only those listed (#81): `ImportFrom::Files`, `folder_import::scan_files`. A drag
+  that started in Glister and Glister's own clipboard are refused. A paste from another
+  application is not covered by a test (the test's clipboard is Glister's own).
+- 2026-12-07: "Show in library" in the picture's menu, outside Photos and the Trash (#83):
+  Photos, the picture selected alone and scrolled to. "Show event" is not built.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
