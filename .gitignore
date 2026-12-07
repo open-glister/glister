@@ -12,3 +12,8 @@
 /test-images/
 # `cargo xtask fetch-places`: GeoNames files and the place index.
 /places/
+# Maintainer-local working files (see AGENTS.md, Local folders).
+/worktrees/
+/private/
+/recovery/
+/debs/

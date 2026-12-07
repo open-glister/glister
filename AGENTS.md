@@ -164,6 +164,16 @@ Rules:
   screenful of thumbnails); cancel what scrolled away.
 - Queries are sized for the full library. Never run a query per row.
 
+## Local folders
+
+Each machine keeps its local working files inside the checkout, where Git
+ignores them: linked checkouts and their handoff (`worktrees/HANDOFF.md`) in
+`worktrees/`, created with `git worktree add worktrees/NAME`; the approved demo
+pictures and the preview library in `private/`; recovery tools and notes in
+`recovery/`; built Debian packages in `debs/`. Any other generated output goes
+under `target/`. Paths such as `private/` are relative to the main checkout,
+not to a linked one.
+
 ## Development Phase
 
 Treat every existing library as precious state. SQLite schema changes append an
@@ -233,8 +243,8 @@ synthetic test library (`cargo xtask test-library`). Real-library runs report
 timings and counts, nothing else.
 
 One exception: the maintainer approved a small set of his pictures for demos
-and screenshots. The set and its rules are in a private file outside the
-repository, `../glister-private/demo-pictures.md`. Use only those pictures,
+and screenshots. The set and its rules are in a private file Git ignores,
+`private/demo-pictures.md`. Use only those pictures,
 and never write their names, places or other details into the repository.
 
 ## Sharing the maintainer's machine
@@ -260,13 +270,13 @@ private buses and shells you started when you are done.
 
 When the maintainer is at the office, build and run on his workstation
 `julien@10.10.10.170` (Debian sid, Wayland on seat0). Sync the source with
-rsync (excluding `target/`), then launch with
+rsync, excluding `target/` and the local folders, then launch with
 `XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0`.
 
 Show the maintainer the preview library, not the 50k synthetic one: the
 approved demo pictures under fake dates plus the NASA face photos, in an
-isolated home. `../glister-private/preview/build.sh WORKTREE` rebuilds it and
-`show.sh WORKTREE` launches it. Its README is `../glister-private/demo-pictures.md`.
+isolated home. `private/preview/build.sh WORKTREE` rebuilds it and
+`show.sh WORKTREE` launches it. Its README is `private/demo-pictures.md`.
 
 ## Website screenshots
 
