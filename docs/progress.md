@@ -1465,6 +1465,14 @@
   ("Suggestions", "Date…", "Remove"; `FittingLabel`); the menu and the accessible label keep the
   whole text. A group folds whole. Reviewed by gpt-6.2-sol: fixed Rename lost when going between
   an event's page and an album's or tag's, and labels left short once a group had folded.
+- 2026-12-07: red-eye (#28, `docs/editing.html` mockup D; `red_eye_mode.rs`). The Edit card's
+  tabs Light | Colour are followed by ◉ Red-eye, which opens the mode: a circle follows the
+  pointer, a click fixes the eye under it at once (dashed mark; a click on a mark takes it back),
+  Size 8–80 screen pixels across, Clear takes back every fix (Shotwell's too), Apply/Enter one undo
+  step, Cancel/Esc nothing. Fixes are kept in the stored pixels, where Shotwell applies them first;
+  the editor maps clicks through crop, straightening and orientation (round trip tested in the six
+  orientations, and a click on a straightened, cropped photo fixes that spot). The crop and
+  red-eye modes share the viewer's way in and out. Reviewed by Claude Fable 5.2 medium: no defect.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
