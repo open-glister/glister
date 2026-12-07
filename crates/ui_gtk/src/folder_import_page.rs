@@ -188,6 +188,19 @@ fn title_text(name: &str, scan: Option<&FolderScan>) -> String {
     }
 }
 
+/// What `files`, dropped or pasted, are called: "IMG_1.jpg and 2 more".
+fn files_name(files: &[PathBuf]) -> String {
+    let first = files
+        .first()
+        .and_then(|file| file.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match files.len() {
+        0 | 1 => first,
+        more => format!("{first} and {} more", thousands(more - 1)),
+    }
+}
+
 /// The grid's id of the new file numbered `index` by the scan numbered
 /// `scan`: each scan's own, so the grid never takes a thumbnail it kept
 /// of another scan's file for one of this scan's.
@@ -744,12 +757,13 @@ impl FolderImportPage {
                 ),
                 None,
             ),
+            ImportFrom::Files(files) => (files_name(files), None),
             ImportFrom::Device { name, .. } => (name.clone(), Some(name.clone())),
         };
-        self.summary.set_label(if device.is_some() {
-            "Reading the device…"
-        } else {
-            "Reading the folder…"
+        self.summary.set_label(match &from {
+            ImportFrom::Folder(_) => "Reading the folder…",
+            ImportFrom::Files(_) => "Reading the files…",
+            ImportFrom::Device { .. } => "Reading the device…",
         });
         self.device.replace(device);
         self.from.replace(Some(from.clone()));

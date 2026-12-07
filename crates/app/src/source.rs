@@ -2253,13 +2253,22 @@ impl LibrarySource for StoreSource {
         // `steps` goes with the job: the channel closes once it is done.
         let scan = on_thread("glister-import", move || {
             // Made here: even naming a device's file may ask its daemon.
-            let (source, device, all) = match from {
-                ImportFrom::Folder(folder) => (gio::File::for_path(folder), false, false),
-                ImportFrom::Device { uri, all, .. } => (gio::File::for_uri(&uri), true, all),
-            };
-            folder_import::scan(&library, &source, device, all, &cancel, &|step| {
+            let step = |step| {
                 let _ = steps.force_send(scan_step(step));
-            })
+            };
+            match from {
+                ImportFrom::Folder(folder) => {
+                    let folder = gio::File::for_path(folder);
+                    folder_import::scan(&library, &folder, false, false, &cancel, &step)
+                }
+                ImportFrom::Files(files) => {
+                    folder_import::scan_files(&library, &files, &cancel, &step)
+                }
+                ImportFrom::Device { uri, all, .. } => {
+                    let device = gio::File::for_uri(&uri);
+                    folder_import::scan(&library, &device, true, all, &cancel, &step)
+                }
+            }
             // Shown as the interface needs it, here: reading the time zone
             // may read the disk.
             .map(|scan| {

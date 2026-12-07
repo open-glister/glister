@@ -175,6 +175,7 @@ impl Fixture {
         scan_by(
             &self.library,
             &gio::File::for_path(&self.card),
+            &[],
             how,
             &AtomicBool::new(false),
             &|_| {},
@@ -1094,6 +1095,7 @@ fn a_phone_is_compared_by_both_ends_of_its_files() {
     let scan = scan_by(
         &fixture.library,
         &gio::File::for_uri(&uri),
+        &[],
         How {
             device: true,
             all: false,
@@ -1131,6 +1133,7 @@ fn a_phone_file_read_otherwise_than_scanned_is_not_imported() {
     let scan = scan_by(
         &fixture.library,
         &gio::File::for_uri(&uri),
+        &[],
         How {
             device: true,
             all: false,
@@ -1517,4 +1520,64 @@ fn a_repeated_file_holds_its_folder_mark_back() {
     let scan = fixture.scan_marked(false);
     assert_eq!(scan.imported_before, 0);
     assert_eq!(new_names(&scan).len(), 1);
+}
+
+#[test]
+fn files_picked_are_read_alone_and_a_folder_picked_whole() {
+    let fixture = Fixture::new();
+    let card = &fixture.card;
+    write(&card.join("IMG_1.jpg"), &photo(SUMMER, 10));
+    write(&card.join("IMG_1.jpg.xmp"), b"<x:xmpmeta/>");
+    write(&card.join("IMG_2.jpg"), &photo(SUMMER, 20));
+    write(&card.join("notes.txt"), b"notes");
+    write(&card.join("trip/IMG_3.jpg"), &photo(SUMMER, 30));
+    write(&card.join("trip/day/IMG_4.jpg"), &photo(SUMMER, 40));
+    write(&card.join("other/IMG_5.jpg"), &photo(SUMMER, 50));
+    let before = tree(card);
+
+    let scan = scan_files(
+        &fixture.library,
+        &[
+            card.join("IMG_1.jpg"),
+            card.join("notes.txt"),
+            card.join("trip"),
+            // Read once, with its folder.
+            card.join("trip/IMG_3.jpg"),
+            card.join("gone.jpg"),
+        ],
+        &AtomicBool::new(false),
+        &|_| {},
+    )
+    .expect("scan");
+
+    let mut paths: Vec<&Path> = scan.new.iter().map(|file| file.path.as_path()).collect();
+    paths.sort();
+    assert_eq!(
+        paths,
+        [
+            Path::new("IMG_1.jpg"),
+            Path::new("trip/IMG_3.jpg"),
+            Path::new("trip/day/IMG_4.jpg"),
+        ]
+    );
+    let first = scan
+        .new
+        .iter()
+        .find(|file| file.path == Path::new("IMG_1.jpg"))
+        .expect("the file picked");
+    assert!(first.sidecar.is_some(), "its sidecar comes with it");
+    assert_eq!((scan.unsupported, scan.unreadable), (1, 1));
+    assert_eq!(tree(card), before, "reading changes nothing");
+
+    // A file of the library folder is in the library already.
+    write(&fixture.root.join("2024/held.jpg"), &photo(SUMMER, 60));
+    assert!(matches!(
+        scan_files(
+            &fixture.library,
+            &[card.join("IMG_2.jpg"), fixture.root.join("2024/held.jpg")],
+            &AtomicBool::new(false),
+            &|_| {},
+        ),
+        Err(ImportError::InsideLibrary)
+    ));
 }

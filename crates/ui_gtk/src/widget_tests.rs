@@ -993,6 +993,7 @@ impl LibrarySource for SmallLibrary {
     ) -> LocalFuture<Result<Option<FolderScan>, String>> {
         match from {
             ImportFrom::Folder(folder) => self.scanned.borrow_mut().push(folder),
+            ImportFrom::Files(files) => self.scanned.borrow_mut().extend(files),
             ImportFrom::Device { all, .. } => self.devices_read.borrow_mut().push(all),
         }
         step(FolderScanStep::Listing { found: 3 });
@@ -7185,4 +7186,40 @@ fn a_device_that_left_files_unread_offers_to_check_them_all() {
     check_all().emit_clicked();
     run_for(Duration::from_millis(100));
     assert_eq!(*library.devices_read.borrow(), [false, true]);
+}
+
+#[gtk::test]
+fn files_dropped_are_listed_to_import_and_glisters_own_are_not_pasted() {
+    let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
+    let (window, root) = small_window(Rc::clone(&library));
+
+    // What Glister copied is in the library already: Ctrl+V leaves it.
+    click(&shown_timeline(&root), 2, NONE);
+    assert!(press_shortcut(&window, "<Control>c"));
+    assert!(window.clipboard().is_local());
+    assert!(!press_shortcut(&window, "<Control>v"));
+    assert_eq!(header_title(&root), "Photos");
+    assert!(library.scanned.borrow().is_empty());
+
+    // Files dropped from another application are read and listed; none
+    // is imported before the import button is clicked.
+    let dropped = [
+        PathBuf::from("/home/user/Downloads/IMG_1.jpg"),
+        PathBuf::from("/home/user/Downloads/trip"),
+    ];
+    let files = gdk::FileList::from_array(&dropped.clone().map(gtk::gio::File::for_path));
+    let target = window
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .find_map(|controller| controller.downcast::<gtk::DropTarget>().ok())
+        .expect("the window's drop target");
+    assert!(
+        target.emit_by_name::<bool>("drop", &[&glib::BoxedValue(files.to_value()), &10.0, &10.0])
+    );
+    run_for(Duration::from_millis(100));
+    assert!(header_title(&root).starts_with("IMG_1.jpg and 1 more"));
+    assert_eq!(*library.scanned.borrow(), dropped);
+    assert!(library.chosen.borrow().is_empty());
+    window.close();
 }

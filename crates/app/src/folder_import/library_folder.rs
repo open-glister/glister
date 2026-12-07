@@ -25,7 +25,9 @@ use glister_domain::{ContentHash, MediaItemId, RelativePath};
 use gtk::{gio, prelude::*};
 use jiff::tz::TimeZone;
 
-use super::{ImportError, Scan, ScanStep, compare, library_folder, list, new_item, on_library};
+use super::{
+    ImportError, Listed, Scan, ScanStep, compare, library_folder, list, new_item, on_library,
+};
 use crate::{
     facts,
     library::Library,
@@ -156,7 +158,7 @@ pub fn scan_library_folder(
     let mut scan = Scan::default();
     let listed = list(
         &source,
-        vec![(source.clone(), None)],
+        vec![Listed::whole(source.clone(), None)],
         &root,
         &mut scan,
         cancel,

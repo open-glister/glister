@@ -75,7 +75,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gtk::{gio, glib, prelude::*};
+use gtk::{gdk, gio, glib, prelude::*};
 
 mod changed;
 mod duplicates;
@@ -2430,9 +2430,10 @@ impl Navigation {
                 true
             }
             Command::ImportFolder if !viewing => {
-                self.import_folder(None);
+                self.import(None);
                 true
             }
+            Command::Paste if !viewing => self.paste_files(),
             Command::Search if !viewing => {
                 self.search_field.open();
                 true
@@ -2881,12 +2882,63 @@ impl Navigation {
         albums::items_text(&items)
     }
 
-    /// Imports `folder`, or a folder the user chooses. A library without a
-    /// folder to copy into is given one first. While a folder or a device
-    /// is read or imported, shows it instead.
-    fn import_folder(self: &Rc<Self>, folder: Option<PathBuf>) {
+    /// Offers to import the files another application copied, as
+    /// [`Self::import_file_list`] does: whether the clipboard holds any.
+    /// What Glister copied itself is a library original or a copy of one,
+    /// which is not imported back.
+    fn paste_files(self: &Rc<Self>) -> bool {
+        let clipboard = self.stack.clipboard();
+        if clipboard.is_local()
+            || !clipboard
+                .formats()
+                .contains_type(gdk::FileList::static_type())
+        {
+            return false;
+        }
+        let navigation = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let files = clipboard
+                .read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT)
+                .await;
+            let Some(navigation) = navigation.upgrade() else {
+                return;
+            };
+            match files.map(|files| files.get::<gdk::FileList>()) {
+                Ok(Ok(files)) => navigation.import_file_list(&files),
+                _ => navigation
+                    .notifications
+                    .show("Cannot read the files copied."),
+            }
+        });
+        true
+    }
+
+    /// Offers to import `files`, dropped on the window or pasted: the
+    /// import page lists them, and imports nothing until asked.
+    fn import_file_list(self: &Rc<Self>, files: &gdk::FileList) {
+        let files: Vec<PathBuf> = files
+            .files()
+            .iter()
+            .filter_map(|file| file.path())
+            .collect();
+        if files.is_empty() {
+            self.notifications
+                .show("Only files on this computer can be dropped or pasted.");
+            return;
+        }
+        self.import(Some(ImportFrom::Files(files)));
+    }
+
+    /// Imports `from`, a folder or files, or a folder the user chooses. A
+    /// library without a folder to copy into is given one first. While a
+    /// folder or a device is read or imported, shows it instead.
+    fn import(self: &Rc<Self>, from: Option<ImportFrom>) {
         if self.folder_import.busy() {
             self.go(self.folder_import_as.get());
+            // Refused, with why.
+            if let Some(from) = from {
+                self.folder_import.scan(from);
+            }
             return;
         }
         let parent = self.stack.root().and_downcast::<gtk::Window>();
@@ -2896,12 +2948,14 @@ impl Navigation {
             if !ready.await {
                 return;
             }
-            let folder = match folder {
-                Some(folder) => Some(folder),
-                None => folder_import_page::choose_folder(parent).await,
+            let from = match from {
+                Some(from) => Some(from),
+                None => folder_import_page::choose_folder(parent)
+                    .await
+                    .map(ImportFrom::Folder),
             };
-            if let (Some(folder), Some(navigation)) = (folder, navigation.upgrade())
-                && navigation.folder_import.scan(ImportFrom::Folder(folder))
+            if let (Some(from), Some(navigation)) = (from, navigation.upgrade())
+                && navigation.folder_import.scan(from)
             {
                 navigation.folder_import_as.set(Page::FolderImport);
                 navigation.go(Page::FolderImport);
@@ -2909,8 +2963,8 @@ impl Navigation {
         });
     }
 
-    /// Imports from `device`, from its sidebar row, as
-    /// [`Self::import_folder`] imports a folder.
+    /// Imports from `device`, from its sidebar row, as [`Self::import`]
+    /// imports a folder.
     fn import_device(self: &Rc<Self>, device: DeviceId) {
         if self.folder_import.busy() {
             self.go_top(self.folder_import_as.get());
@@ -3534,7 +3588,7 @@ pub fn build_with(
     let import_folder = gio::ActionEntry::builder("import-folder")
         .activate(move |_: &gtk::ApplicationWindow, _, _| {
             if let Some(navigation) = weak.upgrade() {
-                navigation.import_folder(None);
+                navigation.import(None);
             }
         })
         .build();
@@ -3547,7 +3601,7 @@ pub fn build_with(
                 weak.upgrade(),
                 folder.and_then(|folder| folder.get::<String>()),
             ) {
-                navigation.import_folder(Some(PathBuf::from(folder)));
+                navigation.import(Some(ImportFrom::Folder(PathBuf::from(folder))));
             }
         })
         .build();
@@ -3717,6 +3771,29 @@ pub fn build_with(
             navigation.viewer_closing();
         }
     });
+    // Files dropped from another application are offered for import. A
+    // drag that started in Glister holds library originals or copies of
+    // them, and the viewer covers the import page: both are refused.
+    let files = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+    let weak = Rc::downgrade(&navigation);
+    files.connect_accept(move |_, drop| {
+        drop.drag().is_none()
+            && drop.formats().contains_type(gdk::FileList::static_type())
+            && weak
+                .upgrade()
+                .is_some_and(|navigation| !navigation.viewer.is_open())
+    });
+    let weak = Rc::downgrade(&navigation);
+    files.connect_drop(move |_, files, _, _| {
+        match (weak.upgrade(), files.get::<gdk::FileList>()) {
+            (Some(navigation), Ok(files)) => {
+                navigation.import_file_list(&files);
+                true
+            }
+            _ => false,
+        }
+    });
+    window.add_controller(files);
     // The window's shortcuts ([`shortcuts::SECTIONS`]).
     for scope in [Scope::Window, Scope::WindowAfterFocus] {
         let weak = Rc::downgrade(&navigation);

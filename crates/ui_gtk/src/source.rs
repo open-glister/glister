@@ -764,6 +764,9 @@ pub struct ImportReport {
 pub enum ImportFrom {
     /// A folder the user chose: read whole, and only read.
     Folder(PathBuf),
+    /// Files and folders dropped on the window or pasted: only read, each
+    /// folder whole.
+    Files(Vec<PathBuf>),
     /// A device, a phone, a camera, a memory card or a USB drive, named
     /// `name`, its files at `uri`. Only its DCIM folders are read if it
     /// has any, and the files imported may be deleted from it. Its files

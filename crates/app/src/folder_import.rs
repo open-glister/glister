@@ -165,8 +165,7 @@ impl fmt::Display for ImportError {
             ),
             Self::Unreadable(error) => write!(f, "Cannot read the folder: {error}."),
             Self::InsideLibrary => f.write_str(
-                "This folder is inside the library folder: its pictures are in the library \
-                 already.",
+                "This is inside the library folder: its pictures are in the library already.",
             ),
             Self::NotEnoughSpace { needed, available } => write!(
                 f,
@@ -430,7 +429,64 @@ pub fn scan(
         comparison: Comparison::of(source),
         key: folder_key,
     };
-    scan_by(library, source, how, cancel, step)
+    scan_by(library, source, &[], how, cancel, step)
+}
+
+/// As [`scan`] reads a folder, reads only `files`, the files and folders
+/// dropped on the window or pasted: each folder whole. One that cannot be
+/// found is counted unreadable.
+pub fn scan_files(
+    library: &Library,
+    files: &[PathBuf],
+    cancel: &AtomicBool,
+    step: &dyn Fn(ScanStep),
+) -> Result<Scan, ImportError> {
+    let root = library_folder(library)?;
+    let mut unreadable = 0;
+    let mut picked = Vec::new();
+    for file in files {
+        match file.canonicalize() {
+            Ok(file) if file.starts_with(&root) => return Err(ImportError::InsideLibrary),
+            // The root folder is no file of a folder: nothing to pick.
+            Ok(file) if file.parent().is_some() => picked.push(file),
+            _ => unreadable += 1,
+        }
+    }
+    // A file in a folder picked too is read with it, once.
+    let all: HashSet<&Path> = picked.iter().map(PathBuf::as_path).collect();
+    let picked: Vec<PathBuf> = picked
+        .iter()
+        .filter(|file| !file.ancestors().skip(1).any(|folder| all.contains(folder)))
+        .cloned()
+        .collect();
+    // The folder that holds them all names them and their hashes.
+    let mut parents = picked.iter().filter_map(|file| file.parent());
+    let mut source = parents.next().map(Path::to_owned).unwrap_or_default();
+    for parent in parents {
+        while !parent.starts_with(&source) {
+            source.pop();
+        }
+    }
+    let how = How {
+        device: false,
+        all: false,
+        comparison: Comparison::Content,
+        key: folder_key,
+    };
+    let mut scan = if picked.is_empty() {
+        Scan::default()
+    } else {
+        scan_by(
+            library,
+            &gio::File::for_path(source),
+            &picked,
+            how,
+            cancel,
+            step,
+        )?
+    };
+    scan.unreadable += unreadable;
+    Ok(scan)
 }
 
 /// How [`scan`] reads.
@@ -443,10 +499,35 @@ struct How {
     key: fn(&gio::File, &gio::File) -> Option<String>,
 }
 
-/// [`scan`], reading as `how` says.
+/// A folder [`list`] reads.
+struct Listed {
+    folder: gio::File,
+    /// Its number among the marked ones.
+    marked: Option<usize>,
+    /// Whether it was asked for: the scan fails if it cannot be read.
+    asked: bool,
+    /// Its only entries to read, a folder among them whole, if not all.
+    only: Option<HashSet<OsString>>,
+}
+
+impl Listed {
+    /// `folder`, asked for and read whole.
+    fn whole(folder: gio::File, marked: Option<usize>) -> Self {
+        Self {
+            folder,
+            marked,
+            asked: true,
+            only: None,
+        }
+    }
+}
+
+/// [`scan`], reading as `how` says: all of `source`, or only `picked`,
+/// files and folders in it by their canonical paths, if any.
 fn scan_by(
     library: &Library,
     source: &gio::File,
+    picked: &[PathBuf],
     how: How,
     cancel: &AtomicBool,
     step: &dyn Fn(ScanStep),
@@ -479,8 +560,7 @@ fn scan_by(
         device,
         ..Scan::default()
     };
-    // Each folder to list, with its number among the marked ones.
-    let folders: Vec<(gio::File, Option<usize>)> = folders
+    let mut folders: Vec<Listed> = folders
         .into_iter()
         .map(|folder| {
             let marked = device.then(|| key(&source, &folder)).flatten().map(|key| {
@@ -492,9 +572,27 @@ fn scan_by(
                 });
                 scan.folders.len() - 1
             });
-            (folder, marked)
+            Listed::whole(folder, marked)
         })
         .collect();
+    if !picked.is_empty() {
+        // Each folder that holds some, read for them only.
+        let mut parents: HashMap<&Path, HashSet<OsString>> = HashMap::new();
+        for file in picked {
+            if let (Some(parent), Some(name)) = (file.parent(), file.file_name()) {
+                parents.entry(parent).or_default().insert(name.to_owned());
+            }
+        }
+        folders = parents
+            .into_iter()
+            .map(|(parent, names)| Listed {
+                folder: gio::File::for_path(parent),
+                marked: None,
+                asked: true,
+                only: Some(names),
+            })
+            .collect();
+    }
     let mut files = list(&source, folders, &root, &mut scan, cancel, step)?;
     if !all && !scan.folders.is_empty() {
         let keys: Vec<String> = scan
@@ -693,26 +791,26 @@ pub(crate) fn unix_seconds(time: SystemTime) -> i64 {
 /// unsupported and unreadable files in `scan`.
 fn list(
     source: &gio::File,
-    folders: Vec<(gio::File, Option<usize>)>,
+    mut folders: Vec<Listed>,
     root: &Path,
     scan: &mut Scan,
     cancel: &AtomicBool,
     step: &dyn Fn(ScanStep),
 ) -> Result<Vec<SourceFile>, ImportError> {
     let mut files = Vec::new();
-    // Each folder to list, the marked one it lies in, and whether it is
-    // one of `folders`.
-    let mut folders: Vec<(gio::File, Option<usize>, bool)> = folders
-        .into_iter()
-        .map(|(folder, marked)| (folder, marked, true))
-        .collect();
-    while let Some((folder, marked, first)) = folders.pop() {
+    while let Some(Listed {
+        folder,
+        marked,
+        asked,
+        only,
+    }) = folders.pop()
+    {
         if cancel.load(Ordering::Relaxed) {
             return Err(ImportError::Cancelled);
         }
         let (entries, errors) = match entries(&folder) {
             Ok(entries) => entries,
-            Err(error) if first => {
+            Err(error) if asked => {
                 return Err(ImportError::Unreadable(error.to_string()));
             }
             Err(_) => {
@@ -736,10 +834,21 @@ fn list(
             .collect();
         for info in entries {
             let name = info.name();
+            if only
+                .as_ref()
+                .is_some_and(|only| !only.contains(name.as_os_str()))
+            {
+                continue;
+            }
             let child = folder.child(&name);
             match info.file_type() {
                 gio::FileType::Directory if child.path().is_none_or(|path| path != root) => {
-                    folders.push((child, marked, false));
+                    folders.push(Listed {
+                        folder: child,
+                        marked,
+                        asked: false,
+                        only: None,
+                    });
                 }
                 gio::FileType::Regular => {
                     let extension = name.extension().and_then(OsStr::to_str).unwrap_or("");
