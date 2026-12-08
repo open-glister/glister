@@ -27,6 +27,7 @@ use crate::{
         FaceBox, FaceId, FaceInfo, FaceRef, Group, GroupId, PeopleChange, PeopleOverview,
         PeopleSource, Person, PersonId, ScanStatus,
     },
+    settings_window::Tab,
     shortcuts::{self, Scope},
     source::{
         Album, AlbumId, Colours, Crop, CropFrame, DateChange, DatesChanged, DeletedTag,
@@ -2524,8 +2525,9 @@ fn a_narrow_window_folds_the_last_actions_into_a_menu() {
 }
 
 /// Presses Esc where nothing else takes it: the window's own shortcut.
-fn press_escape(window: &gtk::ApplicationWindow) {
-    let controllers = window.observe_controllers();
+/// Activates the Esc shortcut of `widget` (a window), as the key would.
+fn activate_escape(widget: &gtk::Widget) {
+    let controllers = widget.observe_controllers();
     let escape = (0..controllers.n_items())
         .filter_map(|position| {
             controllers
@@ -2544,7 +2546,11 @@ fn press_escape(window: &gtk::ApplicationWindow) {
         })
         .and_then(|shortcut| shortcut.action())
         .expect("the window's Esc");
-    escape.activate(gtk::ShortcutActionFlags::empty(), window, None);
+    escape.activate(gtk::ShortcutActionFlags::empty(), widget, None);
+}
+
+fn press_escape(window: &gtk::ApplicationWindow) {
+    activate_escape(window.upcast_ref());
     // Past the viewer's closing transition.
     run_for(Duration::from_millis(300));
 }
@@ -2634,11 +2640,11 @@ fn esc_goes_back_one_level_at_a_time() {
     press_escape(&window);
     assert!(label_shown(&root, "Ada"));
 
-    // Settings returns where it was opened from.
-    WidgetExt::activate_action(&window, "win.settings", None).expect("settings");
-    run_for(Duration::from_millis(100));
-    assert!(!label_shown(&root, "Ada"));
-    press_escape(&window);
+    // Settings opens over the page, and Esc closes it.
+    let settings = open_settings(&window, Tab::Library);
+    assert!(label_shown(&root, "Ada"));
+    press_escape_in_settings(&settings);
+    assert!(settings_shown(&window).is_none());
     assert!(label_shown(&root, "Ada"));
     window.close();
     run_for(Duration::from_millis(50));
@@ -2652,10 +2658,9 @@ fn the_blurred_fill_is_a_setting_on_by_default_even_without_people() {
     let window = crate::main_window::build(&app, library.clone(), None, None, None);
     window.present();
     run_for(Duration::from_millis(200));
-    WidgetExt::activate_action(&window, "win.settings", None).expect("settings");
-    run_for(Duration::from_millis(100));
-    let root = window.clone().upcast::<gtk::Widget>();
+    let root = open_settings(&window, Tab::Recognition);
     assert!(!label_shown(&root, "Recognise people"), "no People here");
+    let root = open_settings(&window, Tab::Browsing);
     let switch = descendants::<gtk::Switch>(&root)
         .into_iter()
         .find(|switch| {
@@ -2683,9 +2688,7 @@ fn tags_in_exported_copies_are_a_setting_off_by_default() {
     let window = crate::main_window::build(&app, library.clone(), None, None, None);
     window.present();
     run_for(Duration::from_millis(200));
-    WidgetExt::activate_action(&window, "win.settings", None).expect("settings");
-    run_for(Duration::from_millis(100));
-    let root = window.clone().upcast::<gtk::Widget>();
+    let root = open_settings(&window, Tab::Export);
     let switch = descendants::<gtk::Switch>(&root)
         .into_iter()
         .find(|switch| {
@@ -2722,9 +2725,7 @@ fn the_library_keeps_its_files_organised_only_once_confirmed() {
     run_for(Duration::from_millis(200));
     // The moves an interrupted run left are finished at once.
     assert_eq!(*library.organised.borrow(), [false]);
-    WidgetExt::activate_action(&window, "win.settings", None).expect("settings");
-    run_for(Duration::from_millis(100));
-    let root = window.clone().upcast::<gtk::Widget>();
+    let root = open_settings(&window, Tab::Library);
     // The folder shows in a path field, read-only.
     let folder = descendants::<gtk::Entry>(&root)
         .into_iter()
@@ -2893,12 +2894,49 @@ fn the_viewer_keeps_the_focus_and_gives_it_back() {
     run_for(Duration::from_millis(50));
 }
 
-/// Turns off the Settings switch whose row is titled `title`, then
-/// leaves Settings.
-fn turn_off_in_settings(window: &gtk::ApplicationWindow, root: &gtk::Widget, title: &str) {
+/// The Settings window over `parent`, while shown.
+/// `parent`'s Settings window, shown or not.
+fn settings_of(parent: &gtk::ApplicationWindow) -> Option<gtk::Window> {
+    gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|window| window.downcast::<gtk::Window>().ok())
+        .find(|window| {
+            window.title().as_deref() == Some("Settings")
+                && window.transient_for().as_ref() == Some(parent.upcast_ref())
+        })
+}
+
+fn settings_shown(parent: &gtk::ApplicationWindow) -> Option<gtk::Window> {
+    settings_of(parent).filter(|settings| settings.is_visible())
+}
+
+/// Opens Settings from `window`'s action, on `tab`: its window.
+fn open_settings(window: &gtk::ApplicationWindow, tab: Tab) -> gtk::Widget {
     WidgetExt::activate_action(window, "win.settings", None).expect("settings");
     run_for(Duration::from_millis(100));
-    descendants::<gtk::Switch>(root)
+    let settings = settings_shown(window).expect("the Settings window");
+    descendants::<gtk::ToggleButton>(settings.upcast_ref())
+        .into_iter()
+        .find(|button| {
+            button.has_css_class("settings-tab") && label_shown(button.upcast_ref(), tab.label())
+        })
+        .expect("the tab")
+        .set_active(true);
+    run_for(Duration::from_millis(100));
+    settings.upcast()
+}
+
+/// Presses Esc in the Settings window `settings`.
+fn press_escape_in_settings(settings: &gtk::Widget) {
+    activate_escape(settings);
+    run_for(Duration::from_millis(100));
+}
+
+/// Turns off the Settings switch whose row is titled `title`, on `tab`,
+/// then leaves Settings.
+fn turn_off_in_settings(window: &gtk::ApplicationWindow, tab: Tab, title: &str) {
+    let settings = open_settings(window, tab);
+    descendants::<gtk::Switch>(&settings)
         .into_iter()
         .find(|switch| {
             switch.is_drawable() && switch.parent().is_some_and(|row| label_shown(&row, title))
@@ -2906,8 +2944,7 @@ fn turn_off_in_settings(window: &gtk::ApplicationWindow, root: &gtk::Widget, tit
         .expect("the switch")
         .set_active(false);
     run_for(Duration::from_millis(100));
-    press_escape(window);
-    run_for(Duration::from_millis(50));
+    press_escape_in_settings(&settings);
 }
 
 #[gtk::test]
@@ -2917,7 +2954,7 @@ fn a_tag_says_that_suggestions_are_off_instead_of_offering_them() {
     library.tags.create("Cars", None, &all[..3]).expect("Cars");
     let (window, root) = small_window(Rc::clone(&library));
 
-    turn_off_in_settings(&window, &root, "Suggest photos for tags");
+    turn_off_in_settings(&window, Tab::Recognition, "Suggest photos for tags");
     assert!(!library.tag_suggestions.get());
     choose_in_sidebar(&root, "Cars");
     assert!(header_button(&root, "Find suggestions").is_none());
@@ -2927,6 +2964,27 @@ fn a_tag_says_that_suggestions_are_off_instead_of_offering_them() {
     run_for(Duration::from_millis(50));
     assert!(label_shown(&root, crate::collection_page::SUGGESTIONS_OFF));
     assert!(label_shown(&root, "Cars"), "still on the tag");
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn turning_suggestions_off_over_a_tag_closes_its_suggestions() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(8)));
+    let all: Vec<ItemId> = library.items.iter().map(|item| item.id).collect();
+    library.tags.create("Cars", None, &all[..3]).expect("Cars");
+    let (window, root) = small_window(Rc::clone(&library));
+    choose_in_sidebar(&root, "Cars");
+    header_button(&root, "Find suggestions")
+        .expect("the tag's suggestions")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+
+    // Settings opens over the suggestions, which follow it.
+    turn_off_in_settings(&window, Tab::Recognition, "Suggest photos for tags");
+    assert!(header_button(&root, "Find suggestions").is_none());
+    assert!(header_button(&root, "Suggestions are off").is_some());
+    assert!(label_shown(&root, "Cars"), "back on the tag");
     window.close();
     run_for(Duration::from_millis(50));
 }
@@ -2952,7 +3010,7 @@ fn the_viewer_says_that_people_is_off_instead_of_offering_faces() {
     open_first_photo(&root);
     assert!(faces().is_visible() && !notice().is_visible());
     press_escape(&window);
-    turn_off_in_settings(&window, &root, "Recognise people");
+    turn_off_in_settings(&window, Tab::Recognition, "Recognise people");
     open_first_photo(&root);
     assert!(!faces().is_visible() && notice().is_visible());
     notice().emit_clicked();
@@ -2968,9 +3026,8 @@ fn turning_people_off_in_settings_leaves_a_way_back() {
     let items = generate_items(20, 7);
     let (window, root) = people_window(Rc::new(FakePeople::new(&items)));
     open_people(&root);
-    WidgetExt::activate_action(&window, "win.settings", None).expect("settings");
-    run_for(Duration::from_millis(100));
-    let switch = descendants::<gtk::Switch>(&root)
+    let settings = open_settings(&window, Tab::Recognition);
+    let switch = descendants::<gtk::Switch>(&settings)
         .into_iter()
         .find(|switch| {
             switch.is_drawable()
@@ -2981,33 +3038,63 @@ fn turning_people_off_in_settings_leaves_a_way_back() {
         .expect("People's switch");
     switch.set_active(false);
     run_for(Duration::from_millis(100));
-    assert!(label_shown(&root, "Recognise people"), "still in Settings");
-
-    press_escape(&window);
-    assert!(!label_shown(&root, "Recognise people"));
+    assert!(
+        label_shown(&settings, "Recognise people"),
+        "still in Settings"
+    );
+    // People left the window under Settings: Photos shows there.
     assert!(shown_timeline(&root).is_drawable(), "back to Photos");
+
+    press_escape_in_settings(&settings);
+    assert!(settings_shown(&window).is_none());
     window.close();
     run_for(Duration::from_millis(50));
 }
 
 #[gtk::test]
-fn settings_keep_to_a_column_on_a_wide_window() {
+fn settings_keep_one_width_whichever_tab_shows() {
     let items = generate_items(20, 7);
-    let (window, root) = people_window_of(Rc::new(FakePeople::new(&items)), Some(1800));
-    WidgetExt::activate_action(&window, "win.settings", None).expect("settings");
-    run_for(Duration::from_millis(200));
-    let page = descendants::<gtk::Box>(&root)
-        .into_iter()
-        .find(|page| page.has_css_class("settings-page") && page.is_drawable())
-        .expect("the settings page");
-    // Its texts wrap within its column rather than widening it to the
-    // window (#76), and it stays in the middle.
-    let scroller = page
-        .ancestor(gtk::ScrolledWindow::static_type())
-        .expect("its scroller");
-    let bounds = page.compute_bounds(&scroller).expect("bounds");
-    assert_eq!(bounds.width(), 640.0);
-    assert!((bounds.x() * 2.0 + 640.0 - scroller.width() as f32).abs() <= 1.0);
+    let (window, _) = people_window_of(Rc::new(FakePeople::new(&items)), Some(1800));
+    // Its texts wrap within the window rather than widening it (#76), on
+    // every tab; About tells the version and the place names' credit.
+    let mut widths = Vec::new();
+    for tab in [
+        Tab::Library,
+        Tab::Browsing,
+        Tab::Export,
+        Tab::HeavyFiles,
+        Tab::Recognition,
+        Tab::About,
+    ] {
+        let settings = open_settings(&window, tab);
+        widths.push(settings.width());
+    }
+    assert!(widths.iter().all(|width| *width == widths[0]), "{widths:?}");
+    assert!(widths[0] < 800, "{widths:?}");
+    let settings = settings_shown(&window)
+        .expect("shown")
+        .upcast::<gtk::Widget>();
+    assert!(label_shown(
+        &settings,
+        &format!("Version {}", env!("CARGO_PKG_VERSION"))
+    ));
+    assert!(
+        descendants::<gtk::Label>(&settings)
+            .iter()
+            .any(|label| label.is_drawable() && label.label().contains("GeoNames"))
+    );
+    // The main menu's About opens the window on it.
+    press_escape_in_settings(&settings);
+    WidgetExt::activate_action(&window, "win.about", None).expect("about");
+    run_for(Duration::from_millis(100));
+    let settings = settings_shown(&window)
+        .expect("shown")
+        .upcast::<gtk::Widget>();
+    assert!(label_shown(
+        &settings,
+        &format!("Version {}", env!("CARGO_PKG_VERSION"))
+    ));
+    press_escape_in_settings(&settings);
     window.close();
     run_for(Duration::from_millis(50));
 }
@@ -5729,10 +5816,11 @@ fn export_dialog(parent: &gtk::ApplicationWindow) -> Option<gtk::Window> {
         })
 }
 
-/// Turns the setting titled `title` on or off in Settings, without
-/// showing them.
-fn switch_setting(root: &gtk::Widget, title: &str, on: bool) {
-    let switch = descendants::<gtk::Switch>(root)
+/// Turns the setting titled `title` on or off in `window`'s Settings,
+/// without showing them.
+fn switch_setting(window: &gtk::ApplicationWindow, title: &str, on: bool) {
+    let settings = settings_of(window).expect("Settings");
+    let switch = descendants::<gtk::Switch>(settings.upcast_ref())
         .into_iter()
         .find(|switch| {
             switch.parent().is_some_and(|row| {
@@ -5885,7 +5973,7 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
 
     // From the Share menu, it opens as last used; with the location kept
     // once Settings say so.
-    switch_setting(&root, "Remove location", false);
+    switch_setting(&window, "Remove location", false);
     WidgetExt::activate_action(&window, "selection.export", None).expect("export");
     run_for(Duration::from_millis(50));
     let dialog = export_dialog(&window).expect("the dialog");
@@ -5938,7 +6026,7 @@ fn the_viewer_exports_its_picture_and_videos_alone_cannot_be() {
         run_for(Duration::from_millis(50));
         export_dialog(&window).expect("the dialog")
     };
-    switch_setting(&root, "Remove all metadata from exported copies", true);
+    switch_setting(&window, "Remove all metadata from exported copies", true);
     let dialog = export_from_menu();
     click_button(dialog.upcast_ref(), "Export");
     let exports = library.exports.borrow().clone();
@@ -5947,8 +6035,8 @@ fn the_viewer_exports_its_picture_and_videos_alone_cannot_be() {
     assert_eq!(exports[0].1.metadata, ExportMetadata::Nothing);
     assert_eq!(exports[0].1.long_edge, Some(2048));
     click_button(dialog.upcast_ref(), "Close");
-    switch_setting(&root, "Remove all metadata from exported copies", false);
-    switch_setting(&root, "Remove location", false);
+    switch_setting(&window, "Remove all metadata from exported copies", false);
+    switch_setting(&window, "Remove location", false);
     let dialog = export_from_menu();
     click_button(dialog.upcast_ref(), "Export");
     assert_eq!(
@@ -6173,28 +6261,24 @@ fn ctrl_question_lists_every_shortcut_and_esc_closes_the_list() {
 }
 
 #[gtk::test]
-fn the_about_window_credits_the_place_names() {
+fn about_credits_the_licence_and_the_place_names() {
     let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(20, 7))));
     assert!(main_menu(&root).contains(&"About Glister".to_owned()));
     WidgetExt::activate_action(&window, "win.about", None).expect("the menu's entry");
-    run_for(Duration::from_millis(50));
-    let about = gtk::Window::list_toplevels()
+    run_for(Duration::from_millis(100));
+    let about = settings_shown(&window).expect("Settings, on About");
+    let shown: Vec<String> = descendants::<gtk::Label>(about.upcast_ref())
         .into_iter()
-        .filter_map(|shown| shown.downcast::<gtk::AboutDialog>().ok())
-        .find(|about| {
-            about.is_visible() && about.transient_for().as_ref() == Some(window.upcast_ref())
-        })
-        .expect("the About window");
-    assert_eq!(about.program_name().as_deref(), Some("Glister"));
-    let licence = about.license().expect("the licence").to_string();
+        .filter(|label| label.is_drawable())
+        .map(|label| label.label().to_string())
+        .collect();
     for credit in [
         "GNU General Public License",
-        "Place names: GeoNames, licensed under CC BY 4.0. Reduced to names, regions and \
-         countries and converted to Glister's index.",
-        "\nhttps://www.geonames.org/\n",
-        "\nhttps://creativecommons.org/licenses/by/4.0/",
+        "Reduced to names, regions and countries and converted to Glister's index.",
+        "https://www.geonames.org/",
+        "https://creativecommons.org/licenses/by/4.0/",
     ] {
-        assert!(licence.contains(credit), "{credit}");
+        assert!(shown.iter().any(|label| label.contains(credit)), "{credit}");
     }
     about.close();
     window.close();
@@ -6234,8 +6318,12 @@ fn the_new_shortcuts_reach_the_settings_sidebar_menu_and_selection() {
     press_escape(&window);
 
     assert!(press_shortcut(&window, "<Control>comma"));
-    assert_eq!(header_title(&root), "Settings");
-    press_escape(&window);
+    run_for(Duration::from_millis(100));
+    let settings = settings_shown(&window)
+        .expect("Settings")
+        .upcast::<gtk::Widget>();
+    press_escape_in_settings(&settings);
+    assert!(settings_shown(&window).is_none());
     assert_eq!(header_title(&root), "Photos");
 
     // Over the viewer, which hides them, the main menu's and the sidebar's
@@ -6943,9 +7031,17 @@ fn typing_a_search_shows_what_it_finds_and_emptying_it_goes_back() {
 
 #[gtk::test]
 fn esc_in_the_search_field_empties_it_then_goes_back_as_elsewhere() {
-    let (window, root) = small_window(Rc::new(SmallLibrary::new(items_without_favourites(20))));
-    assert!(press_shortcut(&window, "<Control>comma"));
-    assert_eq!(header_title(&root), "Settings");
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
+    let all: Vec<ItemId> = library.items.iter().map(|item| item.id).collect();
+    library.tags.create("Cars", None, &all[..3]).expect("Cars");
+    let (window, root) = small_window(Rc::clone(&library));
+    // A page with somewhere to go back to: a tag's suggestions.
+    choose_in_sidebar(&root, "Cars");
+    header_button(&root, "Find suggestions")
+        .expect("the tag's suggestions")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    let suggestions = header_title(&root);
     let field = search_field(&root);
     search_for(&root, "photo");
     assert_eq!(header_title(&root), "Search");
@@ -6953,17 +7049,17 @@ fn esc_in_the_search_field_empties_it_then_goes_back_as_elsewhere() {
 
     assert!(press_escape_in(&field));
     assert_eq!(field.text(), "");
-    assert_eq!(header_title(&root), "Settings");
+    assert_eq!(header_title(&root), suggestions);
 
     // Once empty, Esc closes it, and the page takes the keys again.
     let (_, button) = search_slot(&root);
     assert!(field.is_drawable());
     assert!(press_escape_in(&field));
     assert!(!field.is_drawable() && button.is_drawable());
-    assert_eq!(header_title(&root), "Settings");
+    assert_eq!(header_title(&root), suggestions);
     // Closed, Esc goes back as elsewhere.
     assert!(press_escape_in(&field));
-    assert_eq!(header_title(&root), "Photos");
+    assert_eq!(header_title(&root), "Cars");
     assert_eq!(
         GtkWindowExt::focus(&window),
         Some(shown_timeline(&root).upcast::<gtk::Widget>())
@@ -7151,9 +7247,8 @@ fn a_narrow_header_opens_the_search_field_under_its_button_or_shows_nothing() {
 fn background_work_takes_three_stops_and_says_what_each_means() {
     use crate::source::BackgroundUsage;
     let library = Rc::new(SmallLibrary::new(generate_items(4, 7)));
-    let (window, root) = small_window(Rc::clone(&library));
-    WidgetExt::activate_action(&window, "win.settings", None).expect("settings");
-    run_for(Duration::from_millis(100));
+    let (window, _) = small_window(Rc::clone(&library));
+    let root = open_settings(&window, Tab::Library);
     let scale = descendants::<gtk::Scale>(&root)
         .into_iter()
         .find(|scale| {

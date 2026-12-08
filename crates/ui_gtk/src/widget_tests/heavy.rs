@@ -13,9 +13,10 @@ use gtk::prelude::*;
 
 use super::{
     CTRL, NONE, SHRUNK_FILES, SmallLibrary, choose_in_sidebar, click, descendants, dialog_button,
-    generate_items, header_button, header_title, ids_of, label_shown, press_shortcut, run_for,
-    shown_timeline, sidebar_count, small_window,
+    generate_items, header_button, header_title, ids_of, label_shown, open_settings,
+    press_shortcut, run_for, shown_timeline, sidebar_count, small_window,
 };
+use crate::settings_window::Tab;
 use crate::source::{
     HeavyItem, HeavyKind, ItemId, LibraryChange, MediaKind, PhotoEncoding, PhotoRescaling,
     TimelineItem, VideoCodec, VideoRescaling,
@@ -216,9 +217,8 @@ fn rescaling_settings_are_stored_and_shown() {
         encoding: PhotoEncoding::Jpeg,
         long_edge: 3072,
     });
-    let (window, root) = small_window(Rc::clone(&library));
-    WidgetExt::activate_action(&window, "win.settings", None).expect("settings");
-    run_for(Duration::from_millis(100));
+    let (window, _) = small_window(Rc::clone(&library));
+    let root = open_settings(&window, Tab::HeavyFiles);
 
     // What was stored shows.
     let jpeg = mode_toggle(&root, "JPEG");
@@ -413,9 +413,8 @@ fn video_rescaling_settings_are_stored_and_shown() {
         quality: 5,
         max_short_side: Some(1080),
     });
-    let (window, root) = small_window(Rc::clone(&library));
-    WidgetExt::activate_action(&window, "win.settings", None).expect("settings");
-    run_for(Duration::from_millis(100));
+    let (window, _) = small_window(Rc::clone(&library));
+    let root = open_settings(&window, Tab::HeavyFiles);
 
     // What was stored shows.
     let toggle = |text: &str| {

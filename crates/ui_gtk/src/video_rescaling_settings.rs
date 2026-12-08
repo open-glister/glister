@@ -141,7 +141,7 @@ pub(crate) fn video_rescaling_card(
     card.add_css_class("settings-card");
     card.append(&title);
     card.append(&intro);
-    card.append(&crate::settings_page::warning(
+    card.append(&crate::settings_window::warning(
         "Re-encoding moves the originals to the Trash: they can be restored from \
          there for 30 days, then they are deleted for good.",
     ));

@@ -476,7 +476,7 @@ fn the_share_actions_ask_the_desktop_for_what_they_suit() {
     // Turned off, the originals go, videos included; turned on again,
     // the photo's copy alone.
     click(&view, photo, CTRL);
-    switch_setting(&root, "Remove location", false);
+    switch_setting(&window, "Remove location", false);
     act("email");
     let (first, second) = (photo.min(video), photo.max(video));
     assert_eq!(
@@ -486,7 +486,7 @@ fn the_share_actions_ask_the_desktop_for_what_they_suit() {
             vec![original(&items[first]), original(&items[second])]
         )]
     );
-    switch_setting(&root, "Remove location", true);
+    switch_setting(&window, "Remove location", true);
     act("email");
     assert_eq!(asked()[0].1.len(), 1, "the photo's copy alone");
 
@@ -624,7 +624,7 @@ fn an_edited_photo_leaves_as_it_is_shown() {
     library.edited.borrow_mut().insert(items[edited].id);
     let asked = || desktop.asked.borrow_mut().drain(..).collect::<Vec<_>>();
     let exports = || library.exports.borrow_mut().drain(..).collect::<Vec<_>>();
-    switch_setting(&root, "Remove location", false);
+    switch_setting(&window, "Remove location", false);
 
     // E-mail: the plain photo's original, then the edited one's copy,
     // its metadata kept.

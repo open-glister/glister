@@ -5,8 +5,9 @@
 //! header and notes floating over their top and bottom. The pages are the
 //! timeline, the events and each event's photos, Favourites, Recently
 //! imported, No date, Hidden, the Trash, the albums and the tags, People and
-//! its people and groups, the settings, and the Shotwell import, which an
-//! empty library opens. The viewer opens over them, from a timeline or a face.
+//! its people and groups, and the Shotwell import, which an empty library
+//! opens. The viewer opens over them, from a timeline or a face; Settings
+//! opens in a window of its own.
 //!
 //! Going back is one path, for Esc and the back buttons alike: out of the
 //! viewer's faces mode, out of the viewer, then to the previous page. On a
@@ -89,7 +90,7 @@ mod share;
 pub(crate) use heavy::confirmation_text as shrink_confirmation;
 
 use crate::{
-    about, albums,
+    albums,
     collection_page::{Collection, CollectionPage, SUGGESTIONS_OFF},
     date_dialog,
     device_source::{Device, DeviceId, DeviceSource},
@@ -111,7 +112,7 @@ use crate::{
     scrubber::YearScrubber,
     search_field::SearchField,
     selection_actions::{self, Action, Selected, SelectionActions},
-    settings_page::SettingsPage,
+    settings_window::{SettingsWindow, Tab},
     share::{Desktop, Share, Sharing},
     shortcuts::{self, Command, Scope},
     sidebar::{Destination, Sidebar},
@@ -187,7 +188,6 @@ pub enum Page {
     People,
     Person(PersonId),
     Group(GroupId),
-    Settings,
     Import,
     FolderImport,
     /// The import page, from a device.
@@ -218,7 +218,6 @@ impl Page {
             Page::Person(_) => "person",
             Page::Group(_) => "group",
             Page::Duplicates => "duplicates",
-            Page::Settings => "settings",
             Page::Import => "import",
             Page::FolderImport | Page::DeviceImport(_) => "folder-import",
         }
@@ -278,7 +277,7 @@ impl Page {
             Page::Album(album) => Some(Destination::Album(album)),
             Page::Tag(tag) | Page::TagSuggestions(tag) => Some(Destination::Tag(tag)),
             Page::FolderImport => Some(Destination::FolderImport),
-            Page::Settings | Page::Import | Page::Search => None,
+            Page::Import | Page::Search => None,
             Page::DeviceImport(device) => Some(Destination::Device(device)),
             Page::People | Page::Person(_) | Page::Group(_) => Some(Destination::People),
         }
@@ -302,7 +301,7 @@ struct Navigation {
     folder_import: Rc<FolderImportPage>,
     duplicates: Rc<DuplicatesPage>,
     /// Kept for the window's life: its Library section runs the moves.
-    settings: RefCell<Option<Rc<SettingsPage>>>,
+    settings: RefCell<Option<Rc<SettingsWindow>>>,
     /// The page the import page shows as: from a folder or a device.
     folder_import_as: Cell<Page>,
     /// The devices connected, if followed, and as last listed.
@@ -501,7 +500,6 @@ impl Navigation {
                 actions = self.duplicates.header_items();
                 "Duplicates".to_owned()
             }
-            (Page::Settings, _) => "Settings".to_owned(),
             (Page::Import, _) => {
                 actions = self.import.header_items();
                 self.import.opened();
@@ -2418,7 +2416,7 @@ impl Navigation {
                 true
             }
             Command::Settings if !viewing => {
-                self.go(Page::Settings);
+                self.show_settings(Tab::Library);
                 true
             }
             Command::ImportFolder if !viewing => {
@@ -3108,6 +3106,13 @@ impl Navigation {
         self.sidebar.select(self.current.get().destination());
     }
 
+    /// Opens the Settings window on `tab`.
+    fn show_settings(&self, tab: Tab) {
+        if let Some(settings) = self.settings.borrow().as_ref() {
+            settings.present(tab);
+        }
+    }
+
     /// People was turned on or off, or deleted.
     fn set_enabled(self: &Rc<Self>, on: bool) {
         self.enabled.set(on);
@@ -3125,9 +3130,6 @@ impl Navigation {
             self.history.borrow_mut().retain(|page| !page.is_people());
             if self.current.get().is_people() {
                 self.show(Page::Photos);
-            } else if self.current.get() == Page::Settings && self.history.borrow().is_empty() {
-                // Back has to lead somewhere: Photos.
-                self.history.borrow_mut().push(Page::Photos);
             }
         }
     }
@@ -3512,11 +3514,11 @@ pub fn build_with(
     let weak_viewer = Rc::downgrade(&viewer);
     let weak = Rc::downgrade(&navigation);
     let weak_preview = Rc::downgrade(&preview);
-    let settings = SettingsPage::new(
+    let settings = SettingsWindow::new(
+        window.upcast_ref(),
         source.clone(),
         context.as_ref(),
         &notifications,
-        top_inset as i32,
         move |on| {
             if let Some(preview) = weak_preview.upgrade() {
                 preview.set_enabled(on);
@@ -3568,17 +3570,21 @@ pub fn build_with(
                             .borrow_mut()
                             .retain(|page| !matches!(page, Page::TagSuggestions(_)));
                     }
+                    // A tag under Settings follows: its header offers its
+                    // suggestions or says they are off, and they close.
+                    if let Page::Tag(tag) | Page::TagSuggestions(tag) = navigation.current.get() {
+                        navigation.show(Page::Tag(tag));
+                    }
                 }
             }
         },
     );
-    stack.add_named(&settings.widget, Some(Page::Settings.name()));
     navigation.settings.replace(Some(Rc::clone(&settings)));
     let weak = Rc::downgrade(&navigation);
     let open_settings = gio::ActionEntry::builder("settings")
         .activate(move |_: &gtk::ApplicationWindow, _, _| {
             if let Some(navigation) = weak.upgrade() {
-                navigation.go(Page::Settings);
+                navigation.show_settings(Tab::Library);
             }
         })
         .build();
@@ -3614,8 +3620,13 @@ pub fn build_with(
     let show_shortcuts = gio::ActionEntry::builder("shortcuts")
         .activate(|window: &gtk::ApplicationWindow, _, _| shortcuts::show(window.upcast_ref()))
         .build();
+    let weak = Rc::downgrade(&navigation);
     let show_about = gio::ActionEntry::builder("about")
-        .activate(|window: &gtk::ApplicationWindow, _, _| about::show(window.upcast_ref()))
+        .activate(move |_: &gtk::ApplicationWindow, _, _| {
+            if let Some(navigation) = weak.upgrade() {
+                navigation.show_settings(Tab::About);
+            }
+        })
         .build();
     window.add_action_entries([
         open_settings,
@@ -3997,7 +4008,7 @@ fn watch_people(
     navigation: &Rc<Navigation>,
     context: &Rc<PeopleContext>,
     pages: &Rc<PeoplePages>,
-    settings: &Rc<SettingsPage>,
+    settings: &Rc<SettingsWindow>,
 ) {
     let navigation = Rc::downgrade(navigation);
     let (context, pages, settings) = (Rc::clone(context), Rc::clone(pages), Rc::clone(settings));

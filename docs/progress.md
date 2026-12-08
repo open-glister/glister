@@ -1617,6 +1617,12 @@
   the grid, `RotateButtons` moved from `Header` into `SelectionActions` and shows while a photo
   is selected out of the Trash and Missing files, instead of staying greyed at the right. The
   README shows the website's screenshots (`website/assets`); its own older PNGs are gone.
+- 2026-12-08: Settings is a window of its own, as Sustain's (#108): a modal window, transient for
+  the main one, whose titlebar holds the tabs (Library, Browsing, Export, Heavy files,
+  Recognition, About), each a 32 px icon over its label, and the close button. One width for
+  every tab; a tall tab scrolls. About (icon, version, licence, links, warranty, the GeoNames
+  credit) is the last tab, which the menu's About opens; `about.rs` and `Page::Settings` are
+  gone. Esc closes it through a shortcut, as the main window's. Landmark: `settings: shown on`.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

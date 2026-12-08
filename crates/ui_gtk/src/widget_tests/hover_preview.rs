@@ -446,9 +446,8 @@ fn playing_videos_on_hover_is_a_setting_on_by_default() {
     assert!(tile.has_video());
 
     // Turned off, the preview stops, and is stored so.
-    WidgetExt::activate_action(&window, "win.settings", None).expect("settings");
-    run_for(Duration::from_millis(100));
-    let switch = descendants::<gtk::Switch>(&root)
+    let settings = super::open_settings(&window, crate::settings_window::Tab::Browsing);
+    let switch = descendants::<gtk::Switch>(&settings)
         .into_iter()
         .find(|switch| {
             switch.is_drawable()

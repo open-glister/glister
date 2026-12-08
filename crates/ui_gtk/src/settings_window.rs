@@ -1,22 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Settings: the library folder and whether its files are kept organised
-//! (`library_settings`); whether videos play on hover; the viewer's
-//! blurred fill; whether shared copies leave without their location,
-//! whether exported copies carry no metadata, and whether they list tags; how heavy pictures are
-//! shrunk (`rescaling_settings`) and heavy videos re-encoded
-//! (`video_rescaling_settings`); how many processors background work
-//! uses (`background_settings`); tag suggestions on or off; People on or off, the scan's progress,
-//! and deleting every face data.
+//! The Settings window, over the main window, one tab at a time, as
+//! Sustain's: its tabs, icon above name, are its title bar.
+//!
+//! - **Library**: the library folder and whether its files are kept
+//!   organised (`library_settings`); how many processors background work
+//!   uses (`background_settings`).
+//! - **Browsing**: whether videos play on hover; the viewer's blurred
+//!   fill.
+//! - **Export**: whether shared copies leave without their location,
+//!   whether exported copies carry no metadata, and whether they list
+//!   tags.
+//! - **Heavy files**: how heavy pictures are shrunk (`rescaling_settings`)
+//!   and heavy videos re-encoded (`video_rescaling_settings`).
+//! - **Recognition**: tag suggestions on or off; People on or off, the
+//!   scan's progress, and deleting every face data.
+//! - **About**: Glister's version and licence, and the credit the licences
+//!   of the data it ships ask for (`docs/places.md`).
+//!
+//! The window is made once, with the main window, and only hidden when
+//! closed: its settings tell the main window their values as soon as they
+//! are read.
 
 use std::{cell::RefCell, rc::Rc};
 
-use gtk::{glib, prelude::*};
+use gtk::{gio, glib, prelude::*};
 
 use crate::{
+    APPLICATION_ID,
     background_settings::background_card,
-    column::Column,
     library_settings::LibrarySettings,
     notifications::Notifications,
     people_pages::{PeopleContext, scan_text},
@@ -26,8 +39,86 @@ use crate::{
     video_rescaling_settings::video_rescaling_card,
 };
 
-/// The widest the page is laid out, its margins included, in pixels.
-const WIDTH: i32 = 640;
+/// The window's width, in pixels: every tab is laid out for it.
+const WIDTH: i32 = 600;
+
+/// The tallest a tab's content is shown before it scrolls, in pixels.
+const MAX_HEIGHT: i32 = 640;
+
+/// The size of the icon above each tab's name.
+const TAB_ICON_SIZE: i32 = 32;
+
+/// The size of Glister's icon in About.
+const APP_ICON_SIZE: i32 = 96;
+
+const WEBSITE: &str = "https://open-glister.github.io/glister/";
+const ISSUES: &str = "https://github.com/open-glister/glister/issues";
+
+/// Glister's licence notice, then the place names' credit, which CC BY 4.0
+/// asks for wherever the place index is distributed.
+const WARRANTY: &str = "Glister is free software: you can redistribute it and/or modify it \
+under the terms of the GNU General Public License as published by the Free Software \
+Foundation, either version 3 of the License, or (at your option) any later version. It is \
+distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the \
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.";
+const PLACES_CREDIT: &str = "Place names: <a href=\"https://www.geonames.org/\">GeoNames</a>, \
+licensed under <a href=\"https://creativecommons.org/licenses/by/4.0/\">CC BY 4.0</a>. \
+Reduced to names, regions and countries and converted to Glister's index.";
+
+/// A tab of the Settings window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Library,
+    Browsing,
+    Export,
+    HeavyFiles,
+    Recognition,
+    About,
+}
+
+impl Tab {
+    const ALL: [Tab; 6] = [
+        Tab::Library,
+        Tab::Browsing,
+        Tab::Export,
+        Tab::HeavyFiles,
+        Tab::Recognition,
+        Tab::About,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Tab::Library => "library",
+            Tab::Browsing => "browsing",
+            Tab::Export => "export",
+            Tab::HeavyFiles => "heavy-files",
+            Tab::Recognition => "recognition",
+            Tab::About => "about",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Library => "Library",
+            Tab::Browsing => "Browsing",
+            Tab::Export => "Export",
+            Tab::HeavyFiles => "Heavy files",
+            Tab::Recognition => "Recognition",
+            Tab::About => "About",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Tab::Library => "folder-pictures-symbolic",
+            Tab::Browsing => "view-grid-symbolic",
+            Tab::Export => crate::share::SHARE_ICON,
+            Tab::HeavyFiles => "drive-harddisk-symbolic",
+            Tab::Recognition => "auth-face-symbolic",
+            Tab::About => "help-about-symbolic",
+        }
+    }
+}
 
 /// A card's row: a title and its switch.
 fn switch_row(title: &str) -> (gtk::Box, gtk::Switch) {
@@ -73,6 +164,135 @@ fn heading(text: &str) -> gtk::Label {
     label.add_css_class("people-heading");
     label.set_xalign(0.0);
     label
+}
+
+/// `told`, shared between the tabs: see [`forward`].
+fn shared(told: impl Fn(bool) + 'static) -> Rc<dyn Fn(bool)> {
+    Rc::new(told)
+}
+
+/// A closure telling `told`, for a card.
+fn forward(told: &Rc<dyn Fn(bool)>) -> impl Fn(bool) + 'static {
+    let told = Rc::clone(told);
+    move |on| told(on)
+}
+
+/// The window's title bar: a button per tab, icon above name, one shown
+/// at a time, and a button that closes the window. Empty room in it
+/// moves the window.
+fn tab_strip(
+    stack: &gtk::Stack,
+    window: &gtk::Window,
+) -> (gtk::Widget, Vec<(Tab, gtk::ToggleButton)>) {
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    buttons.set_halign(gtk::Align::Center);
+    let mut tabs: Vec<(Tab, gtk::ToggleButton)> = Vec::new();
+    for tab in Tab::ALL {
+        let icon = gtk::Image::from_icon_name(tab.icon());
+        icon.set_pixel_size(TAB_ICON_SIZE);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        content.set_halign(gtk::Align::Center);
+        content.append(&icon);
+        content.append(&gtk::Label::new(Some(tab.label())));
+        let button = gtk::ToggleButton::new();
+        button.add_css_class("flat");
+        button.add_css_class("settings-tab");
+        button.set_focus_on_click(false);
+        button.set_child(Some(&content));
+        if let Some((_, first)) = tabs.first() {
+            button.set_group(Some(first));
+        }
+        let stack = stack.downgrade();
+        button.connect_toggled(move |button| {
+            if button.is_active()
+                && let Some(stack) = stack.upgrade()
+            {
+                stack.set_visible_child_name(tab.name());
+            }
+        });
+        buttons.append(&button);
+        tabs.push((tab, button));
+    }
+    let close = gtk::Button::from_icon_name("window-close-symbolic");
+    crate::header::set_icon_label(&close, "Close");
+    close.add_css_class("flat");
+    close.add_css_class("circular");
+    close.set_valign(gtk::Align::Center);
+    close.set_margin_end(8);
+    let weak = window.downgrade();
+    close.connect_clicked(move |_| {
+        if let Some(window) = weak.upgrade() {
+            window.close();
+        }
+    });
+    let strip = gtk::CenterBox::new();
+    strip.add_css_class("titlebar");
+    strip.add_css_class("settings-tabs");
+    strip.set_center_widget(Some(&buttons));
+    strip.set_end_widget(Some(&close));
+    let handle = gtk::WindowHandle::new();
+    handle.set_child(Some(&strip));
+    (handle.upcast(), tabs)
+}
+
+/// A centred, wrapped line of About, dimmed unless `plain`.
+fn about_line(text: &str, plain: bool) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.set_justify(gtk::Justification::Center);
+    label.set_wrap(true);
+    label.set_max_width_chars(60);
+    if !plain {
+        label.add_css_class("card-subtitle");
+    }
+    label
+}
+
+/// Opens `url` in the default browser, over the window `button` is in.
+fn open_url(button: &gtk::Button, url: &'static str) {
+    let parent = button.root().and_downcast::<gtk::Window>();
+    gtk::UriLauncher::new(url).launch(parent.as_ref(), None::<&gio::Cancellable>, |_| {});
+}
+
+/// The About tab: Glister's icon, name, version and licence, the place
+/// names' credit, and the way to its website and to report a problem.
+fn about() -> gtk::Box {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    content.set_margin_top(16);
+    let icon = gtk::Image::from_icon_name(APPLICATION_ID);
+    icon.set_pixel_size(APP_ICON_SIZE);
+    content.append(&icon);
+    let name = gtk::Label::new(Some("Glister"));
+    name.add_css_class("about-name");
+    content.append(&name);
+    content.append(&about_line("A photo and video library for Linux.", true));
+    let details = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    details.set_margin_top(8);
+    for line in [
+        format!("Version {}", env!("CARGO_PKG_VERSION")),
+        "Licensed under GPL-3.0-or-later".to_owned(),
+        "© 2026 AnnoyingTechnology".to_owned(),
+    ] {
+        details.append(&about_line(&line, false));
+    }
+    content.append(&details);
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    actions.set_halign(gtk::Align::Center);
+    actions.set_homogeneous(true);
+    actions.set_margin_top(12);
+    for (label, url) in [("Website", WEBSITE), ("Report a problem", ISSUES)] {
+        let button = gtk::Button::with_label(label);
+        button.set_tooltip_text(Some(url));
+        button.connect_clicked(move |button| open_url(button, url));
+        actions.append(&button);
+    }
+    content.append(&actions);
+    let warranty = about_line(WARRANTY, false);
+    warranty.set_margin_top(16);
+    content.append(&warranty);
+    let places = about_line(PLACES_CREDIT, false);
+    places.set_use_markup(true);
+    content.append(&places);
+    content
 }
 
 /// A card with one switch for a setting the library keeps: `read` gives
@@ -292,8 +512,10 @@ fn export_card(source: &Rc<dyn LibrarySource>, notifications: &Notifications) ->
     )
 }
 
-pub struct SettingsPage {
-    pub widget: gtk::ScrolledWindow,
+pub struct SettingsWindow {
+    window: gtk::Window,
+    /// Each tab's button, which shows it.
+    tabs: Vec<(Tab, gtk::ToggleButton)>,
     switch: gtk::Switch,
     handler: RefCell<Option<glib::SignalHandlerId>>,
     status: gtk::Label,
@@ -302,21 +524,21 @@ pub struct SettingsPage {
     _rescaling: [RescalingCard; 2],
 }
 
-impl SettingsPage {
-    /// `play` is told whether videos play on hover and `blurred` whether
+impl SettingsWindow {
+    /// The window, over `parent`, hidden until [`Self::present`]. `play` is told whether videos play on hover and `blurred` whether
     /// the viewer's fill is blurred, once read and on each change;
     /// `enabled` when People is turned on or off, or deleted; `rescaled`
     /// once how heavy pictures or videos are shrunk changed; `location`
     /// whether shared copies leave without their location, and
     /// `all_metadata` whether exported copies carry no metadata, once read
     /// and on each change; `suggestions` whether tag suggestions are on,
-    /// likewise. Without `people`, the page has no People section.
+    /// likewise. Without `people`, Recognition has no People card.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
+        parent: &gtk::Window,
         source: Rc<dyn LibrarySource>,
         people: Option<&Rc<PeopleContext>>,
         notifications: &Notifications,
-        top_inset: i32,
         play: impl Fn(bool) + 'static,
         blurred: impl Fn(bool) + 'static,
         enabled: impl Fn(bool) + 'static,
@@ -325,6 +547,15 @@ impl SettingsPage {
         all_metadata: impl Fn(bool) + 'static,
         suggestions: impl Fn(bool) + 'static,
     ) -> Rc<Self> {
+        // Each told once, from its tab: shared so that the loop over the
+        // tabs can hand them over.
+        let (play, blurred, location, all_metadata, suggestions) = (
+            shared(play),
+            shared(blurred),
+            shared(location),
+            shared(all_metadata),
+            shared(suggestions),
+        );
         let (row, switch) = switch_row("Recognise people");
         let status = gtk::Label::new(None);
         status.add_css_class("scan-status");
@@ -343,21 +574,8 @@ impl SettingsPage {
         ));
         card.append(&status);
         card.append(&delete);
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        content.add_css_class("settings-page");
-        content.set_margin_top(top_inset);
-        content.set_size_request(560, -1);
+
         let library = LibrarySettings::new(Rc::clone(&source), notifications, heading("Library"));
-        content.append(&library.widget);
-        content.append(&heading("Browsing"));
-        content.append(&browsing_card(&source, notifications, play));
-        content.append(&heading("Viewer"));
-        content.append(&viewer_card(&source, notifications, blurred));
-        content.append(&heading("Export"));
-        content.append(&location_card(&source, notifications, location));
-        content.append(&metadata_card(&source, notifications, all_metadata));
-        content.append(&export_card(&source, notifications));
-        content.append(&heading("Rescaling"));
         let rescaled = Rc::new(rescaled);
         let rescaling = [
             rescaling_card(&source, notifications, {
@@ -366,24 +584,86 @@ impl SettingsPage {
             }),
             video_rescaling_card(&source, notifications, move || rescaled()),
         ];
-        for card in &rescaling {
-            content.append(&card.widget);
+        let stack = gtk::Stack::new();
+        // Each tab as tall as its content, the width the window's own.
+        stack.set_hhomogeneous(false);
+        stack.set_vhomogeneous(false);
+        for tab in Tab::ALL {
+            let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            content.add_css_class("settings-page");
+            match tab {
+                Tab::Library => {
+                    content.append(&library.widget);
+                    content.append(&heading("Background work"));
+                    content.append(&background_card(&source, notifications));
+                }
+                Tab::Browsing => {
+                    content.append(&heading("Thumbnails"));
+                    content.append(&browsing_card(&source, notifications, forward(&play)));
+                    content.append(&heading("Viewer"));
+                    content.append(&viewer_card(&source, notifications, forward(&blurred)));
+                }
+                Tab::Export => {
+                    content.append(&heading("Export"));
+                    content.append(&location_card(&source, notifications, forward(&location)));
+                    content.append(&metadata_card(
+                        &source,
+                        notifications,
+                        forward(&all_metadata),
+                    ));
+                    content.append(&export_card(&source, notifications));
+                }
+                Tab::HeavyFiles => {
+                    content.append(&heading("Rescaling"));
+                    for card in &rescaling {
+                        content.append(&card.widget);
+                    }
+                }
+                Tab::Recognition => {
+                    content.append(&heading("Tag suggestions"));
+                    content.append(&suggestions_card(
+                        &source,
+                        notifications,
+                        forward(&suggestions),
+                    ));
+                    if people.is_some() {
+                        content.append(&heading("People"));
+                        content.append(&card);
+                    }
+                }
+                Tab::About => content.append(&about()),
+            }
+            let scroller = gtk::ScrolledWindow::new();
+            scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
+            scroller.set_propagate_natural_height(true);
+            scroller.set_max_content_height(MAX_HEIGHT);
+            scroller.set_child(Some(&content));
+            stack.add_named(&scroller, Some(tab.name()));
         }
-        content.append(&heading("Background work"));
-        content.append(&background_card(&source, notifications));
-        content.append(&heading("Tag suggestions"));
-        content.append(&suggestions_card(&source, notifications, suggestions));
-        if people.is_some() {
-            content.append(&heading("People"));
-            content.append(&card);
-        }
-        let widget = gtk::ScrolledWindow::new();
-        widget.set_hscrollbar_policy(gtk::PolicyType::Never);
-        widget.set_child(Some(&Column::new(&content, WIDTH)));
-        widget.add_css_class("people-view");
+        let window = gtk::Window::builder()
+            .title("Settings")
+            .transient_for(parent)
+            .modal(true)
+            .resizable(false)
+            .hide_on_close(true)
+            .destroy_with_parent(true)
+            .build();
+        window.add_css_class("settings-window");
+        let (strip, tabs) = tab_strip(&stack, &window);
+        window.set_titlebar(Some(&strip));
+        // The width is the window's, whichever tab shows.
+        stack.set_size_request(WIDTH, -1);
+        window.set_child(Some(&stack));
+        let keys = gtk::ShortcutController::new();
+        keys.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("Escape"),
+            Some(gtk::NamedAction::new("window.close")),
+        ));
+        window.add_controller(keys);
 
         let page = Rc::new(Self {
-            widget,
+            window,
+            tabs,
             switch,
             handler: RefCell::default(),
             status,
@@ -479,6 +759,15 @@ impl SettingsPage {
             });
         });
         page
+    }
+
+    /// Shows the window on `tab`.
+    pub fn present(&self, tab: Tab) {
+        glister_profiler::profile!("settings: shown on {}", tab.name());
+        if let Some((_, button)) = self.tabs.iter().find(|(known, _)| *known == tab) {
+            button.set_active(true);
+        }
+        self.window.present();
     }
 
     /// Shows People as on or off, without turning it on or off.

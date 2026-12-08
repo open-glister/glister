@@ -8,7 +8,6 @@
 //! domain model; [`demo::DemoSource`] stands in for them under
 //! `glister --demo`.
 
-mod about;
 mod albums;
 mod background_settings;
 mod collection_page;
@@ -52,7 +51,7 @@ mod scrubber;
 mod search_field;
 mod selection;
 mod selection_actions;
-mod settings_page;
+mod settings_window;
 mod share;
 mod shortcuts;
 mod sidebar;

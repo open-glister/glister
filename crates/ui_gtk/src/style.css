@@ -748,6 +748,42 @@ eventcover {
     font-weight: bold;
 }
 
+/* The Settings window's tabs (settings_window.rs), its title bar, as
+   Sustain's: a large icon above each name, the one shown at full
+   strength, the others dimmed. */
+.settings-tabs {
+    min-height: 68px;
+    padding: 0 4px;
+}
+
+button.settings-tab {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    margin: 10px 0 2px 0;
+    min-height: 64px;
+    min-width: 76px;
+    opacity: 0.55;
+}
+
+button.settings-tab:hover {
+    opacity: 0.85;
+}
+
+button.settings-tab:checked,
+button.settings-tab:focus-visible {
+    opacity: 1;
+}
+
+button.settings-tab:checked {
+    color: @glister_accent_bg_color;
+}
+
+.about-name {
+    font-weight: bold;
+    font-size: 1.6em;
+}
+
 .settings-card {
     padding: 14px 16px;
     border-radius: 12px;
