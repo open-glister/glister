@@ -4054,7 +4054,7 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
     run_for(Duration::from_millis(100));
     let card = descendants::<gtk::Box>(&root)
         .into_iter()
-        .find(|card| card.has_css_class("import-report") && card.is_drawable())
+        .find(|card| card.has_css_class("report-card") && card.is_drawable())
         .expect("the report card")
         .upcast::<gtk::Widget>();
     for line in [
@@ -5963,7 +5963,8 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
     ));
     assert_eq!(library.exports.borrow().len(), 1);
 
-    // Done: what it did, its numbers first, until a click puts it away.
+    // Done: what it did, its numbers first, in a card centred over the
+    // window, until a click puts it away.
     open_gate.send_blocking(()).expect("let the export finish");
     run_for(Duration::from_millis(100));
     let name = pictures.file_name().map_or_else(
@@ -5980,8 +5981,12 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
     assert!(!progress.is_drawable());
     let card = descendants::<gtk::Widget>(&root)
         .into_iter()
-        .find(|widget| widget.has_css_class("notification-report"))
+        .find(|widget| widget.has_css_class("report-card") && widget.is_drawable())
         .expect("the report");
+    assert_eq!(
+        (card.halign(), card.valign()),
+        (gtk::Align::Center, gtk::Align::Center)
+    );
     let away = card
         .observe_controllers()
         .into_iter()
@@ -7317,7 +7322,7 @@ fn a_device_that_left_files_unread_offers_to_check_them_all() {
     let library = Rc::new(library);
     let page = crate::folder_import_page::FolderImportPage::new(
         library.clone(),
-        &crate::notifications::Notifications::new(),
+        &crate::notifications::Notifications::new(0),
         0,
     );
     let check_all = || {

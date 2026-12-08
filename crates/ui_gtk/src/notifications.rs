@@ -9,9 +9,9 @@
 //!
 //! The same pane holds a job that runs while the user goes on browsing
 //! (an export): its progress, with Cancel, while it runs
-//! ([`Notifications::start_job`]), then what it did, its numbers first,
-//! as an import's card says it ([`Job::report`]), until a click puts it
-//! away. A note shows above them.
+//! ([`Notifications::start_job`]), with a note above it. Then a card
+//! centred over the window says what it did, its numbers first, as an
+//! import's card says it ([`Job::report`]), until a click puts it away.
 
 use std::{
     cell::{Cell, RefCell},
@@ -39,6 +39,8 @@ pub type ReportAction<'a> = (&'a str, Box<dyn Fn()>);
 pub struct Notifications {
     /// The frosted pane, for the window's glass frame.
     pub widget: gtk::Box,
+    /// A job's report, frosted too, centred over the window.
+    pub report: Rc<ReportCard>,
     note: gtk::Box,
     label: gtk::Label,
     /// Shown with a note about an action that can be undone.
@@ -51,7 +53,6 @@ pub struct Notifications {
     on_cancel: Action,
     /// Whether a job holds the pane's progress.
     running: Rc<Cell<bool>>,
-    report: Rc<ReportCard>,
     report_action: gtk::Button,
     on_report_action: Action,
 }
@@ -67,7 +68,7 @@ struct Shown {
 
 impl Default for Notifications {
     fn default() -> Self {
-        Self::new()
+        Self::new(0)
     }
 }
 
@@ -83,7 +84,8 @@ fn run_on_click(button: &gtk::Button, action: &Action, after: impl Fn() + 'stati
 }
 
 impl Notifications {
-    pub fn new() -> Self {
+    /// Notifications for a window whose header is `top_inset` high.
+    pub fn new(top_inset: i32) -> Self {
         let label = gtk::Label::new(None);
         label.set_wrap(true);
         label.set_max_width_chars(60);
@@ -111,11 +113,11 @@ impl Notifications {
         job.append(&job_cancel);
         job.set_visible(false);
 
-        let report = Rc::new(ReportCard::new());
-        report.widget.add_css_class("notification-report");
+        let report = Rc::new(ReportCard::new(top_inset));
         let report_action = gtk::Button::new();
+        report_action.add_css_class("flat");
         report_action.set_halign(gtk::Align::Center);
-        report_action.set_margin_top(14);
+        report_action.set_margin_top(10);
         report.widget.append(&report_action);
 
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -124,13 +126,12 @@ impl Notifications {
         widget.set_valign(gtk::Align::End);
         widget.set_margin_bottom(24);
         widget.append(&note);
-        widget.append(&report.widget);
         widget.append(&job);
         widget.set_visible(false);
         // Read out by screen readers as it appears.
         widget.set_accessible_role(gtk::AccessibleRole::Status);
         // The pane shows while any of its rows does.
-        let rows = [note.clone(), report.widget.clone(), job.clone()];
+        let rows = [note.clone(), job.clone()];
         for row in &rows {
             let (pane, rows) = (widget.downgrade(), rows.clone().map(|row| row.downgrade()));
             row.connect_visible_notify(move |_| {
@@ -304,7 +305,7 @@ mod tests {
 
     #[gtk::test]
     fn a_job_shows_its_progress_then_its_report_and_one_runs_at_a_time() {
-        let notifications = Notifications::new();
+        let notifications = Notifications::new(0);
         let pane = &notifications.widget;
         let cancelled = Rc::new(Cell::new(false));
         let cancel = Rc::clone(&cancelled);
@@ -323,7 +324,7 @@ mod tests {
         assert_eq!(notifications.job_label.label(), "Stopping…");
 
         // Its report, with its button, in place of the progress; a note
-        // shows over it.
+        // shows with it.
         let shown = Rc::new(Cell::new(false));
         let show = Rc::clone(&shown);
         let report = Report {
@@ -342,7 +343,7 @@ mod tests {
         hide(&notifications.note, &notifications.shown);
         notifications.report_action.emit_clicked();
         assert!(shown.get());
-        assert!(!pane.is_visible(), "nothing left to show");
+        assert!(!pane.is_visible() && !notifications.report.widget.get_visible());
 
         // The next job may start.
         assert!(notifications.start_job("Exporting…", || {}).is_some());

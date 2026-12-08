@@ -385,10 +385,9 @@ tile.imported .check-badge {
     color: white;
 }
 
-/* What an import did, in a frosted card over its files
-   (folder_import_page.rs): its numbers first. The radius matches its
-   pane. */
-.import-report {
+/* What a job did, in a frosted card centred over the window
+   (report_card.rs): its numbers first. The radius matches its pane. */
+.report-card {
     padding: 28px 44px 24px 44px;
     border-radius: 18px;
     background-color: @glister_veil;
@@ -396,8 +395,7 @@ tile.imported .check-badge {
     box-shadow: 0 10px 32px alpha(black, 0.28);
 }
 
-.import-report-tick {
-    margin-bottom: 8px;
+.report-tick {
     padding: 12px;
     border-radius: 99px;
     background-color: @glister_imported_color;
@@ -405,33 +403,27 @@ tile.imported .check-badge {
     -gtk-icon-size: 28px;
 }
 
-.import-report-number {
+.report-number {
     font-size: 3.2em;
     font-weight: 800;
     font-feature-settings: "tnum";
 }
 
-.import-report-caption {
+.report-caption {
     font-size: 1.1em;
     font-weight: 600;
 }
 
-.import-report-stat-number {
+.report-stat-number {
     font-size: 1.7em;
     font-weight: bold;
     font-feature-settings: "tnum";
 }
 
-.import-report-stat-caption,
-.import-report-note {
+.report-stat-caption,
+.report-note {
     font-size: 0.9em;
     color: alpha(@theme_fg_color, 0.8);
-}
-
-/* An export's report in the notifications (notifications.rs): an
-   import's card, with room around its numbers. */
-.notification-report {
-    padding: 14px 26px 6px 26px;
 }
 
 /* The import's progress bars (folder_import_page.rs): their counts a

@@ -111,7 +111,7 @@ use crate::{
     notifications::{NOTE_RADIUS, Notifications},
     people_pages::{FaceGrid, PeopleContext, PeoplePages},
     people_source::{GroupId, PeopleSource, PersonId},
-    print,
+    print, report_card,
     scrubber::YearScrubber,
     search_field::SearchField,
     selection_actions::{self, Action, Selected, SelectionActions},
@@ -3316,7 +3316,7 @@ pub fn build_with(
     pages_and_sidebar.append(&stack);
 
     let header = Header::new("Photos");
-    let notifications = Notifications::new();
+    let notifications = Notifications::new(top_inset as i32);
     let context = people
         .map(|people| PeopleContext::new(people, notifications.clone(), header.pending.clone()));
     let viewer = Viewer::new(source.clone(), context.as_ref(), &notifications);
@@ -3335,6 +3335,12 @@ pub fn build_with(
         &notifications.widget,
         Pane::Frosted {
             corner_radius: NOTE_RADIUS,
+        },
+    );
+    frame.add_pane(
+        &notifications.report.widget,
+        Pane::Frosted {
+            corner_radius: report_card::RADIUS,
         },
     );
     window.set_child(Some(&frame));

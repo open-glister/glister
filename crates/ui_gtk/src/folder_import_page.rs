@@ -46,7 +46,7 @@ use crate::{
     import_page::counted,
     layout::TileStyle,
     notifications::Notifications,
-    report_card::{Report, ReportCard},
+    report_card::{self, Report, ReportCard},
     sidebar::thousands,
     source::{
         FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep, ImportBatch,
@@ -58,9 +58,6 @@ use crate::{
 
 /// How often the bar pulses while a folder is listed.
 const PULSE: Duration = Duration::from_millis(100);
-
-/// The report card's corner radius, as its CSS draws it.
-const REPORT_RADIUS: f32 = 18.0;
 
 /// What the page shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -375,25 +372,6 @@ fn report_of(report: &FolderReport, device: bool) -> Report {
     }
 }
 
-/// The report's card, centred over the files below the header's
-/// `top_inset`, frosted.
-fn report_card(top_inset: i32) -> ReportCard {
-    let card = ReportCard::new();
-    let widget = &card.widget;
-    widget.add_css_class("import-report");
-    widget.set_halign(gtk::Align::Center);
-    widget.set_valign(gtk::Align::Center);
-    widget.set_margin_top(top_inset + 24);
-    for margin in [
-        gtk::Widget::set_margin_bottom,
-        gtk::Widget::set_margin_start,
-        gtk::Widget::set_margin_end,
-    ] {
-        margin(widget.upcast_ref(), 24);
-    }
-    card
-}
-
 impl FolderImportPage {
     pub fn new(
         source: Rc<dyn LibrarySource>,
@@ -432,12 +410,12 @@ impl FolderImportPage {
         let grid = gtk::ScrolledWindow::new();
         grid.set_hscrollbar_policy(gtk::PolicyType::Never);
         grid.set_child(Some(&files));
-        let report = report_card(top_inset);
+        let report = ReportCard::new(top_inset);
         let frame = GlassFrame::new(&grid);
         frame.add_pane(
             &report.widget,
             Pane::Frosted {
-                corner_radius: REPORT_RADIUS,
+                corner_radius: report_card::RADIUS,
             },
         );
         frame.set_vexpand(true);

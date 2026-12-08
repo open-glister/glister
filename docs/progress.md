@@ -1695,6 +1695,9 @@
   export that fails as a whole says why in the card, until put away; Glister holds the
   application while an export runs, so closing the window does not cut a copy short. Review
   deferred: the pane covers the middle of the viewer's filmstrip while a batch runs.
+  Then, at the maintainer's request: the report is a card centred over the window, frosted
+  as the import's (`ReportCard` places itself; the window frosts it as a pane), not a row of
+  the bottom pane; "Show in Files" is flat; in both reports the tick sits before the number.
   Budget: opening a picture at full resolution is now 225 ms (was 100 ms, `CLAUDE.md`), at the
   maintainer's request; #63 keeps the 48 MP first open, which misses it.
 ## Next (M0)
