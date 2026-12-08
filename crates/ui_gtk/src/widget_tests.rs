@@ -1473,12 +1473,39 @@ impl LibrarySource for SmallLibrary {
     }
 }
 
-/// Run the main loop for `duration`.
+/// How long [`run_for`] waits for frames that do not come.
+const FRAMES_DEADLINE: Duration = Duration::from_secs(5);
+
+/// Runs the main loop for `duration`, and until each window shown has
+/// drawn two frames since: what the interface does at its next layout
+/// (the header folding its buttons, a popover placed) is done then,
+/// however late a busy machine draws (#107).
 fn run_for(duration: Duration) {
     let context = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + duration;
-    while std::time::Instant::now() < deadline {
+    let started = std::time::Instant::now();
+    let windows: Vec<(gtk::Window, gdk::FrameClock, i64)> = gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+        .filter(|window| window.is_mapped())
+        .filter_map(|window| {
+            let clock = window.frame_clock()?;
+            let frame = clock.frame_counter();
+            Some((window, clock, frame))
+        })
+        .collect();
+    loop {
         context.iteration(false);
+        let elapsed = started.elapsed();
+        let mut drawn = true;
+        for (window, clock, frame) in &windows {
+            if window.is_mapped() && clock.frame_counter() < frame + 2 {
+                drawn = false;
+                clock.request_phase(gdk::FrameClockPhase::LAYOUT);
+            }
+        }
+        if elapsed >= duration && (drawn || elapsed >= duration + FRAMES_DEADLINE) {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(2));
     }
 }
