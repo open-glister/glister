@@ -2650,6 +2650,13 @@ impl Navigation {
                 .await
                 .unwrap_or_else(|_| navigation.remove_all_metadata.get());
             glister_profiler::profile!("export: dialog opened for {} items", items.len());
+            // Weakly: the notifications keep it.
+            let weak = Rc::downgrade(&navigation);
+            let show_in_files = Rc::new(move |copy: PathBuf| {
+                if let Some(navigation) = weak.upgrade() {
+                    navigation.show_file_in_folder(copy);
+                }
+            });
             export_dialog::open(
                 &window,
                 Rc::clone(&navigation.source),
@@ -2657,6 +2664,7 @@ impl Navigation {
                 items,
                 Rc::clone(&navigation.export_choices),
                 export_dialog::metadata(location, all_metadata),
+                show_in_files,
             );
         });
     }

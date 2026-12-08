@@ -191,11 +191,15 @@ impl Navigation {
 
     /// Opens the folder of `item`'s original in the file manager.
     pub(super) fn show_in_folder(self: &Rc<Self>, item: &TimelineItem) {
-        let Some(files) = self.originals(std::slice::from_ref(item)) else {
-            return;
-        };
+        if let Some(mut files) = self.originals(std::slice::from_ref(item)) {
+            self.show_file_in_folder(files.swap_remove(0));
+        }
+    }
+
+    /// Opens the folder of `file` in the file manager, `file` selected.
+    pub(super) fn show_file_in_folder(self: &Rc<Self>, file: PathBuf) {
         let parent = self.stack.root().and_downcast::<gtk::Window>();
-        let asked = self.desktop.show_in_folder(parent, files[0].clone());
+        let asked = self.desktop.show_in_folder(parent, file);
         let navigation = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             if let Err(error) = asked.await

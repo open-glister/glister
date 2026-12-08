@@ -46,6 +46,7 @@ use crate::{
     import_page::counted,
     layout::TileStyle,
     notifications::Notifications,
+    report_card::{Report, ReportCard},
     sidebar::thousands,
     source::{
         FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep, ImportBatch,
@@ -362,102 +363,35 @@ fn step_text(step: FolderScanStep) -> String {
     }
 }
 
-/// What an import did, in a frosted card over the files: how many it
-/// imported in large, its other numbers below, then what went wrong.
-struct ReportCard {
-    widget: gtk::Box,
-    tick: gtk::Image,
-    number: gtk::Label,
-    caption: gtk::Label,
-    stats: gtk::Box,
-    elapsed: gtk::Label,
-    notes: gtk::Label,
+/// What an import did, as its card says it: from a `device`, or a
+/// folder.
+fn report_of(report: &FolderReport, device: bool) -> Report {
+    Report {
+        done: report.imported,
+        caption: imported_caption(report.imported),
+        stats: report_stats(report, device),
+        summary: elapsed_text(report),
+        notes: report_notes(report),
+    }
 }
 
-impl ReportCard {
-    /// A card centred below the header's `top_inset`.
-    fn new(top_inset: i32) -> Self {
-        let tick = gtk::Image::from_icon_name("object-select-symbolic");
-        tick.add_css_class("import-report-tick");
-        tick.set_halign(gtk::Align::Center);
-        let number = gtk::Label::new(None);
-        number.add_css_class("import-report-number");
-        let caption = gtk::Label::new(None);
-        caption.add_css_class("import-report-caption");
-        let stats = gtk::Box::new(gtk::Orientation::Horizontal, 36);
-        stats.set_halign(gtk::Align::Center);
-        stats.set_margin_top(12);
-        stats.set_homogeneous(true);
-        let elapsed = paragraph(&["import-report-note"]);
-        elapsed.set_margin_top(12);
-        let notes = paragraph(&["import-report-note"]);
-        notes.set_max_width_chars(48);
-        notes.set_margin_top(8);
-        let widget = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        widget.add_css_class("import-report");
-        widget.set_halign(gtk::Align::Center);
-        widget.set_valign(gtk::Align::Center);
-        widget.set_margin_top(top_inset + 24);
-        for margin in [
-            gtk::Widget::set_margin_bottom,
-            gtk::Widget::set_margin_start,
-            gtk::Widget::set_margin_end,
-        ] {
-            margin(widget.upcast_ref(), 24);
-        }
-        widget.append(&tick);
-        widget.append(&number);
-        widget.append(&caption);
-        widget.append(&stats);
-        widget.append(&elapsed);
-        widget.append(&notes);
-        widget.set_visible(false);
-        // A click puts it away, for the files under it.
-        widget.set_cursor_from_name(Some("pointer"));
-        let away = gtk::GestureClick::new();
-        let card = widget.downgrade();
-        away.connect_released(move |gesture, _, _, _| {
-            gesture.set_state(gtk::EventSequenceState::Claimed);
-            if let Some(card) = card.upgrade() {
-                card.set_visible(false);
-            }
-        });
-        widget.add_controller(away);
-        Self {
-            widget,
-            tick,
-            number,
-            caption,
-            stats,
-            elapsed,
-            notes,
-        }
+/// The report's card, centred over the files below the header's
+/// `top_inset`, frosted.
+fn report_card(top_inset: i32) -> ReportCard {
+    let card = ReportCard::new();
+    let widget = &card.widget;
+    widget.add_css_class("import-report");
+    widget.set_halign(gtk::Align::Center);
+    widget.set_valign(gtk::Align::Center);
+    widget.set_margin_top(top_inset + 24);
+    for margin in [
+        gtk::Widget::set_margin_bottom,
+        gtk::Widget::set_margin_start,
+        gtk::Widget::set_margin_end,
+    ] {
+        margin(widget.upcast_ref(), 24);
     }
-
-    fn show(&self, report: &FolderReport, device: bool) {
-        self.tick.set_visible(report.imported > 0);
-        self.number.set_label(&thousands(report.imported as usize));
-        self.caption.set_label(imported_caption(report.imported));
-        while let Some(stat) = self.stats.first_child() {
-            self.stats.remove(&stat);
-        }
-        let stats = report_stats(report, device);
-        for (count, what) in &stats {
-            let number = gtk::Label::new(Some(&thousands(*count as usize)));
-            number.add_css_class("import-report-stat-number");
-            let caption = gtk::Label::new(Some(what));
-            caption.add_css_class("import-report-stat-caption");
-            let stat = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            stat.append(&number);
-            stat.append(&caption);
-            self.stats.append(&stat);
-        }
-        self.stats.set_visible(!stats.is_empty());
-        self.elapsed.set_label(&elapsed_text(report));
-        let notes = report_notes(report);
-        self.notes.set_visible(!notes.is_empty());
-        self.notes.set_label(&notes);
-    }
+    card
 }
 
 impl FolderImportPage {
@@ -498,7 +432,7 @@ impl FolderImportPage {
         let grid = gtk::ScrolledWindow::new();
         grid.set_hscrollbar_policy(gtk::PolicyType::Never);
         grid.set_child(Some(&files));
-        let report = ReportCard::new(top_inset);
+        let report = report_card(top_inset);
         let frame = GlassFrame::new(&grid);
         frame.add_pane(
             &report.widget,
@@ -901,7 +835,8 @@ impl FolderImportPage {
         glib::spawn_future_local(async move {
             match import.await {
                 Ok(report) => {
-                    page.report.show(&report, page.device.borrow().is_some());
+                    page.report
+                        .show(&report_of(&report, page.device.borrow().is_some()));
                     // Green alone says what the library now holds.
                     page.files.clear_selection();
                     page.show_state(State::Done);

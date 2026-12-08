@@ -1683,6 +1683,19 @@
   tab is as tall as its content, up to the main window's height, then scrolls (was a fixed
   640 px). Review declined: the cap is taken when Settings opens, not when the main window
   resizes under it.
+- 2026-12-08: export feedback like the import's (#111). Export closes its dialog, which is now
+  the form only; the progress ("Exporting 3 of 40", a bar, Cancel) shows in the notification
+  pane while the user goes on browsing, in the grid or the viewer, then what was exported, as
+  the folder import's card says it (`report_card.rs`, shared): the number exported first, the
+  videos left out, the folder and time, what went wrong, and "Show in Files" (the first copy
+  selected in the file manager); a click puts it away. One export runs at a time; another is
+  refused with a note. The one-notification-path rule holds: the job and its report are rows
+  of the same pane (`Notifications::start_job`, `Job::report`), notes show above them. An
+  export that fails as a whole says why in the card, until put away; Glister holds the
+  application while an export runs, so closing the window does not cut a copy short. Review
+  deferred: the pane covers the middle of the viewer's filmstrip while a batch runs.
+  Budget: opening a picture at full resolution is now 225 ms (was 100 ms, `CLAUDE.md`), at the
+  maintainer's request; #63 keeps the 48 MP first open, which misses it.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

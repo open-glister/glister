@@ -4,17 +4,18 @@
 //! "Export…": JPEG copies of the selection, or of the picture viewed, in
 //! a folder, for sharing. One small dialog: the size (the original's, or
 //! a long edge of 2048, 3840 or a custom number of pixels, never larger
-//! than the original), the JPEG quality, the metadata kept and the folder;
-//! then the progress, with Cancel, and what was exported.
+//! than the original), the JPEG quality, the metadata kept and the folder.
+//! Export closes it; the progress, with Cancel, then what was exported,
+//! its numbers first, show in the notifications while the user goes on
+//! browsing, with "Show in Files" to see the copies.
 //!
 //! The metadata goes as Settings say ("Remove location", on until turned
 //! off, and "Remove all metadata"), which the dialog recalls. The size,
-//! the quality and the folder stay as last used in the session; the folder starts as Downloads. Videos are
-//! left out. Closing the dialog while it exports stops the export after
-//! the current photo, as Cancel does.
+//! the quality and the folder stay as last used in the session; the folder
+//! starts as Downloads. Videos are left out. One export runs at a time.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -28,6 +29,7 @@ use gtk::{gio, glib, prelude::*};
 use crate::{
     import_page::counted,
     notifications::Notifications,
+    report_card::Report,
     sidebar::thousands,
     small_dialog,
     source::{
@@ -119,20 +121,50 @@ pub fn progress_text(progress: ExportProgress) -> String {
     )
 }
 
-/// "Exported 12 photos to Pictures."
-pub fn report_headline(report: &ExportReport, folder: &Path) -> String {
-    let name = folder.file_name().map_or_else(
-        || folder.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    format!(
-        "Exported {} to {name}.",
-        counted(report.exported, "photo", "photos")
-    )
+/// What an export into `folder` did, as the notifications say it: the
+/// photos exported first, the videos left out, then what went wrong.
+pub fn report_of(report: &ExportReport, folder: &Path) -> Report {
+    let videos = match report.videos {
+        0 => Vec::new(),
+        1 => vec![(1, "video left out")],
+        count => vec![(count, "videos left out")],
+    };
+    Report {
+        done: report.exported,
+        caption: if report.exported == 1 {
+            "photo exported"
+        } else {
+            "photos exported"
+        },
+        stats: videos,
+        summary: format!(
+            "Copied to {} in {:.1} s.",
+            folder_label(folder),
+            report.elapsed.as_secs_f64()
+        ),
+        notes: report_notes(report),
+    }
 }
 
-/// The rest of what an export did, one fact a line.
+/// What an export did besides its copies, one fact a line, as a note
+/// says it: the videos left out too.
 pub fn report_details(report: &ExportReport) -> String {
+    let videos = (report.videos > 0).then(|| {
+        format!(
+            "{} left out: Glister exports photos only.",
+            counted(report.videos, "video", "videos")
+        )
+    });
+    videos
+        .into_iter()
+        .chain(Some(report_notes(report)))
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What else an export did, or did not, one fact a line.
+pub fn report_notes(report: &ExportReport) -> String {
     let mut lines: Vec<String> = report
         .failed
         .iter()
@@ -145,12 +177,6 @@ pub fn report_details(report: &ExportReport) -> String {
             )
         })
         .collect();
-    if report.videos > 0 {
-        lines.push(format!(
-            "{} left out: Glister exports photos only.",
-            counted(report.videos, "video", "videos")
-        ));
-    }
     if report.cancelled {
         lines.push("Cancelled: the other photos were not exported.".to_owned());
     }
@@ -215,32 +241,21 @@ fn folder_label(folder: &Path) -> String {
 
 /// The dialog's widgets.
 struct Dialog {
-    /// Weak: the window's close handler owns the dialog, which would
-    /// otherwise keep the closed window, and itself, alive.
+    /// Weak: the window's handlers own the dialog, which would otherwise
+    /// keep the closed window, and itself, alive.
     window: glib::WeakRef<gtk::Window>,
     sizes: gtk::DropDown,
     custom_edge: gtk::SpinButton,
     quality: gtk::Scale,
-    /// What the copies keep, as Settings say.
-    metadata: ExportMetadata,
     folder: gtk::Button,
-    error: gtk::Label,
-    pages: gtk::Stack,
-    progress: gtk::ProgressBar,
-    headline: gtk::Label,
-    details: gtk::Label,
     cancel: gtk::Button,
     export: gtk::Button,
-    close: gtk::Button,
-    /// Set to stop the export under way.
-    stop: RefCell<Option<Arc<AtomicBool>>>,
-    exporting: Cell<bool>,
 }
 
 /// Opens the dialog over `parent` for `items`, in timeline order. Exports
 /// through `source`; `choices` are the session's, and keep the new ones;
-/// the copies keep `metadata`. The outcome is also noted through
-/// `notifications`.
+/// the copies keep `metadata`. The progress and the outcome show through
+/// `notifications`, whose report offers `show_in_files` for the copies.
 pub fn open(
     parent: &gtk::Window,
     source: Rc<dyn LibrarySource>,
@@ -248,6 +263,7 @@ pub fn open(
     items: Vec<TimelineItem>,
     choices: Rc<RefCell<Choices>>,
     metadata: ExportMetadata,
+    show_in_files: Rc<dyn Fn(PathBuf)>,
 ) {
     let photos = items
         .iter()
@@ -290,54 +306,107 @@ pub fn open(
             dialog.choose_folder(Rc::clone(&kept));
         }
     });
-    // Cancel closes the dialog, or, while it exports, stops the export
-    // after the current photo and shows what was done.
     let weak = Rc::downgrade(&dialog);
-    dialog.cancel.connect_clicked(move |cancel| {
-        let Some(dialog) = weak.upgrade() else {
-            return;
-        };
-        match dialog.stop.borrow().as_ref() {
-            Some(stop) => {
-                stop.store(true, Ordering::Relaxed);
-                cancel.set_sensitive(false);
-                dialog
-                    .headline
-                    .set_label("Stopping after the current photo…");
-            }
-            None => dialog.close(),
-        }
-    });
-    let weak = Rc::downgrade(&dialog);
-    dialog.close.connect_clicked(move |_| {
+    dialog.cancel.connect_clicked(move |_| {
         if let Some(dialog) = weak.upgrade() {
             dialog.close();
         }
     });
-    // Closing while it exports stops the export after the current photo.
-    // This handler owns the dialog: the window's handlers go as it is
-    // destroyed, and with them the dialog.
+    // The window owns the dialog: its handlers go as it is destroyed, and
+    // with them the dialog.
     let owned = Rc::clone(&dialog);
     window.connect_close_request(move |_| {
-        if let Some(stop) = owned.stop.borrow().as_ref() {
-            stop.store(true, Ordering::Relaxed);
-        }
+        let _ = &owned;
         glib::Propagation::Proceed
     });
     let notifications = notifications.clone();
     let weak = Rc::downgrade(&dialog);
     dialog.export.connect_clicked(move |_| {
         if let Some(dialog) = weak.upgrade() {
-            dialog.start(
-                Rc::clone(&source),
-                &notifications,
-                ids.clone(),
-                choices.borrow().clone(),
-            );
+            dialog.close();
         }
+        let choices = choices.borrow().clone();
+        export(
+            Rc::clone(&source),
+            &notifications,
+            ids.clone(),
+            ExportSettings {
+                long_edge: choices.long_edge(),
+                quality: choices.quality,
+                metadata,
+                folder: choices.folder(),
+            },
+            Rc::clone(&show_in_files),
+        );
     });
     window.present();
     dialog.export.grab_focus();
+}
+
+/// Exports `ids` through `source` as `settings` say, its progress, then
+/// what it did, in `notifications`, with `show_in_files` for the copies.
+fn export(
+    source: Rc<dyn LibrarySource>,
+    notifications: &Notifications,
+    ids: Vec<ItemId>,
+    settings: ExportSettings,
+    show_in_files: Rc<dyn Fn(PathBuf)>,
+) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = Arc::clone(&stop);
+    let Some(job) = notifications.start_job("Exporting…", move || {
+        stopping.store(true, Ordering::Relaxed);
+    }) else {
+        notifications.show("Another export is under way: wait for it, or cancel it.");
+        return;
+    };
+    let job = Rc::new(job);
+    let folder = settings.folder.clone();
+    let shown = Rc::downgrade(&job);
+    let export = source.export(
+        ids,
+        settings,
+        Box::new(move |done| {
+            if let Some(job) = shown.upgrade() {
+                job.progress(
+                    f64::from(done.done) / f64::from(done.total.max(1)),
+                    &format!("Exporting {}", progress_text(done)),
+                );
+            }
+        }),
+        stop,
+    );
+    // Closing the window does not cut a copy short: Glister quits once
+    // the export ends.
+    let hold = gio::Application::default().map(|app| app.hold());
+    glib::spawn_future_local(async move {
+        let outcome = export.await;
+        drop(hold);
+        let Ok(job) = Rc::try_unwrap(job) else {
+            return;
+        };
+        match outcome {
+            Ok(report) => {
+                let first = report.copies.first().cloned();
+                let action = first.map(|copy| {
+                    (
+                        "Show in Files",
+                        Box::new(move || show_in_files(copy.clone())) as Box<dyn Fn()>,
+                    )
+                });
+                job.report(&report_of(&report, &folder), action);
+            }
+            // Nothing was exported: the card says why until put away.
+            Err(error) => job.report(
+                &Report {
+                    caption: "photos exported",
+                    summary: error,
+                    ..Report::default()
+                },
+                None,
+            ),
+        }
+    });
 }
 
 impl Dialog {
@@ -346,9 +415,6 @@ impl Dialog {
         let cancel = gtk::Button::with_label("Cancel");
         let export = gtk::Button::with_label("Export");
         export.add_css_class("suggested-action");
-        let close = gtk::Button::with_label("Close");
-        close.add_css_class("suggested-action");
-        close.set_visible(false);
         window.set_default_widget(Some(&export));
 
         let mut names: Vec<&str> = SIZES.iter().map(|(name, _)| *name).collect();
@@ -404,35 +470,10 @@ impl Dialog {
         let note = paragraph();
         note.add_css_class("dim-label");
         note.set_label(&note_text(videos));
-        let error = paragraph();
-        error.add_css_class("error");
-        error.set_visible(false);
         let settings = gtk::Box::new(gtk::Orientation::Vertical, 18);
         settings.append(&form);
         settings.append(&note);
-        settings.append(&error);
-
-        let headline = paragraph();
-        headline.add_css_class("settings-title");
-        headline.set_label("Exporting…");
-        let progress = gtk::ProgressBar::new();
-        progress.set_show_text(true);
-        progress.update_property(&[gtk::accessible::Property::Label("Export progress")]);
-        let details = paragraph();
-        details.set_visible(false);
-        let running = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        running.append(&headline);
-        running.append(&progress);
-        running.append(&details);
-
-        let pages = gtk::Stack::new();
-        // Only as large as the page shown, so that the window shrinks to
-        // the report once the export is done; `start` keeps its width.
-        pages.set_vhomogeneous(false);
-        pages.set_hhomogeneous(false);
-        pages.add_named(&settings, Some("settings"));
-        pages.add_named(&running, Some("progress"));
-        small_dialog::frame(window, &pages, &[&cancel, &export, &close]);
+        small_dialog::frame(window, &settings, &[&cancel, &export]);
 
         let escape = gtk::ShortcutController::new();
         escape.add_shortcut(gtk::Shortcut::new(
@@ -446,18 +487,9 @@ impl Dialog {
             sizes,
             custom_edge,
             quality,
-            metadata,
             folder,
-            error,
-            pages,
-            progress,
-            headline,
-            details,
             cancel,
             export,
-            close,
-            stop: RefCell::default(),
-            exporting: Cell::new(false),
         }
     }
 
@@ -504,81 +536,6 @@ impl Dialog {
         }
         self.folder
             .set_tooltip_text(Some(&folder.display().to_string()));
-    }
-
-    /// Exports `ids` as `choices` and the metadata boxes say, showing the
-    /// progress, then what it did. An export that cannot start says why
-    /// and leaves the choices to change.
-    fn start(
-        self: &Rc<Self>,
-        source: Rc<dyn LibrarySource>,
-        notifications: &Notifications,
-        ids: Vec<ItemId>,
-        choices: Choices,
-    ) {
-        if self.exporting.replace(true) {
-            return;
-        }
-        let folder = choices.folder();
-        let settings = ExportSettings {
-            long_edge: choices.long_edge(),
-            quality: choices.quality,
-            metadata: self.metadata,
-            folder: folder.clone(),
-        };
-        let stop = Arc::new(AtomicBool::new(false));
-        self.stop.replace(Some(Arc::clone(&stop)));
-        self.error.set_visible(false);
-        self.export.set_visible(false);
-        self.headline.set_label("Exporting…");
-        self.progress.set_fraction(0.0);
-        self.progress.set_text(Some(""));
-        // As wide as the settings were: only the height follows the page.
-        self.pages.set_size_request(self.pages.width(), -1);
-        self.pages.set_visible_child_name("progress");
-        let progress = self.progress.clone();
-        let export = source.export(
-            ids,
-            settings,
-            Box::new(move |done| {
-                progress.set_fraction(f64::from(done.done) / f64::from(done.total.max(1)));
-                progress.set_text(Some(&progress_text(done)));
-            }),
-            stop,
-        );
-        let dialog = Rc::clone(self);
-        let notifications = notifications.clone();
-        glib::spawn_future_local(async move {
-            let outcome = export.await;
-            dialog.stop.replace(None);
-            dialog.exporting.set(false);
-            match outcome {
-                Ok(report) => {
-                    let headline = report_headline(&report, &folder);
-                    let details = report_details(&report);
-                    dialog.headline.set_label(&headline);
-                    dialog.details.set_label(&details);
-                    dialog.details.set_visible(!details.is_empty());
-                    dialog.progress.set_visible(false);
-                    dialog.cancel.set_visible(false);
-                    dialog.close.set_visible(true);
-                    if let Some(window) = dialog.window.upgrade() {
-                        window.set_default_widget(Some(&dialog.close));
-                    }
-                    dialog.close.grab_focus();
-                    notifications.show(&headline);
-                }
-                Err(error) => {
-                    // Nothing was exported: the choices can change.
-                    dialog.error.set_label(&error);
-                    dialog.error.set_visible(true);
-                    dialog.pages.set_visible_child_name("settings");
-                    dialog.export.set_visible(true);
-                    dialog.cancel.set_sensitive(true);
-                    notifications.show(&error);
-                }
-            }
-        });
     }
 }
 
@@ -629,16 +586,22 @@ mod tests {
             stopped: Some("The disk is full.".to_owned()),
             elapsed: Duration::from_secs(3),
         };
+        let notes = "2 could not be read: Permission denied (os error 13).\n\
+                     Cancelled: the other photos were not exported.\n\
+                     The export stopped. The disk is full.";
         assert_eq!(
-            report_headline(&report, Path::new("/home/user/Pictures/Shared")),
-            "Exported 1,204 photos to Shared."
+            report_of(&report, Path::new("/home/user/Pictures/Shared")),
+            Report {
+                done: 1_204,
+                caption: "photos exported",
+                stats: vec![(3, "videos left out")],
+                summary: "Copied to Shared in 3.0 s.".to_owned(),
+                notes: notes.to_owned(),
+            }
         );
         assert_eq!(
             report_details(&report),
-            "2 could not be read: Permission denied (os error 13).\n\
-             3 videos left out: Glister exports photos only.\n\
-             Cancelled: the other photos were not exported.\n\
-             The export stopped. The disk is full."
+            format!("3 videos left out: Glister exports photos only.\n{notes}")
         );
         assert_eq!(report_details(&ExportReport::default()), "");
         assert_eq!(title(1), "Export Photo");

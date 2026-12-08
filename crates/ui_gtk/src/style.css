@@ -428,6 +428,12 @@ tile.imported .check-badge {
     color: alpha(@theme_fg_color, 0.8);
 }
 
+/* An export's report in the notifications (notifications.rs): an
+   import's card, with room around its numbers. */
+.notification-report {
+    padding: 14px 26px 6px 26px;
+}
+
 /* The import's progress bars (folder_import_page.rs): their counts a
    little above the bar, not against it. */
 .import-progress > text {

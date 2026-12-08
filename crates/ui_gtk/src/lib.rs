@@ -45,6 +45,7 @@ pub mod people_source;
 mod picture_view;
 mod print;
 mod red_eye_mode;
+mod report_card;
 mod rescaling_settings;
 mod screen_copy;
 mod scrubber;

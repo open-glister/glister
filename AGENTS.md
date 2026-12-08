@@ -141,7 +141,7 @@ release builds at that scale:
 |---|---|
 | Cold start to first idle | 225 ms |
 | Scrolling the grid, frosted glass included | 90 fps or more, no dropped frames |
-| Open (zoom into) a picture | first frame within one frame (thumbnail shown immediately), full resolution within 100 ms |
+| Open (zoom into) a picture | first frame within one frame (thumbnail shown immediately), full resolution within 225 ms |
 | Next / previous picture | full resolution within 50 ms (prefetched) |
 | Close a picture | one frame |
 | Open an album, a tag, an event, or switch views | first paint within 50 ms |

@@ -5926,16 +5926,8 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
     assert!(form.custom_edge.is_visible());
     form.custom_edge.set_value(1000.0);
     form.quality.set_value(80.0);
-    // Measured once laid out: under load, that may take a few frames.
-    for _ in 0..50 {
-        if dialog.width() > 0 {
-            break;
-        }
-        run_for(Duration::from_millis(20));
-    }
-    let (settings_width, settings_height) = (dialog.width(), dialog.height());
-    assert!(settings_width > 0, "the dialog laid out");
     click_button(dialog.upcast_ref(), "Export");
+    assert!(export_dialog(&window).is_none(), "Export closes the dialog");
     assert_eq!(
         *library.exports.borrow(),
         [(
@@ -5949,48 +5941,56 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
         )]
     );
 
-    // Its progress shows; Cancel stops it after the current photo.
-    let progress = shown_progress(dialog.upcast_ref());
-    assert_eq!(progress.text().as_deref(), Some("1 of 2"));
+    // Its progress shows in the window; Cancel stops it after the
+    // current photo.
+    let progress = shown_progress(&root);
     assert!((progress.fraction() - 0.5).abs() < 1e-9);
-    assert!(button_labelled(dialog.upcast_ref(), "Export").is_none());
-    let cancel = button_labelled(dialog.upcast_ref(), "Cancel").expect("Cancel");
+    assert!(label_shown(&root, "Exporting 1 of 2"));
+    let cancel = button_labelled(&root, "Cancel").expect("Cancel");
     cancel.emit_clicked();
     run_for(Duration::from_millis(50));
     assert!(!cancel.is_sensitive());
+    assert!(label_shown(&root, "Stopping…"));
+    // One export at a time.
+    assert!(press_shortcut(&window, "<Shift><Control>e"));
+    click_button(
+        export_dialog(&window).expect("the dialog").upcast_ref(),
+        "Export",
+    );
     assert!(label_shown(
-        dialog.upcast_ref(),
-        "Stopping after the current photo…"
+        &root,
+        "Another export is under way: wait for it, or cancel it."
     ));
-    assert!(export_dialog(&window).is_some(), "it stays to report");
+    assert_eq!(library.exports.borrow().len(), 1);
 
-    // Done: what it did, in the dialog and in a notification.
+    // Done: what it did, its numbers first, until a click puts it away.
     open_gate.send_blocking(()).expect("let the export finish");
     run_for(Duration::from_millis(100));
     let name = pictures.file_name().map_or_else(
         || pictures.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    let headline = format!("Exported 1 photo to {name}.");
-    assert!(label_shown(dialog.upcast_ref(), &headline));
+    assert!(label_shown(&root, "photo exported"));
+    assert!(label_shown(&root, &format!("Copied to {name} in 0.8 s.")));
     assert!(label_shown(
-        dialog.upcast_ref(),
+        &root,
         "1 could not be read: Input/output error (os error 5).\n\
          Cancelled: the other photos were not exported."
     ));
-    assert!(label_shown(&root, &headline), "the notification");
     assert!(!progress.is_drawable());
-    // The window fits the report: as wide as the settings, shorter.
-    run_for(Duration::from_millis(100));
-    assert_eq!(dialog.width(), settings_width);
-    assert!(
-        dialog.height() < settings_height,
-        "{} then {}",
-        settings_height,
-        dialog.height()
-    );
-    click_button(dialog.upcast_ref(), "Close");
-    assert!(export_dialog(&window).is_none());
+    let card = descendants::<gtk::Widget>(&root)
+        .into_iter()
+        .find(|widget| widget.has_css_class("notification-report"))
+        .expect("the report");
+    let away = card
+        .observe_controllers()
+        .into_iter()
+        .filter_map(Result::ok)
+        .find_map(|controller| controller.downcast::<gtk::GestureClick>().ok())
+        .expect("its click");
+    away.emit_by_name::<()>("released", &[&1i32, &10.0f64, &10.0f64]);
+    run_for(Duration::from_millis(50));
+    assert!(!label_shown(&root, "photo exported"));
 
     // From the Share menu, it opens as last used; with the location kept
     // once Settings say so.
@@ -6055,7 +6055,6 @@ fn the_viewer_exports_its_picture_and_videos_alone_cannot_be() {
     assert_eq!(exports[0].0, [photo]);
     assert_eq!(exports[0].1.metadata, ExportMetadata::Nothing);
     assert_eq!(exports[0].1.long_edge, Some(2048));
-    click_button(dialog.upcast_ref(), "Close");
     switch_setting(&window, "Remove all metadata from exported copies", false);
     switch_setting(&window, "Remove location", false);
     let dialog = export_from_menu();
@@ -6064,7 +6063,6 @@ fn the_viewer_exports_its_picture_and_videos_alone_cannot_be() {
         library.exports.borrow()[1].1.metadata,
         ExportMetadata::Everything
     );
-    click_button(dialog.upcast_ref(), "Close");
     press_escape(&window);
     assert!(!viewer_shown(&root));
 
@@ -6108,7 +6106,6 @@ fn a_closed_export_dialog_is_freed() {
         let (dialog_ref, sizes_ref) = (dialog.downgrade(), form.sizes.downgrade());
         if export {
             click_button(dialog.upcast_ref(), "Export");
-            click_button(dialog.upcast_ref(), "Close");
         } else {
             click_button(dialog.upcast_ref(), "Cancel");
         }
