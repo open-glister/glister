@@ -130,9 +130,10 @@ fn the_timelines_crop_button_crops_the_one_photo_selected() {
     let library = Rc::new(SmallLibrary::new(photos()));
     let (window, root) = small_window(Rc::clone(&library));
     let view = shown_timeline(&root);
-    let crop = button_labelled(&root, TITLE).expect("⌗");
-    assert!(!crop.is_sensitive());
+    // Shown with the selection, before the heart.
+    assert!(button_labelled(&root, TITLE).is_none());
     click(&view, 0, NONE);
+    let crop = button_labelled(&root, TITLE).expect("⌗");
     assert!(crop.is_sensitive());
     click(&view, 1, CTRL);
     assert!(!crop.is_sensitive());

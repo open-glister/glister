@@ -5,10 +5,9 @@
 //! the sidebar toggle, a back button and the view's title; centred, the
 //! view's actions ([`HeaderActions`]: the selection count, a person's or a
 //! group's corrections); at the right, the view's controls (Photos or
-//! Faces, the thumbnail style and size, the viewer's faces and ⓘ toggles),
-//! the search field ([`SearchField`]), the two buttons that rotate
-//! ([`RotateButtons`]), changes waiting to be stored, the main menu and
-//! the desktop's window buttons. It is also the handle that
+//! Faces, the thumbnail style and size, the viewer's ⓘ toggle), the search
+//! field ([`SearchField`]), changes waiting to be stored, the main menu
+//! and the desktop's window buttons. It is also the handle that
 //! moves the window.
 //!
 //! The view's controls and actions are as tall as the toggle groups; only
@@ -55,8 +54,6 @@ pub struct Header {
     pub style_switch: gtk::Box,
     /// Searches the library (Ctrl+F); its results show as a page.
     pub search: SearchField,
-    /// Rotate the selected photos; nothing to rotate, they are insensitive.
-    pub rotate: RotateButtons,
     /// Spins while changes wait to be stored.
     pub pending: gtk::Spinner,
     /// The style buttons, one per style.
@@ -145,9 +142,10 @@ pub fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
 }
 
 /// The two buttons that rotate photos a quarter turn, left then right,
-/// and the one that crops and straightens a photo: the main header's act
-/// on the selection, the viewer's on the picture shown. They never take
-/// the focus from the pictures.
+/// and the one that crops and straightens a photo, centred just before
+/// the faces and the heart: the selection's act on the selected photos
+/// ([`crate::selection_actions`]), the viewer's on the picture shown. They
+/// never take the focus from the pictures.
 #[derive(Clone)]
 pub struct RotateButtons {
     pub widget: gtk::Box,
@@ -292,8 +290,6 @@ impl Header {
         let controls_and_search = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         controls_and_search.append(&view_controls);
         controls_and_search.append(&search);
-        let rotate = RotateButtons::default();
-        rotate.set_sensitive(false);
         let pending = gtk::Spinner::new();
         pending.set_tooltip_text(Some("Storing changes"));
         pending.set_visible(false);
@@ -337,7 +333,6 @@ impl Header {
             &actions,
             &[
                 controls_and_search.upcast_ref(),
-                rotate.widget.upcast_ref(),
                 pending.upcast_ref(),
                 menu.upcast_ref(),
                 window_controls(gtk::PackType::End).upcast_ref(),
@@ -353,7 +348,6 @@ impl Header {
             timeline_controls,
             style_switch: switch,
             search,
-            rotate,
             pending,
             styles,
             tile_size,

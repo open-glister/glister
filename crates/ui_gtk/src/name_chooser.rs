@@ -78,16 +78,16 @@ pub fn choose_person(
 
 /// Opens the chooser under `anchor`, listing the names of `entries`, the
 /// field showing `placeholder`. `on_choice` gets the choice; closing it
-/// otherwise chooses nothing.
+/// otherwise chooses nothing. Returns the chooser, open.
 pub fn choose<T: Copy + 'static>(
     anchor: &impl IsA<gtk::Widget>,
     entries: Vec<(T, String)>,
     placeholder: &str,
     allow_new: bool,
     on_choice: impl Fn(Choice<T>) + 'static,
-) {
+) -> gtk::Popover {
     let details = vec![None; entries.len()];
-    choose_with_details(anchor, entries, details, placeholder, allow_new, on_choice);
+    choose_with_details(anchor, entries, details, placeholder, allow_new, on_choice)
 }
 
 /// [`choose`], each entry's name followed by its detail, if any, dimmed.

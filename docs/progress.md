@@ -1610,6 +1610,13 @@
   it. The Share menus, the header's and the viewer's, offer only what sends pictures out: export,
   email, wallpaper. Copy (Ctrl+C) and "Open with" are the picture's menu's; the viewer has no
   "Open with" any more.
+- 2026-12-08: viewer header (Julien): Edit, "Change date…", Share and Add are one linked group,
+  as the selection's in the grid; Add (album or tag, for the picture shown, not in the Trash)
+  shares `selection_actions::add_menu`. Slideshow stays on its own. Rotate, crop and "Faces in
+  this photo" sit centred just before the heart in both headers (AGENTS.md "Header layout"): in
+  the grid, `RotateButtons` moved from `Header` into `SelectionActions` and shows while a photo
+  is selected out of the Trash and Missing files, instead of staying greyed at the right. The
+  README shows the website's screenshots (`website/assets`); its own older PNGs are gone.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

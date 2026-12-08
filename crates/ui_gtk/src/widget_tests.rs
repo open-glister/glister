@@ -2451,10 +2451,10 @@ fn view_controls_sit_at_the_right_and_only_actions_are_centred() {
     run_for(Duration::from_millis(100));
     open_first_photo(&root);
     assert_at_the_right(&root, &toggle_labelled(&root, "Information"), "ⓘ");
-    assert_at_the_right(
-        &root,
-        &toggle_labelled(&root, "Faces in this photo"),
-        "the faces toggle",
+    // "Faces in this photo" acts on the picture: centred, as in the grid.
+    assert!(
+        toggle_labelled(&root, "Faces in this photo").is_ancestor(&header_actions(&root)),
+        "the faces toggle centred"
     );
     window.close();
     run_for(Duration::from_millis(50));
@@ -4351,6 +4351,49 @@ fn a_closed_date_dialog_is_freed() {
 }
 
 #[gtk::test]
+fn the_viewers_add_menu_adds_its_picture_to_an_album_or_a_tag() {
+    let items = items_without_favourites(20);
+    let photo = items
+        .iter()
+        .find(|item| item.kind == crate::source::MediaKind::Photo)
+        .expect("a photo")
+        .id;
+    let library = Rc::new(SmallLibrary::new(items));
+    let (window, root) = small_window(Rc::clone(&library));
+    open_first_photo(&root);
+
+    // Linked as the selection's, Edit first; the slideshow on its own.
+    let add = header_button(&root, "Add").expect("Add");
+    let group = add
+        .parent()
+        .and_downcast::<crate::header_actions::LinkedGroup>()
+        .expect("linked");
+    let texts: Vec<Vec<String>> = group
+        .buttons()
+        .iter()
+        .map(|button| {
+            descendants::<gtk::Label>(button.upcast_ref())
+                .iter()
+                .map(|label| label.label().to_string())
+                .collect()
+        })
+        .collect();
+    assert_eq!(texts, [["Edit"], ["Change date…"], ["Share"], ["Add"]]);
+    let slideshow = header_button(&root, "Slideshow").expect("Slideshow");
+    assert!(slideshow.parent().and_downcast::<HeaderActions>().is_some());
+
+    add_from_header(&root, "To album…");
+    answer_popover(&root, "Trip");
+    assert_eq!(library.albums.items(AlbumId(1)), [photo]);
+    add_from_header(&root, "Tag…");
+    answer_popover(&root, "Sky");
+    assert_eq!(library.tags.items(TagId(1)), [photo]);
+    assert!(viewer_shown(&root));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
 fn the_viewer_sets_the_date_and_time_of_its_picture() {
     let items = generate_items(20, 7);
     let library = Rc::new(SmallLibrary::new(items.clone()));
@@ -4981,6 +5024,10 @@ fn delete_in_the_viewer_of_the_trash_deletes_for_good_once_confirmed() {
     choose_in_sidebar(&root, "Trash");
     shown_timeline(&root).emit_by_name::<()>("item-activated", &[&0u32]);
     run_for(Duration::from_millis(100));
+    assert!(
+        header_button(&root, "Add").is_none(),
+        "nothing to add from the Trash"
+    );
 
     assert!(press_shortcut(&window, "Delete"));
     run_for(Duration::from_millis(100));

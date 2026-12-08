@@ -3,7 +3,7 @@
 
 //! A view's actions, centred in the header ([`crate::header::bar`]). The
 //! view's controls (Photos or Faces, the thumbnail style and size, the
-//! viewer's toggles) are not actions: they sit at the right.
+//! viewer's ⓘ toggle) are not actions: they sit at the right.
 //!
 //! Pinned items (the selection count, a group's suggestion) always show.
 //! Buttons show in order while they fit; when the window is too narrow,

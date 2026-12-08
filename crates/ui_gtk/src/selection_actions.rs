@@ -12,7 +12,8 @@
 //! wallpaper: [`crate::share`]); put them away (hide or show again, move
 //! to the Trash or, in the Trash, restore or delete for good, remove from
 //! the library those whose original is missing). The faces of a photo are
-//! the header's only.
+//! the header's only, and so are the buttons that rotate and crop the
+//! selected photos ([`RotateButtons`]), before the faces and the heart.
 //!
 //! Each action is a window action, `selection.<name>`, enabled while it
 //! applies to the selection: the menu hides the others, and so does the
@@ -27,6 +28,7 @@ use std::rc::Rc;
 use gtk::{gio, glib, prelude::*};
 
 use crate::{
+    header::RotateButtons,
     header_actions::HeaderItem,
     share::Share,
     shortcuts::{self, Command},
@@ -317,6 +319,11 @@ impl Action {
         Action::RemoveTag,
     ];
 
+    /// In the header's Add menu: adding to an album or a tag.
+    pub fn adds(self) -> bool {
+        self.in_header() == InHeader::Add
+    }
+
     /// In [`Self::FILING`].
     fn files(self) -> bool {
         Self::FILING.contains(&self)
@@ -459,6 +466,26 @@ impl Action {
     }
 }
 
+/// The header's Add menu's button: the selection's, and the viewer's.
+pub fn add_button() -> gtk::Button {
+    crate::header_actions::menu_button(None, "Add")
+}
+
+/// The header's Add menu, its entries running the actions of `group`
+/// named as [`Action::name`]: the selection's, or the viewer's.
+pub fn add_menu(group: &str) -> gio::Menu {
+    let menu = gio::Menu::new();
+    for action in Action::ALL.into_iter().filter(|action| action.adds()) {
+        let detailed = format!("{group}.{}", action.name());
+        let entry = gio::MenuItem::new(Some(action.header_label()), Some(&detailed));
+        if let Some(accel) = action.accel() {
+            entry.set_attribute_value("accel", Some(&accel.to_variant()));
+        }
+        menu.append_item(&entry);
+    }
+    menu
+}
+
 /// The actions, the menu and the header items, for one window.
 pub struct SelectionActions {
     pub group: gio::SimpleActionGroup,
@@ -472,6 +499,9 @@ pub struct SelectionActions {
     /// The header's buttons that file or change the items, linked: the
     /// date, Share, Add and Remove.
     filing: crate::header_actions::LinkedGroup,
+    /// Rotate the selected photos, or crop the one selected; shown while
+    /// a photo is selected out of the Trash and Missing files.
+    pub rotate: RotateButtons,
 }
 
 impl SelectionActions {
@@ -499,10 +529,9 @@ impl SelectionActions {
             }
             share_sections[usize::from(way.section())].append_item(&entry);
         }
-        // The header's Add menu, and its button.
-        let add_menu = gio::Menu::new();
-        let add = crate::header_actions::menu_button(None, "Add");
-        let entries = add_menu.clone();
+        // The header's Add menu's button.
+        let add = add_button();
+        let entries = add_menu(GROUP);
         add.connect_clicked(move |button| {
             crate::share::popup_menu(entries.upcast_ref(), button);
         });
@@ -546,11 +575,6 @@ impl SelectionActions {
                     continue;
                 }
                 InHeader::Add => {
-                    let entry = gio::MenuItem::new(Some(action.header_label()), Some(&detailed));
-                    if let Some(accel) = action.accel() {
-                        entry.set_attribute_value("accel", Some(&accel.to_variant()));
-                    }
-                    add_menu.append_item(&entry);
                     buttons.push((action, add.clone()));
                     continue;
                 }
@@ -593,6 +617,8 @@ impl SelectionActions {
         let count = gtk::Label::new(None);
         count.add_css_class("selection-count");
         count.set_visible(false);
+        let rotate = RotateButtons::default();
+        rotate.widget.set_visible(false);
         Self {
             group,
             menu,
@@ -600,11 +626,13 @@ impl SelectionActions {
             count,
             buttons,
             filing,
+            rotate,
         }
     }
 
     /// The header's items: the count and its icon (clearing it), the
-    /// other icons (the favourite's heart), then the actions with a label:
+    /// buttons that rotate and crop, the other icons (the faces, the
+    /// favourite's heart), then the actions with a label:
     /// first, linked, those that file or change the items, the Share and
     /// Add menus' among them.
     /// Each shows only while something is selected and one of its actions
@@ -626,6 +654,9 @@ impl SelectionActions {
             .map(|(_, button)| HeaderItem::Button(button.clone()));
         std::iter::once(HeaderItem::Pinned(self.count.clone().upcast()))
             .chain(icons(true))
+            .chain(std::iter::once(HeaderItem::Pinned(
+                self.rotate.widget.clone().upcast(),
+            )))
             .chain(icons(false))
             .chain(std::iter::once(HeaderItem::Group(self.filing.clone())))
             .chain(labelled)
@@ -669,6 +700,14 @@ impl SelectionActions {
                 .iter()
                 .any(|(action, _)| action.files() && applies(action)),
         );
+        // Photos only: a video plays as its file says. One at a time to
+        // crop.
+        let editable =
+            selected.filter(|selected| selected.photos > 0 && !selected.trash && !selected.missing);
+        self.rotate.widget.set_visible(editable.is_some());
+        self.rotate
+            .crop
+            .set_sensitive(editable.is_some_and(|selected| selected.count == 1));
     }
 
     /// Whether `action` applies to the selection.

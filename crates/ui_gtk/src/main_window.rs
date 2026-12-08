@@ -99,7 +99,7 @@ use crate::{
     folder_import_page::{self, FolderImportPage},
     format, frame_profile,
     glass::{GlassFrame, Pane},
-    header::{DEFAULT_STYLE, HEADER_HEIGHT, Header, RotateButtons, set_view_controls},
+    header::{DEFAULT_STYLE, HEADER_HEIGHT, Header, set_view_controls},
     header_actions::{self, HeaderActions},
     hover_preview::{HoverPreview, Play},
     import_page::ImportPage,
@@ -349,8 +349,6 @@ struct Navigation {
     header: gtk::Widget,
     /// The header's main menu and sidebar toggle, for F10 and F9.
     main_menu: gtk::MenuButton,
-    /// The header's buttons that rotate the selected photos.
-    rotate: RotateButtons,
     sidebar_toggle: gtk::ToggleButton,
     /// The sidebar and the pages, out of focus's reach while the viewer
     /// is open.
@@ -433,6 +431,7 @@ impl Navigation {
         self.viewer
             .allow_slideshow(self.current.get() != Page::Trash);
         self.viewer.allow_sharing(self.current.get() != Page::Trash);
+        self.viewer.allow_adding(self.current.get() != Page::Trash);
         self.viewer
             .allow_rotating(self.current.get() != Page::Trash);
         self.viewer.open(items, index, origin, opening);
@@ -1141,12 +1140,14 @@ impl Navigation {
         self.update_selection();
     }
 
-    /// Asks which album, or a new one, to add `items` to, from the header's
-    /// "Add to album…".
-    fn choose_album(self: &Rc<Self>, items: Vec<TimelineItem>) {
-        let Some(button) = self.selection.button(Action::AddToAlbum) else {
-            return;
-        };
+    /// Asks which album, or a new one, to add `items` to, in a chooser
+    /// under `anchor`: the header's Add menu's, or the viewer's. Returns
+    /// the chooser, open.
+    fn choose_album(
+        self: &Rc<Self>,
+        items: Vec<TimelineItem>,
+        anchor: &gtk::Widget,
+    ) -> gtk::Popover {
         // A smart album takes nothing by hand.
         let entries = self
             .albums
@@ -1157,7 +1158,7 @@ impl Navigation {
             .collect();
         let navigation = Rc::downgrade(self);
         name_chooser::choose(
-            &header_actions::anchor(&button),
+            anchor,
             entries,
             "Album name, or one below",
             true,
@@ -1166,7 +1167,7 @@ impl Navigation {
                     navigation.add_to_album(choice, &items);
                 }
             },
-        );
+        )
     }
 
     fn add_to_album(self: &Rc<Self>, choice: Choice<AlbumId>, items: &[TimelineItem]) {
@@ -1271,7 +1272,8 @@ impl Navigation {
     }
 
     /// Asks which tag, or a new one, to give `items`, in a chooser under
-    /// `anchor`: the header's "Add tag…", or the viewer's ⓘ button.
+    /// `anchor`: the header's Add menu's, or the viewer's, or its ⓘ
+    /// button.
     /// Returns the chooser, open.
     fn choose_tag(self: &Rc<Self>, items: Vec<TimelineItem>, anchor: &gtk::Widget) -> gtk::Popover {
         let tags = self.tags.borrow().clone();
@@ -2191,17 +2193,6 @@ impl Navigation {
             originals_missing: view.selected_missing(&self.missing.borrow()),
             people: self.enabled.get(),
         });
-        // Photos only: a video plays as its file says. Not in the Trash.
-        let editable =
-            |selected: &Selected| selected.photos > 0 && !selected.trash && !selected.missing;
-        self.rotate
-            .set_sensitive(selected.as_ref().is_some_and(editable));
-        // One photo at a time.
-        self.rotate.crop.set_sensitive(
-            selected
-                .as_ref()
-                .is_some_and(|selected| editable(selected) && selected.count == 1),
-        );
         self.collection
             .accept_suggestions
             .set_sensitive(selected.as_ref().is_some_and(|selected| selected.count > 0));
@@ -2596,7 +2587,12 @@ impl Navigation {
                 let ids: Vec<ItemId> = view.selected_items().iter().map(|item| item.id).collect();
                 self.move_to_new_event(ids);
             }
-            Action::AddToAlbum => self.choose_album(view.selected_items()),
+            Action::AddToAlbum => {
+                if let Some(button) = self.selection.button(Action::AddToAlbum) {
+                    let anchor = header_actions::anchor(&button);
+                    self.choose_album(view.selected_items(), &anchor);
+                }
+            }
             Action::RemoveFromAlbum => {
                 if let Page::Album(album) = self.current.get() {
                     self.remove_from_album(album, &view.selected_items());
@@ -3392,7 +3388,6 @@ pub fn build_with(
         }),
         header: header.widget.clone().upcast(),
         main_menu: header.menu.clone(),
-        rotate: header.rotate.clone(),
         sidebar_toggle: header.sidebar_toggle.clone(),
         content: pages_and_sidebar.clone().upcast(),
         return_focus: RefCell::default(),
@@ -3720,13 +3715,13 @@ pub fn build_with(
         }
     });
     let weak = Rc::downgrade(&navigation);
-    header.rotate.connect_clicked(move |turn| {
+    navigation.selection.rotate.connect_clicked(move |turn| {
         if let Some(navigation) = weak.upgrade() {
             navigation.rotate_shown(turn);
         }
     });
     let weak = Rc::downgrade(&navigation);
-    header.rotate.connect_crop(move || {
+    navigation.selection.rotate.connect_crop(move || {
         if let Some(navigation) = weak.upgrade() {
             navigation.crop_shown();
         }
@@ -3766,6 +3761,15 @@ pub fn build_with(
     viewer.connect_change_date(move |item| {
         if let Some(navigation) = weak.upgrade() {
             navigation.change_dates(vec![item]);
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
+    viewer.connect_add(move |item, action, anchor| {
+        let navigation = weak.upgrade()?;
+        match action {
+            Action::AddToAlbum => Some(navigation.choose_album(vec![item], anchor)),
+            Action::AddTag => Some(navigation.choose_tag(vec![item], anchor)),
+            _ => None,
         }
     });
     let weak = Rc::downgrade(&navigation);

@@ -39,9 +39,11 @@ code and plan disagree, raise it instead of silently picking one.
 - Keep the OS's native window buttons (GNOME decoration layout), as Sustain does.
 - Header layout: a view's action buttons sit centred in the header, easy to
   spot; common interface elements stay at the left and right. View controls
-  (Photos/Faces, Square/Whole/Mosaic, the thumbnail size, the viewer's faces and
-  ⓘ toggles) are common elements: right-aligned, before the menu and window
-  buttons, never centred. Offer a view's
+  (Photos/Faces, Square/Whole/Mosaic, the thumbnail size, the viewer's ⓘ
+  toggle) are common elements: right-aligned, before the menu and window
+  buttons, never centred. Rotate, crop and "Faces in this photo" act on the
+  pictures: they sit centred, just before the heart, in the grid and the
+  viewer alike. Offer a view's
   options in one place (the header), not both in the header and in the window.
   Header buttons are the same height as the toggle groups; only the elements at
   the left and the menu and window buttons at the right keep their own size.

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Rotating photos (#15): two buttons at the right of the header turn
-//! the selected photos, and two in the viewer's header the photo shown;
+//! Rotating photos (#15): two buttons centred in the header, before the
+//! heart, turn the selected photos, and two in the viewer's header the
+//! photo shown;
 //! Ctrl+R and Shift+Ctrl+R do the same. A rotation is undone and redone.
 
 use std::{rc::Rc, time::Duration};
@@ -40,7 +41,34 @@ fn the_header_rotates_the_selected_photos_and_undo_turns_them_back() {
     let library = Rc::new(SmallLibrary::new(items.clone()));
     let (window, root) = small_window(Rc::clone(&library));
     let view = shown_timeline(&root);
+    // Nothing selected: nothing to rotate, and no buttons for it.
+    let shown = || {
+        descendants::<gtk::Button>(&root).iter().any(|button| {
+            button.is_drawable()
+                && button
+                    .tooltip_text()
+                    .is_some_and(|tooltip| tooltip.starts_with("Rotate"))
+        })
+    };
+    assert!(!shown());
+    assert!(!press_shortcut(&window, "<Control>r"));
+
+    let shown_items = view.items();
+    let photo = shown_items
+        .iter()
+        .position(|item| item.kind == MediaKind::Photo && item.aspect_ratio != 1.0)
+        .expect("a photo");
+    let video = shown_items
+        .iter()
+        .position(|item| matches!(item.kind, MediaKind::Video { .. }))
+        .expect("a video");
+    // A video alone plays as its file says.
+    click(&view, video, NONE);
+    assert!(!shown());
+    click(&view, photo, CTRL);
+    run_for(Duration::from_millis(50));
     let (left, right) = rotate_buttons(&root);
+    assert!(left.is_sensitive() && right.is_sensitive());
     // Named for the pointer and for a screen reader, keys included.
     assert_eq!(
         right.tooltip_text().as_deref(),
@@ -50,36 +78,26 @@ fn the_header_rotates_the_selected_photos_and_undo_turns_them_back() {
         left.tooltip_text().as_deref(),
         Some("Rotate left (Shift+Ctrl+R)")
     );
-    // As large as the header's other icon buttons.
-    let sidebar = descendants::<gtk::ToggleButton>(&root)
+    // Centred just before the faces and the heart, as large as the other
+    // icons there.
+    let heart = descendants::<gtk::Button>(&root)
         .into_iter()
-        .find(|toggle| toggle.is_drawable() && toggle.tooltip_text().as_deref() == Some("Sidebar"))
-        .expect("the sidebar toggle");
+        .find(|button| {
+            button.is_drawable() && button.tooltip_text().as_deref() == Some("Add to favourites")
+        })
+        .expect("the heart");
     for button in [&left, &right] {
         assert!(button.has_css_class("flat"));
-        assert_eq!(
-            (button.width(), button.height()),
-            (sidebar.width(), sidebar.height())
-        );
+        assert_eq!(button.height(), heart.height());
     }
-    // Nothing selected: nothing to rotate.
-    assert!(!left.is_sensitive() && !right.is_sensitive());
-    assert!(!press_shortcut(&window, "<Control>r"));
-
-    let shown = view.items();
-    let photo = shown
-        .iter()
-        .position(|item| item.kind == MediaKind::Photo && item.aspect_ratio != 1.0)
-        .expect("a photo");
-    let video = shown
-        .iter()
-        .position(|item| matches!(item.kind, MediaKind::Video { .. }))
-        .expect("a video");
-    // A video alone plays as its file says.
-    click(&view, video, NONE);
-    assert!(!right.is_sensitive());
-    click(&view, photo, CTRL);
-    assert!(left.is_sensitive() && right.is_sensitive());
+    let x = |button: &gtk::Button| {
+        button
+            .compute_point(&root, &gtk::graphene::Point::zero())
+            .expect("in the window")
+            .x()
+    };
+    assert!(x(&right) < x(&heart));
+    let shown = shown_items;
     let aspect = |id: ItemId| {
         view.items()
             .iter()
@@ -133,9 +151,14 @@ fn the_viewer_rotates_the_photo_it_shows_and_stays_open() {
         .find(|item| item.kind == MediaKind::Photo)
         .expect("a photo")
         .id;
-    // The viewer's own buttons: the window's header is under it.
+    // The viewer's own buttons: the window's header is under it. Centred,
+    // as the grid's, not among the view's controls at the right.
     let (left, right) = rotate_buttons(&root);
     assert!(left.is_sensitive() && right.is_sensitive());
+    assert!(
+        left.ancestor(crate::header_actions::HeaderActions::static_type())
+            .is_some()
+    );
 
     left.emit_clicked();
     run_for(Duration::from_millis(100));

@@ -7,11 +7,11 @@ A photo and video library for Linux, built in Rust and GTK4.
 
 [Glister website](https://open-glister.github.io/glister/)
 
-![Glister: the photo timeline in Mosaic style, dark theme](.github/assets/screenshot-dark-mosaic.png)
+![Glister's Mosaic timeline mid-scroll, with colours from the photos showing through the frosted header](website/assets/timeline.webp)
 
 <p align="center">
-  <img src=".github/assets/screenshot-dark-square.png" alt="Glister: the timeline in Square style with the sidebar" width="49%" />
-  <img src=".github/assets/screenshot-dark-viewer.png" alt="Glister: a picture in the viewer, with the filmstrip" width="49%" />
+  <img src="website/assets/square.webp" alt="Glister's timeline in Square style, with the sidebar listing the library, albums and tags" width="49%" />
+  <img src="website/assets/viewer.webp" alt="A photo fills Glister's viewer, with nearby images in the filmstrip" width="49%" />
 </p>
 
 > I've used Shotwell ever since I left macOS. It served me alright for years: I never really enjoyed it, but it did the job.

@@ -19,10 +19,14 @@
 //! them or draw a missed face; it is toggled from the header, or opened
 //! directly from a face.
 //!
-//! The header's heart, centred with "Change date…", marks the
+//! The header's centred actions follow the selection's in the grid:
+//! rotate and crop, the faces toggle, the heart, then the linked Edit,
+//! "Change date…", Share and Add buttons, and Slideshow. The heart marks the
 //! item as a favourite or not; its filled or outlined shape says which it
 //! is. Its Share menu, and a drag of the fitted picture, share the item
 //! ([`crate::share`]), unless it is in the Trash or its original missing.
+//! Its Add menu adds the item to an album or gives it a tag, out of the
+//! Trash.
 //! Delete moves the item to the Trash (the main window does it); the
 //! viewer then shows the next one.
 //!
@@ -74,7 +78,7 @@ use crate::{
         HEADER_HEIGHT, RotateButtons, bar, icon_button, set_icon_label, view_controls,
         window_controls,
     },
-    header_actions::{HeaderActions, HeaderItem},
+    header_actions::{self, HeaderActions, HeaderItem},
     item_facts::ItemFacts,
     layout::TileStyle,
     missing_original::MissingOriginal,
@@ -84,6 +88,7 @@ use crate::{
     picture_view::PictureView,
     red_eye_mode::RedEyeMode,
     screen_copy::screen_copy_job,
+    selection_actions::{self, Action},
     share::{Share, ShareMenu},
     shortcuts::{self, Command, Scope},
     slideshow::{self, Controls, Slideshow},
@@ -287,6 +292,9 @@ pub struct Viewer {
     shareable: Cell<bool>,
     /// Shares the item shown.
     share_item: RefCell<Option<ShareItem>>,
+    /// The header's Add menu's button, and what its entries do.
+    add_button: gtk::Button,
+    add_item: RefCell<Option<AddItem>>,
     /// What a drag of the picture offers for the item shown.
     drag_item: RefCell<Option<DragItem>>,
     /// Marks an item as a favourite, or not.
@@ -301,6 +309,13 @@ type DragItem = Box<dyn Fn(TimelineItem) -> Option<gdk::ContentProvider>>;
 
 /// Marks an item as a favourite, or no longer.
 type FavouriteCallback = Box<dyn Fn(ItemId, bool)>;
+
+/// Opens the chooser `action` asks for, adding an item to an album or
+/// giving it a tag, under the anchor given: the chooser, open.
+type AddItem = Box<dyn Fn(TimelineItem, Action, &gtk::Widget) -> Option<gtk::Popover>>;
+
+/// The action group of the viewer's Add menu.
+const ADD_GROUP: &str = "viewer-add";
 
 /// Rotates an item a quarter turn.
 type RotateItem = Box<dyn Fn(TimelineItem, Turn)>;
@@ -339,9 +354,6 @@ impl Viewer {
         let info_button = toggle("help-about-symbolic", "Information");
         let rotate = RotateButtons::default();
         let controls = view_controls();
-        controls.append(&rotate.widget);
-        controls.append(&faces_button);
-        controls.append(&faces_off);
         controls.append(&info_button);
         let header_controls = controls.clone();
         let heart = gtk::Button::from_icon_name("glister-heart-outline-symbolic");
@@ -357,12 +369,22 @@ impl Viewer {
         let edit_button = crate::header_actions::icon_button("document-edit-symbolic", "Edit");
         edit_button.set_focus_on_click(false);
         let share = ShareMenu::default();
+        let add_button = selection_actions::add_button();
+        add_button.set_focus_on_click(false);
         let actions = HeaderActions::default();
+        // As the selection's in the grid: rotate and crop, the faces,
+        // then the heart.
         actions.set_items(vec![
+            HeaderItem::Pinned(rotate.widget.clone().upcast()),
+            HeaderItem::Pinned(faces_button.clone().upcast()),
+            HeaderItem::Pinned(faces_off.clone().upcast()),
             HeaderItem::Pinned(heart.clone().upcast()),
-            HeaderItem::Button(edit_button.clone()),
-            HeaderItem::Button(change_date.clone()),
-            HeaderItem::Button(share.button.clone()),
+            HeaderItem::Group(header_actions::linked(&[
+                &edit_button,
+                &change_date,
+                &share.button,
+                &add_button,
+            ])),
             HeaderItem::Button(slideshow_button.clone()),
         ]);
         let header = bar(
@@ -505,10 +527,13 @@ impl Viewer {
             share,
             shareable: Cell::new(true),
             share_item: RefCell::default(),
+            add_button,
+            add_item: RefCell::default(),
             drag_item: RefCell::default(),
             favourite: RefCell::default(),
         });
         viewer.connect_sharing();
+        viewer.connect_adding();
         viewer.connect_controls(&back);
         viewer.connect_editing();
         viewer.connect_cropping();
@@ -590,6 +615,62 @@ impl Viewer {
                 .filter(|_| viewer.share.applies(Share::Copy))?;
             viewer.drag_item.borrow().as_ref()?(item)
         });
+    }
+
+    /// `callback` opens the chooser the Add menu's `action` asks for, for
+    /// the item shown, under the anchor given, and returns it.
+    pub fn connect_add(
+        &self,
+        callback: impl Fn(TimelineItem, Action, &gtk::Widget) -> Option<gtk::Popover> + 'static,
+    ) {
+        self.add_item.replace(Some(Box::new(callback)));
+    }
+
+    /// Wires the Add menu to the item shown; the menu, then the chooser
+    /// it opens, keep the header up while open.
+    fn connect_adding(self: &Rc<Self>) {
+        let group = gio::SimpleActionGroup::new();
+        for action in Action::ALL.into_iter().filter(|action| action.adds()) {
+            let simple = gio::SimpleAction::new(action.name(), None);
+            let weak = Rc::downgrade(self);
+            simple.connect_activate(move |_, _| {
+                if let Some(viewer) = weak.upgrade() {
+                    viewer.add(action);
+                }
+            });
+            group.add_action(&simple);
+        }
+        let menu = selection_actions::add_menu(ADD_GROUP);
+        let weak = Rc::downgrade(self);
+        self.add_button.connect_clicked(move |button| {
+            if let Some(viewer) = weak.upgrade() {
+                let popover = crate::share::popup_menu(menu.upcast_ref(), button);
+                popover.insert_action_group(ADD_GROUP, Some(&group));
+                viewer.keep_header_while(popover.upcast_ref());
+            }
+        });
+    }
+
+    /// Opens the chooser `action` asks for, for the item shown.
+    fn add(self: &Rc<Self>, action: Action) {
+        let Some(item) = self.shown() else {
+            return;
+        };
+        let anchor = header_actions::anchor(&self.add_button);
+        let chooser = self
+            .add_item
+            .borrow()
+            .as_ref()
+            .and_then(|add| add(item, action, &anchor));
+        if let Some(chooser) = chooser {
+            self.keep_header_while(&chooser);
+        }
+    }
+
+    /// Whether the header offers to add the items shown to an album or a
+    /// tag: not in the Trash.
+    pub fn allow_adding(&self, allowed: bool) {
+        self.add_button.set_visible(allowed);
     }
 
     /// Whether the items shown may be shared: not in the Trash.
