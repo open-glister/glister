@@ -2707,13 +2707,9 @@ impl LibrarySource for StoreSource {
         ids: Vec<ItemId>,
         edit: VideoEdit,
     ) -> LocalFuture<Result<ShrinkReport, String>> {
-        let quarter = |turn| match turn {
-            Turn::Left => QuarterTurn::CounterClockwise,
-            Turn::Right => QuarterTurn::Clockwise,
-        };
-        let (what, edit, chosen_on) = match edit {
-            VideoEdit::Turn(turn) => ("videos turned", Edit::Turn(quarter(turn)), None),
-            VideoEdit::Trim { file, kept } => ("video trimmed", Edit::Trim(kept), Some(file)),
+        let what = match edit {
+            VideoEdit::Turn(_) => "videos turned",
+            VideoEdit::Trim { .. } => "video trimmed",
         };
         self.shrink_heavy(
             what,
@@ -2721,6 +2717,25 @@ impl LibrarySource for StoreSource {
             Box::new(|_| {}),
             Arc::new(AtomicBool::new(false)),
             Box::new(move |library, cache, ids, cancel, progress| {
+                let (edit, chosen_on) = match edit {
+                    VideoEdit::Turn(Turn::Left) => {
+                        (Edit::Turn(QuarterTurn::CounterClockwise), None)
+                    }
+                    VideoEdit::Turn(Turn::Right) => (Edit::Turn(QuarterTurn::Clockwise), None),
+                    VideoEdit::Trim { file, kept } => {
+                        // A part re-encoded keeps the video's own size.
+                        let settings = library
+                            .run(|opened| opened.store.video_rescaling())
+                            .recv_blocking()
+                            .map_err(|_| "The library is not open.".to_owned())?
+                            .map_err(|error| format!("Cannot read the settings: {error}"))?;
+                        let rescaling = VideoRescaling {
+                            max_short_side: None,
+                            ..settings
+                        };
+                        (Edit::Trim { kept, rescaling }, Some(file))
+                    }
+                };
                 video_edits::edit(
                     library,
                     &organise::files::Disk,

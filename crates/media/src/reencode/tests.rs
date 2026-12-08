@@ -385,7 +385,7 @@ fn the_decode_gate_fails_a_green_or_grey_frame() {
             ],
             &output,
         );
-        check_decode(&judge, &checked, &output, &video, 60)
+        check_decode(&judge, &checked, &output, &video, 60, None)
     };
     assert_eq!(judged("intact.mp4", "null"), Ok(()));
     for (name, colour) in [("green.mp4", "0x00FF00"), ("grey.mp4", "0x808080")] {
@@ -406,7 +406,7 @@ fn the_decode_gate_fails_a_green_or_grey_frame() {
         &["-map", "0", "-c", "copy", "-frames:v", "59"],
         &output,
     );
-    assert!(check_decode(&judge, &checked, &output, &video, 60).is_err());
+    assert!(check_decode(&judge, &checked, &output, &video, 60, None).is_err());
 }
 
 #[test]

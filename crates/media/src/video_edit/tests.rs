@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Videos turned and trimmed without re-encoding, on clips GStreamer's
+//! Videos turned and trimmed, on clips GStreamer's
 //! test sources make: each quarter turn from each orientation phones
 //! record, trims at the start, in the middle and to the end, what is
 //! refused, and the gates.
@@ -220,7 +220,16 @@ fn long_clip(dir: &Path, name: &str, muxer: &str) -> PathBuf {
 
 fn trim(source: &Path, seconds: Range<f64>, work: &Path) -> Result<TempPath, Kept> {
     let kept = Duration::from_secs_f64(seconds.start)..Duration::from_secs_f64(seconds.end);
-    edit(source, &Edit::Trim(kept), work, &AtomicBool::new(false))
+    let rescaling = VideoRescaling {
+        max_short_side: None,
+        ..VideoRescaling::default()
+    };
+    edit(
+        source,
+        &Edit::Trim { kept, rescaling },
+        work,
+        &AtomicBool::new(false),
+    )
 }
 
 /// What `ffprobe` and GStreamer read of `path`: its packets of `stream`
@@ -271,9 +280,9 @@ fn what_cannot_be_trimmed_is_refused() {
     let dir = tempfile::tempdir().expect("dir");
     let work = tempfile::tempdir().expect("work");
     let source = long_clip(dir.path(), "clip.mp4", "mp4mux");
-    // Its keyframes keep it whole.
+    // All of it.
     assert!(matches!(
-        trim(&source, 0.2..4.5, work.path()),
+        trim(&source, 0.0..5.0, work.path()),
         Err(Kept::Refused(_))
     ));
     // An end before the start.
@@ -390,7 +399,8 @@ fn frames_shown_out_of_order_are_trimmed_whole() {
     assert_eq!(packets[0].hash, all[30].hash);
     assert!((duration - 3.0).abs() < 0.1, "{duration}");
     // Open groups: frames after a keyframe that need the group before.
-    // Trimmed, they would not decode: the decode gate keeps the video.
+    // Copied, they would not decode: the frame gate turns the trim into
+    // a re-encode of exactly the part chosen.
     let source = ffmpeg_clip(
         dir.path(),
         "open.mp4",
@@ -401,6 +411,48 @@ fn frames_shown_out_of_order_are_trimmed_whole() {
             "keyint=30:min-keyint=30:open-gop=1:bframes=3:log-level=error",
         ],
     );
-    let kept = trim(&source, 1.5..3.2, work.path()).expect_err("kept");
-    assert!(kept.to_string().contains("decodes to"), "{kept}");
+    assert_reencoded(&source, 1.5..3.2, work.path());
+}
+
+/// Asserts that `source` trimmed to `chosen` is re-encoded, to the frame:
+/// HEVC, as long as chosen, the sound kept, the metadata carried.
+fn assert_reencoded(source: &Path, chosen: Range<f64>, work: &Path) {
+    let trimmed = trim(source, chosen.clone(), work).expect("trimmed");
+    let cancel = AtomicBool::new(false);
+    let result = probe::probe(&trimmed, &Run::new(&cancel)).expect("probe");
+    let kinds: Vec<_> = result
+        .streams
+        .iter()
+        .map(|stream| (stream.kind.as_str(), stream.codec.as_str()))
+        .collect();
+    assert_eq!(kinds, [("video", "hevc"), ("audio", "aac")]);
+    let (_, duration) = read(&trimmed, 0);
+    let length = chosen.end - chosen.start;
+    assert!((duration - length).abs() < 0.07, "{chosen:?}: {duration}");
+}
+
+#[test]
+fn a_trim_between_distant_keyframes_is_reencoded_exactly() {
+    let dir = tempfile::tempdir().expect("dir");
+    let work = tempfile::tempdir().expect("work");
+    // One keyframe only, as screen recordings and some cameras write.
+    let source = ffmpeg_clip(
+        dir.path(),
+        "sparse.mp4",
+        &["-c:v", "libx264", "-g", "300", "-sc_threshold", "0"],
+    );
+    let before = fs::read(&source).expect("read");
+    for chosen in [1.5..3.2, 0.0..2.1, 3.3..5.0] {
+        assert_reencoded(&source, chosen, work.path());
+    }
+    assert_eq!(fs::read(&source).expect("read"), before);
+    // From QuickTime, it is written as a re-encode writes it: MP4, which
+    // holds its sound as it is.
+    let mov = ffmpeg_clip(
+        dir.path(),
+        "sparse.mov",
+        &["-c:v", "libx264", "-g", "300", "-sc_threshold", "0"],
+    );
+    let trimmed = trim(&mov, 1.0..2.0, work.path()).expect("trimmed");
+    assert!(trimmed.to_string_lossy().ends_with(".mp4"));
 }

@@ -1655,8 +1655,29 @@
   write again (an XMP `uuid` packet) is refused. Declined: the audio ending at the end keyframe's
   decoding time (what was chosen is always kept), Cancel on the confirmation closing the trim
   row, and the viewer playing the trimmed file after an undo (as for a turn).
-  Untested on real phone files: an iPhone `.mov` with Apple's timed-metadata tracks (`mebx`) may
-  make ffmpeg refuse the copy, which keeps the video and says why.
+- 2026-12-08: trims hold on real files: lossless when the keyframes allow, else re-encoded.
+  A trim copies the packets only when the keyframes around the marks keep at most 1 s more at
+  each end (`LOSSLESS_SLACK`) and every gate passes; otherwise, or on any failed gate, it
+  re-encodes exactly the part chosen with the Heavy files codec and quality at the video's own
+  size (other streams copied, the container chosen as a re-encode chooses it) through the
+  re-encoder, which takes an optional `Part`. Re-encode gates: streams, metadata, every frame
+  but the first at its original time less the cut, the other streams runs of the original's
+  shifted as much, and the side-by-side decode frame for frame (PSNR). An odd frame size, which
+  4:2:0 cannot keep, is refused when it must be re-encoded. The re-encoder (Heavy files too)
+  now encodes in the source's own time base (`-enc_time_base:v demux`): it rounded a variable
+  rate's frame times to the nominal rate's grid. The timing check allows a millisecond
+  (`MOVIE_TICK`): MP4 stores a late video's start in the movie's time scale, and ffmpeg rounds
+  it to milliseconds for very fine video time scales (1/300,000,000). The lossless gate now compares the copy's frames with the frames the
+  original shows there, decoded from the keyframe before (open GOPs, which lose leading
+  pictures, fall back to a re-encode), in the file's own time base (a variable rate no longer
+  merges frames). Fragmented files (`moof`, `sidx`, `mfra`, `styp`) are accepted; Apple timed
+  metadata tracks (`mebx`), which ffmpeg writes broken, are refused. A trim keeping every frame
+  is refused. Battle test on every video found on the maintainer's machine (outside the
+  library): 446 files, 1,326 cuts (start, middle, end): 1,254 trimmed (HEVC, H.264, AV1,
+  MPEG-4, VP9); 51 refused (Apple metadata tracks, Vorbis or data streams MP4 cannot hold,
+  unknown boxes, odd sizes to re-encode); 10 failed with the original kept (a damaged header,
+  a truncated file, videos below the encoder's minimum size); 6 files ffprobe cannot read.
+  End-to-end viewer test: `crates/app/tests/video_trim_window.rs`.
 - 2026-12-08: Settings is flat, as Sustain's: no card frames, each section a heading over its
   settings (`settings_window::section`), the library's management mode titled "Your files". A
   tab is as tall as its content, up to the main window's height, then scrolls (was a fixed

@@ -314,20 +314,39 @@ pub struct Reencoded {
     pub height: u32,
 }
 
+/// A part of an original, in seconds of what plays: from `from`, for
+/// `length` or to its end. ffmpeg seeks to it exactly, decoding from the
+/// keyframe before, whether it encodes it or compares it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Part {
+    pub from: f64,
+    pub length: Option<f64>,
+}
+
+impl Part {
+    /// ffmpeg's options reading only this part of the input that follows.
+    pub(crate) fn input_args(self, command: &mut Command) {
+        command.arg("-ss").arg(format!("{:.6}", self.from));
+        if let Some(length) = self.length {
+            command.arg("-t").arg(format!("{length:.6}"));
+        }
+    }
+}
+
 pub(crate) fn failed(what: &str, error: impl std::fmt::Display) -> Kept {
     Kept::Failed(format!("{what} {error}"))
 }
 
 /// The containers a result is written in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Container {
+pub(crate) enum Container {
     Mp4,
     QuickTime,
     Matroska,
 }
 
 impl Container {
-    fn extension(self) -> &'static str {
+    pub(crate) fn extension(self) -> &'static str {
         match self {
             Self::Mp4 => "mp4",
             Self::QuickTime => "mov",
@@ -362,7 +381,7 @@ fn own_container(source: &Path, probe: &Probe) -> Option<Container> {
 
 /// The container the result of `probe`, at `source`, is written in, as
 /// the module says.
-fn container(source: &Path, probe: &Probe, encoder: Encoder) -> Result<Container, Kept> {
+pub(crate) fn container(source: &Path, probe: &Probe, encoder: Encoder) -> Result<Container, Kept> {
     let mut others = probe.streams.iter().filter(|stream| stream.kind != "video");
     let Some(odd) = others
         .clone()
@@ -393,7 +412,7 @@ fn container(source: &Path, probe: &Probe, encoder: Encoder) -> Result<Container
 }
 
 /// The only video stream of `probe`, if it is one Glister re-encodes.
-fn allowed_video(probe: &Probe) -> Result<&Stream, Kept> {
+pub(crate) fn allowed_video(probe: &Probe) -> Result<&Stream, Kept> {
     let videos: Vec<&Stream> = probe
         .streams
         .iter()
@@ -553,7 +572,9 @@ pub fn reencode(request: &Request) -> Result<Reencoded, Kept> {
         .tempfile_in(request.work_dir)
         .map_err(|error| failed("cannot make a working file:", error))?
         .into_temp_path();
-    encode(request, &run, &source, &video, target, container, &file)?;
+    encode(
+        request, &run, &source, &video, target, container, None, &file,
+    )?;
     if source.is_iso_media() && container != Container::Matroska {
         let scale = f64::from(target.0) / f64::from(video.width);
         movie::carry(request.source, &file, scale)
@@ -573,7 +594,7 @@ pub fn reencode(request: &Request) -> Result<Reencoded, Kept> {
     check_streams(&source, &result, request.encoder, target)?;
     check_metadata(&source, &result)?;
     let frames = check_packets(request.source, &file, &source, &result, &video, &run)?;
-    check_decode(request, &run, &file, &video, frames)?;
+    check_decode(request, &run, &file, &video, frames, None)?;
     (request.progress)(1.0);
     Ok(Reencoded {
         file,
@@ -585,14 +606,16 @@ pub fn reencode(request: &Request) -> Result<Reencoded, Kept> {
 }
 
 /// Encodes `source`, whose video is `video`, into `output` in
-/// `container`, its frames `target` in size.
-fn encode(
+/// `container`, its frames `target` in size: only its `part` if given.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode(
     request: &Request,
     run: &Run,
     source: &Probe,
     video: &Stream,
     target: (u32, u32),
     container: Container,
+    part: Option<Part>,
     output: &Path,
 ) -> Result<(), Kept> {
     let threads = request.threads.max(1).to_string();
@@ -603,12 +626,17 @@ fn encode(
         command.args(["-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk"]);
     }
     command.args(LOCAL_FILES);
-    command.args(["-threads", &threads, "-noautorotate", "-i"]);
-    command.arg(request.source);
+    command.args(["-threads", &threads, "-noautorotate"]);
+    if let Some(part) = part {
+        part.input_args(&mut command);
+    }
+    command.arg("-i").arg(request.source);
     // Every stream, copied as it is but the video; the frames keep their
-    // own timestamps, none added or dropped.
+    // own timestamps, in their own time base (not rounded to a nominal
+    // rate), none added or dropped.
     command.args(["-map", "0", "-c", "copy", "-map_metadata", "0"]);
-    command.args(["-fps_mode", "passthrough", "-max_muxing_queue_size", "4096"]);
+    command.args(["-fps_mode", "passthrough", "-enc_time_base:v", "demux"]);
+    command.args(["-max_muxing_queue_size", "4096"]);
     let mut filters = Vec::new();
     if target != (video.width, video.height) {
         filters.push(format!("scale={}:{}:flags=lanczos", target.0, target.1));
@@ -640,8 +668,12 @@ fn encode(
         command.args(["-tag:v", "hvc1"]);
     }
     command.args(["-f", container.muxer()]).arg(output);
+    let duration = part.map_or(source.duration, |part| {
+        part.length
+            .or(source.duration.map(|duration| duration - part.from))
+    });
     run.lines(command, "ffmpeg", &mut |line| {
-        if let Some(done) = reached(line, source.duration) {
+        if let Some(done) = reached(line, duration) {
             (request.progress)(done * ENCODE_SHARE);
         }
     })?;
@@ -651,7 +683,7 @@ fn encode(
 /// The result holds the original's streams, in order: the video in
 /// `encoder`'s codec at `target`, turned and flipped as it was, every
 /// other one in its codec.
-fn check_streams(
+pub(crate) fn check_streams(
     source: &Probe,
     result: &Probe,
     encoder: Encoder,
@@ -837,14 +869,16 @@ fn frame_psnr(line: &str) -> Option<[f64; 3]> {
     Some([planes[0]?, planes[1]?, planes[2]?])
 }
 
-/// Decodes the result whole, side by side with the original, as the
-/// module says: no error, `frames` frames, each close to its original.
-fn check_decode(
+/// Decodes the result whole, side by side with the original, or its
+/// `part`, as the module says: no error, `frames` frames, each close to
+/// its original.
+pub(crate) fn check_decode(
     request: &Request,
     run: &Run,
     result: &Path,
     video: &Stream,
     frames: u64,
+    part: Option<Part>,
 ) -> Result<(), Kept> {
     let width = COMPARED_WIDTH.min(video.width) / 2 * 2;
     let height = ((f64::from(video.height) * f64::from(width) / f64::from(video.width) / 2.0)
@@ -864,10 +898,13 @@ fn check_decode(
         "error",
         "-xerror",
     ]);
-    for input in [result, request.source] {
+    for (input, part) in [(result, None), (request.source, part)] {
         command.args(LOCAL_FILES);
-        command.args(["-threads", &threads, "-noautorotate", "-i"]);
-        command.arg(input);
+        command.args(["-threads", &threads, "-noautorotate"]);
+        if let Some(part) = part {
+            part.input_args(&mut command);
+        }
+        command.arg("-i").arg(input);
     }
     command.arg("-filter_complex").arg(format!(
         "[0:v:0]{scaled}[made];[1:v:0]{scaled}[original];\

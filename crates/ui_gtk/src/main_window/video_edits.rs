@@ -37,9 +37,10 @@ pub(crate) fn confirmation_text(count: usize, edit: &VideoEdit) -> (String, Stri
                 format::duration(kept.start),
                 format::duration(kept.end)
             ),
-            "Glister writes the video again without re-encoding it, so it cuts at the keyframes \
-             around what you chose: a second or so more may stay. The original goes to the \
-             Trash and can be restored for 30 days."
+            "Glister cuts without re-encoding when the video's keyframes fall within a second \
+             of your marks, so up to a second more may stay at each end. Otherwise it \
+             re-encodes exactly the part you chose, with the Heavy files settings, at its own \
+             resolution. The original goes to the Trash and can be restored for 30 days."
                 .to_owned(),
             "Trim",
         ),

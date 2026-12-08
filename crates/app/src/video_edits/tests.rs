@@ -8,7 +8,9 @@
 
 use std::{fs, path::PathBuf, sync::atomic::AtomicBool, time::Duration};
 
-use glister_domain::{CaptureFacts, MediaItem, Orientation, PixelSize, QuarterTurn};
+use glister_domain::{
+    CaptureFacts, MediaItem, Orientation, PixelSize, QuarterTurn, VideoRescaling,
+};
 use glister_media::synthetic::{Clip, video_clip};
 
 use super::*;
@@ -205,7 +207,10 @@ fn what_is_no_longer_a_video_out_of_the_trash_is_kept() {
 fn a_trimmed_video_plays_as_long_as_its_kept_part() {
     let fixture = Fixture::new();
     let a = fixture.clips[0];
-    let trim = Edit::Trim(Duration::from_millis(1200)..Duration::from_millis(1800));
+    let trim = Edit::Trim {
+        kept: Duration::from_millis(1200)..Duration::from_millis(1800),
+        rescaling: VideoRescaling::default(),
+    };
     let file = fixture.root.join(CLIPS[0]);
     let report = fixture.edit(&[a], &trim, Some(&file));
     assert_eq!(report.replaced.len(), 1, "{:?}", report.kept);

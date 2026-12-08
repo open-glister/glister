@@ -19,6 +19,8 @@ pub(crate) struct Stream {
     pub kind: String,
     /// ffmpeg's name of its codec, empty when it has none.
     pub codec: String,
+    /// The four letters of its sample entry (`avc1`, `mebx`).
+    pub tag: String,
     pub width: u32,
     pub height: u32,
     pub pixel_format: String,
@@ -82,7 +84,7 @@ pub(crate) fn probe(path: &Path, run: &Run) -> Result<Probe, Kept> {
     command
         .args(["-v", "error", "-show_entries"])
         .arg(
-            "format=format_name,start_time,duration:format_tags:stream=index,codec_type,codec_name,width,\
+            "format=format_name,start_time,duration:format_tags:stream=index,codec_type,codec_name,codec_tag_string,width,\
              height,pix_fmt,field_order,color_transfer,avg_frame_rate,r_frame_rate,time_base:\
              stream_disposition=attached_pic:stream_side_data",
         )
@@ -135,6 +137,7 @@ fn read_entry(probe: &mut Probe, rates: &mut Rates, key: &str, value: &str) {
         "index" => stream.index = value.parse().unwrap_or_default(),
         "codec_type" => stream.kind = value.to_owned(),
         "codec_name" => stream.codec = value.to_owned(),
+        "codec_tag_string" => stream.tag = value.to_owned(),
         "width" => stream.width = value.parse().unwrap_or_default(),
         "height" => stream.height = value.parse().unwrap_or_default(),
         "pix_fmt" => stream.pixel_format = value.to_owned(),
