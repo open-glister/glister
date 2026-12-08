@@ -29,6 +29,11 @@ and Shotwell imports work; camera raw files and a Flatpak do not yet. Debian pac
 for amd64 and arm64 are on the [releases page](https://github.com/open-glister/glister/releases).
 See [the plan](docs/plan.html).
 
+## Support
+
+Glister is free and stays free. Donations fund the time I put into it:
+[donate via PayPal](https://www.paypal.com/donate/?hosted_button_id=P95XQMESC7BK2).
+
 ## Formats
 
 Photos: JPEG, PNG, TIFF, BMP, WebP, HEIC, AVIF, JPEG XL and GIF (its first
