@@ -231,6 +231,9 @@ or that could be considered fragile.
 This is a single-user desktop app. Size a fix to the real harm of the problem,
 not to the number of edge cases a reviewer can imagine.
 
+**GOLDEN RULE: complexity ≤ risk × probability × severity × (1 / recoverability).**
+This is a ceiling, never a target: a change's complexity never exceeds it.
+
 - Apply the smallest clean fix that removes the harm. A one-line symptom gets
   a few lines, not a new subsystem, state machine or store contract.
 - Before writing code, judge the danger: does it lose or corrupt user data
