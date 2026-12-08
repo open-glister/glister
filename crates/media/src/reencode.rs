@@ -91,7 +91,7 @@ use tempfile::{Builder, TempPath};
 
 pub use crate::shrink::Kept;
 
-mod movie;
+pub(crate) mod movie;
 mod probe;
 
 use probe::{Packets, Probe, Stream, packets, probe};

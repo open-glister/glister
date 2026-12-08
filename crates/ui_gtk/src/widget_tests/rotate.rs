@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Rotating photos (#15): two buttons centred in the header, before the
-//! heart, turn the selected photos, and two in the viewer's header the
-//! photo shown;
-//! Ctrl+R and Shift+Ctrl+R do the same. A rotation is undone and redone.
+//! Rotating photos (#15) and videos (#109): two buttons centred in the
+//! header, before the heart, turn the selected photos and videos, and two
+//! in the viewer's header the item shown; Ctrl+R and Shift+Ctrl+R do the
+//! same. A photo's rotation is undone and redone; a video's asks first,
+//! as its file is written again.
 
 use std::{rc::Rc, time::Duration};
 
 use gtk::prelude::*;
 
 use super::{
-    CTRL, NONE, SmallLibrary, click, descendants, generate_items, label_shown, open_first_photo,
-    press_shortcut, run_for, shown_timeline, small_window,
+    CTRL, NONE, SHRUNK_FILES, SmallLibrary, click, descendants, dialog_button, generate_items,
+    label_shown, open_first_photo, press_shortcut, run_for, shown_timeline, small_window,
 };
-use crate::source::{ItemId, MediaKind, Turn};
+use crate::source::{ItemId, LibraryChange, MediaKind, Turn};
 
 /// The drawable buttons that rotate left and right, in that order.
 fn rotate_buttons(root: &gtk::Widget) -> (gtk::Button, gtk::Button) {
@@ -62,9 +63,10 @@ fn the_header_rotates_the_selected_photos_and_undo_turns_them_back() {
         .iter()
         .position(|item| matches!(item.kind, MediaKind::Video { .. }))
         .expect("a video");
-    // A video alone plays as its file says.
+    // A video alone turns too.
     click(&view, video, NONE);
-    assert!(!shown());
+    run_for(Duration::from_millis(50));
+    assert!(shown());
     click(&view, photo, CTRL);
     run_for(Duration::from_millis(50));
     let (left, right) = rotate_buttons(&root);
@@ -109,8 +111,18 @@ fn the_header_rotates_the_selected_photos_and_undo_turns_them_back() {
 
     right.emit_clicked();
     run_for(Duration::from_millis(100));
+    // The video asks first, as its file is written again; cancelled, it
+    // stays as it is.
+    let (message, detail) = crate::main_window::turn_confirmation(1, Turn::Right);
+    assert_eq!(message, "Rotate 1 video right?");
+    let (dialog, cancel) = dialog_button(&message, "Cancel");
+    assert!(label_shown(dialog.upcast_ref(), &detail));
+    assert!(detail.contains("The originals go to the Trash and can be restored for 30 days."));
+    cancel.emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert!(library.video_turns.borrow().is_empty());
 
-    // The photo alone was asked for, and shows turned; the selection
+    // The photo alone turned at once, and shows turned; the selection
     // stays, to turn it again.
     assert_eq!(*library.rotations.borrow(), [(vec![photo.id], Turn::Right)]);
     assert!((aspect(photo.id) - 1.0 / photo.aspect_ratio).abs() < 1e-6);
@@ -130,11 +142,30 @@ fn the_header_rotates_the_selected_photos_and_undo_turns_them_back() {
     );
     assert_eq!(aspect(photo.id), photo.aspect_ratio);
 
-    // The other way, from the keyboard.
+    // The other way, from the keyboard; the video too, once agreed. Its
+    // original goes to the Trash, which undo puts back.
     assert!(press_shortcut(&window, "<Shift><Control>r"));
     assert_eq!(
         library.rotations.borrow().last(),
         Some(&(vec![photo.id], Turn::Left))
+    );
+    run_for(Duration::from_millis(100));
+    let (message, _) = crate::main_window::turn_confirmation(1, Turn::Left);
+    dialog_button(&message, "Rotate").1.emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert_eq!(
+        *library.video_turns.borrow(),
+        [(vec![video.id], Turn::Left)]
+    );
+    assert!(label_shown(&root, "Rotated 1 video left."));
+    assert!(press_shortcut(&window, "<Control>z"));
+    run_for(Duration::from_millis(100));
+    assert!(label_shown(&root, "Undid: rotated 1 video left."));
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::PutBack(vec![ItemId(
+            SHRUNK_FILES + video.id.0
+        )]))
     );
     window.close();
     run_for(Duration::from_millis(50));
@@ -172,6 +203,42 @@ fn the_viewer_rotates_the_photo_it_shows_and_stays_open() {
     // Still open, on the same photo.
     let (left, _) = rotate_buttons(&root);
     assert!(left.is_drawable());
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn the_viewer_rotates_the_video_it_shows_once_agreed() {
+    let mut items = generate_items(20, 7);
+    for item in &mut items {
+        item.kind = MediaKind::Video {
+            duration: Duration::from_secs(5),
+        };
+    }
+    let library = Rc::new(SmallLibrary::new(items));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let video = view.items()[0].id;
+    view.emit_by_name::<()>("item-activated", &[&0u32]);
+    run_for(Duration::from_millis(100));
+    let (left, right) = rotate_buttons(&root);
+    assert!(left.is_sensitive() && right.is_sensitive());
+    // Only a photo crops.
+    let crop = descendants::<gtk::Button>(&root)
+        .into_iter()
+        .find(|button| {
+            button.is_drawable() && button.tooltip_text().as_deref() == Some("Crop and straighten")
+        })
+        .expect("crop");
+    assert!(!crop.is_sensitive());
+
+    right.emit_clicked();
+    run_for(Duration::from_millis(100));
+    let (message, _) = crate::main_window::turn_confirmation(1, Turn::Right);
+    dialog_button(&message, "Rotate").1.emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert_eq!(*library.video_turns.borrow(), [(vec![video], Turn::Right)]);
+    assert!(library.rotations.borrow().is_empty());
     window.close();
     run_for(Duration::from_millis(50));
 }

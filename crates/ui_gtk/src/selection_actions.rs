@@ -12,8 +12,9 @@
 //! wallpaper: [`crate::share`]); put them away (hide or show again, move
 //! to the Trash or, in the Trash, restore or delete for good, remove from
 //! the library those whose original is missing). The faces of a photo are
-//! the header's only, and so are the buttons that rotate and crop the
-//! selected photos ([`RotateButtons`]), before the faces and the heart.
+//! the header's only, and so are the buttons that rotate the selected
+//! photos and videos and crop a photo ([`RotateButtons`]), before the
+//! faces and the heart.
 //!
 //! Each action is a window action, `selection.<name>`, enabled while it
 //! applies to the selection: the menu hides the others, and so does the
@@ -700,14 +701,13 @@ impl SelectionActions {
                 .iter()
                 .any(|(action, _)| action.files() && applies(action)),
         );
-        // Photos only: a video plays as its file says. One at a time to
-        // crop.
+        // Photos and videos turn; one photo at a time crops.
         let editable =
-            selected.filter(|selected| selected.photos > 0 && !selected.trash && !selected.missing);
+            selected.filter(|selected| selected.count > 0 && !selected.trash && !selected.missing);
         self.rotate.widget.set_visible(editable.is_some());
-        self.rotate
-            .crop
-            .set_sensitive(editable.is_some_and(|selected| selected.count == 1));
+        self.rotate.crop.set_sensitive(
+            editable.is_some_and(|selected| selected.count == 1 && selected.photos == 1),
+        );
     }
 
     /// Whether `action` applies to the selection.

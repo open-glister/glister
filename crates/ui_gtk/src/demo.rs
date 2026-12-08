@@ -993,6 +993,17 @@ impl LibrarySource for DemoSource {
         )))
     }
 
+    /// The demo's videos have no files.
+    fn turn_videos(
+        &self,
+        _ids: Vec<ItemId>,
+        _turn: Turn,
+    ) -> LocalFuture<Result<ShrinkReport, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library has no files.".to_owned()
+        )))
+    }
+
     /// The demo's pictures are painted, each in its one shape.
     fn rotate(&self, _ids: Vec<ItemId>, _turn: Turn) -> LocalFuture<Result<Rotated, String>> {
         Box::pin(std::future::ready(Err(

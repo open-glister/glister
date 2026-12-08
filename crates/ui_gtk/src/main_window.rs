@@ -85,9 +85,12 @@ mod missing;
 mod on_this_day;
 mod replace;
 mod share;
+mod turn_videos;
 
 #[cfg(test)]
 pub(crate) use heavy::confirmation_text as shrink_confirmation;
+#[cfg(test)]
+pub(crate) use turn_videos::confirmation_text as turn_confirmation;
 
 use crate::{
     albums,
@@ -2238,21 +2241,26 @@ impl Navigation {
         }
     }
 
-    /// Rotates the photos among `items` whose original is there a quarter
-    /// turn, once the changes asked before are stored: whether there are
-    /// any. Only how the library shows them changes; every view then
-    /// shows them turned, and the rotation can be undone.
+    /// Rotates `items` whose original is there a quarter turn: whether
+    /// there are any. The photos turn once the changes asked before are
+    /// stored: only how the library shows them changes; every view then
+    /// shows them turned, and the rotation can be undone. The videos' files
+    /// are written again turned, once the user agrees
+    /// ([`Self::turn_videos`]).
     fn rotate(self: &Rc<Self>, items: Vec<TimelineItem>, turn: Turn) -> bool {
-        let ids: Vec<ItemId> = {
+        let (ids, videos): (Vec<TimelineItem>, Vec<TimelineItem>) = {
             let missing = self.missing.borrow();
             items
-                .iter()
-                .filter(|item| item.kind == MediaKind::Photo && !missing.contains(&item.id))
-                .map(|item| item.id)
-                .collect()
+                .into_iter()
+                .filter(|item| !missing.contains(&item.id))
+                .partition(|item| item.kind == MediaKind::Photo)
         };
+        let ids: Vec<ItemId> = ids.iter().map(|item| item.id).collect();
+        if !videos.is_empty() {
+            self.turn_videos(videos.iter().map(|item| item.id).collect(), turn);
+        }
         if ids.is_empty() {
-            return false;
+            return !videos.is_empty();
         }
         let source = self.source.clone();
         let navigation = Rc::downgrade(self);
@@ -2344,7 +2352,7 @@ impl Navigation {
         self.viewer.edited(&ids, by_card);
     }
 
-    /// The photos `ids` are now shown a quarter turn away: their
+    /// The photos and videos `ids` are now shown a quarter turn away: their
     /// thumbnails are made again, and the viewer shows them turned. The
     /// timeline is read again with their new shapes; a person's photos,
     /// which that leaves as they are, take them here.

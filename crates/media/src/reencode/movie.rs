@@ -324,6 +324,64 @@ pub(super) fn carry(original: &Path, copy: &Path, scale: f64) -> io::Result<()> 
     file.sync_all()
 }
 
+/// The display matrix of a file's only video track: where its 36 bytes
+/// sit in the file, what they hold, and the track's width and height
+/// (16.16 fixed point), which the matrix turns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TrackMatrix {
+    pub at: u64,
+    pub matrix: [i32; 9],
+    pub width: i32,
+    pub height: i32,
+}
+
+/// [`TrackMatrix`] of `file`, an MP4 or QuickTime file; refused unless it
+/// has exactly one video track.
+pub(crate) fn video_track_matrix(file: &mut File) -> io::Result<TrackMatrix> {
+    let (moov_at, moov) = movie_box(file)?;
+    let header = header_len(&moov);
+    let content = &moov[header..];
+    let mut found = None;
+    for child in children(content)? {
+        let trak = &content[child.content..child.end];
+        if &child.kind != b"trak" || handler(trak)? != Some(*b"vide") {
+            continue;
+        }
+        if found.is_some() {
+            return Err(invalid("it has more than one video track"));
+        }
+        let tkhd = children(trak)?
+            .into_iter()
+            .find(|inner| &inner.kind == b"tkhd")
+            .ok_or_else(|| invalid("its video track has no header"))?;
+        let data = &trak[tkhd.content..tkhd.end];
+        let offset = matrix_offset(*data.first().ok_or_else(|| invalid("empty tkhd"))?);
+        let bytes = data
+            .get(offset..offset + 44)
+            .ok_or_else(|| invalid("short tkhd"))?;
+        let word = |index: usize| {
+            i32::from_be_bytes([
+                bytes[4 * index],
+                bytes[4 * index + 1],
+                bytes[4 * index + 2],
+                bytes[4 * index + 3],
+            ])
+        };
+        let mut matrix = [0; 9];
+        for (index, value) in matrix.iter_mut().enumerate() {
+            *value = word(index);
+        }
+        let within = header + child.content + tkhd.content + offset;
+        found = Some(TrackMatrix {
+            at: moov_at + within as u64,
+            matrix,
+            width: word(9),
+            height: word(10),
+        });
+    }
+    found.ok_or_else(|| invalid("it has no video track"))
+}
+
 /// The movie metadata [`carry`] gives, read from `file`: the creation and
 /// modification times, the video track's display matrix, and the `udta`
 /// and `meta` boxes.

@@ -701,8 +701,8 @@ impl Viewer {
         self.rotatable.set(allowed);
     }
 
-    /// The photo shown, if it may be rotated: not a video, which plays
-    /// as its file says, nor a photo whose original is missing.
+    /// The photo or video shown, if it may be rotated: not one whose
+    /// original is missing.
     pub fn to_rotate(&self) -> Option<TimelineItem> {
         if self.mode_item().is_some() {
             return None;
@@ -712,10 +712,7 @@ impl Viewer {
             .items
             .get(state.index)
             .filter(|item| {
-                state.open
-                    && self.rotatable.get()
-                    && item.kind == MediaKind::Photo
-                    && !state.missing.contains_key(&item.id)
+                state.open && self.rotatable.get() && !state.missing.contains_key(&item.id)
             })
             .cloned()
     }
@@ -997,10 +994,11 @@ impl Viewer {
         self.redraw(ids, "viewer: edited, full resolution");
     }
 
-    /// The photos `ids` were rotated: the viewer shows them turned. The
-    /// picture shown stays until its turned one is decoded, then is
-    /// fitted afresh. The Edit card opens again on its photo, turned. The
-    /// crop or red-eye mode closes: it maps the photo as it was turned.
+    /// The photos and videos `ids` were rotated: the viewer shows them
+    /// turned. The picture shown stays until its turned one is decoded,
+    /// then is fitted afresh; a video shown plays again, from its new
+    /// file. The Edit card opens again on its photo, turned. The crop or
+    /// red-eye mode closes: it maps the photo as it was turned.
     pub fn turned(self: &Rc<Self>, ids: &HashSet<ItemId>) {
         if self.mode_item().is_some_and(|id| ids.contains(&id)) {
             self.cancel_mode();
@@ -1021,6 +1019,21 @@ impl Viewer {
             self.edit_shown();
         }
         self.redraw(ids, "viewer: rotated, full resolution");
+        // A video shown plays from its file, written again turned.
+        let video = {
+            let state = self.state.borrow();
+            state
+                .items
+                .get(state.index)
+                .filter(|item| {
+                    ids.contains(&item.id) && matches!(item.kind, MediaKind::Video { .. })
+                })
+                .cloned()
+        };
+        if let Some(video) = video {
+            self.video.stop();
+            self.show_kind(&video);
+        }
     }
 
     /// The pictures of `ids` changed: those decoded are made again, the
@@ -2066,10 +2079,10 @@ impl Viewer {
         let item = state.items.get(state.index).filter(|item| item.id == id);
         self.share
             .update(item, self.shareable.get() && missing.is_none());
-        let editable = self.rotatable.get()
-            && missing.is_none()
-            && item.is_some_and(|item| item.kind == MediaKind::Photo);
-        self.rotate.set_sensitive(editable);
+        // Photos and videos turn; a photo alone crops and edits.
+        let turnable = self.rotatable.get() && missing.is_none() && item.is_some();
+        let editable = turnable && item.is_some_and(|item| item.kind == MediaKind::Photo);
+        self.rotate.set_sensitive(turnable);
         self.rotate.crop.set_sensitive(editable);
         self.edit_button.set_sensitive(editable);
     }

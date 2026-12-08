@@ -189,6 +189,20 @@ impl LibraryStore {
         Ok(entries)
     }
 
+    /// `id` as [`Self::timeline`] lists it, if it is out of the Trash.
+    pub fn timeline_entry(&self, id: MediaItemId) -> StoreResult<Option<TimelineEntry>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT id, COALESCE(captured_local, imported_at_unix), kind, width, height, \
+                    orientation, video_duration_ms, favourite, relative_path, \
+                    captured_local IS NOT NULL, import_batch, hidden \
+             FROM media_items \
+             WHERE id = ?1 AND trashed_at_unix IS NULL",
+        )?;
+        Ok(statement
+            .query_row(params![id.get()], timeline_entry)
+            .optional()?)
+    }
+
     /// Photo and video counts per month of the timeline, newest first.
     /// Months without items are absent.
     pub fn month_counts(&self) -> StoreResult<Vec<MonthCount>> {

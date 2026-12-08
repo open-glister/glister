@@ -64,7 +64,7 @@ use crate::{
     scanned_thumbnails::ScannedThumbnails,
     sidecars::SidecarWriter,
     themes::{self, Describer},
-    trash,
+    trash, video_edits,
 };
 
 /// How long the timeline waits after a change before it is read again, so
@@ -135,9 +135,10 @@ pub struct StoreSource {
     scanned: Rc<RefCell<Vec<folder_import::SourceFile>>>,
     /// What reads their thumbnails, once asked for one.
     scanned_thumbnails: std::cell::OnceCell<ScannedThumbnails>,
-    /// The last "Shrink…" job: what stops it, and its thread, which
+    /// The jobs that replace items' files ("Shrink…", videos turned):
+    /// what stops each, and its thread, which
     /// [`StoreSource::stop_shrinking`] waits for on quit.
-    shrinking: RefCell<Option<(Arc<AtomicBool>, thread::JoinHandle<()>)>>,
+    shrinking: RefCell<Vec<(Arc<AtomicBool>, thread::JoinHandle<()>)>>,
     /// The check for files changed outside Glister, while it runs: what
     /// stops it, and its thread, which [`StoreSource::stop_checking`]
     /// waits for on quit.
@@ -335,6 +336,30 @@ fn read_timeline(opened: &mut Opened) -> TimelineRead {
         started.elapsed().as_secs_f64() * 1000.0
     );
     Ok(read)
+}
+
+/// What the thumbnails and pictures of `ids`, out of the Trash, are made
+/// from now: read again once their files were replaced, before the
+/// timeline is.
+fn files_of(opened: &mut Opened, ids: &[MediaItemId]) -> TimelineRead {
+    let Some(root) = opened.root.clone() else {
+        return Ok((Vec::new(), HashMap::new()));
+    };
+    let mut entries = Vec::with_capacity(ids.len());
+    let mut edited = HashMap::new();
+    for &id in ids {
+        let entry = opened.store.timeline_entry(id);
+        let Some(entry) = entry.map_err(|error| format!("Cannot read an item: {error}"))? else {
+            continue;
+        };
+        let photo = shown_photo(&opened.store, id)
+            .map_err(|error| format!("Cannot read an item's edits: {error}"))?;
+        if let (_, Some(photo)) = photo {
+            edited.insert(id, photo);
+        }
+        entries.push(entry);
+    }
+    Ok(with_files(&entries, &root, edited))
 }
 
 fn read_trash(opened: &mut Opened) -> TimelineRead {
@@ -1130,29 +1155,35 @@ fn replaced(
     }
 }
 
-/// What [`StoreSource::shrink_heavy`] runs: a job of [`heavy`] or
-/// [`heavy_videos`], given the library, the thumbnail cache, the items,
-/// the cancel and where progress goes.
-type ShrinkJob = fn(
-    &Library,
-    &ThumbnailCache,
-    &[MediaItemId],
-    &AtomicBool,
-    &dyn Fn(heavy::Progress),
-) -> Result<heavy::Report, String>;
+/// What [`StoreSource::shrink_heavy`] runs: a job of [`heavy`],
+/// [`heavy_videos`] or [`video_edits`], given the library, the thumbnail
+/// cache, the items, the cancel and where progress goes.
+type ShrinkJob = Box<
+    dyn FnOnce(
+            &Library,
+            &ThumbnailCache,
+            &[MediaItemId],
+            &AtomicBool,
+            &dyn Fn(heavy::Progress),
+        ) -> Result<heavy::Report, String>
+        + Send,
+>;
 
 impl StoreSource {
-    /// Stops the "Shrink…" job under way, if any, and waits for it: its
-    /// encoder is killed and its working file removed, and the item it was
-    /// on stays as it is. Called once the application has quit, so that no
-    /// `ffmpeg` outlives Glister.
+    /// Stops the jobs that replace items' files ("Shrink…", videos
+    /// turned) under way, if any, and waits for them: an encoder is killed
+    /// and its working file removed, and the item each was on stays as it
+    /// is. Called once the application has quit, so that no `ffmpeg`
+    /// outlives Glister.
     pub fn stop_shrinking(&self) {
-        let Some((cancel, thread)) = self.shrinking.take() else {
-            return;
-        };
-        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        if thread.join().is_err() {
-            eprintln!("glister: the shrinking thread panicked");
+        let jobs = self.shrinking.take();
+        for (cancel, _) in &jobs {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        for (_, thread) in jobs {
+            if thread.join().is_err() {
+                eprintln!("glister: a job replacing files panicked");
+            }
         }
     }
 
@@ -1170,8 +1201,8 @@ impl StoreSource {
     }
 
     /// Runs `job` on `items` on a thread of its own at idle priority, as
-    /// "Shrink…" in `what` (Heavy pictures or videos) asks; reads the
-    /// library again once anything was replaced.
+    /// "Shrink…" in `what` (Heavy pictures or videos) or a video's turn
+    /// asks; reads the library again once anything was replaced.
     fn shrink_heavy(
         &self,
         what: &'static str,
@@ -1202,14 +1233,16 @@ impl StoreSource {
             })
         });
         if let Some(thread) = thread {
-            // One job at a time: the one before has ended.
-            self.shrinking.replace(Some((stop, thread)));
+            let mut jobs = self.shrinking.borrow_mut();
+            jobs.retain(|(_, thread)| !thread.is_finished());
+            jobs.push((stop, thread));
         }
-        let (library, changed, indexer, scanner) = (
+        let (library, changed, indexer, scanner, files) = (
             self.library.clone(),
             self.changed.clone(),
             self.indexer.clone(),
             self.scanner.borrow().clone(),
+            Rc::clone(&self.files),
         );
         Box::pin(async move {
             while let Ok(next) = stepped.recv().await {
@@ -1218,12 +1251,22 @@ impl StoreSource {
             let report = job
                 .recv()
                 .await
-                .map_err(|_| format!("Cannot shrink the {what}."))??;
+                .map_err(|_| format!("The job on the {what} stopped short."))??;
             if !report.replaced.is_empty() {
+                // Their new files, before anyone asks for their pictures
+                // again: a turned copy has its original's size and date.
+                let ids: Vec<MediaItemId> = report.replaced.iter().map(|(item, _)| *item).collect();
+                if let Ok(Ok((_, fresh))) = library
+                    .run(move |opened| files_of(opened, &ids))
+                    .recv()
+                    .await
+                {
+                    install(&files, fresh);
+                }
                 replaced(&library, &changed, &indexer, &scanner);
             }
             glister_profiler::profile!(
-                "{what}: {} shrunk, {} bytes saved, in {:.1}ms",
+                "{what}: {} replaced, {} bytes saved, in {:.1}ms",
                 report.replaced.len(),
                 report.saved,
                 started.elapsed().as_secs_f64() * 1000.0
@@ -2563,7 +2606,7 @@ impl LibrarySource for StoreSource {
             items,
             progress,
             cancel,
-            |library, cache, ids, cancel, progress| {
+            Box::new(|library, cache, ids, cancel, progress| {
                 heavy::shrink(
                     library,
                     &organise::files::Disk,
@@ -2574,7 +2617,7 @@ impl LibrarySource for StoreSource {
                     cancel,
                     progress,
                 )
-            },
+            }),
         )
     }
 
@@ -2643,7 +2686,7 @@ impl LibrarySource for StoreSource {
             items,
             progress,
             cancel,
-            |library, cache, ids, cancel, progress| {
+            Box::new(|library, cache, ids, cancel, progress| {
                 heavy_videos::shrink(
                     library,
                     &organise::files::Disk,
@@ -2655,7 +2698,37 @@ impl LibrarySource for StoreSource {
                     cancel,
                     progress,
                 )
-            },
+            }),
+        )
+    }
+
+    fn turn_videos(
+        &self,
+        ids: Vec<ItemId>,
+        turn: Turn,
+    ) -> LocalFuture<Result<ShrinkReport, String>> {
+        let turn = match turn {
+            Turn::Left => QuarterTurn::CounterClockwise,
+            Turn::Right => QuarterTurn::Clockwise,
+        };
+        self.shrink_heavy(
+            "videos turned",
+            ids,
+            Box::new(|_| {}),
+            Arc::new(AtomicBool::new(false)),
+            Box::new(move |library, cache, ids, cancel, progress| {
+                video_edits::turn(
+                    library,
+                    &organise::files::Disk,
+                    &folder_import::Disk,
+                    cache,
+                    ids,
+                    turn,
+                    &glister_media::reencode::work_dir(),
+                    cancel,
+                    progress,
+                )
+            }),
         )
     }
 

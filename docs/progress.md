@@ -1623,6 +1623,21 @@
   every tab; a tall tab scrolls. About (icon, version, licence, links, warranty, the GeoNames
   credit) is the last tab, which the menu's About opens; `about.rs` and `Page::Settings` are
   gone. Esc closes it through a shortcut, as the main window's. Landmark: `settings: shown on`.
+- 2026-12-08: videos rotate (#109). The header's rotate buttons, in the grid and the viewer, turn
+  videos too, once confirmed: `glister_media::video_edit::turn` copies an MP4 or QuickTime file
+  into the working folder and sets its video track's display matrix (36 bytes) to the next quarter
+  turn; the gates prove the copy is the original byte for byte but for those bytes, and that
+  GStreamer reads the new orientation. `glister_app::video_edits::turn` then puts it in place
+  through the replacement step (original to the Trash, undo puts it back), one job at a time.
+  No GPU, no re-encoding; Matroska and other containers are refused and said. Photos still turn
+  at once in the database; a mixed selection does both. Landmark: `videos turned:`.
+  Astra (xhigh) review: taken — every replacing job (shrink, turn) now runs one at a time
+  (`heavy::Each` holds one lock), so undo entries follow the jobs' order; the timeline mapping is
+  read again before the job reports, so the viewer plays the new file; a read-only original is
+  copied through the working file's own handle. Declined: an external edit during the copy, a
+  composed QuickTime track offset, quitting mid-file, free space counted twice (existing limits).
+  Fragile: a thumbnail asked for the old path between the commit and the mapping refresh may be
+  cached under a matching fingerprint; turning again names the copy `a-1-1.mp4`.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

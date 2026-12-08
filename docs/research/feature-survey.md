@@ -167,7 +167,7 @@ scope for a family library).
 | RAW decoding | 12 apps, but the reference library has 0 RAW | 12 | M (glycin coverage unknown) | later | — |
 | Multiple libraries | 10 apps (Apple: one at a time) | 10 | M | skip (single primary user, AGENTS.md) | — |
 | Multi-device sync, public links, web albums, partner sharing | Server products' core | 7–11 | L | skip (local-first; point users to backups) | — |
-| Video editing/trimming | — | n/s | M | skip (decided: no video editing) | decided |
+| Video editing/trimming | — | n/s | M | rotate and trim only, without re-encoding (decided: #109, #110) | decided |
 
 ## 3. Decisions for the maintainer
 

@@ -160,7 +160,7 @@ fn report_note(kind: HeavyKind, report: &ShrinkReport) -> Option<String> {
 }
 
 /// `what` with a capital first letter.
-fn sentence_start(what: &str) -> String {
+pub(super) fn sentence_start(what: &str) -> String {
     let mut characters = what.chars();
     characters.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(characters).collect()

@@ -23,13 +23,19 @@
 //! The caller runs this off the main loop at idle priority; `cjxl`
 //! inherits it and uses the threads "Settings → Background work" gives.
 //!
-//! Heavy videos ([`crate::heavy_videos`]) share the loop over the items
-//! (`Each`), the free-space check and the last step (`put_in_place`).
+//! Heavy videos ([`crate::heavy_videos`]) and videos turned
+//! ([`crate::video_edits`]) share the loop over the items (`Each`), the
+//! free-space check and the last step (`put_in_place`). Those jobs run
+//! one after the other, whoever started them: each replaces files in the
+//! order its undo is recorded, once it ends.
 
 use std::{
     fs, io,
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::SystemTime,
 };
 
@@ -88,6 +94,9 @@ pub(crate) enum Outcome {
     Kept(String),
     Cancelled,
 }
+
+/// Held by the job replacing files under way: the next waits for it.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// Why an item selected is no longer made smaller.
 pub(crate) const NO_LONGER_HEAVY: &str = "no longer worth shrinking";
@@ -166,8 +175,9 @@ pub(crate) struct Each<'a> {
 }
 
 impl Each<'_> {
-    /// Runs `one` on each of `items`.
+    /// Runs `one` on each of `items`, once the job before has ended.
     pub(crate) fn run(&self, items: &[MediaItemId], one: &mut OneItem) -> Result<Report, String> {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let root = self
             .library
             .run(|opened| opened.root.clone())
@@ -296,7 +306,7 @@ pub(crate) fn put_in_place(
     made: &Made,
 ) -> Outcome {
     if identity(made.source).ok() != Some(made.before) {
-        return Outcome::Kept("it changed while being shrunk".to_owned());
+        return Outcome::Kept("it changed meanwhile".to_owned());
     }
     // Refused if its file is no longer the one shrunk.
     match replace::replace_file_at(library, files, cache, made.id, made.file, Some(made.path)) {

@@ -1150,6 +1150,17 @@ pub trait LibrarySource {
     /// on, and the timeline changes at once, with their new shapes.
     fn rotate(&self, ids: Vec<ItemId>, turn: Turn) -> LocalFuture<Result<Rotated, String>>;
 
+    /// Turns the videos among `ids` a quarter turn, one at a time in the
+    /// background: each is copied with its new orientation, nothing
+    /// re-encoded, and the copy replaces it once it is proven to differ
+    /// only there; the originals go to the Trash. Completes with what was
+    /// turned and what was kept, and why.
+    fn turn_videos(
+        &self,
+        ids: Vec<ItemId>,
+        turn: Turn,
+    ) -> LocalFuture<Result<ShrinkReport, String>>;
+
     /// Puts back `orientations` exactly, as [`LibrarySource::rotate`]
     /// reported them, for the photos that still exist: what undoes or
     /// redoes a rotation. Completes with each photo whose picture turned,

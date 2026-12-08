@@ -313,6 +313,16 @@ fn the_timeline_is_newest_first_and_skips_the_trash() {
 }
 
 #[test]
+fn one_timeline_entry_reads_as_the_timeline_lists_it() {
+    let mut trashed = photo("trashed.jpg", Some(NOV_28_2026));
+    trashed.trashed_at_unix = Some(NOV_28_2026 + DAY);
+    let (store, ids) = store_with(&[video("clip.mp4", NOV_28_2026), trashed]);
+    let timeline = store.timeline().expect("timeline");
+    assert_eq!(store.timeline_entry(ids[0]), Ok(Some(timeline[0].clone())));
+    assert_eq!(store.timeline_entry(ids[1]), Ok(None), "in the Trash");
+}
+
+#[test]
 fn a_library_with_only_trashed_items_is_not_empty() {
     let mut store = LibraryStore::open_in_memory().expect("store");
     assert_eq!(store.is_empty(), Ok(true));

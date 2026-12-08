@@ -204,6 +204,8 @@ struct SmallLibrary {
     heavy_videos: Rc<RefCell<Vec<HeavyItem>>>,
     /// Every shrinking of videos asked for, in order.
     video_shrinks: RefCell<Vec<Vec<ItemId>>>,
+    /// Every turn of videos asked for, in order.
+    video_turns: RefCell<Vec<(Vec<ItemId>, Turn)>>,
     /// Shrinking says how far it is, then waits for a message here, when
     /// set; cancelled meanwhile, it shrinks nothing.
     shrink_gate: RefCell<Option<async_channel::Receiver<()>>>,
@@ -282,6 +284,7 @@ impl SmallLibrary {
             video_rescaling: Cell::default(),
             heavy_videos: Rc::default(),
             video_shrinks: RefCell::default(),
+            video_turns: RefCell::default(),
             shrink_gate: RefCell::default(),
         }
     }
@@ -787,6 +790,23 @@ impl LibrarySource for SmallLibrary {
         }
         self.reload(items);
         ready(Ok(restored))
+    }
+
+    /// Each video is replaced by its turned file, numbered as a shrunk
+    /// one's.
+    fn turn_videos(
+        &self,
+        ids: Vec<ItemId>,
+        turn: Turn,
+    ) -> LocalFuture<Result<ShrinkReport, String>> {
+        self.video_turns.borrow_mut().push((ids.clone(), turn));
+        ready(Ok(ShrinkReport {
+            replaced: ids
+                .iter()
+                .map(|id| (*id, ItemId(SHRUNK_FILES + id.0)))
+                .collect(),
+            ..ShrinkReport::default()
+        }))
     }
 
     /// Like the library, turns the photos only. Each is upright, and not

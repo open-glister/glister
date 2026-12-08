@@ -34,6 +34,7 @@ pub mod reencode;
 pub mod shrink;
 mod thumbnail;
 mod video;
+pub mod video_edit;
 
 #[cfg(any(test, feature = "synthetic"))]
 pub mod synthetic;

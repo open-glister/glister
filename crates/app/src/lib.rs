@@ -32,6 +32,7 @@ pub mod sidecars;
 pub mod source;
 mod themes;
 pub mod trash;
+pub mod video_edits;
 
 use std::{path::PathBuf, time::SystemTime};
 
