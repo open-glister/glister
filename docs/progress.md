@@ -1795,6 +1795,9 @@
 - 2026-12-08: `v0.1.0-alpha.10` released (#119, #107, face crops after a rotation), built by
   the release workflow for amd64 and arm64, installed on the maintainer's laptop. His library
   is still at schema 3 with its edits converted: it upgrades at the first start.
+- 2026-12-08: Glister and Sustain point to each other: the same component (the other
+  application's icon, a few words, a way there) on both websites, under Install, and in both
+  READMEs, under Support. Each site styles it with its own colours.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

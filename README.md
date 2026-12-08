@@ -34,6 +34,20 @@ See [the plan](docs/plan.html).
 Glister is free and stays free. Donations fund the time I put into it:
 [donate via PayPal](https://www.paypal.com/donate/?hosted_button_id=P95XQMESC7BK2).
 
+<table>
+  <tr>
+    <td width="128" align="center">
+      <a href="https://github.com/open-sustain/sustain"><img src="website/assets/sustain.svg" alt="Sustain" width="88" /></a>
+    </td>
+    <td>
+      <h3>Sustain, for your music</h3>
+      If you enjoy Glister and want a music library to go with it, I also maintain
+      <a href="https://github.com/open-sustain/sustain">Sustain</a>: a music library and
+      player for Linux, made with the same care for speed and for your files.
+    </td>
+  </tr>
+</table>
+
 ## Formats
 
 Photos: JPEG, PNG, TIFF, BMP, WebP, HEIC, AVIF, JPEG XL and GIF (its first

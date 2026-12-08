@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="768" height="768" viewBox="0 0 768 768">
+  <defs>
+    <clipPath id="clip-path-2">
+      <path d="M768 384 C768 485.843 727.543 583.515 655.529 655.529 C583.515 727.543 485.843 768 384 768 C282.157 768 184.485 727.543 112.471 655.529 C40.457 583.515 0 485.843 0 384 C0 282.157 40.457 184.485 112.471 112.471 C184.485 40.457 282.157 0 384 0 C485.843 0 583.515 40.457 655.529 112.471 C727.543 184.485 768 282.157 768 384 Z"/>
+    </clipPath>
+    <linearGradient id="linear-gradient-1" x1="0" y1="0" x2="0" y2="768" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#97c1d0"/>
+      <stop offset="0.5" stop-color="#78b0c2"/>
+      <stop offset="1" stop-color="#8fb5ad"/>
+    </linearGradient>
+    <radialGradient id="radial-gradient-1" cx="80" cy="180" r="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#89c4db" stop-opacity="0.8"/>
+      <stop offset="1" stop-color="#89c4db" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="radial-gradient-2" cx="560" cy="60" r="300" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#b3cbc6" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#b3cbc6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="radial-gradient-3" cx="90" cy="640" r="330" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4da6c2" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#4da6c2" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="radial-gradient-4" cx="379.5" cy="760" r="300" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#87c2ad" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#87c2ad" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="clip-path-3">
+      <path d="M-40 0 L808 0 L808 394 L-40 394 Z"/>
+    </clipPath>
+    <linearGradient id="linear-gradient-2" x1="0" y1="240" x2="0" y2="394" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#007494"/>
+      <stop offset="1" stop-color="#006783"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-3" x1="0" y1="275" x2="0" y2="394" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#006578"/>
+      <stop offset="1" stop-color="#005666"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-4" x1="12.088" y1="60" x2="12.088" y2="394" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0087ab"/>
+      <stop offset="1" stop-color="#006c85"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-6" x1="0" y1="335" x2="0" y2="394" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1e99ab"/>
+      <stop offset="1" stop-color="#008699"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-7" x1="120" y1="0" x2="480" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0095ab"/>
+      <stop offset="1" stop-color="#219baa"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-8" x1="230" y1="0" x2="768" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#6dc8aa"/>
+      <stop offset="0.5" stop-color="#61c0a1"/>
+      <stop offset="1" stop-color="#56a58f"/>
+    </linearGradient>
+    <clipPath id="clip-path-4">
+      <path d="M-40 394 L808 394 L808 794 L-40 794 Z"/>
+    </clipPath>
+    <linearGradient id="linear-gradient-10" x1="0" y1="394" x2="0" y2="461" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#00495b"/>
+      <stop offset="1" stop-color="#003c4b"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-12" x1="560" y1="0" x2="768" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#489882"/>
+      <stop offset="1" stop-color="#3d8c77"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-13" x1="560" y1="0" x2="768" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#337666"/>
+      <stop offset="1" stop-color="#2d6c5c"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-14" x1="-28.176" y1="560" x2="-28.176" y2="697" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#358273"/>
+      <stop offset="1" stop-color="#67bda1"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-16" x1="0" y1="420" x2="0" y2="546" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#006f7f"/>
+      <stop offset="1" stop-color="#479396"/>
+    </linearGradient>
+    <filter id="filter-16" filterUnits="userSpaceOnUse" x="114" y="88" width="491" height="575" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceAlpha" stdDeviation="10"/><feOffset dx="6" dy="10" result="shadow"/><feFlood flood-color="#00222a" flood-opacity="0.45"/><feComposite in2="shadow" operator="in" result="paint"/><feMerge><feMergeNode in="paint"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <linearGradient id="linear-gradient-17" x1="411.959" y1="130.397" x2="265.476" y2="728.847" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fbfcfd"/>
+      <stop offset="1" stop-color="#e2e6ee"/>
+    </linearGradient>
+    <filter id="wave-2" filterUnits="userSpaceOnUse" x="-40" y="0" width="848" height="768" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceAlpha" stdDeviation="10"/><feOffset dx="0" dy="0" result="shadow"/><feFlood flood-color="#00222a" flood-opacity="0.7"/><feComposite in2="shadow" operator="in" result="paint"/><feMerge><feMergeNode in="paint"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="wave-3" filterUnits="userSpaceOnUse" x="-40" y="0" width="848" height="768" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceAlpha" stdDeviation="10"/><feOffset dx="0" dy="0" result="shadow"/><feFlood flood-color="#00222a" flood-opacity="0.7"/><feComposite in2="shadow" operator="in" result="paint"/><feMerge><feMergeNode in="paint"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="wave-4" filterUnits="userSpaceOnUse" x="-40" y="0" width="848" height="768" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceAlpha" stdDeviation="10"/><feOffset dx="0" dy="0" result="shadow"/><feFlood flood-color="#00222a" flood-opacity="0.7"/><feComposite in2="shadow" operator="in" result="paint"/><feMerge><feMergeNode in="paint"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="wave-6" filterUnits="userSpaceOnUse" x="-40" y="0" width="848" height="768" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceAlpha" stdDeviation="10"/><feOffset dx="0" dy="0" result="shadow"/><feFlood flood-color="#00222a" flood-opacity="0.7"/><feComposite in2="shadow" operator="in" result="paint"/><feMerge><feMergeNode in="paint"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="wave-7" filterUnits="userSpaceOnUse" x="-40" y="0" width="848" height="768" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceAlpha" stdDeviation="10"/><feOffset dx="0" dy="0" result="shadow"/><feFlood flood-color="#00222a" flood-opacity="0.7"/><feComposite in2="shadow" operator="in" result="paint"/><feMerge><feMergeNode in="paint"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="wave-8" filterUnits="userSpaceOnUse" x="-40" y="0" width="848" height="768" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceAlpha" stdDeviation="10"/><feOffset dx="0" dy="0" result="shadow"/><feFlood flood-color="#00222a" flood-opacity="0.7"/><feComposite in2="shadow" operator="in" result="paint"/><feMerge><feMergeNode in="paint"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="wave-10" filterUnits="userSpaceOnUse" x="-40" y="0" width="848" height="768" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceAlpha" stdDeviation="10"/><feOffset dx="0" dy="5" result="shadow"/><feFlood flood-color="#00222a" flood-opacity="0.7"/><feComposite in2="shadow" operator="in" result="paint"/><feMerge><feMergeNode in="paint"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="wave-12" filterUnits="userSpaceOnUse" x="-40" y="0" width="848" height="768" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceAlpha" stdDeviation="10"/><feOffset dx="0" dy="5" result="shadow"/><feFlood flood-color="#00222a" flood-opacity="0.7"/><feComposite in2="shadow" operator="in" result="paint"/><feMerge><feMergeNode in="paint"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="wave-13" filterUnits="userSpaceOnUse" x="-40" y="0" width="848" height="768" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceAlpha" stdDeviation="10"/><feOffset dx="0" dy="5" result="shadow"/><feFlood flood-color="#00222a" flood-opacity="0.7"/><feComposite in2="shadow" operator="in" result="paint"/><feMerge><feMergeNode in="paint"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="wave-14" filterUnits="userSpaceOnUse" x="-40" y="0" width="848" height="768" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceAlpha" stdDeviation="10"/><feOffset dx="0" dy="5" result="shadow"/><feFlood flood-color="#00222a" flood-opacity="0.7"/><feComposite in2="shadow" operator="in" result="paint"/><feMerge><feMergeNode in="paint"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="wave-16" filterUnits="userSpaceOnUse" x="-40" y="0" width="848" height="768" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceAlpha" stdDeviation="10"/><feOffset dx="0" dy="5" result="shadow"/><feFlood flood-color="#00222a" flood-opacity="0.7"/><feComposite in2="shadow" operator="in" result="paint"/><feMerge><feMergeNode in="paint"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>
+  <title>Sustain</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <g clip-path="url(#clip-path-2)">
+      <rect x="0" y="0" width="768" height="768" fill="url(#linear-gradient-1)"/>
+      <rect x="0" y="0" width="768" height="768" fill="url(#radial-gradient-1)"/>
+      <rect x="0" y="0" width="768" height="768" fill="url(#radial-gradient-2)"/>
+      <rect x="0" y="0" width="768" height="768" fill="url(#radial-gradient-3)"/>
+      <rect x="0" y="0" width="768" height="768" fill="url(#radial-gradient-4)"/>
+      <g clip-path="url(#clip-path-3)">
+        <g filter="url(#wave-2)">
+          <path d="M-10 335 C40 285 95 242 135 242 C175 242 205 268 240 310 L260 394 L-10 394 Z" fill="url(#linear-gradient-2)"/>
+        </g>
+        <g filter="url(#wave-3)">
+          <path d="M568.075 350 C568.075 350 645 275 672 275 C705 275 735 318 778 350 L778 394 L520 394 Z" fill="url(#linear-gradient-3)"/>
+        </g>
+        <g filter="url(#wave-4)">
+          <path d="M77.786 394 C127.786 390 202.088 352 232.088 290 C272.088 200 312.088 62 367.088 62 C412.088 62 437.088 118 464.088 172 C507.088 258 652.271 379 717.271 394 L652.088 394 Z" fill="url(#linear-gradient-4)"/>
+        </g>
+        <g filter="url(#wave-6)">
+          <path d="M560 394 L560 370 C594 350 646.125 330.487 673.125 330.487 C711.125 330.487 730 360 778 380 L778 394 Z" fill="url(#linear-gradient-6)"/>
+        </g>
+        <g filter="url(#wave-7)">
+          <path d="M152.74 394 C202.74 388 227.88 341.328 253.88 305.328 C281.88 265.328 284 238 330 236 C380 234 410 240 445 266 C480 296 510 345 545 394 Z" fill="url(#linear-gradient-7)"/>
+        </g>
+        <g filter="url(#wave-8)">
+          <path d="M228 394 C246.77 366.944 300 290 350 288 C392 286 412 342 442 372 C457.025 384.714 474.054 391.082 497.332 394 Z" fill="url(#linear-gradient-8)"/>
+        </g>
+      </g>
+      <g clip-path="url(#clip-path-4)">
+        <g filter="url(#wave-10)">
+          <path d="M-10 394 L289.659 394 C270.042 416.427 189.212 493.22 137.348 493.22 C102.348 493.22 52.348 448.94 -10 417.78 Z" fill="url(#linear-gradient-10)"/>
+        </g>
+        <g filter="url(#wave-12)">
+          <path d="M598.451 394 L778 394 L778 421.678 C742.083 440.917 705.938 497.32 675.938 497.32 C645.938 497.32 628.451 470.991 598.451 450.491 Z" fill="url(#linear-gradient-12)"/>
+        </g>
+        <g filter="url(#wave-13)">
+          <path d="M615.116 394 L778 394 L778 415.32 C740 431.72 705 471.08 675 471.08 C655 471.08 635.116 444.93 615.116 436.73 Z" fill="url(#linear-gradient-13)"/>
+        </g>
+        <g filter="url(#wave-14)">
+          <path d="M280.611 394 C319.911 437.212 355.539 521.283 391.022 572.76 C417.475 611.134 426.035 642.46 449.824 642.46 C478.465 642.46 487.824 613.76 517.824 572.76 C563.824 507.16 658.059 415.32 766 402.2 L778 400.97 L778 394 Z" fill="url(#linear-gradient-14)"/>
+        </g>
+        <g filter="url(#wave-16)">
+          <path d="M319.752 394 C360.758 445.66 366.688 459.404 398.688 487.284 C424.688 510.244 434.937 517 460.937 518.64 C482.937 520.28 521.28 503.628 564.275 465.908 C624.658 412.932 717.271 394 717.271 394 Z" fill="url(#linear-gradient-16)"/>
+        </g>
+      </g>
+      <rect x="0" y="392.5" width="768" height="3" fill="#ffffff" opacity="0.22"/>
+    </g>
+    <g filter="url(#filter-16)">
+      <path d="M543 131 C556.667 128 563.5 133.333 563.5 147 L564.31 496.991 C564.529 523.074 542.608 551.088 508.727 564.777 C467.762 581.328 424.825 570.669 412.825 540.969 C400.826 511.269 424.307 473.774 465.273 457.223 C488.351 447.899 512.054 447.21 530.5 453.697 L530.5 262 C530.5 250.933 525.667 246.433 516 248.5 L320 290.8 C310.333 292.867 305.5 298.6 305.5 308 L306.31 546.043 C306.5 572.111 284.586 600.097 250.727 613.777 C209.762 630.328 166.825 619.669 154.825 589.969 C142.826 560.268 166.307 522.775 207.273 506.223 C230.56 496.814 254.484 496.199 273 502.875 L273 212 C273 198 279.667 189.1 293 185.3 Z" fill="url(#linear-gradient-17)"/>
+    </g>
+  </g>
+</svg>

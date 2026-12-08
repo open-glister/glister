@@ -279,12 +279,32 @@ pre {
   border-radius: .6rem;
   background: var(--bg);
 }
+
+/* The sibling project: its icon, a few words and a way there. Sustain's
+   site has the same component, pointing here. */
+.sibling { padding-bottom: clamp(2.4rem, 6vw, 4.9rem); }
+.sibling-panel {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 1.2rem clamp(1.2rem, 3vw, 2.2rem);
+  padding: clamp(1.45rem, 4vw, 2.4rem);
+  border: 1px solid var(--line);
+  border-radius: 1.1rem;
+  background: var(--surface);
+}
+.sibling-panel img { width: clamp(4.5rem, 9vw, 7rem); height: auto; }
+.sibling-kicker { color: var(--accent); font-size: .92rem; font-weight: 650; }
+.sibling h2 { margin-top: .3rem; font-size: clamp(1.5rem, 2.6vw, 2rem); letter-spacing: -.03em; }
+.sibling-text p:last-child { max-width: 40em; margin-top: .6rem; color: var(--muted); font-size: 1.07rem; text-wrap: pretty; }
 .site-footer { padding-block: 1.2rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .9rem; }
 
 @media (max-width: 52rem) {
   .migration { grid-template-columns: 1fr; }
   .migration p { max-width: 42rem; }
   .text-link { justify-self: start; }
+  .sibling-panel { grid-template-columns: auto 1fr; }
+  .sibling-panel .button { grid-column: 1 / -1; justify-self: start; }
 }
 
 @media (max-width: 31rem) {
@@ -298,6 +318,7 @@ pre {
   .brand { gap: .4rem; font-size: 1.05rem; }
   .brand img { width: 30px; height: 30px; }
   .footer-layout { align-items: start; flex-direction: column; }
+  .sibling-panel { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 23rem) {
