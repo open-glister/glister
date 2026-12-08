@@ -1720,6 +1720,8 @@
   through a mapping table (no internal migrator: an existing library re-imports). The
   maintainer's Shotwell edits are kept in a private export to check against. Releases: an
   alpha holds every feature; a beta is an alpha used daily for a month; stable after three.
+- Research for #115: [native colour handling and Shotwell's stored edits](research/edit-engine.md),
+  with synthetic RGB reference values for the replacement importer.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
