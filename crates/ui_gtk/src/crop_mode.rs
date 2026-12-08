@@ -10,7 +10,8 @@
 //! Free; a drag inside it moves it. It never leaves the
 //! photo, whose corners turn with the straightening: changing the angle,
 //! or the ratio, fits the largest box that stays within it. A
-//! rule-of-thirds grid shows while dragging. Apply and Enter store the
+//! rule-of-thirds grid shows while dragging. Auto shows what the editor
+//! proposes from the photo's pixels (#116). Apply and Enter store the
 //! crop as one step to undo; Cancel and Esc leave the photo as it was.
 
 use std::{
@@ -302,6 +303,8 @@ struct State {
     editor: Option<Rc<dyn PhotoEditor>>,
     opening: Option<glib::JoinHandle<()>>,
     rendering: Option<glib::JoinHandle<()>>,
+    /// Auto is working out what to propose: the controls wait for it.
+    proposing: Option<glib::JoinHandle<()>>,
     /// The crop as the library holds it, which Cancel keeps.
     initial: Option<Crop>,
     degrees: f64,
@@ -340,6 +343,7 @@ pub struct CropMode {
     portrait: gtk::ToggleButton,
     angle: gtk::Scale,
     angle_value: gtk::Label,
+    auto: gtk::Button,
     reset: gtk::Button,
     apply: gtk::Button,
     /// The controls are being set: no change of the user's.
@@ -381,6 +385,10 @@ impl CropMode {
         angle_value.add_css_class("numeric");
         angle_value.add_css_class("dim-label");
 
+        let auto = gtk::Button::with_label("Auto");
+        auto.set_tooltip_text(Some(
+            "Straighten the photo; a scanned print is also cropped to its paper",
+        ));
         let reset = gtk::Button::with_label("Reset");
         reset.set_tooltip_text(Some("The whole photo, unturned"));
         let cancel = gtk::Button::with_label("Cancel");
@@ -391,7 +399,7 @@ impl CropMode {
         for button in [&landscape, &portrait] {
             button.set_focus_on_click(false);
         }
-        for button in [&reset, &cancel, &apply] {
+        for button in [&auto, &reset, &cancel, &apply] {
             button.set_focus_on_click(false);
         }
 
@@ -409,7 +417,7 @@ impl CropMode {
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         bar.append(&spacer);
-        for button in [&reset, &cancel, &apply] {
+        for button in [&auto, &reset, &cancel, &apply] {
             bar.append(button);
         }
         bar.set_halign(gtk::Align::Center);
@@ -436,6 +444,7 @@ impl CropMode {
             portrait,
             angle,
             angle_value,
+            auto,
             reset,
             apply,
             loading: Cell::new(false),
@@ -497,6 +506,21 @@ impl CropMode {
 
     fn opened(self: &Rc<Self>, editor: Rc<dyn PhotoEditor>) {
         let crop = editor.crop();
+        {
+            let mut state = self.state.borrow_mut();
+            state.editor = Some(editor);
+            state.initial = Some(crop);
+        }
+        self.show(crop);
+        self.area.grab_focus();
+    }
+
+    /// Shows `crop`: its angle, and its box over the photo straightened
+    /// by it, the ratio Free.
+    fn show(self: &Rc<Self>, crop: Crop) {
+        let Some(editor) = self.state.borrow().editor.clone() else {
+            return;
+        };
         let degrees = crop.degrees.clamp(-MAX_DEGREES, MAX_DEGREES);
         let frame = editor.crop_frame(degrees);
         let outline = Outline::new(&frame);
@@ -520,8 +544,6 @@ impl CropMode {
             });
         {
             let mut state = self.state.borrow_mut();
-            state.editor = Some(editor);
-            state.initial = Some(crop);
             state.degrees = degrees;
             state.outline = Some(outline);
             state.rect = Some(rect);
@@ -540,13 +562,48 @@ impl CropMode {
         self.loading.set(false);
         self.set_ready(true);
         self.fit_picture();
+        self.area.queue_draw();
         self.render();
-        self.area.grab_focus();
+    }
+
+    /// Auto: shows what the editor proposes for the photo, for Apply to
+    /// store or Cancel to drop. The controls wait for it, so that it
+    /// never lands on a change made since.
+    fn propose(self: &Rc<Self>) {
+        let Some(editor) = self.state.borrow().editor.clone() else {
+            return;
+        };
+        self.set_ready(false);
+        let proposal = editor.auto_crop();
+        let weak = Rc::downgrade(self);
+        let task = glib::spawn_future_local(async move {
+            let proposal = proposal.await;
+            let Some(mode) = weak.upgrade() else {
+                return;
+            };
+            mode.state.borrow_mut().proposing = None;
+            mode.set_ready(true);
+            match proposal {
+                // A print: its angle and its box.
+                Some(crop) if crop.rect.is_some() => mode.show(crop),
+                // An angle alone: as if set on the slider, which keeps
+                // the ratio and fits the box.
+                Some(crop) => mode.angle.set_value(crop.degrees),
+                None => mode
+                    .notifications
+                    .show("Auto found nothing to straighten or crop in this photo."),
+            }
+        });
+        self.state.borrow_mut().proposing = Some(task);
     }
 
     /// Applies the crop shown, if it is not the photo's already, then
     /// closes.
     pub fn apply(self: &Rc<Self>) {
+        // Not while Auto works: Enter would store the crop it replaces.
+        if self.state.borrow().proposing.is_some() {
+            return;
+        }
         let (id, crop, picture) = {
             let state = self.state.borrow();
             let (Some(id), Some(initial), Some(outline), Some(rect)) =
@@ -622,6 +679,9 @@ impl CropMode {
             if let Some(task) = state.rendering.take() {
                 task.abort();
             }
+            if let Some(task) = state.proposing.take() {
+                task.abort();
+            }
             *state = State::default();
             id
         };
@@ -650,6 +710,7 @@ impl CropMode {
         for widget in [
             self.ratio.upcast_ref::<gtk::Widget>(),
             self.angle.upcast_ref(),
+            self.auto.upcast_ref(),
             self.reset.upcast_ref(),
             self.apply.upcast_ref(),
         ] {
@@ -876,6 +937,12 @@ impl CropMode {
             }
         });
         let weak = Rc::downgrade(self);
+        self.auto.connect_clicked(move |_| {
+            if let Some(mode) = weak.upgrade() {
+                mode.propose();
+            }
+        });
+        let weak = Rc::downgrade(self);
         self.reset.connect_clicked(move |_| {
             if let Some(mode) = weak.upgrade() {
                 mode.reset();
@@ -916,7 +983,11 @@ impl CropMode {
                 return;
             };
             let grabbed = mode.grab_at(x, y).zip(mode.to_photo((x, y)));
-            let rect = mode.state.borrow().rect;
+            // Not while Auto works: its proposal would undo the drag.
+            let rect = {
+                let state = mode.state.borrow();
+                state.rect.filter(|_| state.proposing.is_none())
+            };
             match grabbed.zip(rect) {
                 Some(((grab, from), start)) => {
                     gesture.set_state(gtk::EventSequenceState::Claimed);

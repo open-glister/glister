@@ -605,7 +605,8 @@ pub trait PhotoEditor {
     /// How many pixels have each intensity, 0 to 255, in the photo
     /// before its colour adjustments: what the levels are set on.
     fn histogram(&self) -> &[u64; 256];
-    /// Shotwell's "Enhance" for the photo: what ✦ Auto sets.
+    /// What ✦ Auto sets for the photo: its levels, from its histogram,
+    /// and its shadows opened if it is dark.
     fn auto(&self) -> Colours;
     /// The photo without any edit, as Compare shows it.
     fn original(&self) -> gdk::Texture;
@@ -621,6 +622,11 @@ pub trait PhotoEditor {
     /// what the crop mode shows. Only the newest picture asked for is
     /// rendered, as with [`PhotoEditor::preview`].
     fn straightened(&self, degrees: f64) -> LocalFuture<Option<gdk::Texture>>;
+    /// What the crop mode's Auto proposes, from the photo's pixels: for a
+    /// scanned print, the angle that levels its paper and the crop to
+    /// it; for another photo, an angle alone (`rect` is `None`) when its
+    /// edges agree on one. `None` when there is nothing to propose.
+    fn auto_crop(&self) -> LocalFuture<Option<Crop>>;
     /// The photo's red-eye fixes, as the library holds them now.
     fn red_eyes(&self) -> Vec<StoredEye>;
     /// The fix of the disc `eye` of the photo shown, with its edits now.

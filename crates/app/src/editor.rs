@@ -18,7 +18,7 @@ use std::{
     sync::{Arc, Condvar, Mutex},
 };
 
-use glister_edits::{Adjustments, CropBox, Edits, MAX_STRAIGHTEN, RedEye, RgbImage};
+use glister_edits::{Adjustments, CropBox, Edits, Framing, MAX_STRAIGHTEN, RedEye, RgbImage};
 use glister_media::{
     EditingPhoto, Thumbnail, ThumbnailError, metadata::Orientation, to_stored, to_upright,
 };
@@ -72,6 +72,8 @@ struct Request {
 struct Slot {
     /// The newest preview asked for and not started yet.
     request: Option<Request>,
+    /// The crop mode's Auto was asked for: where its proposal goes.
+    proposal: Option<async_channel::Sender<Option<Crop>>>,
     /// The editor was dropped: the thread ends.
     closed: bool,
 }
@@ -82,16 +84,25 @@ struct Renderer {
     ready: Condvar,
 }
 
+/// What the editor's thread does next.
+enum Work {
+    Render(Request),
+    Propose(async_channel::Sender<Option<Crop>>),
+}
+
 impl Renderer {
-    /// The next preview to render; `None` once closed.
-    fn next(&self) -> Option<Request> {
+    /// The next thing to do; `None` once closed.
+    fn next(&self) -> Option<Work> {
         let mut slot = self.slot.lock().expect("editor slot");
         loop {
             if slot.closed {
                 return None;
             }
+            if let Some(reply) = slot.proposal.take() {
+                return Some(Work::Propose(reply));
+            }
             if let Some(request) = slot.request.take() {
-                return Some(request);
+                return Some(Work::Render(request));
             }
             slot = self.ready.wait(slot).expect("editor slot");
         }
@@ -148,14 +159,21 @@ impl Editor {
                     }
                     drop(opened);
                     let mut scaled = Scaled::default();
-                    while let Some(request) = renderer.next() {
-                        let preview = match request.picture {
-                            Picture::Edited => shown.render(&photo, request.edits),
-                            Picture::Straightened => {
-                                scaled.render(&photo, &request.edits, long_edge)
+                    while let Some(work) = renderer.next() {
+                        match work {
+                            Work::Render(request) => {
+                                let preview = match request.picture {
+                                    Picture::Edited => shown.render(&photo, request.edits),
+                                    Picture::Straightened => {
+                                        scaled.render(&photo, &request.edits, long_edge)
+                                    }
+                                };
+                                let _ = request.reply.try_send(preview);
                             }
-                        };
-                        let _ = request.reply.try_send(preview);
+                            Work::Propose(reply) => {
+                                let _ = reply.try_send(proposed_crop(&photo));
+                            }
+                        }
                     }
                 })
         };
@@ -233,6 +251,18 @@ impl PhotoEditor for Editor {
             }
             None => Box::pin(std::future::ready(None)),
         }
+    }
+
+    fn auto_crop(&self) -> LocalFuture<Option<Crop>> {
+        let (reply, receiver) = async_channel::bounded(1);
+        self.session
+            .renderer
+            .slot
+            .lock()
+            .expect("editor slot")
+            .proposal = Some(reply);
+        self.session.renderer.ready.notify_one();
+        Box::pin(async move { receiver.recv().await.ok().flatten() })
     }
 
     fn red_eyes(&self) -> Vec<StoredEye> {
@@ -367,6 +397,72 @@ impl Scaled {
         edits.apply_adjustments(&mut image);
         image
     }
+}
+
+/// The long edge Auto reads a photo at: its rules were measured there.
+const FRAMING_LONG_EDGE: u32 = 640;
+
+/// What the crop mode's Auto proposes for `photo`, from its stored pixels
+/// with no edit, small.
+fn proposed_crop(photo: &EditingPhoto) -> Option<Crop> {
+    let started = std::time::Instant::now();
+    let small = photo.scaled(&Edits::default(), FRAMING_LONG_EDGE);
+    let framing = glister_edits::auto_framing(&small);
+    glister_profiler::profile!(
+        "crop auto: {} in {:.1} ms",
+        match framing {
+            Some(Framing { print: Some(_), .. }) => "a print",
+            Some(_) => "an angle",
+            None => "nothing",
+        },
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    Some(crop_of_framing(
+        &framing?,
+        (small.width, small.height),
+        photo.stored_size(),
+        photo.orientation(),
+    ))
+}
+
+/// `framing`, found in the photo `read` large, as a crop of the photo
+/// stored `stored` large and shown in `orientation`.
+fn crop_of_framing(
+    framing: &Framing,
+    read: (u32, u32),
+    stored: (u32, u32),
+    orientation: Orientation,
+) -> Crop {
+    // A tenth of a degree, as the crop mode's slider sets.
+    let degrees = (framing.degrees * 10.0).round() / 10.0 + 0.0;
+    let mut edits = Edits {
+        straighten_degrees: (degrees != 0.0).then_some(degrees),
+        ..Edits::default()
+    };
+    if let Some(corners) = framing.print {
+        let scale = (
+            f64::from(stored.0) / f64::from(read.0.max(1)),
+            f64::from(stored.1) / f64::from(read.1.max(1)),
+        );
+        // Levelled, the paper's corners pair up along each side.
+        let mut xs = [0.0; 4];
+        let mut ys = [0.0; 4];
+        for (index, (x, y)) in corners.into_iter().enumerate() {
+            (xs[index], ys[index]) =
+                edits.point_to_geometry(stored.0, stored.1, (x * scale.0, y * scale.1));
+        }
+        xs.sort_by(f64::total_cmp);
+        ys.sort_by(f64::total_cmp);
+        let side = |low: f64, high: f64| ((low + high) / 2.0).round() as i32;
+        // The right and bottom are the last pixels kept.
+        edits.crop = Some(CropBox::new(
+            side(xs[0], xs[1]),
+            side(ys[0], ys[1]),
+            side(xs[2], xs[3]) - 1,
+            side(ys[2], ys[3]) - 1,
+        ));
+    }
+    crop_of(&edits, stored, orientation)
 }
 
 /// The picture `degrees` straightens a photo stored `stored` large into,
@@ -697,6 +793,89 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// A 400 × 280 print, darker than the bed of the 640 × 480 scan it
+    /// lies on, off its centre, turned by `degrees` clockwise.
+    fn scan(degrees: f64) -> RgbImage {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let mut pixels = Vec::new();
+        for y in 0..480 {
+            for x in 0..640 {
+                let (dx, dy) = (f64::from(x) - 330.0, f64::from(y) - 250.0);
+                let (u, v) = (dx * cos + dy * sin, dy * cos - dx * sin);
+                let value = if u.abs() > 200.0 || v.abs() > 140.0 {
+                    238.0
+                } else {
+                    90.0 + 40.0 * (0.05 * u).sin() * (0.07 * v).cos()
+                };
+                pixels.extend([value as u8; 3]);
+            }
+        }
+        RgbImage {
+            width: 640,
+            height: 480,
+            pixels,
+        }
+    }
+
+    #[test]
+    fn auto_crops_a_scanned_print_to_its_paper_in_every_orientation() {
+        for degrees in [-9.0, 4.0] {
+            let scan = scan(degrees);
+            let framing = glister_edits::auto_framing(&scan).expect("a print");
+            let edits_shown_in = |orientation| {
+                // Found in the photo read at half its stored size.
+                let crop = crop_of_framing(&framing, (640, 480), (1280, 960), orientation);
+                assert!(crop.rect.is_some(), "{orientation:?}");
+                crop_box(&crop, orientation)
+            };
+            let (straighten, crop) = edits_shown_in(Orientation::Normal);
+            assert_eq!(straighten, Some(-degrees));
+            let crop = crop.expect("cropped");
+            // The same stored pixels are kept however the photo is shown.
+            for orientation in [
+                Orientation::Rotate90,
+                Orientation::Rotate180,
+                Orientation::Rotate270,
+                Orientation::FlipHorizontal,
+                Orientation::Transpose,
+            ] {
+                let (turned_straighten, turned) = edits_shown_in(orientation);
+                assert_eq!(turned_straighten, straighten, "{orientation:?}");
+                let turned = turned.expect("cropped");
+                for (got, wanted) in [
+                    (turned.left, crop.left),
+                    (turned.top, crop.top),
+                    (turned.right, crop.right),
+                    (turned.bottom, crop.bottom),
+                ] {
+                    assert!((got - wanted).abs() <= 1, "{orientation:?} {degrees}");
+                }
+            }
+            // On the scan itself, the crop keeps the paper and nothing
+            // of the bed but a sliver along its edges.
+            let half = CropBox::new(
+                (crop.left + 1) / 2,
+                (crop.top + 1) / 2,
+                crop.right / 2,
+                crop.bottom / 2,
+            );
+            let kept = Edits {
+                straighten_degrees: straighten,
+                crop: Some(half),
+                ..Edits::default()
+            }
+            .apply_geometry(scan);
+            assert!(kept.width.abs_diff(400) <= 3, "{degrees}: {}", kept.width);
+            assert!(kept.height.abs_diff(280) <= 3, "{degrees}: {}", kept.height);
+            let bed = kept
+                .pixels
+                .chunks_exact(3)
+                .filter(|pixel| pixel[0] > 200 || pixel[0] < 20)
+                .count();
+            assert!(bed * 100 < kept.pixels.len() / 3, "{degrees}: {bed}");
         }
     }
 

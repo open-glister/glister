@@ -14,6 +14,7 @@
 //! Everything here is pure: no file, no decoding, no dependency.
 
 mod colour;
+mod framing;
 mod geometry;
 mod text;
 mod threads;
@@ -22,6 +23,7 @@ mod threads;
 mod tests;
 
 pub use colour::{Adjustments, intensities};
+pub use framing::{Framing, auto_framing};
 pub use geometry::{CropBox, MAX_STRAIGHTEN, RedEye};
 
 /// Packed 8-bit sRGB pixels, three bytes each, row after row.

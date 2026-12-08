@@ -1750,6 +1750,14 @@
   and 302 after; straightening and crop 91 and 117 before, 60 and 49 after; the colours alone
   44 and 59 before, 78 and 54 after (saturation's three cube roots a pixel are its cost: 8
   ns a pixel on one thread without it, 22 with).
+- 2026-12-08: the crop mode's Auto (#116): `glister_edits::auto_framing` reads the photo's
+  stored pixels at 640 px. A scanned print (one sheet on a plain bed: the rim gives the bed,
+  one component of at least 4 % that fills its smallest enclosing box to 97 %) is levelled
+  and cropped to its paper; any other photo gets an angle alone, when its edges agree on one
+  in three of its four quarters; otherwise nothing, and a notification says so. The
+  proposal is shown in the mode, for Apply to store or Cancel to drop. It is worked out on
+  the editor's thread (landmark `crop auto`); the detection itself takes 7 to 10 ms on a
+  640 × 480 picture (release, on battery, balanced, load average 8: not a budget number).
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

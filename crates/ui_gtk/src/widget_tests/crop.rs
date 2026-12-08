@@ -12,9 +12,9 @@ use std::{rc::Rc, time::Duration};
 use gtk::prelude::*;
 
 use super::{
-    CTRL, EDITED_SIZE, NONE, SmallLibrary, button_labelled, click, descendants, generate_items,
-    header_button, label_shown, open_first_photo, press_escape, press_shortcut, run_for,
-    shown_timeline, small_window, viewer_shown,
+    AUTO_CROP, CTRL, EDITED_SIZE, NONE, SmallLibrary, button_labelled, click, descendants,
+    generate_items, header_button, label_shown, open_first_photo, press_escape, press_shortcut,
+    run_for, shown_timeline, small_window, viewer_shown,
 };
 use crate::source::{MediaKind, TimelineItem};
 
@@ -167,6 +167,45 @@ fn undoing_a_rotation_under_the_mode_closes_it_storing_nothing() {
     assert!(!label_shown(&root, TITLE));
     assert!(viewer_shown(&root));
     assert!(library.crops_stored.borrow().is_empty());
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn auto_shows_its_proposal_and_apply_stores_it() {
+    let library = Rc::new(SmallLibrary::new(photos()));
+    let (window, root) = small_window(Rc::clone(&library));
+    open_first_photo(&root);
+    button_labelled(&root, TITLE).expect("⌗").emit_clicked();
+    run_for(Duration::from_millis(100));
+    control::<gtk::DropDown>(&root).set_selected(2);
+    run_for(Duration::from_millis(50));
+
+    button_labelled(&root, "Auto").expect("Auto").emit_clicked();
+    run_for(Duration::from_millis(100));
+    // The print's own shape: no ratio constrains it. Nothing is stored
+    // until Apply.
+    assert_eq!(control::<gtk::DropDown>(&root).selected(), 0);
+    assert_eq!(control::<gtk::Scale>(&root).value(), AUTO_CROP.degrees);
+    assert!(library.crops_stored.borrow().is_empty());
+
+    button_labelled(&root, "Apply")
+        .expect("Apply")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    let stored = library.crops_stored.borrow().clone();
+    assert_eq!(stored.len(), 1);
+    let (_, crop) = stored[0];
+    assert_eq!(crop.degrees, AUTO_CROP.degrees);
+    let (rect, wanted) = (crop.rect.expect("a box"), AUTO_CROP.rect.expect("a box"));
+    for (got, wanted) in [
+        (rect.x, wanted.x),
+        (rect.y, wanted.y),
+        (rect.width, wanted.width),
+        (rect.height, wanted.height),
+    ] {
+        assert!((got - wanted).abs() < 1e-6);
+    }
     window.close();
     run_for(Duration::from_millis(50));
 }

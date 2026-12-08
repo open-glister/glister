@@ -34,12 +34,12 @@ use crate::{
         DuplicateGroup, DuplicateRemoval, EditsChanged, EmbeddedVideo, Event, EventId,
         EventsChanged, ExportFailure, ExportMetadata, ExportProgress, ExportReport, ExportSettings,
         FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles,
-        HeavyItem, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId,
-        LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail, OrganiseProgress,
-        OrganiseReport, PhotoEditor, PhotoRescaling, RemovedDuplicates, Rotated, ScannedFile,
-        ShotwellLibrary, ShotwellSearch, ShownEye, ShrinkProgress, ShrinkReport, StoredDate,
-        StoredEdits, StoredEye, StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoEdit,
-        VideoRescaling,
+        FractionRect, HeavyItem, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails,
+        ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
+        OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling, RemovedDuplicates, Rotated,
+        ScannedFile, ShotwellLibrary, ShotwellSearch, ShownEye, ShrinkProgress, ShrinkReport,
+        StoredDate, StoredEdits, StoredEye, StoredOrientation, Tag, TagId, TimelineItem, Turn,
+        VideoEdit, VideoRescaling,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -449,6 +449,18 @@ struct TestEditor {
 /// The size of the test editor's photos' pixels.
 const EDITED_SIZE: (u32, u32) = (400, 300);
 
+/// What the test editor's Auto proposes in the crop mode: a print.
+const AUTO_CROP: Crop = Crop {
+    degrees: -2.5,
+    rect: Some(FractionRect {
+        x: 0.1,
+        y: 0.2,
+        width: 0.5,
+        height: 0.6,
+    }),
+    stored: EDITED_SIZE,
+};
+
 /// A plain 4 × 3 picture.
 fn plain_texture(level: u8) -> gdk::Texture {
     gdk::MemoryTexture::new(
@@ -505,6 +517,10 @@ impl PhotoEditor for TestEditor {
 
     fn straightened(&self, _degrees: f64) -> LocalFuture<Option<gdk::Texture>> {
         ready(Some(plain_texture(120)))
+    }
+
+    fn auto_crop(&self) -> LocalFuture<Option<Crop>> {
+        ready(Some(AUTO_CROP))
     }
 
     fn red_eyes(&self) -> Vec<StoredEye> {
