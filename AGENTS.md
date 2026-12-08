@@ -259,7 +259,10 @@ and never write their names, places or other details into the repository.
 
 Agents run on the maintainer's working computer. Run heavy local jobs (test
 library generation, thumbnail warm-ups, benchmarks, long test runs) under
-`nice -n 19 ionice -c3`, and cap their threads to half the cores. Measure
+`nice -n 19 ionice -c3`, and always leave at least 4 physical cores free:
+at most as many threads as the machine's physical cores minus 4 (12 on the
+laptop and Ulmus, 8 on the workstation), all jobs running at once counted
+together. Never load the machine on purpose to provoke a timing bug. Measure
 performance only when the machine is otherwise idle. Report the load, the
 power source (AC or battery) and the power profile with every number, and
 never compare numbers taken on different power states without saying so.
