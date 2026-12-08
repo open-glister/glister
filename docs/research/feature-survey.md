@@ -171,8 +171,9 @@ scope for a family library).
 
 ## 3. Decisions for the maintainer
 
-1. **D1 Ratings and flags.** Keep favourites only. Import Shotwell's ~80 flags and 2 ratings as a
-   database-only album "Flagged in Shotwell", so nothing is lost and no file tag is invented.
+1. **D1 Ratings and flags.** Keep favourites only. The Shotwell import makes a flagged or
+   five-star photo a favourite and hides a rejected one; Shotwell's flags and rating stay
+   verbatim in the import mapping, so nothing is lost and no file tag is invented.
 2. **D2 Tag hierarchy.** Yes in the data model now (parent id), flat display at first; mirror as
    `dc:subject` leaf + `lr:hierarchicalSubject` path, the de-facto standard read by LrC, digiKam, darktable.
 3. **D3 Alpha definition.** Alpha = M0–M3 plus export (with strip-location), slideshow, batch date/time fix,

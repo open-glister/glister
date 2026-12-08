@@ -267,7 +267,8 @@
   `selection: 50000 selected` 0.5–0.7 ms, `view: collection switched` 0.9–2.0 ms, first paint
   29–58 ms against Photos' 22–25 ms in the same run (the first opening lays out 1,500
   favourites and loads their thumbnails). Not done: album covers (no albums overview yet),
-  the inspector's album chips, undo (#16), the "Flagged in Shotwell" album.
+  the inspector's album chips, undo (#16). (No "Flagged in Shotwell" album: #22 settled on
+  the import's mapping, flagged or five-star to favourite.)
 - 2026-12-03: the Trash (#13, branch `trash`, on `favourites`), no migration (reading the Trash
   takes 1.2 ms and the 30-day check 2.5 ms at 50,000 items without an index). Delete, the
   header's trash button or the context menu moves the selection, or the picture viewed, to the
