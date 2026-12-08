@@ -1758,6 +1758,13 @@
   proposal is shown in the mode, for Apply to store or Cancel to drop. It is worked out on
   the editor's thread (landmark `crop auto`); the detection itself takes 7 to 10 ms on a
   640 × 480 picture (release, on battery, balanced, load average 8: not a budget number).
+  Reviewed once by gpt-6.2-astra xhigh: 1 fix (Enter waits for Auto), 2 declined (a print
+  whose white border is as light as the bed is cropped to its picture; the portrait and
+  landscape toggles stay sensitive while Auto works, some milliseconds).
+- 2026-12-08: `v0.1.0-alpha.9` released (#115, #116), built by the release workflow for amd64
+  and arm64, installed on the maintainer's laptop. The Shotwell edits set aside in the
+  private export are all still in his library as imported, none replaced by a Glister edit,
+  and the new reader converts every one with nothing left out.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
