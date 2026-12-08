@@ -4,7 +4,9 @@
 //! A face crop in a circle. The crop is made off the GTK thread by the
 //! [`PeopleSource`]; the avatar asks for it when given a face, keeps it
 //! while the face stays the same, and drops the request when given
-//! another face or destroyed.
+//! another face or destroyed. When the crops may be out of date
+//! ([`forget_all`]), it asks again by itself: at once if on screen, else
+//! when it next is.
 
 use std::{
     cell::{Cell, RefCell},
@@ -25,6 +27,8 @@ mod imp {
         /// The [`super::forget_all`] generation the crop was asked in.
         pub(super) generation: Cell<u64>,
         pub(super) task: RefCell<Option<glib::JoinHandle<()>>>,
+        /// Who cuts the crops, once a face was shown.
+        pub(super) source: RefCell<Option<Rc<dyn PeopleSource>>>,
     }
 
     #[glib::object_subclass]
@@ -67,6 +71,12 @@ mod imp {
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
             self.picture.allocate(width, height, baseline, None);
         }
+
+        fn map(&self) {
+            self.parent_map();
+            // Forgotten while off screen.
+            self.obj().show_again();
+        }
     }
 }
 
@@ -74,10 +84,26 @@ thread_local! {
     static GENERATION: Cell<u64> = const { Cell::new(0) };
 }
 
-/// The crops shown may be out of date (a photo turned): the next
-/// [`FaceAvatar::show`] asks for its crop again, even for the same face.
+/// The crops shown may be out of date (a photo turned or edited): the
+/// avatars on screen ask for theirs again now, the others when they next
+/// are on screen or are given a face, even the same.
 pub fn forget_all() {
     GENERATION.with(|generation| generation.set(generation.get() + 1));
+    let mut widgets = gtk::Window::list_toplevels();
+    while let Some(widget) = widgets.pop() {
+        if !widget.is_mapped() {
+            continue;
+        }
+        if let Some(avatar) = widget.downcast_ref::<FaceAvatar>() {
+            avatar.show_again();
+            continue;
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            child = current.next_sibling();
+            widgets.push(current);
+        }
+    }
 }
 
 glib::wrapper! {
@@ -100,17 +126,23 @@ impl FaceAvatar {
     pub fn show(&self, source: &Rc<dyn PeopleSource>, face: Option<FaceRef>) {
         let imp = self.imp();
         let generation = GENERATION.with(Cell::get);
-        if imp.face.get() == face && imp.generation.replace(generation) == generation {
+        let same_face = imp.face.get() == face;
+        if same_face && imp.generation.get() == generation {
             return;
         }
+        imp.generation.set(generation);
         if let Some(task) = imp.task.take() {
             task.abort();
         }
         imp.face.set(face);
-        imp.picture.set_paintable(None::<&gtk::gdk::Paintable>);
+        // The same face keeps its crop until the new one comes.
+        if !same_face {
+            imp.picture.set_paintable(None::<&gtk::gdk::Paintable>);
+        }
         let Some(face) = face else {
             return;
         };
+        imp.source.replace(Some(Rc::clone(source)));
         let crop = source.face_image(face);
         let weak = self.downgrade();
         imp.task.replace(Some(glib::spawn_future_local(async move {
@@ -120,6 +152,15 @@ impl FaceAvatar {
                 avatar.imp().task.take();
             }
         })));
+    }
+
+    /// Asks for the crop of the face shown again, if [`forget_all`] was
+    /// called since it was asked for.
+    fn show_again(&self) {
+        let source = self.imp().source.borrow().clone();
+        if let Some(source) = source {
+            self.show(&source, self.imp().face.get());
+        }
     }
 
     /// The face shown, if any.

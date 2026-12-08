@@ -1648,6 +1648,8 @@ struct FakePeople {
     hold: RefCell<Option<async_channel::Receiver<()>>>,
     /// Says that People changed, after each change.
     changed: (async_channel::Sender<()>, async_channel::Receiver<()>),
+    /// Every face whose crop was asked for, in order.
+    crops: RefCell<Vec<FaceId>>,
 }
 
 impl FakePeople {
@@ -1695,6 +1697,7 @@ impl FakePeople {
             changes: Rc::default(),
             hold: RefCell::default(),
             changed: async_channel::unbounded(),
+            crops: RefCell::default(),
         }
     }
 }
@@ -1759,7 +1762,8 @@ impl PeopleSource for FakePeople {
         ready(Ok(faces))
     }
 
-    fn face_image(&self, _face: FaceRef) -> LocalFuture<Option<gdk::Texture>> {
+    fn face_image(&self, face: FaceRef) -> LocalFuture<Option<gdk::Texture>> {
+        self.crops.borrow_mut().push(face.id);
         let texture = gdk::MemoryTexture::new(
             2,
             2,

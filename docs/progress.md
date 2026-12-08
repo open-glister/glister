@@ -1765,6 +1765,13 @@
   and arm64, installed on the maintainer's laptop. The Shotwell edits set aside in the
   private export are all still in his library as imported, none replaced by a Glister edit,
   and the new reader converts every one with nothing left out.
+- 2026-12-08, after alpha.9: widget tests wait for the frames a change needs (#107: the Add
+  menu opened on a button the next layout folded away, which hid it; `run_for` now waits
+  until each window drew two frames). Face crops after a rotation: since a face grid keeps
+  the faces that did not change, its avatars were never shown again, so never cut again;
+  an avatar now asks for its crop again by itself, at once if on screen, else when it next
+  is (`face_avatar::forget_all`). Heavy jobs leave four physical cores free (`AGENTS.md`,
+  `tools/isolated`). Open decision: #119, the library keeps nothing of Shotwell's.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

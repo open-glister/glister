@@ -12,10 +12,14 @@ use std::{rc::Rc, time::Duration};
 use gtk::prelude::*;
 
 use super::{
-    CTRL, NONE, SHRUNK_FILES, SmallLibrary, click, descendants, dialog_button, generate_items,
-    label_shown, open_first_photo, press_shortcut, run_for, shown_timeline, small_window,
+    CTRL, FakePeople, NONE, SHRUNK_FILES, SmallLibrary, click, descendants, dialog_button,
+    generate_items, label_shown, open_first_photo, open_people, people_window_with, press_shortcut,
+    run_for, select_adas_second_face, shown_timeline, small_window,
 };
-use crate::source::{ItemId, LibraryChange, MediaKind, Turn, VideoEdit};
+use crate::{
+    people_source::FaceId,
+    source::{ItemId, LibraryChange, MediaKind, Turn, VideoEdit},
+};
 
 /// The drawable buttons that rotate left and right, in that order.
 fn rotate_buttons(root: &gtk::Widget) -> (gtk::Button, gtk::Button) {
@@ -243,6 +247,42 @@ fn the_viewer_rotates_the_video_it_shows_once_agreed() {
         [(vec![video], VideoEdit::Turn(Turn::Right))]
     );
     assert!(library.rotations.borrow().is_empty());
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_persons_faces_are_cut_again_once_one_of_their_photos_was_rotated() {
+    let mut items = generate_items(20, 7);
+    for item in &mut items {
+        item.kind = MediaKind::Photo;
+    }
+    let people = Rc::new(FakePeople::new(&items));
+    let library = Rc::new(SmallLibrary::new(items));
+    let (window, root) = people_window_with(Rc::clone(&people), Rc::clone(&library), None);
+    open_people(&root);
+    select_adas_second_face(&root);
+    // Her photos, in place of her faces: the second is turned there.
+    let toggle = |label: &str| {
+        descendants::<gtk::ToggleButton>(&root)
+            .into_iter()
+            .find(|button| button.is_drawable() && button.label().as_deref() == Some(label))
+            .expect(label)
+    };
+    toggle("Photos").set_active(true);
+    run_for(Duration::from_millis(100));
+    click(&shown_timeline(&root), 1, NONE);
+    people.crops.borrow_mut().clear();
+    assert!(press_shortcut(&window, "<Control>r"));
+    run_for(Duration::from_millis(200));
+    assert_eq!(library.rotations.borrow().len(), 1);
+
+    // Back on her faces, which are the same: their crops, cut from the
+    // photo as it was shown, are asked for again all the same.
+    toggle("Faces").set_active(true);
+    run_for(Duration::from_millis(200));
+    let asked = people.crops.borrow().clone();
+    assert!(asked.contains(&FaceId(2)), "the face of the photo turned");
     window.close();
     run_for(Duration::from_millis(50));
 }
