@@ -748,7 +748,7 @@ eventcover {
     font-weight: bold;
 }
 
-/* A warning in a settings card: what an action does to the originals. */
+/* A warning in a setting: what an action does to the originals. */
 .settings-warning {
     color: @warning_color;
     font-weight: bold;

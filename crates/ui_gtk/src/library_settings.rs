@@ -108,7 +108,7 @@ fn report_text(report: &OrganiseReport) -> Option<String> {
 
 /// The Library section of the settings.
 pub struct LibrarySettings {
-    /// The section: its heading and its cards.
+    /// The section: its heading and its settings.
     pub widget: gtk::Box,
     source: Rc<dyn LibrarySource>,
     notifications: Notifications,
@@ -137,11 +137,7 @@ pub struct LibrarySettings {
 }
 
 impl LibrarySettings {
-    pub fn new(
-        source: Rc<dyn LibrarySource>,
-        notifications: &Notifications,
-        heading: gtk::Label,
-    ) -> Rc<Self> {
+    pub fn new(source: Rc<dyn LibrarySource>, notifications: &Notifications) -> Rc<Self> {
         // A path field and its button, as a file chooser shows them; the
         // path can be selected and copied, not typed.
         let folder = gtk::Entry::new();
@@ -160,7 +156,6 @@ impl LibrarySettings {
         let found = label("", "scan-status");
         found.set_visible(false);
         let folder_card = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        folder_card.add_css_class("settings-card");
         folder_card.append(&label("Library folder", "settings-title"));
         folder_card.append(&path_row);
         folder_card.append(&label(
@@ -191,7 +186,7 @@ impl LibrarySettings {
         let status = label("", "scan-status");
         status.set_visible(false);
         let mode_card = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        mode_card.add_css_class("settings-card");
+        mode_card.append(&label("Your files", "settings-title"));
         mode_card.append(&leave);
         mode_card.append(&label(
             "Glister never moves or renames a file in the library. Imports are still copied \
@@ -208,10 +203,10 @@ impl LibrarySettings {
         mode_card.append(&moving);
         mode_card.append(&status);
 
-        let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        widget.append(&heading);
-        widget.append(&folder_card);
-        widget.append(&mode_card);
+        let widget = crate::settings_window::section(
+            "Library",
+            &[folder_card.upcast_ref(), mode_card.upcast_ref()],
+        );
 
         let page = Rc::new(Self {
             widget,

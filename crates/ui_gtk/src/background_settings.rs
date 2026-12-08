@@ -84,7 +84,6 @@ pub(crate) fn background_card(
         names.append(&label);
     }
     let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    card.add_css_class("settings-card");
     card.append(&title);
     card.append(&intro);
     card.append(&scale);

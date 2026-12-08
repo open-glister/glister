@@ -135,7 +135,6 @@ pub(crate) fn rescaling_card(
     edge_row.append(&edge_value);
 
     let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    card.add_css_class("settings-card");
     card.append(&title);
     card.append(&intro);
     card.append(&crate::settings_window::warning(

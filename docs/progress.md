@@ -1657,6 +1657,11 @@
   row, and the viewer playing the trimmed file after an undo (as for a turn).
   Untested on real phone files: an iPhone `.mov` with Apple's timed-metadata tracks (`mebx`) may
   make ffmpeg refuse the copy, which keeps the video and says why.
+- 2026-12-08: Settings is flat, as Sustain's: no card frames, each section a heading over its
+  settings (`settings_window::section`), the library's management mode titled "Your files". A
+  tab is as tall as its content, up to the main window's height, then scrolls (was a fixed
+  640 px). Review declined: the cap is taken when Settings opens, not when the main window
+  resizes under it.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

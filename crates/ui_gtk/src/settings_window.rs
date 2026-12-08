@@ -42,9 +42,6 @@ use crate::{
 /// The window's width, in pixels: every tab is laid out for it.
 const WIDTH: i32 = 600;
 
-/// The tallest a tab's content is shown before it scrolls, in pixels.
-const MAX_HEIGHT: i32 = 640;
-
 /// The size of the icon above each tab's name.
 const TAB_ICON_SIZE: i32 = 32;
 
@@ -135,7 +132,7 @@ fn switch_row(title: &str) -> (gtk::Box, gtk::Switch) {
     (row, switch)
 }
 
-/// A warning in a card: an icon and `text`, in the theme's warning
+/// A warning in a setting: an icon and `text`, in the theme's warning
 /// colour.
 pub(crate) fn warning(text: &str) -> gtk::Box {
     let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
@@ -159,11 +156,18 @@ fn explanation(text: &str) -> gtk::Label {
     label
 }
 
-fn heading(text: &str) -> gtk::Label {
-    let label = gtk::Label::new(Some(text));
-    label.add_css_class("people-heading");
-    label.set_xalign(0.0);
-    label
+/// A section of a tab: its heading `title` above `settings`, laid flat
+/// on the window as Sustain's are, with no card around them.
+pub(crate) fn section(title: &str, settings: &[&gtk::Widget]) -> gtk::Box {
+    let heading = gtk::Label::new(Some(title));
+    heading.add_css_class("people-heading");
+    heading.set_xalign(0.0);
+    let section = gtk::Box::new(gtk::Orientation::Vertical, 16);
+    section.append(&heading);
+    for setting in settings {
+        section.append(*setting);
+    }
+    section
 }
 
 /// `told`, shared between the tabs: see [`forward`].
@@ -310,7 +314,6 @@ fn setting_card(
 ) -> gtk::Box {
     let (row, switch) = switch_row(title);
     let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    card.add_css_class("settings-card");
     card.append(&row);
     card.append(&explanation(text));
     let changed = Rc::new(changed);
@@ -520,6 +523,9 @@ pub struct SettingsWindow {
     handler: RefCell<Option<glib::SignalHandlerId>>,
     status: gtk::Label,
     delete: gtk::Button,
+    /// Each tab's scroller: a tab shows whole up to the main window's
+    /// height, and scrolls beyond.
+    scrollers: Vec<gtk::ScrolledWindow>,
     _library: Rc<LibrarySettings>,
     _rescaling: [RescalingCard; 2],
 }
@@ -566,7 +572,6 @@ impl SettingsWindow {
         delete.set_halign(gtk::Align::Start);
 
         let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        card.add_css_class("settings-card");
         card.append(&row);
         card.append(&explanation(
             "Glister finds and groups faces locally, on this computer: no photo or face \
@@ -575,7 +580,7 @@ impl SettingsWindow {
         card.append(&status);
         card.append(&delete);
 
-        let library = LibrarySettings::new(Rc::clone(&source), notifications, heading("Library"));
+        let library = LibrarySettings::new(Rc::clone(&source), notifications);
         let rescaled = Rc::new(rescaled);
         let rescaling = [
             rescaling_card(&source, notifications, {
@@ -588,47 +593,56 @@ impl SettingsWindow {
         // Each tab as tall as its content, the width the window's own.
         stack.set_hhomogeneous(false);
         stack.set_vhomogeneous(false);
+        let mut scrollers = Vec::new();
         for tab in Tab::ALL {
-            let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            let content = gtk::Box::new(gtk::Orientation::Vertical, 24);
             content.add_css_class("settings-page");
             match tab {
                 Tab::Library => {
                     content.append(&library.widget);
-                    content.append(&heading("Background work"));
-                    content.append(&background_card(&source, notifications));
+                    content.append(&section(
+                        "Background work",
+                        &[background_card(&source, notifications).upcast_ref()],
+                    ));
                 }
                 Tab::Browsing => {
-                    content.append(&heading("Thumbnails"));
-                    content.append(&browsing_card(&source, notifications, forward(&play)));
-                    content.append(&heading("Viewer"));
-                    content.append(&viewer_card(&source, notifications, forward(&blurred)));
+                    content.append(&section(
+                        "Thumbnails",
+                        &[browsing_card(&source, notifications, forward(&play)).upcast_ref()],
+                    ));
+                    content.append(&section(
+                        "Viewer",
+                        &[viewer_card(&source, notifications, forward(&blurred)).upcast_ref()],
+                    ));
                 }
                 Tab::Export => {
-                    content.append(&heading("Export"));
-                    content.append(&location_card(&source, notifications, forward(&location)));
-                    content.append(&metadata_card(
-                        &source,
-                        notifications,
-                        forward(&all_metadata),
+                    content.append(&section(
+                        "Export",
+                        &[
+                            location_card(&source, notifications, forward(&location)).upcast_ref(),
+                            metadata_card(&source, notifications, forward(&all_metadata))
+                                .upcast_ref(),
+                            export_card(&source, notifications).upcast_ref(),
+                        ],
                     ));
-                    content.append(&export_card(&source, notifications));
                 }
                 Tab::HeavyFiles => {
-                    content.append(&heading("Rescaling"));
-                    for card in &rescaling {
-                        content.append(&card.widget);
-                    }
+                    let cards: Vec<&gtk::Widget> = rescaling
+                        .iter()
+                        .map(|card| card.widget.upcast_ref())
+                        .collect();
+                    content.append(&section("Rescaling", &cards));
                 }
                 Tab::Recognition => {
-                    content.append(&heading("Tag suggestions"));
-                    content.append(&suggestions_card(
-                        &source,
-                        notifications,
-                        forward(&suggestions),
+                    content.append(&section(
+                        "Tag suggestions",
+                        &[
+                            suggestions_card(&source, notifications, forward(&suggestions))
+                                .upcast_ref(),
+                        ],
                     ));
                     if people.is_some() {
-                        content.append(&heading("People"));
-                        content.append(&card);
+                        content.append(&section("People", &[card.upcast_ref()]));
                     }
                 }
                 Tab::About => content.append(&about()),
@@ -636,9 +650,9 @@ impl SettingsWindow {
             let scroller = gtk::ScrolledWindow::new();
             scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
             scroller.set_propagate_natural_height(true);
-            scroller.set_max_content_height(MAX_HEIGHT);
             scroller.set_child(Some(&content));
             stack.add_named(&scroller, Some(tab.name()));
+            scrollers.push(scroller);
         }
         let window = gtk::Window::builder()
             .title("Settings")
@@ -668,6 +682,7 @@ impl SettingsWindow {
             handler: RefCell::default(),
             status,
             delete,
+            scrollers,
             _library: library,
             _rescaling: rescaling,
         });
@@ -766,6 +781,16 @@ impl SettingsWindow {
         glister_profiler::profile!("settings: shown on {}", tab.name());
         if let Some((_, button)) = self.tabs.iter().find(|(known, _)| *known == tab) {
             button.set_active(true);
+        }
+        // As tall as the tab's content, up to the main window's height.
+        if let (Some(parent), Some(strip)) = (self.window.transient_for(), self.window.titlebar()) {
+            let (_, strip_height, _, _) = strip.measure(gtk::Orientation::Vertical, -1);
+            let tallest = parent.height() - strip_height;
+            if tallest > 0 {
+                for scroller in &self.scrollers {
+                    scroller.set_max_content_height(tallest);
+                }
+            }
         }
         self.window.present();
     }
