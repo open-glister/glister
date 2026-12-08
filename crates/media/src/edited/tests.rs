@@ -90,11 +90,15 @@ fn orientations_map_points_both_ways() {
 fn face_boxes_follow_the_edits_both_ways() {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("photo.jpg");
-    // Turned a quarter clockwise by its file; Shotwell shows it turned the
-    // other way, straightened and cropped.
+    // Turned a quarter clockwise by its file; the library shows it turned
+    // the other way, straightened and cropped.
     photo(&path, Orientation::Rotate90);
-    let edited = Edited::from_shotwell(
-        "[straighten]\nangle=4\n[crop]\nleft=20\ntop=10\nright=219\nbottom=149\n",
+    let edited = Edited::new(
+        Edits {
+            straighten_degrees: Some(4.0),
+            crop: Some(glister_edits::CropBox::new(20, 10, 219, 149)),
+            ..Edits::default()
+        },
         Orientation::Rotate270,
     )
     .expect("edits");

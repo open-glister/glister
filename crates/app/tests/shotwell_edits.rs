@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Shotwell's edits from end to end (#29): a synthetic Shotwell library
+//! Shotwell's edits from end to end (#29, #115): a synthetic Shotwell library
 //! whose photo was straightened, cropped and adjusted there, imported, then
 //! shown as the window shows it: the timeline's aspect ratio, the
 //! thumbnail and the viewer's picture are the edited photo's, faces mode
@@ -203,8 +203,11 @@ fn shotwell_edits_show_in_the_timeline_thumbnail_and_viewer() {
 
     // Faces mode: the face where the edits moved it, and a face drawn on
     // the edited picture stored in the original's frame.
-    let frames = glister_media::Edited::from_shotwell(
-        "[straighten]\nangle=3\n[crop]\nleft=40\ntop=120\nright=339\nbottom=319\n",
+    let frames = glister_media::Edited::new(
+        glister_shotwell_import::edits::convert(
+            "[straighten]\nangle=3\n[crop]\nleft=40\ntop=120\nright=339\nbottom=319\n",
+        )
+        .edits,
         Orientation::Rotate90,
     )
     .expect("edits")

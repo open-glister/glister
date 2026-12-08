@@ -4,7 +4,7 @@
 //! XMP packet reading: simple properties (in attribute or element form) and
 //! the GContainer directory, matched by namespace URI.
 
-use glister_shotwell_edits::{Adjustments, CropBox, Edits, RedEye};
+use glister_edits::{Adjustments, CropBox, Edits, RedEye};
 
 use super::{CaptureTime, Orientation};
 
@@ -16,8 +16,9 @@ pub(crate) const NS_TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
 pub(crate) const NS_PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
 pub(crate) const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
 pub(crate) const NS_LIGHTROOM: &str = "http://ns.adobe.com/lightroom/1.0/";
-/// Glister's namespace, where it writes a photo's edits.
-const NS_GLISTER: &str = "https://open-glister.github.io/glister/ns/edits/1.0/";
+/// Glister's namespace, where it writes a photo's edits. Version 1.0
+/// held Shotwell's units (before #115): its values are not read.
+const NS_GLISTER: &str = "https://open-glister.github.io/glister/ns/edits/2.0/";
 const NS_XML: &str = "http://www.w3.org/XML/1998/namespace";
 /// Adobe gain map namespace used by Ultra HDR.
 pub(crate) const NS_HDRGM: &str = "http://ns.adobe.com/hdr-gain-map/1.0/";
@@ -255,12 +256,12 @@ impl Xmp {
             .filter(|description| !description.trim().is_empty())
     }
 
-    /// The edits an XMP sidecar states under Glister's namespace, as
-    /// Shotwell's `transformations` text: `glister:Straighten` in degrees,
-    /// `glister:Crop` (`left top right bottom`), `glister:RedEyes`
-    /// (`x,y,radius` separated by spaces) and the colour sliders. A value
-    /// that does not read, or lies out of Shotwell's range, is left out;
-    /// `None` when no edit is left.
+    /// The edits an XMP sidecar states under Glister's namespace, as the
+    /// text the library keeps (`Edits::to_text`): `glister:Straighten` in
+    /// degrees, `glister:Crop` (`left top right bottom`),
+    /// `glister:RedEyes` (`x,y,radius` separated by spaces) and the colour
+    /// sliders. A value that does not read is left out, and one out of
+    /// its range brought back in; `None` when no edit is left.
     pub(crate) fn sidecar_edits(&self) -> Option<String> {
         let value = |name| self.property(NS_GLISTER, name);
         let integers = |text: &str, separator: char| -> Option<Vec<i32>> {
@@ -315,10 +316,7 @@ impl Xmp {
             }
         }
         edits.adjustments = adjusted.then_some(adjustments);
-        // Through Shotwell's text and back: its reading leaves out any
-        // value out of its range.
-        let (edits, _) = Edits::from_shotwell(&edits.to_shotwell());
-        (!edits.is_empty()).then(|| edits.to_shotwell())
+        Some(edits.to_text()).filter(|text| !text.is_empty())
     }
 }
 

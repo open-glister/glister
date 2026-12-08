@@ -1722,6 +1722,34 @@
   alpha holds every feature; a beta is an alpha used daily for a month; stable after three.
 - Research for #115: [native colour handling and Shotwell's stored edits](research/edit-engine.md),
   with synthetic RGB reference values for the replacement importer.
+- 2026-12-08: Glister's own edit engine (#115): `crates/edits` replaces the Shotwell port,
+  which is deleted with its LGPL text, its `NOTICE` section, About's credit and the README's
+  mention. The engine works in linear light on floats and rounds once: exposure in stops and
+  the white balance as channel gains; then the tone (levels, contrast, shadows, highlights)
+  as one gain for a pixel's three channels, read from its brightest, so hue and saturation
+  stay; then saturation in OKLab. Its own Auto (levels from the histogram, shadows opened on
+  a dark photo) and red-eye fix. The geometry keeps the format's facts (straightening onto
+  the canvas holding the whole turned picture, crop box in that canvas), so the crop mode is
+  unchanged. Edits are kept as `glister-edits 2` text and under the sidecar's namespace
+  version 2.0: text and sidecar values of the old form (Shotwell's units) read as no edit.
+  The Edit card's sliders all run from -100 to 100.
+  Shotwell's edits are converted **when read** (`glister_shotwell_import::edits`), not at
+  import as first planned: an existing library shows them without importing again, and
+  there is no schema change. Straightening, crop and levels are kept as they are; each slider
+  goes through a table of numbers fitted on a synthetic picture (grey ramp and colour
+  patches) against the port's renderings before it was deleted; Shotwell's Highlights and
+  Temperature each move two of Glister's sliders. Fit on that picture, RMS of 8-bit values:
+  levels under 1 for ordinary points, exposure under 3, shadows 1 to 6 (9 at Shotwell's
+  maximum), highlights 1 to 7 down to -24, saturation 3 to 11, contrast 4 to 13 (21 at
+  -16), temperature and tint poor (Shotwell's are additive shifts; 4 to 32). Red-eye fixes
+  are not converted, and external-editor copies not used: the import summary counts both.
+  The synthetic Shotwell database declares its tables from the format's facts.
+  Cost (example `edits_cost`, 24 MP JPEG straightened, cropped, every slider set; AC,
+  balanced, load average about 4 from other work, old and new run back to back twice, ms):
+  viewer edited 448 and 408 before, 394 and 338 after; 672 px copy 353 and 349 before, 321
+  and 302 after; straightening and crop 91 and 117 before, 60 and 49 after; the colours alone
+  44 and 59 before, 78 and 54 after (saturation's three cube roots a pixel are its cost: 8
+  ns a pixel on one thread without it, 22 with).
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

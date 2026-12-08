@@ -9,7 +9,8 @@
 //!
 //! Every change shows at once, rendered off the GTK thread
 //! ([`PhotoEditor::preview`]), and is stored once the slider rests: each
-//! one is a step Ctrl+Z undoes. ✦ Auto sets Shotwell's "Enhance". Compare
+//! one is a step Ctrl+Z undoes. ✦ Auto sets the levels and opens the shadows
+//! from the histogram ([`PhotoEditor::auto`]). Compare
 //! shows the photo without any edit while it is held. Revert clears every
 //! edit after a confirmation, and can be undone too. Done and Esc close the
 //! card: there is nothing to save.
@@ -50,6 +51,9 @@ enum Slider {
     Saturation,
 }
 
+/// Every slider's values: 0 is at rest.
+const SLIDER_RANGE: (f64, f64) = (-100.0, 100.0);
+
 impl Slider {
     fn label(self) -> &'static str {
         match self {
@@ -60,15 +64,6 @@ impl Slider {
             Slider::Temperature => "Temperature",
             Slider::Tint => "Tint",
             Slider::Saturation => "Saturation",
-        }
-    }
-
-    /// Its values, as Shotwell's slider has them.
-    fn range(self) -> (f64, f64) {
-        match self {
-            Slider::Highlights => (-32.0, 0.0),
-            Slider::Shadows => (0.0, 32.0),
-            _ => (-16.0, 16.0),
         }
     }
 
@@ -219,7 +214,7 @@ impl EditCard {
         levels.update_property(&[gtk::accessible::Property::Label("Levels")]);
 
         let make = |slider: Slider| {
-            let (low, high) = slider.range();
+            let (low, high) = SLIDER_RANGE;
             let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, low, high, 1.0);
             scale.set_draw_value(false);
             scale.set_hexpand(true);
@@ -229,7 +224,7 @@ impl EditCard {
             // Centred on rest: no fill from one end.
             scale.set_has_origin(false);
             let value = gtk::Label::new(Some("0"));
-            value.set_width_chars(3);
+            value.set_width_chars(4);
             value.set_xalign(1.0);
             value.add_css_class("numeric");
             value.add_css_class("dim-label");

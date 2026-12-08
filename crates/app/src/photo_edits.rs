@@ -33,8 +33,14 @@ pub(crate) fn read(store: &LibraryStore) -> StoreResult<HashMap<MediaItemId, Edi
 /// any other.
 pub(crate) fn shown(photo: &glister_library_store::EditedPhoto) -> Option<EditedPhoto> {
     let orientation = Orientation::from_exif(u32::from(photo.orientation.exif()))?;
+    // Shotwell's edits are shown as the Glister edits that come closest.
+    let edits = if photo.shotwell {
+        glister_shotwell_import::edits::convert(&photo.transformations).edits
+    } else {
+        glister_edits::Edits::from_text(&photo.transformations)
+    };
     // No edits to render: listed for its rotation alone.
-    let edited = Edited::from_shotwell(&photo.transformations, orientation)
+    let edited = Edited::new(edits, orientation)
         .or_else(|| photo.turned.then(|| Edited::turned(orientation)))?;
     let aspect_ratio = photo.pixel_size.map(|size| {
         let (width, height) = edited.displayed_size(size.width(), size.height());

@@ -30,10 +30,10 @@ code and plan disagree, raise it instead of silently picking one.
 - License: GPL-3.0-or-later. Every new `.rs` file starts with
   `// SPDX-License-Identifier: GPL-3.0-or-later` then
   `// Copyright (C) 2026 AnnoyingTechnology`. Glister ships no code from other
-  projects: the Shotwell port (`crates/shotwell_edits`, LGPL-2.1-or-later,
-  made for exact compatibility with Shotwell's edits) is replaced by Glister's
-  own edit engine and deleted (#115); until then it keeps its original notice.
-  Interoperability reads other programs' data formats, never ports their code.
+  projects: its edit engine (`crates/edits`) is its own (#115).
+  Interoperability reads other programs' data formats (Shotwell's library and
+  its stored edits, converted through a table of numbers), never ports their
+  code.
 
 ## Product Direction
 

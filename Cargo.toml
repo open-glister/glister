@@ -2,6 +2,7 @@
 members = [
   "crates/app",
   "crates/domain",
+  "crates/edits",
   "crates/face_scanner",
   "crates/faces",
   "crates/library_store",
@@ -9,7 +10,6 @@ members = [
   "crates/metadata_writer",
   "crates/places",
   "crates/profiler",
-  "crates/shotwell_edits",
   "crates/shotwell_import",
   "crates/ui_gtk",
   "xtask",

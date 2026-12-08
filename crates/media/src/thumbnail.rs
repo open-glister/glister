@@ -256,7 +256,7 @@ pub(crate) fn decode_in_sandbox(
 }
 
 /// An original's stored pixels at full size, in sRGB, without its
-/// orientation: what Shotwell's edits apply to ([`crate::Edited`]).
+/// orientation: what a photo's edits apply to ([`crate::Edited`]).
 pub(crate) fn decode_stored(
     path: &Path,
     cancellable: &gio::Cancellable,

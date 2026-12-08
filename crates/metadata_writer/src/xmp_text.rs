@@ -33,7 +33,7 @@ const NS_LIGHTROOM: &str = "http://ns.adobe.com/lightroom/1.0/";
 const NS_CAMERA_RAW: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
 /// Glister's own namespace, for the edits no standard property states
 /// exactly (`AGENTS.md`).
-const NS_GLISTER: &str = "https://open-glister.github.io/glister/ns/edits/1.0/";
+const NS_GLISTER: &str = "https://open-glister.github.io/glister/ns/edits/2.0/";
 /// The namespace of `xml:lang`, which every XML document declares.
 const NS_XML: &str = "http://www.w3.org/XML/1998/namespace";
 
@@ -136,7 +136,7 @@ pub(crate) const CROP_RIGHT: Property = camera_raw("CropRight");
 pub(crate) const CROP_BOTTOM: Property = camera_raw("CropBottom");
 pub(crate) const CROP_ANGLE: Property = camera_raw("CropAngle");
 
-/// Shotwell's edits, exactly: the straightening in degrees, clockwise;
+/// A photo's edits, exactly: the straightening in degrees, clockwise;
 /// the crop box in the stored pixels once straightened, inclusive
 /// (`left top right bottom`); the red-eye fixes in the stored pixels
 /// (`x,y,radius`, separated by spaces); and the colour adjustments.

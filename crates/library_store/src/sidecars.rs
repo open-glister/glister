@@ -30,8 +30,7 @@
 //! keywords last written there.
 //!
 //! A photo's edits made in Glister (`photo_edits`) are always mirrored,
-//! as Shotwell's `transformations` text: the writer states them in the
-//! sidecar. Shotwell's own edits are not, nor those of a replaced file in
+//! as their text: the writer states them in the sidecar. Shotwell's own edits are not, nor those of a replaced file in
 //! the Trash, which has no sidecar: the item's kept it.
 //!
 //! A value no longer to mirror (its change was undone, or a Shotwell
@@ -59,8 +58,8 @@ pub struct SidecarValues {
     pub comment: Option<String>,
     /// The orientation of a photo rotated in Glister.
     pub orientation: Option<Orientation>,
-    /// The edits of a photo edited in Glister, as Shotwell's
-    /// `transformations` text; `None` once reverted or undone.
+    /// The edits of a photo edited in Glister, as their text; `None`
+    /// once reverted or undone.
     pub transformations: Option<String>,
 }
 

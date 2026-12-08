@@ -1002,7 +1002,7 @@ fn a_rotation_is_written_as_the_tiff_orientation_and_taken_back_out() {
 fn edited(edits: &Edits) -> Values {
     Values {
         edits: Some(PhotoEdits {
-            transformations: edits.to_shotwell(),
+            transformations: edits.to_text(),
             stored: PixelSize::new(400, 300),
         }),
         ..Values::default()
@@ -1013,7 +1013,7 @@ fn edited(edits: &Edits) -> Values {
 fn a_photos_edits_are_written_exactly_and_a_plain_crop_as_camera_raws() {
     let library = Library::new();
     let cropped = Edits {
-        crop: Some(glister_shotwell_edits::CropBox::new(100, 30, 299, 269)),
+        crop: Some(glister_edits::CropBox::new(100, 30, 299, 269)),
         ..Edits::default()
     };
     assert_eq!(
@@ -1024,7 +1024,7 @@ fn a_photos_edits_are_written_exactly_and_a_plain_crop_as_camera_raws() {
     );
     let text = read(&library.sidecar());
     for property in [
-        "xmlns:glister=\"https://open-glister.github.io/glister/ns/edits/1.0/\"",
+        "xmlns:glister=\"https://open-glister.github.io/glister/ns/edits/2.0/\"",
         "glister:Crop=\"100 30 299 269\"",
         "xmlns:crs=\"http://ns.adobe.com/camera-raw-settings/1.0/\"",
         "crs:HasCrop=\"True\"",
@@ -1041,15 +1041,15 @@ fn a_photos_edits_are_written_exactly_and_a_plain_crop_as_camera_raws() {
     // Straightened, the crop is Glister's alone: Camera Raw's goes.
     let straightened = Edits {
         straighten_degrees: Some(-2.5),
-        red_eyes: vec![glister_shotwell_edits::RedEye {
+        red_eyes: vec![glister_edits::RedEye {
             center_x: 120,
             center_y: 80,
             radius: 9,
         }],
-        adjustments: Some(glister_shotwell_edits::Adjustments {
+        adjustments: Some(glister_edits::Adjustments {
             exposure: 0.5,
             black_point: 12,
-            ..glister_shotwell_edits::Adjustments::default()
+            ..glister_edits::Adjustments::default()
         }),
         ..cropped.clone()
     };
@@ -1107,7 +1107,7 @@ fn a_photos_edits_are_written_exactly_and_a_plain_crop_as_camera_raws() {
 fn edits_another_program_changed_since_stay_and_nothing_to_state_writes_nothing() {
     let library = Library::new();
     let cropped = Edits {
-        crop: Some(glister_shotwell_edits::CropBox::new(0, 0, 199, 149)),
+        crop: Some(glister_edits::CropBox::new(0, 0, 199, 149)),
         ..Edits::default()
     };
     fs::write(library.sidecar(), DARKTABLE).expect("sidecar");
@@ -1137,7 +1137,7 @@ fn edits_another_program_changed_since_stay_and_nothing_to_state_writes_nothing(
     fs::remove_file(library.sidecar()).expect("removed");
     let level = Edits {
         straighten_degrees: Some(0.0),
-        adjustments: Some(glister_shotwell_edits::Adjustments::default()),
+        adjustments: Some(glister_edits::Adjustments::default()),
         ..Edits::default()
     };
     assert_eq!(
@@ -1164,7 +1164,7 @@ fn another_programs_camera_raw_crop_stays() {
     );
     fs::write(library.sidecar(), foreign).expect("sidecar");
     let cropped = Edits {
-        crop: Some(glister_shotwell_edits::CropBox::new(100, 30, 299, 269)),
+        crop: Some(glister_edits::CropBox::new(100, 30, 299, 269)),
         ..Edits::default()
     };
     library
@@ -1180,7 +1180,7 @@ fn another_programs_camera_raw_crop_stays() {
         .expect("removed");
     assert_eq!(
         read(&library.sidecar()).replace(
-            "\n    xmlns:glister=\"https://open-glister.github.io/glister/ns/edits/1.0/\"",
+            "\n    xmlns:glister=\"https://open-glister.github.io/glister/ns/edits/2.0/\"",
             ""
         ),
         foreign

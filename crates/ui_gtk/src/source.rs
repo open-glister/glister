@@ -473,26 +473,20 @@ pub struct Rotated {
     pub after: Vec<StoredOrientation>,
 }
 
-/// A photo's colour adjustments, as the Edit card sets them: the values
-/// of Shotwell's sliders, every one at rest by default.
+/// A photo's colour adjustments, as the Edit card sets them: its
+/// sliders' values, every one at rest by default.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Colours {
     /// The levels: the black point and the white point, 0 to 255.
     pub black: u8,
     pub white: u8,
-    /// -16 to 16.
+    /// The sliders: -100 to 100, 0 at rest.
     pub exposure: f32,
-    /// -16 to 16.
     pub contrast: f32,
-    /// -32 to 0.
     pub highlights: f32,
-    /// 0 to 32.
     pub shadows: f32,
-    /// -16 to 16.
     pub temperature: f32,
-    /// -16 to 16.
     pub tint: f32,
-    /// -16 to 16.
     pub saturation: f32,
 }
 

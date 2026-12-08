@@ -407,7 +407,7 @@ fn a_copy_is_upright_with_orientation_one() {
 }
 
 #[test]
-fn a_copy_shows_the_edits_made_in_shotwell() {
+fn a_copy_shows_the_photos_edits() {
     let fixture = Fixture::new();
     let path = fixture.originals.join("edited.jpg");
     fs::write(
@@ -416,8 +416,15 @@ fn a_copy_shows_the_edits_made_in_shotwell() {
     )
     .expect("write");
     // Cropped to the stored pixels' red left half, made grey.
-    let edited = glister_media::Edited::from_shotwell(
-        "[crop]\nleft=0\ntop=0\nright=199\nbottom=199\n[adjustments]\nsaturation=-16\n",
+    let edited = glister_media::Edited::new(
+        glister_edits::Edits {
+            crop: Some(glister_edits::CropBox::new(0, 0, 199, 199)),
+            adjustments: Some(glister_edits::Adjustments {
+                saturation: -1.0,
+                ..glister_edits::Adjustments::default()
+            }),
+            ..glister_edits::Edits::default()
+        },
         metadata::Orientation::Rotate90,
     )
     .expect("edits");

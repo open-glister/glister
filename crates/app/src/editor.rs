@@ -4,7 +4,7 @@
 //! A photo open in the Edit card ([`PhotoEditor`]): its file is decoded
 //! once, on a thread of its own, which then renders each change asked for
 //! at the size of the screen, never on the GTK thread. The edits are
-//! rendered by `glister_shotwell_edits`, as for every other picture.
+//! rendered by `glister_edits`, as for every other picture.
 //!
 //! The thread keeps the photo with its red-eye, straightening and crop
 //! made, scaled and turned: a change of colours only adjusts a copy of
@@ -18,10 +18,10 @@ use std::{
     sync::{Arc, Condvar, Mutex},
 };
 
+use glister_edits::{Adjustments, CropBox, Edits, MAX_STRAIGHTEN, RedEye, RgbImage};
 use glister_media::{
     EditingPhoto, Thumbnail, ThumbnailError, metadata::Orientation, to_stored, to_upright,
 };
-use glister_shotwell_edits::{Adjustments, CropBox, Edits, RedEye, RgbImage};
 use glister_ui_gtk::source::{
     Colours, Crop, CropFrame, FractionRect, LocalFuture, PhotoEditor, ShownEye, StoredEye,
 };
@@ -137,7 +137,7 @@ impl Editor {
                     };
                     let mut shown = Shown::new(&photo, first, long_edge);
                     let ready = Opened {
-                        histogram: glister_shotwell_edits::intensities(&shown.image),
+                        histogram: glister_edits::intensities(&shown.image),
                         auto: Adjustments::auto_enhance(&shown.image),
                         original: photo.original(long_edge),
                         stored: photo.stored_size(),
@@ -420,7 +420,7 @@ pub(crate) fn crop_of(edits: &Edits, stored: (u32, u32), orientation: Orientatio
     }
 }
 
-/// `crop`, for a photo shown in `orientation`, as Shotwell stores it: the
+/// `crop`, for a photo shown in `orientation`, as its edits hold it: the
 /// straightening, and the crop box in the straightened stored pixels.
 pub(crate) fn crop_box(crop: &Crop, orientation: Orientation) -> (Option<f64>, Option<CropBox>) {
     let degrees = if crop.degrees.is_finite() {
@@ -559,9 +559,6 @@ fn min_max(a: f64, b: f64) -> (f64, f64) {
     (a.min(b), a.max(b))
 }
 
-/// Shotwell's straightening range, in degrees either way.
-const MAX_STRAIGHTEN: f64 = 15.0;
-
 fn without_colours(mut edits: Edits) -> Edits {
     edits.adjustments = None;
     edits
@@ -573,15 +570,14 @@ pub(crate) fn with_colours(mut edits: Edits, colours: Colours) -> Edits {
     edits
 }
 
-/// `colours` as Shotwell's sliders hold them, each kept in its range.
+/// What a full slider of the Edit card is for the edits: the card's
+/// sliders run from -100 to 100, the edits' from -1 to 1, and the
+/// exposure's to [`Adjustments::MAX_EXPOSURE`] stops.
+const SLIDER: f32 = 100.0;
+const EXPOSURE_SLIDER: f32 = SLIDER / Adjustments::MAX_EXPOSURE;
+
+/// `colours` as the edits hold them, each kept in its range.
 fn adjustments(colours: Colours) -> Adjustments {
-    let within = |value: f32, low: f32, high: f32| {
-        if value.is_finite() {
-            value.clamp(low, high)
-        } else {
-            0.0
-        }
-    };
     let (black, white) = if colours.black < colours.white {
         (colours.black, colours.white)
     } else {
@@ -590,28 +586,31 @@ fn adjustments(colours: Colours) -> Adjustments {
     Adjustments {
         black_point: i32::from(black),
         white_point: i32::from(white),
-        shadows: within(colours.shadows, 0.0, 32.0),
-        highlights: within(colours.highlights, -32.0, 0.0),
-        temperature: within(colours.temperature, -16.0, 16.0),
-        tint: within(colours.tint, -16.0, 16.0),
-        saturation: within(colours.saturation, -16.0, 16.0),
-        exposure: within(colours.exposure, -16.0, 16.0),
-        contrast: within(colours.contrast, -16.0, 16.0),
+        exposure: colours.exposure / EXPOSURE_SLIDER,
+        contrast: colours.contrast / SLIDER,
+        highlights: colours.highlights / SLIDER,
+        shadows: colours.shadows / SLIDER,
+        temperature: colours.temperature / SLIDER,
+        tint: colours.tint / SLIDER,
+        saturation: colours.saturation / SLIDER,
     }
+    .normalised()
 }
 
-/// Shotwell's slider values as the Edit card shows them.
+/// The edits' adjustments as the Edit card's sliders show them: whole
+/// steps.
 fn colours(adjustments: &Adjustments) -> Colours {
+    let steps = |value: f32, slider: f32| (value * slider).round();
     Colours {
         black: adjustments.black_point.clamp(0, 255) as u8,
         white: adjustments.white_point.clamp(0, 255) as u8,
-        exposure: adjustments.exposure,
-        contrast: adjustments.contrast,
-        highlights: adjustments.highlights,
-        shadows: adjustments.shadows,
-        temperature: adjustments.temperature,
-        tint: adjustments.tint,
-        saturation: adjustments.saturation,
+        exposure: steps(adjustments.exposure, EXPOSURE_SLIDER),
+        contrast: steps(adjustments.contrast, SLIDER),
+        highlights: steps(adjustments.highlights, SLIDER),
+        shadows: steps(adjustments.shadows, SLIDER),
+        temperature: steps(adjustments.temperature, SLIDER),
+        tint: steps(adjustments.tint, SLIDER),
+        saturation: steps(adjustments.saturation, SLIDER),
     }
 }
 
@@ -634,27 +633,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn colours_go_to_shotwell_and_back_the_same() {
+    fn colours_go_to_the_edits_and_back_the_same() {
         let colours = Colours {
             black: 12,
             white: 240,
-            exposure: 3.0,
-            contrast: -2.0,
-            highlights: -8.0,
-            shadows: 5.0,
-            temperature: 1.5,
+            exposure: 37.0,
+            contrast: -20.0,
+            highlights: -81.0,
+            shadows: 53.0,
+            temperature: 15.0,
             tint: -1.0,
-            saturation: 4.0,
+            saturation: 100.0,
         };
         let edits = with_colours(Edits::default(), colours);
-        assert_eq!(
-            super::colours(&edits.adjustments.expect("adjustments")),
-            colours
-        );
+        let adjustments = edits.adjustments.expect("adjustments");
+        assert_eq!(super::colours(&adjustments), colours);
+        // Half the exposure slider is a stop.
+        assert!((adjustments.exposure - 0.74).abs() < 1e-6);
+        assert!((adjustments.shadows - 0.53).abs() < 1e-6);
     }
 
     #[test]
-    fn a_crop_goes_to_shotwell_and_back_in_every_orientation() {
+    fn a_crop_goes_to_the_edits_and_back_in_every_orientation() {
         let rect = FractionRect {
             x: 0.1,
             y: 0.2,
@@ -818,16 +818,16 @@ mod tests {
             Colours {
                 black: 200,
                 white: 100,
-                exposure: 40.0,
-                shadows: -3.0,
+                exposure: 400.0,
+                shadows: -300.0,
                 highlights: f32::NAN,
                 ..Colours::default()
             },
         );
         let adjustments = edits.adjustments.expect("adjustments");
         assert_eq!((adjustments.black_point, adjustments.white_point), (0, 255));
-        assert_eq!(adjustments.exposure, 16.0);
-        assert_eq!(adjustments.shadows, 0.0);
+        assert_eq!(adjustments.exposure, Adjustments::MAX_EXPOSURE);
+        assert_eq!(adjustments.shadows, -1.0);
         assert_eq!(adjustments.highlights, 0.0);
     }
 }

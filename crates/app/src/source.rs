@@ -1313,9 +1313,9 @@ impl StoreSource {
         &self,
         id: ItemId,
         change: impl FnOnce(
-            glister_shotwell_edits::Edits,
+            glister_edits::Edits,
             glister_media::metadata::Orientation,
-        ) -> glister_shotwell_edits::Edits
+        ) -> glister_edits::Edits
         + Send
         + 'static,
     ) -> LocalFuture<Result<EditsChanged, String>> {
@@ -1346,7 +1346,7 @@ impl StoreSource {
                         .orientation
                 }
             };
-            let transformations = change(edits, shown).to_shotwell();
+            let transformations = change(edits, shown).to_text();
             let shown = glister_domain::Orientation::from_exif(shown.exif_value())
                 .ok_or_else(|| "its orientation is not one".to_owned())?;
             let changed = opened
@@ -2017,7 +2017,7 @@ impl LibrarySource for StoreSource {
     }
 
     fn revert_edits(&self, id: ItemId) -> LocalFuture<Result<EditsChanged, String>> {
-        self.store_edits(id, |_, _| glister_shotwell_edits::Edits::default())
+        self.store_edits(id, |_, _| glister_edits::Edits::default())
     }
 
     fn set_crop(&self, id: ItemId, crop: Crop) -> LocalFuture<Result<EditsChanged, String>> {
@@ -3669,7 +3669,8 @@ mod tests {
                     edits(&source)
                         .and_then(|edits| edits.adjustments)
                         .map(|a| a.exposure),
-                    Some(4.0)
+                    // Half the slider is a stop.
+                    Some(4.0 / 50.0)
                 );
                 assert_eq!(editor.colours(), brighter);
 

@@ -6,11 +6,12 @@
 //! Shotwell (#29) or in Glister, and those rotated in Glister
 //! (`crate::orientations`).
 //!
-//! Glister keeps its edits in the form Shotwell stores its own, in
-//! `photo_edits`. Once a photo is edited in Glister, those edits are the
-//! photo's: they replace Shotwell's, which a Shotwell import keeps
-//! updating underneath. Reverted, they are empty, and the photo is shown
-//! without any edit.
+//! Glister keeps its edits as text (`glister_edits`, which this crate
+//! does not read) in `photo_edits`, and Shotwell's, verbatim, in
+//! `shotwell_items`: whoever renders them converts those. Once a photo is
+//! edited in Glister, those edits are the photo's: they replace
+//! Shotwell's, which a Shotwell import keeps updating underneath.
+//! Reverted, they are empty, and the photo is shown without any edit.
 //!
 //! A photo is edited in the orientation it is shown in: its first edit
 //! gives the library that orientation, which may be its file's rather
@@ -40,10 +41,12 @@ use crate::{
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditedPhoto {
     pub item: MediaItemId,
-    /// Its edits as Shotwell's `transformations` text: Glister's if it
-    /// holds some, else Shotwell's, verbatim; empty for a photo without
-    /// edits.
+    /// Its edits: Glister's text if it holds some, else Shotwell's
+    /// `transformations` text, verbatim ([`Self::shotwell`] tells which);
+    /// empty for a photo without edits.
     pub transformations: String,
+    /// Whether the edits are Shotwell's, in Shotwell's form.
+    pub shotwell: bool,
     /// The orientation the photo is shown in: the library's, which holds
     /// the rotations made in Shotwell and in Glister.
     pub orientation: Orientation,
@@ -60,8 +63,8 @@ pub struct EditedPhoto {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EditsState {
     pub id: MediaItemId,
-    /// Glister's edits, as Shotwell's `transformations` text; `None` when
-    /// Glister holds none (Shotwell's, if any, are shown).
+    /// Glister's edits, as text; `None` when Glister holds none
+    /// (Shotwell's, if any, are shown).
     pub transformations: Option<String>,
     pub orientation: OrientationState,
 }
@@ -100,17 +103,17 @@ fn edits_state(transaction: &Transaction<'_>, id: MediaItemId) -> StoreResult<Op
 fn edited_sql(filter: &str) -> String {
     format!(
         "SELECT m.id, s.transformations, m.orientation, m.width, m.height, \
-                m.edited & 32 <> 0 \
+                m.edited & 32 <> 0, 1 \
          FROM shotwell_items s JOIN media_items m ON m.id = s.item_id \
          WHERE s.shotwell_kind = 0 AND trim(s.transformations, char(32, 9, 10, 13)) <> '' \
            AND NOT EXISTS (SELECT 1 FROM photo_edits g \
                            WHERE g.item_id = m.id AND g.transformations IS NOT NULL) {filter} \
          UNION ALL \
-         SELECT m.id, g.transformations, m.orientation, m.width, m.height, 1 \
+         SELECT m.id, g.transformations, m.orientation, m.width, m.height, 1, 0 \
          FROM photo_edits g JOIN media_items m ON m.id = g.item_id \
          WHERE m.kind = 0 AND g.transformations IS NOT NULL {filter} \
          UNION ALL \
-         SELECT m.id, '', m.orientation, m.width, m.height, 1 \
+         SELECT m.id, '', m.orientation, m.width, m.height, 1, 0 \
          FROM media_items m \
          WHERE m.edited & 32 <> 0 AND m.kind = 0 \
            AND NOT EXISTS (SELECT 1 FROM photo_edits g \
@@ -130,6 +133,7 @@ fn edited_photo(row: &rusqlite::Row<'_>) -> rusqlite::Result<EditedPhoto> {
         orientation: orientation_from_db(row, 2)?,
         pixel_size: pixel_size_from_db(row, 3)?,
         turned: row.get(5)?,
+        shotwell: row.get(6)?,
     })
 }
 
@@ -156,7 +160,7 @@ impl LibraryStore {
             .optional()?)
     }
 
-    /// Gives the photo `id` the edits `transformations` (Shotwell's form;
+    /// Gives the photo `id` the edits `transformations` (Glister's text;
     /// empty for none), which replace any it had, Shotwell's included, in
     /// `shown`, the orientation it is shown in. A photo rotated in Glister
     /// keeps the library's, which is the one shown. `None` when `id` is not
@@ -293,6 +297,14 @@ mod tests {
         let id = imported(&store, 2);
         let shotwells = "[adjustments]\nexposure=0.5\n".to_owned();
         assert_eq!(shown(&store, id), Some((shotwells.clone(), false)));
+        let from_shotwell = |store: &LibraryStore| {
+            store
+                .edited_photo(id)
+                .expect("read")
+                .expect("listed")
+                .shotwell
+        };
+        assert!(from_shotwell(&store));
 
         let crop = "[crop]\nleft=1\ntop=2\nright=30\nbottom=40\n\n";
         let change = store
@@ -303,6 +315,7 @@ mod tests {
         assert_eq!(change.after.transformations.as_deref(), Some(crop));
         assert_eq!(change.after.orientation.edited, EditedFacts::empty());
         assert_eq!(shown(&store, id), Some((crop.to_owned(), true)));
+        assert!(!from_shotwell(&store), "Glister's own now");
 
         // A new import keeps Glister's, and the orientation it was made in.
         let mut turned = batch.clone();

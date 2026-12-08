@@ -17,8 +17,8 @@
 //!   picture, resized or recompressed.
 //! - [`reencode`]: heavy videos re-encoded as HEVC or AV1 with `ffmpeg`,
 //!   their audio and metadata carried, and the result checked.
-//! - [`Edited`]: photos shown with the edits Shotwell stores for them, in
-//!   thumbnails, the viewer and exported copies.
+//! - [`Edited`]: photos shown with their edits, in thumbnails, the viewer
+//!   and exported copies.
 //!
 //! Nothing here touches GTK: thumbnails are RGB8 buffers, handed out padded
 //! to RGBX8 for the UI to turn into textures.

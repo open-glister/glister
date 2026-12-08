@@ -24,8 +24,8 @@ futures-lite = "2.7"
 gio = "0.22"
 # The settings heavy videos are re-encoded with (`reencode`).
 glister-domain = { path = "../domain" }
-# Shotwell's stored edits, rendered over its photos.
-glister-shotwell-edits = { path = "../shotwell_edits" }
+# A photo's edits, rendered over it.
+glister-edits = { path = "../edits" }
 # Sandboxed decoding of originals: they are untrusted input.
 glycin = "4.0.5"
 gstreamer = "0.25"

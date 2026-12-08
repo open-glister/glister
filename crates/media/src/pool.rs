@@ -120,7 +120,7 @@ struct Request {
     kind: MediaKind,
     /// Requested short edge in physical pixels.
     size: u32,
-    /// Shotwell's edits, rendered over the photo.
+    /// The photo's edits, rendered over it.
     edited: Option<Arc<Edited>>,
     /// Cancelled when the ticket is dropped; also aborts glycin.
     cancellable: gio::Cancellable,
@@ -346,7 +346,7 @@ impl ThumbnailPool {
         self.enqueue(key.into(), source.into(), kind, size, None)
     }
 
-    /// [`Self::request`] for a photo shown with Shotwell's `edited`: its
+    /// [`Self::request`] for a photo shown with its edits, `edited`: its
     /// cached thumbnail is made again when they change.
     pub fn request_edited(
         &self,

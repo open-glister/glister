@@ -120,7 +120,7 @@ th{font-weight:600;background:var(--head)}
 <p class="muted">2026-12-06. Colour blocks stand in for photos. The controls are drawn, not wired. <b>Compare</b> shows the original while held.</p>
 
 <h2>1. What exists already</h2>
-<p>Glister already renders Shotwell's edits (#29): its own code, ported, in Shotwell's order. These are red-eye, straightening, crop and eight colour adjustments, applied to thumbnails, the viewer, exported copies and prints, without writing the original. Editing in Glister is therefore mostly a user interface. It produces the same set of edits, renders them with the code that exists, and stores them where Shotwell's are kept today. A photo edited in Shotwell stays editable in Glister.</p>
+<p>Superseded in part (#115, 2026-12-08): Glister renders edits with its own engine (<code>crates/edits</code>), in its own units, and ships no Shotwell code. Shotwell's stored edits are converted into Glister's as well as they map, when read (<code>glister_shotwell_import::edits</code>); red-eye fixes are not converted. The edits are red-eye, straightening, crop and the colour adjustments, applied to thumbnails, the viewer, exported copies and prints, without writing the original. A photo edited in Shotwell stays editable in Glister.</p>
 <table>
 <tr><th>Tool</th><th>Shotwell's key</th><th>Control</th></tr>
 <tr><td>Levels</td><td><code>expansion</code> (black and white points)</td><td>Histogram with two handles</td></tr>
@@ -128,7 +128,7 @@ th{font-weight:600;background:var(--head)}
 <tr><td>Temperature, Tint, Saturation</td><td><code>temperature</code>, <code>tint</code>, <code>saturation</code></td><td>Sliders, 0 in the middle</td></tr>
 <tr><td>Crop and straighten</td><td>crop box, straighten angle</td><td>Mode: handles on the picture</td></tr>
 <tr><td>Red-eye</td><td>red-eye points</td><td>Mode: click each eye</td></tr>
-<tr><td>Auto</td><td>none: it sets the values above</td><td>One button. Shotwell's own auto-enhance can be ported in the same way.</td></tr>
+<tr><td>Auto</td><td>none: it sets the values above</td><td>One button: Glister's own, levels from the histogram and the shadows opened on a dark photo.</td></tr>
 </table>
 
 <h2>2. Mockups</h2>
@@ -224,11 +224,11 @@ th{font-weight:600;background:var(--head)}
 <h2>3. Decisions</h2>
 <p class="muted">Decided (2026-12-06): crop and straighten has its own icon, always available on a viewed photo or a single selection. The other edits sit behind ✎ Edit, in the card at the bottom (B). Red-eye works as in D. Compare shows the original while held.</p>
 <ol>
-<li><b>Where edits live</b> (decided in N2, <code>plan.html</code>): in the library, the source of truth, and in the XMP sidecar, as dates, tags and rotations already are. Done (2026-12-07): every edit goes under a Glister namespace (<code>glister:Straighten</code>, <code>glister:Crop</code>, <code>glister:RedEyes</code>, <code>glister:Exposure</code> and the other sliders), holding Shotwell's exact values, because Shotwell's arithmetic is not Camera Raw's: written as <code>crs:Exposure2012</code> and the like, darktable or digiKam would render a different photo. A crop on a photo not straightened is also written under the Camera Raw keys (<code>crs:HasCrop</code>, <code>crs:CropLeft</code>…<code>crs:CropAngle</code>), as fractions of the stored pixels. A straightened crop is not: Adobe does not document how <code>crs:CropAngle</code> turns the box, and importers such as darktable's only reverse-engineered it, so its meaning does not match ours exactly as first assumed. A rebuild of the library then restores every edit exactly.</li>
+<li><b>Where edits live</b> (decided in N2, <code>plan.html</code>): in the library, the source of truth, and in the XMP sidecar, as dates, tags and rotations already are. Done (2026-12-07): every edit goes under a Glister namespace (<code>glister:Straighten</code>, <code>glister:Crop</code>, <code>glister:RedEyes</code>, <code>glister:Exposure</code> and the other sliders), holding Glister's own values (namespace version 2.0 since #115; 1.0 held Shotwell's units and is no longer read), because Glister's arithmetic is not Camera Raw's: written as <code>crs:Exposure2012</code> and the like, darktable or digiKam would render a different photo. A crop on a photo not straightened is also written under the Camera Raw keys (<code>crs:HasCrop</code>, <code>crs:CropLeft</code>…<code>crs:CropAngle</code>), as fractions of the stored pixels. A straightened crop is not: Adobe does not document how <code>crs:CropAngle</code> turns the box, and importers such as darktable's only reverse-engineered it, so its meaning does not match ours exactly as first assumed. A rebuild of the library then restores every edit exactly.</li>
 <li><b>Flatten</b> (decided in N2, milestone M3): writes the photo's edits into the file and keeps only the result, through a temporary file and a safe replace. It is proposed as "Flatten…" in the Edit card, with a confirmation. Postponed (2026-12-07): with the edits in the sidecar, the original stays the only copy, so Flatten is less pressing. The output format and quality are still open (#84).</li>
 <li><b>Copying edits between photos:</b> not for now (decided 2026-12-06).</li>
 <li><b>Exports and sharing use the edited picture</b> (decided 2026-12-06, done). Export and print render the edits; e-mail, "Open with…", "Set as wallpaper", Ctrl+C and a drag hand an edited photo as a copy made as Export makes it, and other pictures as their originals (<code>main_window/share.rs</code>).</li>
-<li><b>Auto:</b> port Shotwell's auto-enhance, which keeps results identical to an edit made there, or write our own.</li>
+<li><b>Auto:</b> decided (#115): our own.</li>
 </ol>
 </main>
 <script>

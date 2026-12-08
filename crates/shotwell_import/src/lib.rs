@@ -36,12 +36,13 @@
 //! - Offline: Glister has no such state. The items are imported as usual
 //!   and counted. Shotwell's raw flags and rating are kept with the
 //!   mapping.
-//! - Edits: the `transformations` text (red-eye, straightening, crop,
-//!   colour adjustments) is kept verbatim, and rendered over the photo
-//!   wherever it is shown (`glister_shotwell_edits`); a part that cannot be
-//!   read is logged here, with the photo's Shotwell id, and left out. The
-//!   path of the copy an external editor wrote is kept, not used. The
-//!   original file is the one imported, and is never written.
+//! - Edits: the `transformations` text (straightening, crop, colour
+//!   adjustments) is kept verbatim, and shown as the Glister edits that
+//!   come closest ([`edits::convert`]); a part that cannot be read is
+//!   logged here, with the photo's Shotwell id, and left out. Red-eye
+//!   fixes are not converted, and the copy an external editor wrote is
+//!   not used (its path is kept): both are counted. The original file is
+//!   the one imported, and is never written.
 
 #![forbid(unsafe_code)]
 
@@ -62,6 +63,7 @@ use glister_library_store::{
 };
 use jiff::{Timestamp, tz::TimeZone};
 
+pub mod edits;
 mod source;
 #[cfg(any(test, feature = "synthetic"))]
 pub mod synthetic;
@@ -133,6 +135,11 @@ pub struct ImportSummary {
     pub hidden: u32,
     pub offline: u32,
     pub with_edits: u32,
+    /// Among those with edits: how many have red-eye fixes, which are not
+    /// converted into Glister's edits.
+    pub red_eye_skipped: u32,
+    /// How many have a copy an external editor wrote, which is not used.
+    pub external_copies_skipped: u32,
     /// Among the items inside the library root: how many have no file on
     /// disk now, whatever Shotwell's offline flag says. They are imported
     /// all the same.
@@ -323,14 +330,16 @@ fn convert(
         .as_deref()
         .is_some_and(|text| !text.trim().is_empty());
     if let Some(text) = source.transformations.as_deref() {
-        let (_, problems) = glister_shotwell_edits::Edits::from_shotwell(text);
-        for problem in problems {
+        let converted = edits::convert(text);
+        for problem in converted.problems {
             eprintln!(
                 "glister: Shotwell photo {}: edits partly left out: {problem}",
                 source.source.id
             );
         }
+        summary.red_eye_skipped += u32::from(converted.red_eye_skipped);
     }
+    summary.external_copies_skipped += u32::from(source.editable_path.is_some());
     summary.trashed += u32::from(trashed);
     summary.offline += u32::from(offline);
     summary.favourites += u32::from(favourite);

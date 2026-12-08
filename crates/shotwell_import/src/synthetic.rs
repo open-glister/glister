@@ -1,121 +1,94 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
-//
-// The table definitions below are copied verbatim from Shotwell's
-// src/db/*.vala (SPDX-FileCopyrightText: 2016 Software Freedom Conservancy
-// Inc., SPDX-License-Identifier: LGPL-2.1-or-later).
 
-//! Synthetic Shotwell databases, built with Shotwell's own table
-//! definitions, for tests and for generating fake libraries. Never point
-//! this at a real Shotwell database: it writes.
+//! Synthetic Shotwell databases, for tests and for generating fake
+//! libraries. Never point this at a real Shotwell database: it writes.
+//!
+//! The tables are declared here from the facts of Shotwell's format that
+//! the importer relies on (the names of the tables and of the columns it
+//! reads, and of those a row needs to make sense), not from Shotwell's
+//! own definitions: a real Shotwell database has more columns.
 
 use std::path::Path;
 
 use rusqlite::{Connection, params};
 
-/// `DatabaseTable.SCHEMA_VERSION` of the Shotwell source the definitions
-/// come from.
+/// The schema version a current Shotwell database states.
 pub const SHOTWELL_SCHEMA_VERSION: i64 = 24;
 
-/// Shotwell's `CREATE` statements for the tables the importer reads,
-/// as a fresh Shotwell database has them.
-const SHOTWELL_DDL: &[&str] = &[
-    // VersionTable.vala
-    "CREATE TABLE IF NOT EXISTS VersionTable (\
-     id INTEGER PRIMARY KEY, \
-     schema_version INTEGER, \
-     app_version TEXT, \
-     user_data TEXT NULL\
-     )",
-    // PhotoTable.vala
-    "CREATE TABLE IF NOT EXISTS PhotoTable (\
-     id INTEGER PRIMARY KEY, \
-     filename TEXT UNIQUE NOT NULL, \
-     width INTEGER, \
-     height INTEGER, \
-     filesize INTEGER, \
-     timestamp INTEGER, \
-     exposure_time INTEGER, \
-     orientation INTEGER, \
-     original_orientation INTEGER, \
-     import_id INTEGER, \
-     event_id INTEGER, \
-     transformations TEXT, \
-     md5 TEXT, \
-     thumbnail_md5 TEXT, \
-     exif_md5 TEXT, \
-     time_created INTEGER, \
-     flags INTEGER DEFAULT 0, \
-     rating INTEGER DEFAULT 0, \
-     file_format INTEGER DEFAULT 0, \
-     title TEXT, \
-     backlinks TEXT, \
-     time_reimported INTEGER, \
-     editable_id INTEGER DEFAULT -1, \
-     metadata_dirty INTEGER DEFAULT 0, \
-     developer TEXT, \
-     develop_shotwell_id INTEGER DEFAULT -1, \
-     develop_camera_id INTEGER DEFAULT -1, \
-     develop_embedded_id INTEGER DEFAULT -1, \
-     has_gps INTEGER DEFAULT -1, \
-     gps_lat REAL, \
-     gps_lon REAL, \
-     comment TEXT\
-     )",
-    "CREATE INDEX IF NOT EXISTS PhotoEventIDIndex ON PhotoTable (event_id)",
-    // PhotoTable.vala, BackingPhotoTable
-    "CREATE TABLE IF NOT EXISTS \
-     BackingPhotoTable \
-     (\
-     id INTEGER PRIMARY KEY, \
-     filepath TEXT UNIQUE NOT NULL, \
-     timestamp INTEGER, \
-     filesize INTEGER, \
-     width INTEGER, \
-     height INTEGER, \
-     original_orientation INTEGER, \
-     file_format INTEGER, \
-     time_created INTEGER \
-     )",
-    // VideoTable.vala
-    "CREATE TABLE IF NOT EXISTS VideoTable (\
-     id INTEGER PRIMARY KEY, \
-     filename TEXT UNIQUE NOT NULL, \
-     width INTEGER, \
-     height INTEGER, \
-     clip_duration REAL, \
-     is_interpretable INTEGER, \
-     filesize INTEGER, \
-     timestamp INTEGER, \
-     exposure_time INTEGER, \
-     import_id INTEGER, \
-     event_id INTEGER, \
-     md5 TEXT, \
-     time_created INTEGER, \
-     rating INTEGER DEFAULT 0, \
-     title TEXT, \
-     backlinks TEXT, \
-     time_reimported INTEGER, \
-     flags INTEGER DEFAULT 0, \
-     comment TEXT \
-     )",
-    "CREATE INDEX IF NOT EXISTS VideoEventIDIndex ON VideoTable (event_id)",
-    // EventTable.vala
-    "CREATE TABLE IF NOT EXISTS EventTable (\
-     id INTEGER PRIMARY KEY, \
-     name TEXT, \
-     primary_photo_id INTEGER, \
-     time_created INTEGER,\
-     primary_source_id TEXT,\
-     comment TEXT\
-     )",
-    // TagTable.vala
-    "CREATE TABLE IF NOT EXISTS TagTable (\
-     id INTEGER PRIMARY KEY, \
-     name TEXT UNIQUE NOT NULL, \
-     photo_id_list TEXT, \
-     time_created INTEGER\
-     )",
+/// The tables the importer reads, with the columns this writer fills.
+const TABLES: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS VersionTable (
+        id INTEGER PRIMARY KEY,
+        schema_version INTEGER,
+        app_version TEXT
+    )",
+    "CREATE TABLE IF NOT EXISTS PhotoTable (
+        id INTEGER PRIMARY KEY,
+        filename TEXT UNIQUE NOT NULL,
+        width INTEGER,
+        height INTEGER,
+        filesize INTEGER,
+        file_format INTEGER DEFAULT 0,
+        timestamp INTEGER,
+        time_created INTEGER,
+        exposure_time INTEGER,
+        orientation INTEGER,
+        original_orientation INTEGER,
+        import_id INTEGER,
+        event_id INTEGER,
+        flags INTEGER DEFAULT 0,
+        rating INTEGER DEFAULT 0,
+        title TEXT,
+        comment TEXT,
+        has_gps INTEGER DEFAULT -1,
+        gps_lat REAL,
+        gps_lon REAL,
+        transformations TEXT,
+        editable_id INTEGER DEFAULT -1
+    )",
+    "CREATE TABLE IF NOT EXISTS BackingPhotoTable (
+        id INTEGER PRIMARY KEY,
+        filepath TEXT UNIQUE NOT NULL,
+        width INTEGER,
+        height INTEGER,
+        filesize INTEGER,
+        file_format INTEGER DEFAULT 0,
+        timestamp INTEGER,
+        time_created INTEGER,
+        original_orientation INTEGER
+    )",
+    "CREATE TABLE IF NOT EXISTS VideoTable (
+        id INTEGER PRIMARY KEY,
+        filename TEXT UNIQUE NOT NULL,
+        width INTEGER,
+        height INTEGER,
+        clip_duration REAL,
+        is_interpretable INTEGER,
+        filesize INTEGER,
+        timestamp INTEGER,
+        time_created INTEGER,
+        exposure_time INTEGER,
+        import_id INTEGER,
+        event_id INTEGER,
+        flags INTEGER DEFAULT 0,
+        rating INTEGER DEFAULT 0,
+        title TEXT,
+        comment TEXT
+    )",
+    "CREATE TABLE IF NOT EXISTS EventTable (
+        id INTEGER PRIMARY KEY,
+        name TEXT,
+        primary_photo_id INTEGER,
+        primary_source_id TEXT,
+        time_created INTEGER
+    )",
+    "CREATE TABLE IF NOT EXISTS TagTable (
+        id INTEGER PRIMARY KEY,
+        name TEXT UNIQUE NOT NULL,
+        photo_id_list TEXT,
+        time_created INTEGER
+    )",
 ];
 
 /// Shotwell's source id of a photo: `thumb` and 16 hex digits.
@@ -268,7 +241,7 @@ pub fn write_synthetic_shotwell_db(
 ) -> rusqlite::Result<()> {
     let mut connection = Connection::open(path)?;
     let transaction = connection.transaction()?;
-    for statement in SHOTWELL_DDL {
+    for statement in TABLES {
         transaction.execute(statement, [])?;
     }
     transaction.execute(
@@ -372,7 +345,7 @@ pub fn write_synthetic_shotwell_db(
             "INSERT INTO TagTable (id, name, photo_id_list, time_created) VALUES (?1, ?2, ?3, 0)",
         )?;
         for tag in &library.tags {
-            // TagTable.serialize_source_ids: each id followed by a comma.
+            // Each id is followed by a comma.
             let list: String = tag.source_ids.iter().map(|id| format!("{id},")).collect();
             insert.execute(params![
                 tag.id,

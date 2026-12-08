@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Measures what rendering Shotwell's edits (#29) costs on a synthetic
+//! Measures what rendering a photo's edits (#115) costs on a synthetic
 //! 24 MP photo (6000 × 4000), against showing it unedited:
 //!
 //! ```sh
-//! cargo run --release -p glister-media --example shotwell_edits_cost
+//! cargo run --release -p glister-media --example edits_cost
 //! ```
 //!
 //! Writes the photo to a temporary folder; reads nothing else. Each figure
@@ -14,18 +14,18 @@
 use std::path::Path;
 use std::time::Instant;
 
+use glister_edits::{Edits, RgbImage};
 use glister_media::metadata::Orientation;
 use glister_media::{Edited, decode_picture, export::decode_copy};
-use glister_shotwell_edits::{Edits, RgbImage};
 
 const WIDTH: u32 = 6000;
 const HEIGHT: u32 = 4000;
 const RUNS: usize = 5;
 
-/// What Shotwell stores for a photo straightened, cropped and adjusted.
-const EDITS: &str = "[straighten]\nangle=2.5\n\n[crop]\nleft=300\ntop=250\nright=5899\nbottom=3949\n\n\
-                     [adjustments]\nexpansion={ 10, 245 }\nshadows=8\nhighlights=-6\n\
-                     temperature=3\ntint=-1\nsaturation=2\nexposure=1.5\ncontrast=2\n";
+/// A photo straightened, cropped and adjusted with every slider.
+const EDITS: &str = "glister-edits 2\nstraighten=2.5\ncrop=300 250 5899 3949\nlevels=10 245\n\
+                     exposure=0.13\ncontrast=0.16\nhighlights=-0.22\nshadows=0.34\n\
+                     temperature=0.24\ntint=0.05\nsaturation=0.05\n";
 
 fn median(mut run: impl FnMut()) -> f64 {
     let mut times: Vec<f64> = (0..RUNS)
@@ -74,9 +74,9 @@ fn main() {
     let path = dir.path().join("photo.jpg");
     write_photo(&path);
     let cancellable = gio::Cancellable::new();
-    let edited = Edited::from_shotwell(EDITS, Orientation::Rotate90).expect("edits");
-    let (edits, problems) = Edits::from_shotwell(EDITS);
-    assert!(problems.is_empty());
+    let edits = Edits::from_text(EDITS);
+    assert!(edits.adjustments.is_some() && edits.crop.is_some());
+    let edited = Edited::new(edits.clone(), Orientation::Rotate90).expect("edits");
 
     println!("24 MP JPEG, {RUNS} runs each, median (ms):");
     let viewer = median(|| {

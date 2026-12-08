@@ -53,7 +53,6 @@ supported yet.
 
 ## License
 
-GPL-3.0-or-later. The code ported from Shotwell (`crates/shotwell_edits`) keeps its
-LGPL-2.1-or-later licence (`LICENSES/LGPL-2.1-or-later.txt`). The package's notices for
-third-party work are `data/NOTICE` and the crate notices `cargo xtask crate-notices`
-writes.
+GPL-3.0-or-later. Glister ships no code from other projects. The package's notices for
+third-party work (crates, place names, models) are `data/NOTICE` and the crate notices
+`cargo xtask crate-notices` writes.

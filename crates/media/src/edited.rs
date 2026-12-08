@@ -1,22 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Photos shown with the edits Shotwell stores for them (#29): red-eye,
-//! straightening, crop and colour adjustments, rendered by
-//! `glister_shotwell_edits` (a port of Shotwell's own code) each time the
+//! Photos shown with their edits (#29, #115): red-eye, straightening,
+//! crop and colour adjustments, rendered by `glister_edits` each time the
 //! photo is decoded. The original is never written.
 //!
 //! A photo rotated in Glister is shown the same way, in the orientation
-//! the library holds for it, with or without edits from Shotwell
-//! ([`Edited::turned`]).
+//! the library holds for it, with or without edits ([`Edited::turned`]).
 //!
-//! The steps follow Shotwell's `Photo.get_pixbuf_with_options`: the stored
-//! pixels, decoded at full size without their orientation; the red-eye,
-//! straightening and crop; the orientation Shotwell shows the photo in;
-//! the scaling; the colour adjustments, last. Shotwell scales bilinearly,
-//! this with Lanczos 3, as every other picture here. The scaling is done
-//! before the orientation, which only moves whole pixels and so gives the
-//! same picture, to turn a thumbnail rather than the full-size picture.
+//! The steps: the stored pixels, decoded at full size without their
+//! orientation; the red-eye, straightening and crop; the scaling (Lanczos
+//! 3, as every other picture here); the orientation the photo is shown
+//! in; the colour adjustments, last, on the scaled picture. The scaling
+//! is done before the orientation, which only moves whole pixels and so
+//! gives the same picture, to turn a thumbnail rather than the full-size
+//! picture.
 //!
 //! Photos with edits are decoded in glycin's sandbox, never through the
 //! in-process JPEG fast path, which cannot apply them. A photo only
@@ -31,14 +29,14 @@
 use std::path::Path;
 
 use gio::prelude::CancellableExt;
-use glister_shotwell_edits::{Edits, RgbImage};
+use glister_edits::{Edits, RgbImage};
 
 use crate::jpeg;
 use crate::metadata::{ImageFormat, Orientation, read_photo_metadata};
 use crate::thumbnail::{self, Fit, Picture, PictureFormat, Thumbnail, ThumbnailError};
 
-/// A photo's Shotwell edits, if any, with the orientation the library
-/// shows it in.
+/// A photo's edits, if any, with the orientation the library shows it
+/// in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edited {
     edits: Edits,
@@ -46,13 +44,9 @@ pub struct Edited {
 }
 
 impl Edited {
-    /// The edits in Shotwell's `transformations` text, for a photo Shotwell
-    /// shows in `orientation` (its `orientation` column, which holds the
-    /// rotations made in Shotwell). `None` when they change nothing. Parts
-    /// that cannot be read are left out here without a word: the Shotwell
-    /// import reports them.
-    pub fn from_shotwell(transformations: &str, orientation: Orientation) -> Option<Self> {
-        let (edits, _problems) = Edits::from_shotwell(transformations);
+    /// A photo with `edits`, shown in `orientation`. `None` when they
+    /// change nothing.
+    pub fn new(edits: Edits, orientation: Orientation) -> Option<Self> {
         (!edits.is_empty()).then_some(Self { edits, orientation })
     }
 
@@ -360,7 +354,7 @@ pub struct Fractions {
 }
 
 /// Moves boxes between the photo as its file shows it (where faces are
-/// found and stored) and the photo as Shotwell's edits show it.
+/// found and stored) and the photo as its edits show it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FaceFrames {
     edited: Edited,

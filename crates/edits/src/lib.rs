@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AnnoyingTechnology
+
+//! Glister's photo edits (#115): what a photo's edits are ([`Edits`]),
+//! the text the library and the sidecar keep them as, and their
+//! rendering on 8-bit sRGB pixels.
+//!
+//! The geometry is made first, on the stored pixels: the red-eye fixes,
+//! the straightening (a rotation about the centre, onto the canvas that
+//! holds the whole turned picture), then the crop, a box of that canvas.
+//! The colours come last ([`Edits::apply_adjustments`]), so that they are
+//! made on the picture once scaled: see the `colour` module.
+//!
+//! Everything here is pure: no file, no decoding, no dependency.
+
+mod colour;
+mod geometry;
+mod text;
+mod threads;
+
+#[cfg(test)]
+mod tests;
+
+pub use colour::{Adjustments, intensities};
+pub use geometry::{CropBox, MAX_STRAIGHTEN, RedEye};
+
+/// Packed 8-bit sRGB pixels, three bytes each, row after row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RgbImage {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+/// A photo's edits. [`Edits::default`] changes nothing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Edits {
+    /// The red-eye fixes, in the stored pixels.
+    pub red_eyes: Vec<RedEye>,
+    /// The straightening: degrees clockwise, at most [`MAX_STRAIGHTEN`]
+    /// either way.
+    pub straighten_degrees: Option<f64>,
+    /// The crop, in the pixels of the straightened canvas.
+    pub crop: Option<CropBox>,
+    /// The colour adjustments.
+    pub adjustments: Option<Adjustments>,
+}
+
+/// Changes when the rendering does: the pictures cached under a
+/// [`Edits::fingerprint`] are then made again.
+const RENDERING_VERSION: u8 = 2;
+
+impl Edits {
+    /// The edits `text` holds ([`Edits::to_text`]). Text of another form
+    /// holds none, and a value that does not read is left out.
+    pub fn from_text(text: &str) -> Self {
+        text::parse(text)
+    }
+
+    /// The edits as text; empty when they change nothing.
+    pub fn to_text(&self) -> String {
+        text::write(&self.clone().normalised())
+    }
+
+    /// The same edits with every value in its range, and without those
+    /// that change nothing.
+    #[must_use]
+    pub fn normalised(mut self) -> Self {
+        self.red_eyes.retain(|eye| eye.radius >= 1);
+        self.straighten_degrees = self.straightening();
+        // A box that holds no pixel of any canvas is no crop.
+        self.crop = self
+            .crop
+            .filter(|crop| crop.right >= crop.left.max(0) && crop.bottom >= crop.top.max(0));
+        self.adjustments = self
+            .adjustments
+            .map(Adjustments::normalised)
+            .filter(|adjustments| !adjustments.is_identity());
+        self
+    }
+
+    /// Whether the edits change nothing.
+    pub fn is_empty(&self) -> bool {
+        self.red_eyes.is_empty()
+            && self.straightening().is_none()
+            && self.crop.is_none()
+            && self.adjustments.is_none_or(|it| it.is_identity())
+    }
+
+    /// The angle the photo is turned by, in its range; `None` for none.
+    fn straightening(&self) -> Option<f64> {
+        self.straighten_degrees
+            .filter(|degrees| degrees.is_finite() && *degrees != 0.0)
+            .map(|degrees| degrees.clamp(-MAX_STRAIGHTEN, MAX_STRAIGHTEN))
+    }
+
+    /// The canvas the straightening makes of `width` × `height` stored
+    /// pixels: theirs when not straightened.
+    fn canvas(&self, width: u32, height: u32) -> (u32, u32) {
+        match self.straightening() {
+            Some(degrees) => geometry::canvas(width, height, degrees),
+            None => (width, height),
+        }
+    }
+
+    /// The part of the canvas kept: `(left, top, width, height)`.
+    fn kept(&self, width: u32, height: u32) -> (u32, u32, u32, u32) {
+        let canvas = self.canvas(width, height);
+        self.crop
+            .and_then(|crop| crop.region(canvas.0, canvas.1))
+            .unwrap_or((0, 0, canvas.0, canvas.1))
+    }
+
+    /// `image`, stored pixels, with the red-eye fixes, the straightening
+    /// and the crop.
+    pub fn apply_geometry(&self, mut image: RgbImage) -> RgbImage {
+        for eye in &self.red_eyes {
+            geometry::fix_red_eye(&mut image, eye);
+        }
+        let kept = self.kept(image.width, image.height);
+        match self.straightening() {
+            Some(degrees) => geometry::straighten(&image, degrees, kept),
+            None if kept == (0, 0, image.width, image.height) => image,
+            None => geometry::crop(&image, kept),
+        }
+    }
+
+    /// The size of `width` × `height` stored pixels once straightened and
+    /// cropped.
+    pub fn geometry_size(&self, width: u32, height: u32) -> (u32, u32) {
+        let (_, _, width, height) = self.kept(width, height);
+        (width, height)
+    }
+
+    /// Where the straightening and the crop show `point` of `width` ×
+    /// `height` stored pixels, in coordinates whose unit is a pixel's
+    /// side.
+    pub fn point_to_geometry(&self, width: u32, height: u32, point: (f64, f64)) -> (f64, f64) {
+        let (x, y) = match self.straightening() {
+            Some(degrees) => geometry::to_canvas(width, height, degrees, point),
+            None => point,
+        };
+        let (left, top, _, _) = self.kept(width, height);
+        (x - f64::from(left), y - f64::from(top))
+    }
+
+    /// [`Edits::point_to_geometry`], backwards.
+    pub fn point_from_geometry(&self, width: u32, height: u32, (x, y): (f64, f64)) -> (f64, f64) {
+        let (left, top, _, _) = self.kept(width, height);
+        let point = (x + f64::from(left), y + f64::from(top));
+        match self.straightening() {
+            Some(degrees) => geometry::from_canvas(width, height, degrees, point),
+            None => point,
+        }
+    }
+
+    /// Adjusts the colours of `image`, the picture once its geometry is
+    /// made and it is scaled.
+    pub fn apply_adjustments(&self, image: &mut RgbImage) {
+        if let Some(adjustments) = self.adjustments.map(Adjustments::normalised)
+            && !adjustments.is_identity()
+        {
+            colour::apply(&adjustments, image);
+        }
+    }
+
+    /// Identifies what is rendered, from one run to the next: FNV-1a of
+    /// the rendering's version and the edits' text.
+    pub fn fingerprint(&self) -> u64 {
+        let text = self.to_text();
+        std::iter::once(RENDERING_VERSION)
+            .chain(text.bytes())
+            .fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+            })
+    }
+}

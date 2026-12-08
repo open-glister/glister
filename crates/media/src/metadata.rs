@@ -315,8 +315,8 @@ pub struct SidecarMetadata {
     /// `tiff:Orientation`: how a photo is shown, when not as its file
     /// says.
     pub orientation: Option<Orientation>,
-    /// A photo's edits made in Glister, as Shotwell's `transformations`
-    /// text.
+    /// A photo's edits made in Glister, as the text the library keeps
+    /// (`glister_edits::Edits::to_text`).
     pub edits: Option<String>,
 }
 

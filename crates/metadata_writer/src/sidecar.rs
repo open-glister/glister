@@ -9,7 +9,7 @@
 //! Glister writes standard properties there, and never the picture
 //! itself: the capture time, title, comment and orientation
 //! ([`write_values`]) and the keywords ([`write_keywords`]). A photo's
-//! edits are the one exception: no standard property states Shotwell's
+//! edits are the one exception: no standard property states them
 //! exactly, so they go under Glister's own namespace ([`PhotoEdits`]),
 //! and a plain crop under Camera Raw's too. An existing sidecar is edited as text
 //! ([`crate::xmp_text`]): every byte other programs wrote stays. A sidecar
@@ -55,7 +55,7 @@ use std::{
 };
 
 use glister_domain::{CaptureTime, Orientation, PixelSize, RelativePath};
-use glister_shotwell_edits::Edits;
+use glister_edits::Edits;
 use jiff::{SignedDuration, civil};
 use tempfile::TempPath;
 
@@ -197,7 +197,7 @@ pub struct Values {
 /// left out.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct PhotoEdits {
-    /// Shotwell's `transformations` text.
+    /// The edits as the library keeps them (`Edits::to_text`).
     pub transformations: String,
     /// The photo's stored size, which Camera Raw's crop is fractions of.
     pub stored: Option<PixelSize>,
@@ -239,7 +239,7 @@ impl PhotoEdits {
     /// The properties stating these edits, each with its value: those of
     /// the edits that change something.
     fn properties(&self) -> Vec<(Property, String)> {
-        let (edits, _) = Edits::from_shotwell(&self.transformations);
+        let edits = Edits::from_text(&self.transformations);
         let mut properties = Vec::new();
         let straightened = edits.straighten_degrees.filter(|degrees| *degrees != 0.0);
         if let Some(degrees) = straightened {

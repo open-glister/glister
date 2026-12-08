@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use glister_shotwell_edits::{Adjustments, CropBox, Edits, RedEye};
+use glister_edits::{Adjustments, CropBox, Edits, RedEye};
 
 use super::*;
 use crate::synthetic;
@@ -670,7 +670,7 @@ fn a_sidecar_states_the_edits_glister_wrote_there() {
                 "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF \
                  xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
                  <rdf:Description rdf:about=\"\" \
-                 xmlns:glister=\"https://open-glister.github.io/glister/ns/edits/1.0/\" \
+                 xmlns:glister=\"https://open-glister.github.io/glister/ns/edits/2.0/\" \
                  {properties}/></rdf:RDF></x:xmpmeta>"
             )
             .as_bytes(),
@@ -707,9 +707,10 @@ fn a_sidecar_states_the_edits_glister_wrote_there() {
             ..Adjustments::default()
         }),
     };
-    assert_eq!(edits(all), Some(wanted.to_shotwell()));
+    assert_eq!(edits(all), Some(wanted.to_text()));
 
-    // A value that does not read, or out of Shotwell's range, is left out.
+    // A value that does not read is left out, and one out of its range
+    // brought back in.
     let odd = sidecar(
         "odd.jpg.xmp",
         "glister:Straighten=\"200\" glister:Crop=\"1 2 3\" glister:RedEyes=\"5,6,7 x,1,2\"",
@@ -720,9 +721,10 @@ fn a_sidecar_states_the_edits_glister_wrote_there() {
             center_y: 6,
             radius: 7,
         }],
+        straighten_degrees: Some(glister_edits::MAX_STRAIGHTEN),
         ..Edits::default()
     };
-    assert_eq!(edits(odd), Some(eye.to_shotwell()));
+    assert_eq!(edits(odd), Some(eye.to_text()));
     let none = sidecar(
         "none.jpg.xmp",
         "glister:Straighten=\"0\" glister:Exposure=\"0\"",

@@ -512,10 +512,14 @@ fn a_rebuilt_library_reads_the_title_and_comment_back_from_the_sidecar() {
 #[test]
 fn a_photos_edits_go_to_its_sidecar_and_come_back_out_once_undone() {
     let library = Library::untouched(1, None);
-    let crop = "[crop]\nleft=1000\ntop=750\nright=2999\nbottom=2249\n\n";
+    let crop = glister_edits::Edits {
+        crop: Some(glister_edits::CropBox::new(1000, 750, 2999, 2249)),
+        ..glister_edits::Edits::default()
+    }
+    .to_text();
     let change = library
         .store()
-        .set_edits(library.ids[0], crop, Orientation::Normal)
+        .set_edits(library.ids[0], &crop, Orientation::Normal)
         .expect("edit")
         .expect("a photo");
     let (counts, _) = library.write_all(&library.open());
@@ -542,11 +546,15 @@ fn a_photos_edits_go_to_its_sidecar_and_come_back_out_once_undone() {
 #[test]
 fn a_rebuilt_library_reads_a_photos_edits_back_from_the_sidecar() {
     let library = Library::untouched(1, None);
-    let edits = "[crop]\nleft=1000\ntop=750\nright=2999\nbottom=2249\n\n\
-                 [straighten]\nangle=-2.5\n\n";
+    let edits = glister_edits::Edits {
+        straighten_degrees: Some(-2.5),
+        crop: Some(glister_edits::CropBox::new(1000, 750, 2999, 2249)),
+        ..glister_edits::Edits::default()
+    }
+    .to_text();
     library
         .store()
-        .set_edits(library.ids[0], edits, Orientation::Normal)
+        .set_edits(library.ids[0], &edits, Orientation::Normal)
         .expect("edit")
         .expect("a photo");
     library.write_all(&library.open());

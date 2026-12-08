@@ -979,6 +979,7 @@ dependencies = [
  "async-channel",
  "fast_image_resize",
  "glister-domain",
+ "glister-edits",
  "glister-face-scanner",
  "glister-faces",
  "glister-library-store",
@@ -986,7 +987,6 @@ dependencies = [
  "glister-metadata-writer",
  "glister-places",
  "glister-profiler",
- "glister-shotwell-edits",
  "glister-shotwell-import",
  "glister-ui-gtk",
  "gtk4",
@@ -999,6 +999,10 @@ dependencies = [
 
 [[package]]
 name = "glister-domain"
+version = "0.1.0-alpha.8"
+
+[[package]]
+name = "glister-edits"
 version = "0.1.0-alpha.8"
 
 [[package]]
@@ -1051,7 +1055,7 @@ dependencies = [
  "futures-lite",
  "gio",
  "glister-domain",
- "glister-shotwell-edits",
+ "glister-edits",
  "glycin",
  "gstreamer",
  "gstreamer-app",
@@ -1074,7 +1078,7 @@ name = "glister-metadata-writer"
 version = "0.1.0-alpha.8"
 dependencies = [
  "glister-domain",
- "glister-shotwell-edits",
+ "glister-edits",
  "jiff",
  "libc",
  "roxmltree",
@@ -1090,16 +1094,12 @@ name = "glister-profiler"
 version = "0.1.0-alpha.8"
 
 [[package]]
-name = "glister-shotwell-edits"
-version = "0.1.0-alpha.8"
-
-[[package]]
 name = "glister-shotwell-import"
 version = "0.1.0-alpha.8"
 dependencies = [
  "glister-domain",
+ "glister-edits",
  "glister-library-store",
- "glister-shotwell-edits",
  "jiff",
  "rusqlite",
  "tempfile",

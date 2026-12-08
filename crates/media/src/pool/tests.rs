@@ -118,8 +118,11 @@ fn renders_shotwell_edits_and_again_when_they_change() {
         assert_eq!(result.id, ticket.id());
         result.outcome.expect("thumbnail")
     };
-    let crop = "[crop]\nleft=0\ntop=0\nright=319\nbottom=479\n";
-    let cropped = Edited::from_shotwell(crop, Orientation::Rotate270).expect("edits");
+    let crop = glister_edits::Edits {
+        crop: Some(glister_edits::CropBox::new(0, 0, 319, 479)),
+        ..glister_edits::Edits::default()
+    };
+    let cropped = Edited::new(crop.clone(), Orientation::Rotate270).expect("edits");
     assert_eq!(cropped.displayed_size(640, 480), (480, 320));
 
     // The stored pixels' red left half, turned a quarter counter-clockwise.
@@ -142,8 +145,14 @@ fn renders_shotwell_edits_and_again_when_they_change() {
     assert_eq!((again.width, again.height), (480, 320));
 
     // Other edits: rendered again, now grey.
-    let grey = Edited::from_shotwell(
-        &format!("{crop}[adjustments]\nsaturation=-16\n"),
+    let grey = Edited::new(
+        glister_edits::Edits {
+            adjustments: Some(glister_edits::Adjustments {
+                saturation: -1.0,
+                ..glister_edits::Adjustments::default()
+            }),
+            ..crop
+        },
         Orientation::Rotate270,
     )
     .expect("edits");
@@ -155,13 +164,7 @@ fn renders_shotwell_edits_and_again_when_they_change() {
     // No edits any more: the original, oriented by its file.
     let image = thumbnail(None);
     assert_eq!((image.width, image.height), (448, 597));
-    assert!(
-        Edited::from_shotwell(
-            "[crop]\nleft=-1\ntop=-1\nright=-1\nbottom=-1\n",
-            Orientation::Normal
-        )
-        .is_none()
-    );
+    assert!(Edited::new(glister_edits::Edits::default(), Orientation::Normal).is_none());
 }
 
 #[test]
