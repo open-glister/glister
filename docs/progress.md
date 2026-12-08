@@ -1792,6 +1792,9 @@
   import; three states only a version 3 library could be left in (keywords written for an
   unmarked item, a photo unread and rotated in Shotwell, a library orientation that is not
   the file's on a photo nobody rotated), each counted on the maintainer's library: none.
+- 2026-12-08: `v0.1.0-alpha.10` released (#119, #107, face crops after a rotation), built by
+  the release workflow for amd64 and arm64, installed on the maintainer's laptop. His library
+  is still at schema 3 with its edits converted: it upgrades at the first start.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
