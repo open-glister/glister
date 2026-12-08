@@ -20,6 +20,11 @@ for needed in models/face_detection_yunet_2026may.onnx \
 done
 
 cargo build --release --locked -p glister-app -p glister-faces --bins
+# The licences and notices of the crates in those executables, and of the
+# Rust standard library linked into them, as the toolchain gives them.
+cargo xtask crate-notices target/CRATE-NOTICES
+cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" \
+    target/RUST-LIBRARY-NOTICES.html
 
 # A release, built from its tag `v<version>`, has the plain version. Any other
 # build says which commit it is, and installs over the last.

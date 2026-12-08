@@ -1700,6 +1700,19 @@
   the bottom pane; "Show in Files" is flat; in both reports the tick sits before the number.
   Budget: opening a picture at full resolution is now 225 ms (was 100 ms, `CLAUDE.md`), at the
   maintainer's request; #63 keeps the 48 MP first open, which misses it.
+- 2026-12-08: licensing audit (gpt-6.2-astra, xhigh), its must-fix items done. The package
+  now carries `CRATE-NOTICES`, the licence and notice files of the 236 crates built into the
+  executables, each text once (`cargo xtask crate-notices`, run by `tools/build-deb`; the
+  BSD, MIT, Unicode and IJG terms ask for them in a binary), and `NOTICE` says where the
+  source is, credits the Shotwell port (LGPL-2.1-or-later, its text now in `LICENSES/`), the
+  IJG, YuNet with its MIT text, and DINOv2 (Apache-2.0, no upstream NOTICE), which it
+  lacked. About credits Shotwell, as its LGPL asks where the copyright is shown. Each
+  release's text says where its complete source is, the crates' included (GPLv3 §6). The
+  package lists its three models by name, and carries the Rust standard library's notices
+  from the toolchain (`RUST-LIBRARY-NOTICES.html`); `NOTICE` adds the Google MIT code inside
+  `brotli-decompressor`, which its licence file omits. Review declined: notices for 46 crates
+  the platform's graph lists but a build may leave out (more is harmless). Not done (should, not must): AppStream metainfo,
+  a trademark search for the name.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

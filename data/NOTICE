@@ -1,4 +1,33 @@
-Glister installs two kinds of data that are not its own work.
+Glister is free software, licensed under the GNU General Public License,
+version 3 or later (/usr/share/common-licenses/GPL-3). Its source is at
+https://github.com/open-glister/glister, each release at its tag; the
+sources of the crates it is built with are on crates.io (CRATE-NOTICES).
+
+It includes work that is not its own: code ported from Shotwell, the Rust
+crates it is built with, place names and three machine-learning models.
+
+Code ported from Shotwell (the Shotwell import's edits)
+
+    Glister's Rust port of parts of Shotwell 0.32.15
+    (https://gitlab.gnome.org/GNOME/shotwell): its colour adjustments,
+    automatic enhancement, crop and straighten geometry, and the parsing of
+    its edits. Copyright 2016 Software Freedom Conservancy Inc.,
+    Copyright 2017 Jens Georg, and Copyright (C) 2026 AnnoyingTechnology
+    for the port. Licensed under the GNU Lesser General Public License,
+    version 2.1 or later (/usr/share/common-licenses/LGPL-2.1).
+
+Rust crates (/usr/share/doc/glister/CRATE-NOTICES)
+
+    The crates built into Glister's executables, with their licences and
+    notices, and where their sources are. This software is based in part on
+    the work of the Independent JPEG Group (through the jpeg-encoder crate).
+    The brotli-decompressor crate also holds code Copyright 2013 Google Inc.,
+    under the MIT licence (its text is in CRATE-NOTICES).
+
+The Rust standard library (/usr/share/doc/glister/RUST-LIBRARY-NOTICES.html)
+
+    Linked into the executables; its licences and notices, as the Rust
+    toolchain that built them gives them.
 
 Place names (/usr/share/glister/places.bin)
 
@@ -10,8 +39,39 @@ Place names (/usr/share/glister/places.bin)
 Face models (/usr/share/glister/models/)
 
     From OpenCV Zoo (https://github.com/opencv/opencv_zoo), unmodified.
-    face_detection_yunet_2026may.onnx: YuNet, MIT licence,
-    Copyright (c) 2020 Shiqi Yu.
+
     face_recognition_sface_2021dec.onnx: SFace by Yaoyao Zhong, converted
     to ONNX by Chengrui Wang, Apache License 2.0
+    (/usr/share/common-licenses/Apache-2.0).
+
+    face_detection_yunet_2026may.onnx: YuNet, under the MIT licence:
+
+    MIT License
+
+    Copyright (c) 2020 Shiqi Yu <shiqi.yu@gmail.com>
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+Theme model (/usr/share/glister/models/dinov2_small.onnx)
+
+    DINOv2 ViT-S/14 by Meta Platforms, Inc. and affiliates
+    (https://github.com/facebookresearch/dinov2), as exported to ONNX by
+    onnx-community (https://huggingface.co/onnx-community/dinov2-small),
+    unmodified. Apache License 2.0
     (/usr/share/common-licenses/Apache-2.0).

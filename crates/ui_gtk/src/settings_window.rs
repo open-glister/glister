@@ -51,13 +51,19 @@ const APP_ICON_SIZE: i32 = 96;
 const WEBSITE: &str = "https://open-glister.github.io/glister/";
 const ISSUES: &str = "https://github.com/open-glister/glister/issues";
 
-/// Glister's licence notice, then the place names' credit, which CC BY 4.0
-/// asks for wherever the place index is distributed.
+/// Glister's licence notice, then the credits: Shotwell's, whose LGPL asks
+/// for it where Glister shows its copyright, and the place names', which
+/// CC BY 4.0 asks for wherever the place index is distributed.
 const WARRANTY: &str = "Glister is free software: you can redistribute it and/or modify it \
 under the terms of the GNU General Public License as published by the Free Software \
 Foundation, either version 3 of the License, or (at your option) any later version. It is \
 distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the \
 implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.";
+const SHOTWELL_CREDIT: &str = "Includes code ported from \
+<a href=\"https://gitlab.gnome.org/GNOME/shotwell\">Shotwell</a>, © 2016 Software Freedom \
+Conservancy Inc. and © 2017 Jens Georg, licensed under the \
+<a href=\"https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html\">GNU LGPL 2.1 or later</a>. \
+Other notices: /usr/share/doc/glister/NOTICE.";
 const PLACES_CREDIT: &str = "Place names: <a href=\"https://www.geonames.org/\">GeoNames</a>, \
 licensed under <a href=\"https://creativecommons.org/licenses/by/4.0/\">CC BY 4.0</a>. \
 Reduced to names, regions and countries and converted to Glister's index.";
@@ -257,8 +263,8 @@ fn open_url(button: &gtk::Button, url: &'static str) {
     gtk::UriLauncher::new(url).launch(parent.as_ref(), None::<&gio::Cancellable>, |_| {});
 }
 
-/// The About tab: Glister's icon, name, version and licence, the place
-/// names' credit, and the way to its website and to report a problem.
+/// The About tab: Glister's icon, name, version and licence, the credits
+/// of Shotwell's code and the place names, and the way to its website and to report a problem.
 fn about() -> gtk::Box {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
     content.set_margin_top(16);
@@ -293,9 +299,11 @@ fn about() -> gtk::Box {
     let warranty = about_line(WARRANTY, false);
     warranty.set_margin_top(16);
     content.append(&warranty);
-    let places = about_line(PLACES_CREDIT, false);
-    places.set_use_markup(true);
-    content.append(&places);
+    for credit in [SHOTWELL_CREDIT, PLACES_CREDIT] {
+        let credit = about_line(credit, false);
+        credit.set_use_markup(true);
+        content.append(&credit);
+    }
     content
 }
 

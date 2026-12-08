@@ -47,9 +47,15 @@ assets = [
     ["../../data/icons/hicolor/scalable/apps/io.github.open_glister.glister.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
     # Fetched, not committed: `cargo xtask fetch-models` and
     # `cargo xtask fetch-places` (`docs/models.md`, `docs/places.md`).
-    ["../../models/*.onnx", "usr/share/glister/models/", "644"],
+    # By name, each with its licence in `data/NOTICE`.
+    ["../../models/face_detection_yunet_2026may.onnx", "usr/share/glister/models/", "644"],
+    ["../../models/face_recognition_sface_2021dec.onnx", "usr/share/glister/models/", "644"],
+    ["../../models/dinov2_small.onnx", "usr/share/glister/models/", "644"],
     ["../../places/places.bin", "usr/share/glister/", "644"],
     ["../../data/NOTICE", "usr/share/doc/glister/NOTICE", "644"],
+    # Written by `tools/build-deb` (`cargo xtask crate-notices`).
+    ["../../target/CRATE-NOTICES", "usr/share/doc/glister/CRATE-NOTICES", "644"],
+    ["../../target/RUST-LIBRARY-NOTICES.html", "usr/share/doc/glister/RUST-LIBRARY-NOTICES.html", "644"],
 ]
 
 [dependencies]

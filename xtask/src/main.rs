@@ -14,7 +14,10 @@
 //!   the public-domain face test photos into `test-images/faces/`.
 //! - `fetch-places` — download the pinned GeoNames files into `places/` and
 //!   build the place index `places/places.bin`.
+//! - `crate-notices FILE` — write the licences and notices of the Rust
+//!   crates built into the executables, for the package.
 
+mod crate_notices;
 #[cfg(test)]
 mod end_to_end;
 mod fetch_models;
@@ -41,7 +44,10 @@ Commands:
   fetch-models   Download the face models (models/) and face test photos
                  (test-images/faces/), checking their SHA-256
   fetch-places   Download the GeoNames files (places/), checking their
-                 SHA-256, and build the place index places/places.bin";
+                 SHA-256, and build the place index places/places.bin
+  crate-notices FILE
+                 Write the licences and notices of the Rust crates built
+                 into the executables to FILE, for the package";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -55,6 +61,7 @@ fn main() -> ExitCode {
         "synthetic-shotwell" => synthetic_shotwell::run(rest),
         "fetch-models" if rest.is_empty() => fetch_models::run(),
         "fetch-places" if rest.is_empty() => fetch_places::run(),
+        "crate-notices" => crate_notices::run(rest),
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;

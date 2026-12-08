@@ -185,6 +185,10 @@ jobs:
         with:
           files: release-files/*
           fail_on_unmatched_files: true
+          # Where the complete source of the binaries is, as the GPL asks;
+          # the generated notes follow.
+          body: |
+            Source: the tag ${{ github.ref_name }} (the "Source code" archives below). The Rust crates the packages are built with are pinned by its `Cargo.lock` and published on crates.io: `cargo vendor`, run in that source, fetches them. Each package lists them, with their licences and notices, in `/usr/share/doc/glister/CRATE-NOTICES`.
           generate_release_notes: true
           tag_name: ${{ github.ref_name }}
           # An alpha or beta (vX.Y.Z-alpha.N) is a pre-release.
