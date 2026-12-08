@@ -29,8 +29,11 @@ code and plan disagree, raise it instead of silently picking one.
 - Repository: public, `open-glister/glister` (organisation mirroring Sustain's `open-sustain`)
 - License: GPL-3.0-or-later. Every new `.rs` file starts with
   `// SPDX-License-Identifier: GPL-3.0-or-later` then
-  `// Copyright (C) 2026 AnnoyingTechnology`. Code ported from Shotwell
-  (LGPL-2.1-or-later) keeps its original notice.
+  `// Copyright (C) 2026 AnnoyingTechnology`. Glister ships no code from other
+  projects: the Shotwell port (`crates/shotwell_edits`, LGPL-2.1-or-later,
+  made for exact compatibility with Shotwell's edits) is replaced by Glister's
+  own edit engine and deleted (#115); until then it keeps its original notice.
+  Interoperability reads other programs' data formats, never ports their code.
 
 ## Product Direction
 
@@ -295,6 +298,8 @@ feature or decision, not in docs.
 
 - Milestones follow `docs/plan.html` (M1 to M5). The label `alpha` marks what
   the first public alpha needs, and `alpha-nice` what it may include.
+- Releases: an alpha holds every feature; a beta is an alpha the maintainer has
+  used daily for a month; stable comes after three months of it.
 - The label `decision` marks a question for the maintainer. Write the
   recommendation in the issue, and do not build on it until it is decided.
 - When you find new backlog work, open an issue instead of widening the

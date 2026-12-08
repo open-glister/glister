@@ -1713,6 +1713,13 @@
   `brotli-decompressor`, which its licence file omits. Review declined: notices for 46 crates
   the platform's graph lists but a build may leave out (more is harmless). Not done (should, not must): AppStream metainfo,
   a trademark search for the name.
+- 2026-12-08: About's licence notice and credits sit in their own card; the Shotwell credit
+  says only that photo edits use its ported code for compatibility with its filters (with its
+  copyright and licence, which its LGPL asks for). Decided (#115): Glister ships no Shotwell
+  code. Its own edit engine replaces the port, and the Shotwell import becomes best-effort
+  through a mapping table (no internal migrator: an existing library re-imports). The
+  maintainer's Shotwell edits are kept in a private export to check against. Releases: an
+  alpha holds every feature; a beta is an alpha used daily for a month; stable after three.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
