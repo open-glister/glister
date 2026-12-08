@@ -104,7 +104,7 @@ of truth, and the card shows what search finds.
   start after the migration names every existing located item; quitting stops between two
   batches and the rest waits for the next start.
 - A trigger clears an item's key whenever its latitude or longitude changes, so whatever
-  writes a location (a file re-read, a Shotwell re-import, a replacement), its place is
+  writes a location (a file re-read, a replacement), its place is
   looked up again. An item no place is within 100 km of gets key 0.
 - The library records the SHA-256 of the index its places came from (`place_index`): a
   rebuilt or updated index clears every key and the items are named again from it.

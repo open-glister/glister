@@ -19,23 +19,20 @@
 //! orientation or its tags (`media_items.sidecar_mirror`, set by those changes and never
 //! cleared). Its sidecar then holds its edited title (`dc:title`) and
 //! comment (`dc:description`) too, and the keywords of all its tags. An
-//! item the user did not change since this was introduced gets nothing
-//! more: no sidecar is written for the many values Shotwell imported.
+//! item the user did not change gets nothing more: no sidecar is written
+//! for the many values an import brought.
 //!
 //! Tags go there as keywords ([`LibraryStore::keywords_due`]) for those
-//! items, and for those whose tags were edited before then: whose tag
-//! paths differ from those Shotwell gave it (a tag renamed or deleted in
-//! Glister counts), or that had none from Shotwell and have some now. Its
-//! sidecar mirrors all of them, and is due whenever they differ from the
-//! keywords last written there.
+//! items. Its sidecar mirrors all of them, and is due whenever they
+//! differ from the keywords last written there.
 //!
-//! A photo's edits made in Glister (`photo_edits`) are always mirrored,
-//! as their text: the writer states them in the sidecar. Shotwell's own edits are not, nor those of a replaced file in
-//! the Trash, which has no sidecar: the item's kept it.
+//! A photo's edits (`photo_edits`) are always mirrored, as their text:
+//! the writer states them in the sidecar. Those of a replaced file in the
+//! Trash are not: it has no sidecar, the item's kept it.
 //!
-//! A value no longer to mirror (its change was undone, or a Shotwell
-//! import cleared it) while the sidecar holds the one Glister wrote is due
-//! too: that value comes back out of the sidecar.
+//! A value no longer to mirror (its change was undone) while the sidecar
+//! holds the one Glister wrote is due too: that value comes back out of
+//! the sidecar.
 
 use glister_domain::{CaptureTime, MediaItemId, Orientation, PixelSize, RelativePath};
 use rusqlite::{Connection, params};
@@ -91,7 +88,7 @@ pub struct SidecarKeywords {
 pub struct KeywordsDue {
     pub id: MediaItemId,
     pub path: RelativePath,
-    /// The keywords of its tags; none once they are Shotwell's again.
+    /// The keywords of its tags; none while its sidecar mirrors nothing.
     pub wanted: SidecarKeywords,
     /// The keywords Glister added to the sidecar by its last write, or
     /// claimed before a write it did not record, which only it takes out
@@ -119,8 +116,7 @@ impl LibraryStore {
     /// an edited value to mirror that it does not hold yet, and those
     /// whose sidecar holds a value Glister wrote that is no longer to
     /// mirror. A value no longer to mirror on an item waiting to be read
-    /// again (after a Shotwell import) waits for it: reading it may bring
-    /// an edit back.
+    /// waits for it: reading it may bring an edit back.
     pub fn sidecars_due(&self) -> StoreResult<Vec<SidecarDue>> {
         let mut statement = self.connection.prepare_cached(
             "WITH mirror AS ( \
@@ -227,11 +223,10 @@ impl LibraryStore {
     }
 
     /// Every item whose sidecar is due its keywords, with them, in one
-    /// query: those the user changed in Glister or whose tags were edited,
-    /// with tags that differ from the keywords last written, those whose
-    /// sidecar holds keywords Glister wrote while neither is true any more,
-    /// and those claimed for a write never recorded, which may have
-    /// replaced the sidecar.
+    /// query: those the user changed in Glister, with tags that differ
+    /// from the keywords last written, those whose sidecar holds keywords
+    /// Glister wrote while that is true no more, and those claimed for a
+    /// write never recorded, which may have replaced the sidecar.
     pub fn keywords_due(&self) -> StoreResult<Vec<KeywordsDue>> {
         let mut statement = self.connection.prepare_cached(
             "WITH RECURSIVE \
@@ -240,19 +235,7 @@ impl LibraryStore {
                  UNION ALL \
                  SELECT tags.id, paths.path || '|' || tags.name \
                  FROM tags JOIN paths ON tags.parent_id = paths.id), \
-             tagged (item_id, path) AS ( \
-                 SELECT item_tags.item_id, paths.path \
-                 FROM item_tags JOIN paths ON paths.id = item_tags.tag_id), \
-             from_shotwell (item_id, path) AS ( \
-                 SELECT shotwell_item_tags.item_id, shotwell_tags.path \
-                 FROM shotwell_item_tags JOIN shotwell_tags USING (name)), \
              edited (item_id) AS ( \
-                 SELECT item_id FROM (SELECT item_id, path FROM tagged \
-                                      EXCEPT SELECT item_id, path FROM from_shotwell) \
-                 UNION \
-                 SELECT item_id FROM (SELECT item_id, path FROM from_shotwell \
-                                      EXCEPT SELECT item_id, path FROM tagged) \
-                 UNION \
                  SELECT id FROM media_items WHERE sidecar_mirror = 1), \
              wanted (item_id, property, value) AS MATERIALIZED ( \
                  SELECT item_tags.item_id, ?1, tags.name \

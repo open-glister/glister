@@ -1363,7 +1363,6 @@ impl Navigation {
                                             parent: None,
                                             name,
                                             items: ids,
-                                            shotwell_names: Vec::new(),
                                         },
                                     ])),
                                     items: Vec::new(),

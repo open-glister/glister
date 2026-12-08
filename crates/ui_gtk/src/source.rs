@@ -121,8 +121,6 @@ pub struct DeletedTag {
     pub parent: Option<TagId>,
     pub name: String,
     pub items: Vec<ItemId>,
-    /// The names Shotwell gives it, so a later import finds it again.
-    pub shotwell_names: Vec<String>,
 }
 
 /// A change the user makes to the library, over a set of items at once.
@@ -758,8 +756,8 @@ pub enum ImportStep {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImportReport {
     pub added: u32,
-    /// Items an earlier import had brought in, brought up to date.
-    pub updated: u32,
+    /// Items the library held already: left as they are.
+    pub already_there: u32,
     /// Items whose file lies outside the library's folder: not imported.
     pub outside: u32,
     /// Items imported whose file is not on disk: they stay in the

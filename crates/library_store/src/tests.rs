@@ -578,72 +578,71 @@ fn moving_an_event_key_item_out_hands_the_key_on() {
     assert_eq!(key_of(&store, second), Some(ids[0]));
 }
 
-fn shotwell_photo(id: i64, path: &str) -> ShotwellItem {
-    ShotwellItem {
-        source: ShotwellSourceId {
-            kind: MediaKind::Photo,
-            id,
-        },
+fn imported_photo(path: &str) -> ImportedItem {
+    ImportedItem {
         item: photo(path, Some(NOV_28_2026)),
-        exposure_time: Some(NOV_28_2026),
-        shotwell_event: Some(1),
-        shotwell_path: format!("/shotwell/{path}").into(),
-        flags: 0,
-        rating: 0,
-        transformations: None,
-        editable_path: None,
+        event: Some(0),
+        edits: None,
+        rotated: false,
     }
 }
 
-pub(crate) fn shotwell_batch() -> ShotwellBatch {
-    let mut edited = shotwell_photo(2, "b.jpg");
-    edited.transformations = Some("[adjustments]\nexposure=0.5\n".to_owned());
-    ShotwellBatch {
-        items: vec![shotwell_photo(1, "a.jpg"), edited],
-        events: vec![ShotwellEvent {
-            id: 1,
+/// Two photos of one event: `a.jpg`, which carries a tag, and `b.jpg`,
+/// the event's key, which has edits.
+pub(crate) fn library_import() -> LibraryImport {
+    let mut edited = imported_photo("b.jpg");
+    edited.edits = Some("[adjustments]\nexposure=0.5\n".to_owned());
+    LibraryImport {
+        items: vec![imported_photo("a.jpg"), edited],
+        events: vec![ImportedEvent {
             name: None,
-            key: Some(ShotwellSourceId {
-                kind: MediaKind::Photo,
-                id: 2,
-            }),
+            key: Some(1),
         }],
-        tags: vec![ShotwellTag {
-            name: "tag".to_owned(),
-            members: vec![ShotwellSourceId {
-                kind: MediaKind::Photo,
-                id: 1,
-            }],
+        tags: vec![ImportedTag {
+            path: vec!["tag".to_owned()],
+            members: vec![0],
         }],
     }
+}
+
+/// A new library holding `import`.
+pub(crate) fn imported(import: &LibraryImport) -> LibraryStore {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    store
+        .import_library(import, Path::new("/photos"))
+        .expect("import");
+    store
 }
 
 #[test]
-fn shotwell_tag_paths_become_a_tree_and_a_removed_tag_stays_off() {
-    let mut batch = shotwell_batch();
-    let member = |id| ShotwellSourceId {
-        kind: MediaKind::Photo,
-        id,
+fn imported_tag_paths_become_a_tree() {
+    let mut import = library_import();
+    let path = |levels: &[&str]| -> Vec<String> {
+        levels.iter().map(|level| (*level).to_owned()).collect()
     };
-    batch.tags = vec![
-        ShotwellTag {
-            name: "/Places/Paris".to_owned(),
-            members: vec![member(1), member(2)],
+    import.tags = vec![
+        ImportedTag {
+            path: path(&["Places", "Paris"]),
+            members: vec![0, 1],
         },
-        ShotwellTag {
-            name: "/Places".to_owned(),
-            members: vec![member(1)],
+        ImportedTag {
+            path: path(&["Places"]),
+            members: vec![0],
         },
         // A tag without a name is left out, the import going on.
-        ShotwellTag {
-            name: String::new(),
-            members: vec![member(1)],
+        ImportedTag {
+            path: Vec::new(),
+            members: vec![0],
+        },
+        ImportedTag {
+            path: path(&["Places", ""]),
+            members: vec![0],
         },
     ];
     let mut store = LibraryStore::open_in_memory().expect("store");
     let counts = store
-        .merge_shotwell(&batch, Path::new("/shotwell"))
-        .expect("merge");
+        .import_library(&import, Path::new("/photos"))
+        .expect("import");
     assert_eq!((counts.tags_created, counts.tag_links_added), (2, 3));
     let tags = store.tags().expect("tags");
     let names: Vec<(&str, bool, u32)> = tags
@@ -652,372 +651,176 @@ fn shotwell_tag_paths_become_a_tree_and_a_removed_tag_stays_off() {
         .collect();
     assert_eq!(names, [("Places", false, 1), ("Paris", true, 2)]);
     assert_eq!(tags[1].parent, Some(tags[0].id));
-
-    // Taken off in Glister: a new import leaves it off, but adds what is
-    // new in Shotwell.
-    let paris = tags[1].id;
-    let items = store.tag_items(paris).expect("items");
-    store.remove_tag(paris, &items[..1]).expect("remove");
-    batch.tags[1].members.push(member(2));
-    let counts = store
-        .merge_shotwell(&batch, Path::new("/shotwell"))
-        .expect("merge again");
-    assert_eq!((counts.tags_created, counts.tag_links_added), (0, 1));
-    let counts: Vec<u32> = store
-        .tags()
-        .expect("tags")
-        .iter()
-        .map(|tag| tag.item_count)
-        .collect();
-    assert_eq!(counts, [2, 1]);
 }
 
 #[test]
-fn a_tag_renamed_in_glister_is_still_the_one_a_new_shotwell_import_finds() {
-    let mut batch = shotwell_batch();
-    let member = |id| ShotwellSourceId {
-        kind: MediaKind::Photo,
-        id,
-    };
-    batch.tags = vec![
-        ShotwellTag {
-            name: "/Trips".to_owned(),
-            members: vec![member(1), member(2)],
-        },
-        ShotwellTag {
-            name: "/Trips/Day".to_owned(),
-            members: vec![member(1), member(2)],
-        },
-    ];
+fn importing_the_same_library_again_adds_and_changes_nothing() {
     let mut store = LibraryStore::open_in_memory().expect("store");
-    store
-        .merge_shotwell(&batch, Path::new("/shotwell"))
-        .expect("merge");
-    let tags = store.tags().expect("tags");
-    let (trips, day) = (tags[0].id, tags[1].id);
-    store.rename_tag(trips, "Travel").expect("rename");
-    let items = store.tag_items(day).expect("items");
-    store.remove_tag(day, &items[..1]).expect("remove");
-    let before = store.tags().expect("tags");
-
-    // The same Shotwell library again: nothing changes.
-    let counts = store
-        .merge_shotwell(&batch, Path::new("/shotwell"))
-        .expect("merge again");
-
-    assert_eq!((counts.tags_created, counts.tag_links_added), (0, 0));
-    assert_eq!(store.tags().expect("tags"), before);
-    assert_eq!(store.keywords_due().map(|due| due.len()), Ok(2));
-
-    // A tag new under it in Shotwell goes under the renamed one.
-    batch.tags.push(ShotwellTag {
-        name: "/Trips/Night".to_owned(),
-        members: vec![member(1)],
-    });
-    let counts = store
-        .merge_shotwell(&batch, Path::new("/shotwell"))
-        .expect("merge a new tag");
-    assert_eq!((counts.tags_created, counts.tag_links_added), (1, 1));
-    let names: Vec<(String, Option<glister_domain::TagId>)> = store
-        .tags()
-        .expect("tags")
-        .into_iter()
-        .map(|tag| (tag.name, tag.parent))
-        .collect();
-    assert_eq!(
-        names,
-        [
-            ("Travel".to_owned(), None),
-            ("Day".to_owned(), Some(trips)),
-            ("Night".to_owned(), Some(trips)),
-        ]
-    );
-}
-
-#[test]
-fn merging_shotwell_again_updates_instead_of_duplicating() {
-    let mut store = LibraryStore::open_in_memory().expect("store");
+    let root = Path::new("/photos");
     let first = store
-        .merge_shotwell(&shotwell_batch(), Path::new("/shotwell"))
-        .expect("first merge");
+        .import_library(&library_import(), root)
+        .expect("first import");
     assert_eq!(
         first,
-        ShotwellMergeCounts {
-            items_inserted: 2,
-            events_inserted: 1,
+        ImportCounts {
+            items_added: 2,
+            events_added: 1,
             tags_created: 1,
             tag_links_added: 1,
-            ..ShotwellMergeCounts::default()
+            ..ImportCounts::default()
         }
     );
-    let mut renamed = shotwell_batch();
-    renamed.items[0].item.favourite = true;
-    renamed.events[0].name = Some("Renamed".to_owned());
+    // Changed in Glister since: a.jpg is a favourite, its file was read
+    // and its tag taken off and renamed; the event has a name.
+    let (a, b) = (path_id(&store, "a.jpg"), path_id(&store, "b.jpg"));
+    store.set_favourite(&[a], true).expect("favourite");
+    store
+        .record_file_facts(&[(a, read_facts())], &TimeZone::UTC)
+        .expect("read");
+    let tag = store.tags().expect("tags")[0].id;
+    store.remove_tag(tag, &[a]).expect("remove");
+    store.rename_tag(tag, "another name").expect("rename");
+    let event = store.events().expect("events")[0].id;
+    store.rename_event(event, Some("Picnic")).expect("rename");
+    let held = |store: &LibraryStore| {
+        (
+            [item_of(store, a), item_of(store, b)],
+            store.edited_facts(a),
+            store.events().expect("events"),
+            store.tags().expect("tags"),
+            store.edited_photos().expect("edited"),
+        )
+    };
+    let before = held(&store);
 
-    let second = store
-        .merge_shotwell(&renamed, Path::new("/shotwell"))
-        .expect("second merge");
+    // The other program's library changed too: none of it is taken.
+    let mut again = library_import();
+    again.items[0].item.title = Some("Other".to_owned());
+    again.items[0].rotated = true;
+    again.items[1].edits = Some("[crop]\nleft=1\ntop=2\nright=3\nbottom=4\n".to_owned());
+    again.events[0].name = Some("Renamed".to_owned());
+    again.tags[0].members.push(1);
+    let second = store.import_library(&again, root).expect("second import");
 
     assert_eq!(
         second,
-        ShotwellMergeCounts {
-            items_updated: 2,
-            events_updated: 1,
-            ..ShotwellMergeCounts::default()
+        ImportCounts {
+            items_already_there: 2,
+            ..ImportCounts::default()
         }
     );
-    let timeline = store.timeline().expect("timeline");
-    assert_eq!(timeline.len(), 2);
+    assert_eq!(item_count(&store), 2);
+    assert_eq!(held(&store), before);
+}
+
+#[test]
+fn a_later_import_adds_only_the_items_the_library_lacks() {
+    let mut store = imported(&library_import());
+    let a = path_id(&store, "a.jpg");
+    // The same library with one more photo: in an event of its own, with
+    // the first photo's tag, and with a new one said to be on both.
+    let mut later = library_import();
+    later.items.push(ImportedItem {
+        event: Some(1),
+        ..imported_photo("c.jpg")
+    });
+    later.events.push(ImportedEvent {
+        name: Some("Later".to_owned()),
+        key: Some(2),
+    });
+    later.tags[0].members.push(2);
+    later.tags.push(ImportedTag {
+        path: vec!["Places".to_owned(), "Paris".to_owned()],
+        members: vec![0, 2],
+    });
+
+    let counts = store
+        .import_library(&later, Path::new("/photos"))
+        .expect("later import");
+
+    assert_eq!(
+        counts,
+        ImportCounts {
+            items_added: 1,
+            items_already_there: 2,
+            events_added: 1,
+            tags_created: 2,
+            tag_links_added: 2,
+        }
+    );
+    let c = path_id(&store, "c.jpg");
     let events = store.events().expect("events");
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].name.as_deref(), Some("Renamed"));
-    assert_eq!(events[0].item_count, 2);
-    assert_eq!(events[0].key_item, Some(timeline[0].id));
-    assert_eq!(store.tags().expect("tags")[0].item_count, 1);
-    assert_eq!(timeline.iter().filter(|entry| entry.favourite).count(), 1);
-    let transformations: String = store
-        .connection
-        .query_row(
-            "SELECT transformations FROM shotwell_items WHERE shotwell_id = 2",
-            [],
-            |row| row.get(0),
-        )
-        .expect("transformations");
-    assert_eq!(transformations, "[adjustments]\nexposure=0.5\n");
-}
-
-#[test]
-fn a_merge_keeps_the_trash_date_and_what_glister_deleted() {
-    let mut batch = shotwell_batch();
-    batch.items[0].item.trashed_at_unix = Some(1_000);
-    let mut store = LibraryStore::open_in_memory().expect("store");
-    store
-        .merge_shotwell(&batch, Path::new("/shotwell"))
-        .expect("first merge");
-    let deleted = store.timeline().expect("timeline")[0].id;
-    store
-        .connection
-        .execute("DELETE FROM media_items WHERE id = ?1", [deleted.get()])
-        .expect("delete");
-    store
-        .connection
-        .execute("DELETE FROM events", [])
-        .expect("delete events");
-    batch.items[0].item.trashed_at_unix = Some(2_000);
-
-    let counts = store
-        .merge_shotwell(&batch, Path::new("/shotwell"))
-        .expect("second merge");
-
-    assert_eq!(counts.items_updated, 1);
-    assert_eq!(counts.items_deleted_in_glister, 1);
-    assert_eq!(counts.events_deleted_in_glister, 1);
-    assert_eq!(store.timeline().expect("timeline").len(), 0);
-    let trashed_at: i64 = store
-        .connection
-        .query_row(
-            "SELECT trashed_at_unix FROM media_items WHERE trashed_at_unix IS NOT NULL",
-            [],
-            |row| row.get(0),
-        )
-        .expect("trashed item");
-    assert_eq!(trashed_at, 1_000);
-}
-
-#[test]
-fn a_reused_shotwell_id_is_a_new_item() {
-    let mut store = LibraryStore::open_in_memory().expect("store");
-    store
-        .merge_shotwell(&shotwell_batch(), Path::new("/shotwell"))
-        .expect("first merge");
-    let old = store
-        .timeline()
-        .expect("timeline")
-        .into_iter()
-        .map(|entry| store.item(entry.id).expect("item").expect("exists"))
-        .find(|item| item.path.as_path() == std::path::Path::new("a.jpg"))
-        .expect("a.jpg");
-    // Shotwell deleted photo 1 and gave its id to another file.
-    let mut reused = shotwell_batch();
-    reused.items[0].shotwell_path = "/shotwell/other.jpg".into();
-    reused.items[0].item.path = RelativePath::new("other.jpg").expect("path");
-    reused.items[0].item.title = Some("Other".to_owned());
-
-    let counts = store
-        .merge_shotwell(&reused, Path::new("/shotwell"))
-        .expect("second merge");
-
-    assert_eq!(counts.items_inserted, 1);
-    assert_eq!(counts.items_updated, 1);
-    let items: Vec<_> = store
-        .timeline()
-        .expect("timeline")
-        .into_iter()
-        .map(|entry| store.item(entry.id).expect("item").expect("exists"))
-        .collect();
-    assert_eq!(items.len(), 3);
-    assert!(items.contains(&old));
-    let other = items
+    assert_eq!(events.len(), 2);
+    let event = events
         .iter()
-        .find(|item| item.path.as_path() == std::path::Path::new("other.jpg"))
-        .expect("other.jpg");
-    assert_eq!(other.title.as_deref(), Some("Other"));
-    let mapped: i64 = store
-        .connection
-        .query_row(
-            "SELECT COUNT(*) FROM shotwell_items AS s JOIN media_items AS m ON m.id = s.item_id \
-             WHERE s.shotwell_id = 1 AND m.relative_path = CAST('other.jpg' AS BLOB)",
-            [],
-            |row| row.get(0),
-        )
-        .expect("mapping");
-    assert_eq!(mapped, 1);
+        .find(|event| event.name.as_deref() == Some("Later"))
+        .expect("the new event");
+    assert_eq!((event.key_item, event.item_count), (Some(c), 1));
+    assert_eq!(item_of(&store, c).event, Some(event.id));
+    // The new tag is the new photo's alone: the first keeps the tags it
+    // had.
+    let tags = store.tags().expect("tags");
+    let listed: Vec<(&str, u32)> = tags
+        .iter()
+        .map(|tag| (tag.name.as_str(), tag.item_count))
+        .collect();
+    assert_eq!(listed, [("Places", 0), ("Paris", 1), ("tag", 2)]);
+    assert_eq!(store.item_tag_names(a), Ok(vec!["tag".to_owned()]));
 }
 
 #[test]
-fn reusing_a_shotwell_id_preserves_each_photos_import_metadata() {
-    // Start with an edited photo Shotwell gave its id to.
-    let mut connection = Connection::open_in_memory().expect("open");
-    migrations::apply_pending(&mut connection).expect("library");
-    connection
-        .execute(
-            "INSERT INTO media_items (kind, relative_path, file_size, mime_type, \
-                imported_at_unix) VALUES (0, CAST('old.jpg' AS BLOB), 10, 'image/jpeg', 0)",
-            [],
-        )
-        .expect("old photo");
-    let old = connection.last_insert_rowid();
-    connection
-        .execute(
-            "INSERT INTO shotwell_items (shotwell_kind, shotwell_id, item_id, shotwell_path, \
-         flags, rating, transformations, editable_path) \
-         VALUES (0, 1, ?1, CAST('/shotwell/old.jpg' AS BLOB), 0, 0, 'old crop', \
-                 CAST('/shotwell/old-edit.jpg' AS BLOB))",
-            [old],
-        )
-        .expect("old edits");
-    let mut store = LibraryStore::from_connection(connection, None).expect("open");
-
-    let mut new = shotwell_photo(1, "new.jpg");
-    new.transformations = Some("new crop".into());
-    new.editable_path = Some("/shotwell/new-edit.jpg".into());
-    let batch = ShotwellBatch {
-        items: vec![new],
-        events: Vec::new(),
-        tags: Vec::new(),
-    };
-    let root = Path::new("/shotwell");
-    assert_eq!(
-        store
-            .merge_shotwell(&batch, root)
-            .expect("reuse")
-            .items_inserted,
-        1
-    );
-    assert_eq!(
-        store
-            .merge_shotwell(&batch, root)
-            .expect("repeat")
-            .items_updated,
-        1
-    );
-
-    let edits = |path: &[u8]| {
-        store
-            .connection
-            .query_row(
-                "SELECT s.transformations, s.editable_path FROM shotwell_items s \
-             JOIN media_items m ON m.id = s.item_id WHERE m.relative_path = ?1",
-                [path],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)),
-            )
-            .expect("edits belonging to the photo")
-    };
-    assert_eq!(
-        edits(b"old.jpg"),
-        ("old crop".into(), b"/shotwell/old-edit.jpg".to_vec())
-    );
-    assert_eq!(
-        edits(b"new.jpg"),
-        ("new crop".into(), b"/shotwell/new-edit.jpg".to_vec())
-    );
-}
-
-#[test]
-fn an_item_glister_moved_is_still_matched_by_its_mapping() {
+fn an_import_ignores_what_points_outside_it() {
+    let mut import = library_import();
+    import.items[0].event = Some(5);
+    import.events[0].key = Some(5);
+    import.tags[0].members.push(5);
     let mut store = LibraryStore::open_in_memory().expect("store");
-    store
-        .merge_shotwell(&shotwell_batch(), Path::new("/shotwell"))
-        .expect("first merge");
-    // Glister files a.jpg elsewhere; Shotwell still knows the old path.
-    store
-        .connection
-        .execute(
-            "UPDATE media_items SET relative_path = CAST('2026/11/a.jpg' AS BLOB) \
-             WHERE relative_path = CAST('a.jpg' AS BLOB)",
-            [],
-        )
-        .expect("move");
 
     let counts = store
-        .merge_shotwell(&shotwell_batch(), Path::new("/shotwell"))
-        .expect("re-run");
+        .import_library(&import, Path::new("/photos"))
+        .expect("import");
 
-    assert_eq!(counts.items_inserted, 0);
-    assert_eq!(counts.items_updated, 2);
-    let paths: Vec<_> = store
-        .timeline()
-        .expect("timeline")
-        .into_iter()
-        .map(|entry| store.item(entry.id).expect("item").expect("exists").path)
-        .collect();
-    assert_eq!(paths.len(), 2);
-    assert!(paths.contains(&RelativePath::new("2026/11/a.jpg").expect("path")));
+    assert_eq!(
+        counts,
+        ImportCounts {
+            items_added: 2,
+            events_added: 1,
+            tags_created: 1,
+            tag_links_added: 1,
+            ..ImportCounts::default()
+        }
+    );
+    assert_eq!(item_of(&store, path_id(&store, "a.jpg")).event, None);
+    let events = store.events().expect("events");
+    assert_eq!((events[0].key_item, events[0].item_count), (None, 1));
 }
 
 #[test]
-fn a_merge_keeps_the_externally_edited_path_verbatim() {
-    let mut batch = shotwell_batch();
-    batch.items[1].editable_path = Some("/photos/b_modified.jpg".into());
-    let mut store = LibraryStore::open_in_memory().expect("store");
-
-    store
-        .merge_shotwell(&batch, Path::new("/shotwell"))
-        .expect("merge");
-
-    let stored: Vec<u8> = store
-        .connection
-        .query_row(
-            "SELECT editable_path FROM shotwell_items WHERE shotwell_id = 2",
-            [],
-            |row| row.get(0),
-        )
-        .expect("editable path");
-    assert_eq!(stored, b"/photos/b_modified.jpg");
-}
-
-#[test]
-fn a_merge_skips_a_path_already_in_the_library() {
-    let (mut store, _) = store_with(&[photo("a.jpg", None)]);
-    let mut batch = shotwell_batch();
-    batch.items.truncate(1);
+fn an_import_skips_a_path_already_in_the_library() {
+    let (mut store, ids) = store_with(&[photo("a.jpg", None)]);
+    let held = store.item(ids[0]);
+    let mut import = library_import();
+    import.items.truncate(1);
     let skipped = store
-        .merge_shotwell(&batch, Path::new("/first"))
+        .import_library(&import, Path::new("/first"))
         .expect("skip");
-    assert_eq!(skipped.items_path_taken, 1);
+    assert_eq!(skipped.items_already_there, 1);
     assert_eq!(store.library_root(), Ok(None));
 
     let counts = store
-        .merge_shotwell(&shotwell_batch(), Path::new("/shotwell"))
-        .expect("merge");
+        .import_library(&library_import(), Path::new("/photos"))
+        .expect("import");
 
-    assert_eq!(counts.items_path_taken, 1);
-    assert_eq!(counts.items_inserted, 1);
+    assert_eq!(counts.items_already_there, 1);
+    assert_eq!(counts.items_added, 1);
     assert_eq!(store.timeline().expect("timeline").len(), 2);
+    // The one the library held is as it was, without the import's tag.
+    assert_eq!(store.item(ids[0]), held);
+    assert_eq!(store.item_tag_names(ids[0]), Ok(Vec::new()));
 }
 
 #[test]
-fn a_failed_root_write_rolls_back_the_shotwell_merge() {
+fn a_failed_root_write_rolls_back_the_import() {
     let mut store = LibraryStore::open_in_memory().expect("store");
     store
         .connection
@@ -1026,27 +829,28 @@ fn a_failed_root_write_rolls_back_the_shotwell_merge() {
          SELECT RAISE(ABORT, 'interrupted'); END;",
         )
         .expect("interrupt the root write");
-    let batch = shotwell_batch();
+    let import = library_import();
 
-    assert!(store.merge_shotwell(&batch, Path::new("/first")).is_err());
+    assert!(store.import_library(&import, Path::new("/first")).is_err());
     assert_eq!(store.library_root(), Ok(None));
     assert!(store.timeline().expect("timeline").is_empty());
+    assert_eq!(store.tags(), Ok(Vec::new()));
 
     store
         .connection
         .execute_batch("DROP TRIGGER fail_root")
         .expect("allow writes");
-    let root = Path::new("/shotwell");
+    let root = Path::new("/photos");
     assert_eq!(
         store
-            .merge_shotwell(&batch, root)
+            .import_library(&import, root)
             .expect("retry")
-            .items_inserted,
+            .items_added,
         2
     );
     assert_eq!(store.library_root(), Ok(Some(root.into())));
     assert_eq!(
-        store.merge_shotwell(&batch, Path::new("/other")),
+        store.import_library(&import, Path::new("/other")),
         Err(StoreError::LibraryRootDiffers {
             recorded: root.into()
         })
@@ -1080,7 +884,7 @@ fn the_library_root_is_set_once() {
     );
 }
 
-/// What reading `a.jpg` of [`shotwell_batch`] finds: another time, with
+/// What reading `a.jpg` of [`library_import`] finds: another time, with
 /// its offset, a quarter turn, the camera and a Motion Photo.
 fn read_facts() -> FileFacts {
     FileFacts {
@@ -1113,12 +917,9 @@ fn read_facts() -> FileFacts {
 
 #[test]
 fn file_facts_replace_what_the_file_records_and_keep_the_rest() {
-    let mut store = LibraryStore::open_in_memory().expect("store");
-    let mut batch = shotwell_batch();
-    batch.items[0].item.facts.location = GeoPoint::new(48.85, 2.35);
-    store
-        .merge_shotwell(&batch, Path::new("/shotwell"))
-        .expect("merge");
+    let mut import = library_import();
+    import.items[0].item.facts.location = GeoPoint::new(48.85, 2.35);
+    let mut store = imported(&import);
     let unread = store.unread_files().expect("unread");
     assert_eq!(unread.len(), 2);
     let a = unread
@@ -1135,11 +936,9 @@ fn file_facts_replace_what_the_file_records_and_keep_the_rest() {
     let item = store.item(a).expect("item").expect("a.jpg");
     assert_eq!(item.file_size, 3_500_000);
     assert_eq!(item.captured, read_facts().captured);
-    // Shotwell's orientation holds the rotations made there: it stays.
-    assert_eq!(item.orientation, batch.items[0].item.orientation);
     assert_eq!(item.facts.camera_model.as_deref(), Some("Pixel 8"));
     assert_eq!(item.facts.modes, CaptureModes::MOTION_PHOTO);
-    // The file has no location: Shotwell's stays, as the user's.
+    // The file has no location: the imported one stays, as the user's.
     assert_eq!(item.facts.location, GeoPoint::new(48.85, 2.35));
     assert_eq!(store.edited_facts(a), Ok(EditedFacts::LOCATION));
     assert_eq!(store.unread_files().expect("unread").len(), 1);
@@ -1151,7 +950,7 @@ fn file_facts_replace_what_the_file_records_and_keep_the_rest() {
 }
 
 #[test]
-fn an_item_not_from_shotwell_takes_the_files_orientation() {
+fn a_photo_nobody_rotated_takes_the_files_orientation() {
     let (mut store, ids) = store_with(&[photo("a.jpg", Some(NOV_28_2026))]);
 
     let file = FileFacts {
@@ -1169,22 +968,21 @@ fn an_item_not_from_shotwell_takes_the_files_orientation() {
 }
 
 #[test]
-fn a_video_from_shotwell_takes_the_files_orientation() {
-    // Shotwell does not rotate videos: a phone's portrait video is
-    // known only from its file.
-    let mut store = LibraryStore::open_in_memory().expect("store");
-    let mut clip = shotwell_photo(3, "c.mp4");
-    clip.source.kind = MediaKind::Video;
-    clip.item = video("c.mp4", NOV_28_2026);
-    let batch = ShotwellBatch {
-        items: vec![clip],
-        events: Vec::new(),
-        tags: Vec::new(),
+fn an_imported_video_takes_the_files_orientation() {
+    // Videos are not rotated: a phone's portrait video is known only
+    // from its file, whatever the import says.
+    let import = LibraryImport {
+        items: vec![ImportedItem {
+            item: video("c.mp4", NOV_28_2026),
+            event: None,
+            edits: None,
+            rotated: true,
+        }],
+        ..LibraryImport::default()
     };
-    store
-        .merge_shotwell(&batch, Path::new("/shotwell"))
-        .expect("merge");
+    let mut store = imported(&import);
     let id = store.unread_files().expect("unread")[0].id;
+    assert_eq!(store.edited_facts(id), Ok(EditedFacts::empty()));
 
     let facts = FileFacts {
         mime_type: Some("video/mp4".to_owned()),
@@ -1196,13 +994,6 @@ fn a_video_from_shotwell_takes_the_files_orientation() {
         .record_file_facts(&[(id, facts)], &TimeZone::UTC)
         .expect("facts");
 
-    let item = store.item(id).expect("item").expect("c.mp4");
-    assert_eq!(item.orientation, Orientation::Rotate90);
-
-    // Importing the same Shotwell library again keeps it.
-    store
-        .merge_shotwell(&batch, Path::new("/shotwell"))
-        .expect("merge again");
     let item = store.item(id).expect("item").expect("c.mp4");
     assert_eq!(item.orientation, Orientation::Rotate90);
 }
@@ -1225,47 +1016,7 @@ fn an_unreadable_file_keeps_every_stored_fact() {
     assert_eq!(store.unread_files(), Ok(Vec::new()));
 }
 
-#[test]
-fn a_shotwell_import_never_overwrites_file_facts() {
-    let mut store = LibraryStore::open_in_memory().expect("store");
-    store
-        .merge_shotwell(&shotwell_batch(), Path::new("/shotwell"))
-        .expect("merge");
-    let a = store
-        .unread_files()
-        .expect("unread")
-        .into_iter()
-        .find(|file| file.path.as_path() == Path::new("a.jpg"))
-        .expect("a.jpg")
-        .id;
-    store
-        .record_file_facts(&[(a, read_facts())], &TimeZone::UTC)
-        .expect("facts");
-    let mut again = shotwell_batch();
-    again.items[0].item.favourite = true;
-    again.items[0].item.file_size = 1;
-    again.items[0].item.orientation = Orientation::Rotate180;
-
-    store
-        .merge_shotwell(&again, Path::new("/shotwell"))
-        .expect("merge again");
-
-    let item = store.item(a).expect("item").expect("a.jpg");
-    assert!(item.favourite);
-    assert_eq!(item.file_size, 3_500_000);
-    // A rotation made in Shotwell is an edit, not a file fact.
-    assert_eq!(item.orientation, Orientation::Rotate180);
-    assert_eq!(item.captured, read_facts().captured);
-    assert_eq!(item.facts.camera_model.as_deref(), Some("Pixel 8"));
-    // The unread item still follows Shotwell.
-    let b = store.unread_files().expect("unread")[0].id;
-    assert_eq!(
-        store.item(b).expect("item").expect("b.jpg").orientation,
-        Orientation::Normal
-    );
-}
-
-fn path_id(store: &LibraryStore, path: &str) -> MediaItemId {
+pub(crate) fn path_id(store: &LibraryStore, path: &str) -> MediaItemId {
     store
         .timeline()
         .expect("timeline")
@@ -1275,13 +1026,12 @@ fn path_id(store: &LibraryStore, path: &str) -> MediaItemId {
         .id
 }
 
-/// `a.jpg` of [`shotwell_batch`] as the user corrected it in Shotwell
-/// without writing to the file: re-dated a year back, placed, titled and
-/// commented.
-fn corrected_in_shotwell() -> ShotwellBatch {
-    let mut batch = shotwell_batch();
-    batch.items[0].exposure_time = Some(NOV_28_2026 - 365 * DAY);
-    let item = &mut batch.items[0].item;
+/// [`library_import`] with `a.jpg` as the user corrected it in the other
+/// program without writing to the file: re-dated a year back, placed,
+/// titled and commented.
+fn corrected_import() -> LibraryImport {
+    let mut import = library_import();
+    let item = &mut import.items[0].item;
     item.captured = Some(CaptureTime {
         local: LocalDateTime::from_seconds(NOV_28_2026 - 365 * DAY),
         utc_offset: None,
@@ -1289,18 +1039,12 @@ fn corrected_in_shotwell() -> ShotwellBatch {
     item.facts.location = GeoPoint::new(48.85, 2.35);
     item.title = Some("Beach".to_owned());
     item.comment = Some("Everyone came".to_owned());
-    batch
+    import
 }
 
 #[test]
-fn values_corrected_in_shotwell_survive_reading_and_importing_again() {
-    let folder = tempfile::tempdir().expect("temporary folder");
-    let database = folder.path().join("library.db");
-    let batch = corrected_in_shotwell();
-    let mut store = LibraryStore::open(&database).expect("store");
-    store
-        .merge_shotwell(&batch, Path::new("/shotwell"))
-        .expect("merge");
+fn imported_values_the_file_contradicts_survive_reading_it_as_the_users_edits() {
+    let mut store = imported(&corrected_import());
     let (a, b) = (path_id(&store, "a.jpg"), path_id(&store, "b.jpg"));
     let corrected = store.item(a).expect("item").expect("a.jpg");
     let all = EditedFacts::CAPTURE_TIME
@@ -1308,8 +1052,9 @@ fn values_corrected_in_shotwell_survive_reading_and_importing_again() {
         .union(EditedFacts::TITLE)
         .union(EditedFacts::COMMENT);
 
-    // The file has another time and nothing else: Shotwell's values stay.
-    // b.jpg's file agrees with Shotwell: its own time, with its offset.
+    // The file has another time and nothing else: the imported values
+    // stay. b.jpg's file agrees with the import: its own time, with its
+    // offset.
     store
         .record_file_facts(&[(a, read_facts()), (b, read_facts())], &TimeZone::UTC)
         .expect("first read");
@@ -1332,16 +1077,7 @@ fn values_corrected_in_shotwell_survive_reading_and_importing_again() {
         .record_file_facts(&[(a, rewritten)], &TimeZone::UTC)
         .expect("read again");
     assert_eq!(store.item(a).expect("item").expect("a.jpg"), item);
-
-    // Nor does importing the same Shotwell library again, after a restart.
-    drop(store);
-    let mut store = LibraryStore::open(&database).expect("reopen");
-    store
-        .merge_shotwell(&batch, Path::new("/shotwell"))
-        .expect("merge again");
-    assert_eq!(store.item(a).expect("item").expect("a.jpg"), item);
     assert_eq!(store.edited_facts(a), Ok(all));
-    assert_eq!(store.item(b).expect("item").expect("b.jpg"), other);
     assert_eq!(
         store.edit_counts(),
         Ok(EditCounts {
@@ -1354,14 +1090,8 @@ fn values_corrected_in_shotwell_survive_reading_and_importing_again() {
 }
 
 #[test]
-fn a_title_and_comment_from_shotwell_win_over_another_programs_sidecar() {
-    let folder = tempfile::tempdir().expect("temporary folder");
-    let database = folder.path().join("library.db");
-    let batch = corrected_in_shotwell();
-    let mut store = LibraryStore::open(&database).expect("store");
-    store
-        .merge_shotwell(&batch, Path::new("/shotwell"))
-        .expect("merge");
+fn an_imported_title_and_comment_win_over_another_programs_sidecar() {
+    let mut store = imported(&corrected_import());
     let a = path_id(&store, "a.jpg");
     // darktable's sidecar beside the file, read for the first time.
     let beside = FileFacts {
@@ -1379,183 +1109,15 @@ fn a_title_and_comment_from_shotwell_win_over_another_programs_sidecar() {
         (Some("Beach"), Some("Everyone came"))
     );
 
-    // Nor does reading it again, or importing the same Shotwell library.
+    // Reading it again changes nothing either.
     store
         .record_file_facts(&[(a, beside)], &TimeZone::UTC)
         .expect("read again");
-    store
-        .merge_shotwell(&batch, Path::new("/shotwell"))
-        .expect("merge again");
     assert_eq!(item_of(&store, a), item);
 }
 
 #[test]
-fn a_correction_made_in_shotwell_after_the_first_read_replaces_the_files_value() {
-    let mut store = LibraryStore::open_in_memory().expect("store");
-    store
-        .merge_shotwell(&shotwell_batch(), Path::new("/shotwell"))
-        .expect("merge");
-    let a = path_id(&store, "a.jpg");
-    let mut file = read_facts();
-    file.title = Some("Shore".to_owned());
-    store
-        .record_file_facts(&[(a, file)], &TimeZone::UTC)
-        .expect("read");
-    assert_eq!(store.edited_facts(a), Ok(EditedFacts::empty()));
-
-    // Shotwell has the file's title, and a time the user changed since.
-    let mut again = corrected_in_shotwell();
-    again.items[0].item.title = Some("Shore".to_owned());
-    again.items[0].item.comment = None;
-    store
-        .merge_shotwell(&again, Path::new("/shotwell"))
-        .expect("merge again");
-
-    // Shotwell's new values are taken, and the file is compared with them
-    // again: it lacks the place and has another time.
-    let item = store.item(a).expect("item").expect("a.jpg");
-    assert_eq!(item.captured, again.items[0].item.captured);
-    assert_eq!(item.facts.location, GeoPoint::new(48.85, 2.35));
-    assert_eq!(item.title.as_deref(), Some("Shore"));
-    assert_eq!(item.comment, None);
-    assert!(
-        store
-            .unread_files()
-            .expect("unread")
-            .iter()
-            .any(|file| file.id == a)
-    );
-    let mut file = read_facts();
-    file.title = Some("Shore".to_owned());
-    store
-        .record_file_facts(&[(a, file)], &TimeZone::UTC)
-        .expect("read again");
-    let item = store.item(a).expect("item").expect("a.jpg");
-    assert_eq!(item.captured, again.items[0].item.captured);
-    assert_eq!(
-        store.edited_facts(a),
-        Ok(EditedFacts::CAPTURE_TIME.union(EditedFacts::LOCATION))
-    );
-}
-
-#[test]
-fn a_correction_undone_in_shotwell_gives_back_the_files_time_and_offset() {
-    let mut store = LibraryStore::open_in_memory().expect("store");
-    let batch = corrected_in_shotwell();
-    store
-        .merge_shotwell(&batch, Path::new("/shotwell"))
-        .expect("merge");
-    let a = path_id(&store, "a.jpg");
-    store
-        .record_file_facts(&[(a, read_facts())], &TimeZone::UTC)
-        .expect("read");
-    assert!(
-        store
-            .edited_facts(a)
-            .expect("edited")
-            .contains(EditedFacts::CAPTURE_TIME)
-    );
-
-    // Back in Shotwell to the file's time: 2026-11-28 01:00 at +01:00.
-    let mut undone = batch;
-    undone.items[0].exposure_time = Some(NOV_28_2026);
-    undone.items[0].item.captured = Some(CaptureTime {
-        local: LocalDateTime::from_seconds(NOV_28_2026),
-        utc_offset: None,
-    });
-    store
-        .merge_shotwell(&undone, Path::new("/shotwell"))
-        .expect("merge again");
-    store
-        .record_file_facts(&[(a, read_facts())], &TimeZone::UTC)
-        .expect("compared again");
-
-    let item = store.item(a).expect("item").expect("a.jpg");
-    assert_eq!(item.captured, read_facts().captured);
-    assert!(
-        !store
-            .edited_facts(a)
-            .expect("edited")
-            .contains(EditedFacts::CAPTURE_TIME)
-    );
-}
-
-#[test]
-fn a_title_or_comment_cleared_in_shotwell_is_cleared() {
-    let mut store = LibraryStore::open_in_memory().expect("store");
-    store
-        .merge_shotwell(&corrected_in_shotwell(), Path::new("/shotwell"))
-        .expect("merge");
-    let (a, b) = (path_id(&store, "a.jpg"), path_id(&store, "b.jpg"));
-    // b.jpg's file is still unread; a.jpg's file has a title.
-    let mut file = read_facts();
-    file.title = Some("From the file".to_owned());
-    store
-        .record_file_facts(&[(a, file.clone())], &TimeZone::UTC)
-        .expect("read");
-
-    let mut cleared = corrected_in_shotwell();
-    cleared.items[0].item.title = None;
-    cleared.items[0].item.comment = None;
-    cleared.items[1].item.title = None;
-    store
-        .merge_shotwell(&cleared, Path::new("/shotwell"))
-        .expect("merge again");
-    // Reading the file again does not bring its title back.
-    store
-        .record_file_facts(&[(a, file)], &TimeZone::UTC)
-        .expect("read again");
-
-    let item = store.item(a).expect("item").expect("a.jpg");
-    assert_eq!((item.title, item.comment), (None, None));
-    let marks = store.edited_facts(a).expect("edited");
-    assert!(marks.contains(EditedFacts::TITLE.union(EditedFacts::COMMENT)));
-    assert_eq!(store.item(b).expect("item").expect("b.jpg").title, None);
-}
-
-#[test]
-fn importing_again_in_another_time_zone_moves_no_time() {
-    let mut store = LibraryStore::open_in_memory().expect("store");
-    let batch = corrected_in_shotwell();
-    store
-        .merge_shotwell(&batch, Path::new("/shotwell"))
-        .expect("merge");
-    let a = path_id(&store, "a.jpg");
-    store
-        .record_file_facts(&[(a, read_facts())], &TimeZone::UTC)
-        .expect("read");
-    let before = (
-        store.item(a).expect("item"),
-        store.item(path_id(&store, "b.jpg")).expect("item"),
-    );
-
-    // The same Shotwell library, this computer now nine hours east: the
-    // same `exposure_time`, shown as other wall-clock times.
-    let mut east = batch;
-    for shotwell in &mut east.items {
-        let captured = shotwell.item.captured.as_mut().expect("captured");
-        captured.local = LocalDateTime::from_seconds(captured.local.seconds() + 9 * 3600);
-    }
-    store
-        .merge_shotwell(&east, Path::new("/shotwell"))
-        .expect("merge again");
-
-    let after = (
-        store.item(a).expect("item"),
-        store.item(path_id(&store, "b.jpg")).expect("item"),
-    );
-    assert_eq!(after, before);
-    assert!(
-        !store
-            .unread_files()
-            .expect("unread")
-            .iter()
-            .any(|file| file.id == a)
-    );
-}
-
-#[test]
-fn a_photo_taken_abroad_keeps_its_offset_whatever_zone_shotwell_read_it_in() {
+fn a_photo_taken_abroad_keeps_its_offset_whatever_zone_its_import_read_it_in() {
     let paris = TimeZone::get("Europe/Paris").expect("Paris");
     // 2024-07-14 18:30:05 in Tokyo (+09:00), 11:30:05 in Paris (+02:00).
     let tokyo_wall_clock = 1_720_981_805;
@@ -1566,17 +1128,15 @@ fn a_photo_taken_abroad_keeps_its_offset_whatever_zone_shotwell_read_it_in() {
         }),
         ..FileFacts::default()
     };
-    // Shotwell read the EXIF wall clock as Paris time, or the XMP instant.
-    for shotwell_wall_clock in [tokyo_wall_clock, tokyo_wall_clock - 7 * 3600] {
-        let mut batch = shotwell_batch();
-        batch.items[0].item.captured = Some(CaptureTime {
-            local: LocalDateTime::from_seconds(shotwell_wall_clock),
+    // The other program read the EXIF wall clock as Paris time, or the
+    // XMP instant.
+    for imported_wall_clock in [tokyo_wall_clock, tokyo_wall_clock - 7 * 3600] {
+        let mut import = library_import();
+        import.items[0].item.captured = Some(CaptureTime {
+            local: LocalDateTime::from_seconds(imported_wall_clock),
             utc_offset: None,
         });
-        let mut store = LibraryStore::open_in_memory().expect("store");
-        store
-            .merge_shotwell(&batch, Path::new("/shotwell"))
-            .expect("merge");
+        let mut store = imported(&import);
         let a = path_id(&store, "a.jpg");
 
         store
@@ -1616,138 +1176,12 @@ fn timeline_and_trash_entries_say_whether_dated_and_from_which_import() {
 }
 
 #[test]
-fn a_reimport_takes_shotwells_import_of_each_item() {
-    let mut store = LibraryStore::open_in_memory().expect("store");
-    store
-        .merge_shotwell(&shotwell_batch(), Path::new("/shotwell"))
-        .expect("first merge");
-    let mut again = shotwell_batch();
-    for shotwell in &mut again.items {
-        shotwell.item.import_batch = NOV_28_2026 + 2 * DAY;
-    }
-
-    store
-        .merge_shotwell(&again, Path::new("/shotwell"))
-        .expect("second merge");
-
-    let batches: Vec<i64> = store
-        .timeline()
-        .expect("timeline")
-        .iter()
-        .map(|entry| entry.import_batch)
-        .collect();
-    assert_eq!(batches, [NOV_28_2026 + 2 * DAY; 2]);
-}
-
-#[test]
 fn timeline_entries_name_their_file() {
     let (store, _) = store_with(&[photo("2026/a.jpg", Some(NOV_28_2026))]);
 
     let timeline = store.timeline().expect("timeline");
 
     assert_eq!(timeline[0].path.as_path(), Path::new("2026/a.jpg"));
-}
-
-#[test]
-fn a_reimport_changes_a_favourite_only_where_shotwell_changed_it() {
-    let mut store = LibraryStore::open_in_memory().expect("store");
-    let favourite = |store: &LibraryStore| -> bool {
-        store
-            .connection
-            .query_row(
-                "SELECT favourite FROM media_items WHERE relative_path = CAST('a.jpg' AS BLOB)",
-                [],
-                |row| row.get(0),
-            )
-            .expect("favourite")
-    };
-    let set_in_glister = |store: &LibraryStore, on: bool| {
-        store
-            .connection
-            .execute(
-                "UPDATE media_items SET favourite = ?1 WHERE relative_path = CAST('a.jpg' AS BLOB)",
-                [on],
-            )
-            .expect("set the favourite");
-    };
-    let import = |store: &mut LibraryStore, shotwell_favourite: bool| {
-        let mut batch = shotwell_batch();
-        batch.items[0].item.favourite = shotwell_favourite;
-        store
-            .merge_shotwell(&batch, Path::new("/shotwell"))
-            .expect("merge");
-    };
-    import(&mut store, false);
-    assert!(!favourite(&store));
-
-    // Marked in Glister, kept while Shotwell's mark stays as it was.
-    set_in_glister(&store, true);
-    import(&mut store, false);
-    assert!(favourite(&store));
-    // Marked in Shotwell too, then cleared in Glister: still cleared.
-    import(&mut store, true);
-    assert!(favourite(&store));
-    set_in_glister(&store, false);
-    import(&mut store, true);
-    assert!(!favourite(&store));
-    // Shotwell's own change wins.
-    set_in_glister(&store, true);
-    import(&mut store, false);
-    assert!(!favourite(&store));
-}
-
-#[test]
-fn a_reimport_changes_the_trash_only_where_shotwell_changed_it() {
-    let mut store = LibraryStore::open_in_memory().expect("store");
-    let trashed = |store: &LibraryStore| -> Option<i64> {
-        store
-            .connection
-            .query_row(
-                "SELECT trashed_at_unix FROM media_items \
-                 WHERE relative_path = CAST('a.jpg' AS BLOB)",
-                [],
-                |row| row.get(0),
-            )
-            .expect("trashed")
-    };
-    let set_in_glister = |store: &LibraryStore, at: Option<i64>| {
-        store
-            .connection
-            .execute(
-                "UPDATE media_items SET trashed_at_unix = ?1 \
-                 WHERE relative_path = CAST('a.jpg' AS BLOB)",
-                [at],
-            )
-            .expect("set the Trash");
-    };
-    // Shotwell's trash as an import at `now` reads it.
-    let import = |store: &mut LibraryStore, in_shotwells_trash: bool, now: i64| {
-        let mut batch = shotwell_batch();
-        batch.items[0].item.trashed_at_unix = in_shotwells_trash.then_some(now);
-        store
-            .merge_shotwell(&batch, Path::new("/shotwell"))
-            .expect("merge");
-    };
-    import(&mut store, false, 100);
-    assert_eq!(trashed(&store), None);
-
-    // Trashed in Glister: survives re-imports while Shotwell's mark stays.
-    set_in_glister(&store, Some(150));
-    import(&mut store, false, 200);
-    assert_eq!(trashed(&store), Some(150));
-    // Restored in Glister, then newly trashed in Shotwell: trashed at the
-    // import's time.
-    set_in_glister(&store, None);
-    import(&mut store, true, 300);
-    assert_eq!(trashed(&store), Some(300));
-    // Restored in Glister while still in Shotwell's trash: stays restored.
-    set_in_glister(&store, None);
-    import(&mut store, true, 400);
-    assert_eq!(trashed(&store), None);
-    // Trashed in Glister, then restored in Shotwell: Shotwell's change wins.
-    set_in_glister(&store, Some(450));
-    import(&mut store, false, 500);
-    assert_eq!(trashed(&store), None);
 }
 
 /// A wall-clock time as the library stores it.
@@ -1799,7 +1233,7 @@ fn setting_a_date_gives_every_item_it_and_keeps_each_offset() {
         .change_capture_times(&ids, CaptureTimeChange::Set(time))
         .expect("change");
 
-    let set_in_glister = EditedFacts::CAPTURE_TIME.union(EditedFacts::CAPTURE_TIME_IN_GLISTER);
+    let set_in_glister = EditedFacts::CAPTURE_TIME;
     assert_eq!(
         in_order(changed, &ids),
         [
@@ -2099,8 +1533,7 @@ fn the_previous_values_restore_each_item_exactly() {
         store.edited_facts(ids[1]),
         Ok(EditedFacts::LOCATION
             .union(newer_bit)
-            .union(EditedFacts::CAPTURE_TIME)
-            .union(EditedFacts::CAPTURE_TIME_IN_GLISTER))
+            .union(EditedFacts::CAPTURE_TIME))
     );
     // Writing the previous values back gives the items as they were.
     for change in &changed {
@@ -2164,96 +1597,6 @@ fn a_year_set_on_thousands_of_items_is_one_quick_change() {
     assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
 }
 
-/// `a.jpg` of [`shotwell_batch`] imported, its time set in Glister to
-/// `set`, then imported again with Shotwell holding `shotwell`, read
-/// first when `read`. The capture time that results.
-fn reimported_after_a_change_in_glister(
-    read: bool,
-    set: LocalDateTime,
-    shotwell: Option<LocalDateTime>,
-) -> (Option<CaptureTime>, EditedFacts) {
-    let mut store = LibraryStore::open_in_memory().expect("store");
-    store
-        .merge_shotwell(&shotwell_batch(), Path::new("/shotwell"))
-        .expect("merge");
-    let a = path_id(&store, "a.jpg");
-    if read {
-        store
-            .record_file_facts(&[(a, read_facts())], &TimeZone::UTC)
-            .expect("read");
-    }
-    store
-        .change_capture_times(&[a], CaptureTimeChange::Set(set))
-        .expect("set in Glister");
-    // Shotwell's time, as it stores it (the import reads it in UTC here).
-    let mut again = shotwell_batch();
-    again.items[0].item.captured = shotwell.map(|time| captured_at(time, None));
-    again.items[0].exposure_time = shotwell.map(LocalDateTime::seconds);
-    store
-        .merge_shotwell(&again, Path::new("/shotwell"))
-        .expect("merge again");
-    if !read {
-        // Its first read, after the import, keeps it too.
-        store
-            .record_file_facts(&[(a, read_facts())], &TimeZone::UTC)
-            .expect("read");
-    }
-    (
-        item_of(&store, a).captured,
-        store.edited_facts(a).expect("edited"),
-    )
-}
-
-#[test]
-fn a_time_set_in_glister_wins_over_a_shotwell_reimport() {
-    let set = wall_clock(1990, 7, 14, 10, 0);
-    let set_in_glister = EditedFacts::CAPTURE_TIME.union(EditedFacts::CAPTURE_TIME_IN_GLISTER);
-    let unchanged = Some(LocalDateTime::from_seconds(NOV_28_2026));
-    let corrected_since = Some(wall_clock(1985, 1, 1, 0, 0));
-    let cleared_since = None;
-    for read in [true, false] {
-        for shotwell in [unchanged, corrected_since, cleared_since] {
-            let (captured, edited) = reimported_after_a_change_in_glister(read, set, shotwell);
-            // The file read had an offset: it stays with the time set.
-            let offset = read.then_some(1);
-            assert_eq!(
-                captured,
-                Some(captured_at(set, offset)),
-                "read first: {read}, Shotwell: {shotwell:?}"
-            );
-            assert_eq!(edited, set_in_glister);
-        }
-    }
-}
-
-#[test]
-fn a_time_corrected_in_shotwell_still_follows_shotwell() {
-    let mut store = LibraryStore::open_in_memory().expect("store");
-    store
-        .merge_shotwell(&corrected_in_shotwell(), Path::new("/shotwell"))
-        .expect("merge");
-    let a = path_id(&store, "a.jpg");
-    store
-        .record_file_facts(&[(a, read_facts())], &TimeZone::UTC)
-        .expect("read");
-    assert!(
-        !store
-            .edited_facts(a)
-            .expect("edited")
-            .contains(EditedFacts::CAPTURE_TIME_IN_GLISTER)
-    );
-
-    let mut again = corrected_in_shotwell();
-    let later = captured_at(wall_clock(1985, 1, 1, 0, 0), None);
-    again.items[0].item.captured = Some(later);
-    again.items[0].exposure_time = Some(later.local.seconds());
-    store
-        .merge_shotwell(&again, Path::new("/shotwell"))
-        .expect("merge again");
-
-    assert_eq!(item_of(&store, a).captured, Some(later));
-}
-
 #[test]
 fn hidden_items_stay_on_the_timeline_marked_and_report_what_changed() {
     let (mut store, ids) = store_with(&[
@@ -2295,49 +1638,6 @@ fn hidden_items_stay_on_the_timeline_marked_and_report_what_changed() {
         store.set_hidden(&[MediaItemId::new(999).expect("id")], true),
         Ok(Vec::new())
     );
-}
-
-#[test]
-fn a_reimport_changes_hidden_only_where_shotwell_changed_it() {
-    let mut store = LibraryStore::open_in_memory().expect("store");
-    let hidden = |store: &LibraryStore| -> bool {
-        store
-            .connection
-            .query_row(
-                "SELECT hidden FROM media_items WHERE relative_path = CAST('a.jpg' AS BLOB)",
-                [],
-                |row| row.get(0),
-            )
-            .expect("hidden")
-    };
-    let set_in_glister = |store: &mut LibraryStore, on: bool| {
-        let id = store.timeline().expect("timeline")[0].id;
-        store.set_hidden(&[id], on).expect("set hidden");
-    };
-    let import = |store: &mut LibraryStore, shotwell_hidden: bool| {
-        let mut batch = shotwell_batch();
-        batch.items.truncate(1);
-        batch.items[0].item.hidden = shotwell_hidden;
-        store
-            .merge_shotwell(&batch, Path::new("/shotwell"))
-            .expect("merge");
-    };
-    // Hidden in Shotwell, hidden here.
-    import(&mut store, true);
-    assert!(hidden(&store));
-
-    // Shown again in Glister, kept while Shotwell's state stays as it was.
-    set_in_glister(&mut store, false);
-    import(&mut store, true);
-    assert!(!hidden(&store));
-    // Shotwell's own change wins.
-    set_in_glister(&mut store, true);
-    import(&mut store, false);
-    assert!(!hidden(&store));
-    // Hidden in Glister, kept while Shotwell's state stays as it was.
-    set_in_glister(&mut store, true);
-    import(&mut store, false);
-    assert!(hidden(&store));
 }
 
 #[test]
@@ -2668,34 +1968,35 @@ fn edited_capture_times_are_due_in_sidecars_until_written() {
     );
 }
 
-#[test]
-fn a_capture_time_corrected_in_shotwell_is_due_in_its_sidecar() {
-    let mut store = LibraryStore::open_in_memory().expect("store");
+/// What the sidecar of `id` is due, if anything.
+fn due_for(store: &LibraryStore, id: MediaItemId) -> Option<SidecarDue> {
     store
-        .merge_shotwell(&corrected_in_shotwell(), Path::new("/shotwell"))
-        .expect("merge");
-    let a = path_id(&store, "a.jpg");
-    assert_eq!(store.sidecars_due().expect("due"), []);
+        .sidecars_due()
+        .expect("due")
+        .into_iter()
+        .find(|due| due.id == id)
+}
 
-    // The file holds another time: Shotwell's is the user's correction.
+#[test]
+fn an_imported_capture_time_the_file_contradicts_is_due_in_its_sidecar() {
+    let mut store = imported(&corrected_import());
+    let a = path_id(&store, "a.jpg");
+    assert_eq!(due_for(&store, a), None);
+
+    // The file holds another time: the imported one is the user's
+    // correction.
     store
         .record_file_facts(&[(a, read_facts())], &TimeZone::UTC)
         .expect("first read");
 
-    let due = store.sidecars_due().expect("due");
-    assert_eq!(due.len(), 1);
-    assert_eq!(due[0].id, a);
-    assert_eq!(Some(to_write(&due[0])), item_of(&store, a).captured);
+    let due = due_for(&store, a).expect("due");
+    assert_eq!(Some(to_write(&due)), item_of(&store, a).captured);
 }
 
 #[test]
-fn a_date_from_the_sidecar_survives_a_lost_database_and_a_shotwell_import() {
-    // A new library, the old database lost: Shotwell's items come first.
-    let mut store = LibraryStore::open_in_memory().expect("store");
-    let batch = corrected_in_shotwell();
-    store
-        .merge_shotwell(&batch, Path::new("/shotwell"))
-        .expect("merge");
+fn a_date_from_the_sidecar_survives_a_lost_database_and_an_import() {
+    // A new library, the old database lost: an import's items come first.
+    let mut store = imported(&corrected_import());
     let a = path_id(&store, "a.jpg");
     // The sidecar holds the date the user set in Glister before.
     let set_before = captured_at(wall_clock(1990, 7, 14, 10, 0), None);
@@ -2708,7 +2009,7 @@ fn a_date_from_the_sidecar_survives_a_lost_database_and_a_shotwell_import() {
         .record_file_facts(&[(a, facts)], &TimeZone::UTC)
         .expect("first read");
 
-    let set_in_glister = EditedFacts::CAPTURE_TIME.union(EditedFacts::CAPTURE_TIME_IN_GLISTER);
+    let set_in_glister = EditedFacts::CAPTURE_TIME;
     assert_eq!(item_of(&store, a).captured, Some(set_before));
     assert!(
         store
@@ -2717,12 +2018,7 @@ fn a_date_from_the_sidecar_survives_a_lost_database_and_a_shotwell_import() {
             .contains(set_in_glister)
     );
     // The sidecar holds it already.
-    assert_eq!(store.sidecars_due().expect("due"), []);
-    // Importing from Shotwell again keeps it.
-    store
-        .merge_shotwell(&batch, Path::new("/shotwell"))
-        .expect("merge again");
-    assert_eq!(item_of(&store, a).captured, Some(set_before));
+    assert_eq!(due_for(&store, a), None);
 }
 
 #[test]
@@ -2761,57 +2057,6 @@ fn a_sidecar_equal_to_the_file_is_no_edit_and_a_date_set_in_glister_wins() {
     assert_eq!(to_write(&due[0]), captured_at(set, None));
 }
 
-#[test]
-fn a_sidecar_glister_wrote_never_overrides_a_newer_shotwell_correction() {
-    let mut store = LibraryStore::open_in_memory().expect("store");
-    store
-        .merge_shotwell(&corrected_in_shotwell(), Path::new("/shotwell"))
-        .expect("merge");
-    let a = path_id(&store, "a.jpg");
-    store
-        .record_file_facts(&[(a, read_facts())], &TimeZone::UTC)
-        .expect("first read");
-    // Glister mirrored Shotwell's correction to the sidecar.
-    let mirrored = to_write(&store.sidecars_due().expect("due")[0]);
-    store
-        .record_sidecars(&[(a, dated(mirrored))])
-        .expect("record the write");
-
-    // The user corrects the time again in Shotwell, and imports it.
-    let corrected_again = NOV_28_2026 - 2 * 365 * DAY;
-    let mut again = corrected_in_shotwell();
-    again.items[0].exposure_time = Some(corrected_again);
-    again.items[0].item.captured = Some(CaptureTime {
-        local: LocalDateTime::from_seconds(corrected_again),
-        utc_offset: None,
-    });
-    store
-        .merge_shotwell(&again, Path::new("/shotwell"))
-        .expect("merge again");
-    assert!(
-        store
-            .unread_files()
-            .expect("unread")
-            .iter()
-            .any(|file| file.id == a)
-    );
-
-    // The file is compared again, its sidecar still holding the old time.
-    let stale = FileFacts {
-        sidecar_captured: Some(mirrored),
-        ..read_facts()
-    };
-    store
-        .record_file_facts(&[(a, stale)], &TimeZone::UTC)
-        .expect("read again");
-
-    let newer = again.items[0].item.captured;
-    assert_eq!(item_of(&store, a).captured, newer);
-    let due = store.sidecars_due().expect("due");
-    assert_eq!(due.len(), 1);
-    assert_eq!(Some(to_write(&due[0])), newer);
-}
-
 /// Deletes `items` for good, as emptying the Trash does.
 fn delete_for_good(store: &mut LibraryStore, items: &[MediaItemId]) {
     store.move_to_trash(items, NOV_28_2026).expect("trash");
@@ -2829,8 +2074,8 @@ fn item_count(store: &LibraryStore) -> i64 {
 #[test]
 fn restoring_capture_times_puts_each_item_back_exactly_then_forward_again() {
     let (mut store, ids) = dated_photos();
-    // One time already corrected in Shotwell, besides its location, with
-    // a newer build's bit.
+    // One time already corrected before its import, besides its location,
+    // with a newer build's bit.
     let newer_bit = EditedFacts::from_bits(1 << 20);
     let marks = EditedFacts::CAPTURE_TIME
         .union(EditedFacts::LOCATION)
@@ -2989,8 +2234,8 @@ fn a_sidecar_waits_for_its_file_to_be_read_before_losing_its_date() {
         .restore_capture_times(&[changed[0].before()])
         .expect("undo");
 
-    // Not read yet (as after a Shotwell import): reading may bring an
-    // edit back, so nothing is due.
+    // Not read yet (as after an import): reading may bring an edit back,
+    // so nothing is due.
     assert_eq!(store.sidecars_due().expect("due"), []);
     files_read(&mut store, &ids[..1]);
     assert_eq!(
@@ -3078,8 +2323,8 @@ fn a_deleted_album_comes_back_with_its_id_and_the_items_still_there() {
     assert!(new.get() > other.get());
 }
 
-/// `count` photos with the title and comment a Shotwell import gave them,
-/// which their files lack: each is the user's edit, read and marked so.
+/// `count` photos with the title and comment an import gave them, which
+/// their files lack: each is the user's edit, read and marked so.
 fn titled_photos(count: usize) -> (LibraryStore, Vec<MediaItemId>) {
     let items: Vec<MediaItem> = (0..count)
         .map(|index| {
@@ -3182,8 +2427,7 @@ fn a_title_or_comment_no_longer_edited_comes_back_out_of_the_sidecar() {
         .record_sidecars(&[(ids[0], due[0].wanted.clone())])
         .expect("recorded");
 
-    // As a Shotwell import that cleared the title leaves it, and one that
-    // brought the file's comment back.
+    // The title is cleared, and the comment is no longer an edit.
     store
         .connection
         .execute(
@@ -3364,7 +2608,7 @@ fn a_rotation_turns_photos_only_and_is_put_back_exactly() {
     assert_eq!(change.after.edited, EditedFacts::ORIENTATION);
     assert_eq!(orientation(&store, photo), change.after.orientation);
     assert_eq!(orientation(&store, video), video_before);
-    // Shown as the library says from now on, without any Shotwell edit.
+    // Shown as the library says from now on, without any edit.
     let edited = store.edited_photos().expect("edited");
     assert_eq!(edited.len(), 1);
     assert_eq!(edited[0].item, photo);
@@ -3412,15 +2656,77 @@ fn a_rotation_turns_photos_only_and_is_put_back_exactly() {
 }
 
 #[test]
-fn a_shotwell_orientation_that_is_not_the_files_is_a_rotation() {
-    let mut store = LibraryStore::open_in_memory().expect("store");
-    let mut batch = shotwell_batch();
-    // Shotwell shows a.jpg upside down and b.jpg, which has edits, on its
-    // side; both files state a quarter turn.
-    batch.items[0].item.orientation = Orientation::Rotate180;
-    batch.items[1].item.orientation = Orientation::Rotate90;
-    let root = Path::new("/shotwell");
-    store.merge_shotwell(&batch, root).expect("merge");
+fn an_import_brings_edits_and_rotations_as_the_users_own() {
+    let mut import = library_import();
+    // a.jpg was rotated in the other program, upside down; b.jpg has
+    // edits.
+    import.items[0].item.orientation = Orientation::Rotate180;
+    import.items[0].rotated = true;
+    let store = imported(&import);
+    let (a, b) = (path_id(&store, "a.jpg"), path_id(&store, "b.jpg"));
+    let edits = "[adjustments]\nexposure=0.5\n";
+
+    assert_eq!(store.edited_facts(a), Ok(EditedFacts::ORIENTATION));
+    assert_eq!(store.edited_facts(b), Ok(EditedFacts::empty()));
+    // Both are shown otherwise than their files say.
+    let mut edited = store.edited_photos().expect("edited");
+    edited.sort_by_key(|photo| photo.item);
+    let shown: Vec<_> = edited
+        .iter()
+        .map(|photo| {
+            (
+                photo.item,
+                photo.transformations.as_str(),
+                photo.orientation,
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (a, "", Orientation::Rotate180),
+            (b, edits, Orientation::Normal)
+        ]
+    );
+    // Both are mirrored to their sidecars, before their files are read.
+    let due: Vec<_> = store
+        .sidecars_due()
+        .expect("due")
+        .into_iter()
+        .map(|due| (due.id, due.wanted))
+        .collect();
+    assert_eq!(
+        due,
+        [
+            (
+                a,
+                SidecarValues {
+                    orientation: Some(Orientation::Rotate180),
+                    ..SidecarValues::default()
+                }
+            ),
+            (
+                b,
+                SidecarValues {
+                    transformations: Some(edits.to_owned()),
+                    ..SidecarValues::default()
+                }
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_rotation_brought_by_an_import_survives_reading_the_file() {
+    let mut import = library_import();
+    // Both photos were upside down in the other program, a.jpg because
+    // the user rotated it there. Both files state a quarter turn.
+    for photo in &mut import.items {
+        photo.item.orientation = Orientation::Rotate180;
+        photo.edits = None;
+    }
+    import.items[0].rotated = true;
+    let mut store = imported(&import);
     let (a, b) = (path_id(&store, "a.jpg"), path_id(&store, "b.jpg"));
     let rotated = |store: &LibraryStore, id| {
         store
@@ -3438,68 +2744,30 @@ fn a_shotwell_orientation_that_is_not_the_files_is_a_rotation() {
         .record_file_facts(&[(a, file.clone()), (b, file)], &TimeZone::UTC)
         .expect("record");
 
-    // Rotated in Shotwell: marked, and shown as Shotwell showed it.
+    // Rotated there: still shown as it was there.
     assert!(rotated(&store, a));
     assert_eq!(shown(&store, a), Orientation::Rotate180);
     let edited = store.edited_photos().expect("edited photos");
-    let of_a = edited.iter().find(|photo| photo.item == a).expect("a.jpg");
-    assert!(of_a.turned);
-    assert_eq!(of_a.orientation, Orientation::Rotate180);
-    // Shown as its file says: nothing to mark.
+    assert_eq!(edited.len(), 1);
+    assert_eq!(edited[0].item, a);
+    assert_eq!(edited[0].orientation, Orientation::Rotate180);
+    // Not rotated: shown as its file says, with nothing to mark.
     assert!(!rotated(&store, b));
     assert_eq!(shown(&store, b), Orientation::Rotate90);
 }
 
 #[test]
-fn only_a_first_read_tells_a_rotation_made_in_shotwell() {
-    let mut store = LibraryStore::open_in_memory().expect("store");
-    let mut batch = shotwell_batch();
-    batch.items[0].item.orientation = Orientation::Rotate90;
-    let root = Path::new("/shotwell");
-    store.merge_shotwell(&batch, root).expect("merge");
-    let a = path_id(&store, "a.jpg");
-    let file = FileFacts {
-        orientation: Some(Orientation::Rotate90),
-        ..read_facts()
-    };
-    store
-        .record_file_facts(&[(a, file.clone())], &TimeZone::UTC)
-        .expect("record");
-
-    // Shotwell's orientation changed since.
-    batch.items[0].item.orientation = Orientation::Rotate180;
-    store.merge_shotwell(&batch, root).expect("merge again");
-    store
-        .record_file_facts(&[(a, file)], &TimeZone::UTC)
-        .expect("record again");
-
-    assert!(
-        !store
-            .edited_facts(a)
-            .expect("edited")
-            .contains(EditedFacts::ORIENTATION)
-    );
-}
-
-#[test]
-fn a_rotation_survives_reading_the_file_and_a_shotwell_import() {
+fn a_rotation_survives_reading_the_file() {
     use glister_domain::QuarterTurn;
 
-    let mut store = LibraryStore::open_in_memory().expect("store");
-    let batch = shotwell_batch();
-    let root = Path::new("/shotwell");
-    store.merge_shotwell(&batch, root).expect("merge");
+    let mut store = imported(&library_import());
     let id = path_id(&store, "a.jpg");
     let rotated = store
         .rotate(&[id], QuarterTurn::Clockwise, &[])
         .expect("rotate")[0]
         .after
         .orientation;
-    let shown = |store: &LibraryStore| store.item(id).expect("read").expect("item").orientation;
 
-    // Shotwell still holds the orientation it had.
-    store.merge_shotwell(&batch, root).expect("merge again");
-    assert_eq!(shown(&store), rotated);
     // The file says another one.
     let facts = FileFacts {
         orientation: Some(Orientation::Rotate180),
@@ -3508,7 +2776,7 @@ fn a_rotation_survives_reading_the_file_and_a_shotwell_import() {
     store
         .record_file_facts(&[(id, facts)], &TimeZone::UTC)
         .expect("record");
-    assert_eq!(shown(&store), rotated);
+    assert_eq!(item_of(&store, id).orientation, rotated);
 }
 
 #[test]
@@ -3579,42 +2847,35 @@ fn a_rotation_is_due_in_the_sidecar_until_written_and_leaves_it_once_undone() {
 }
 
 #[test]
-fn the_first_rotation_of_a_shotwell_photo_starts_from_what_is_shown() {
+fn the_first_rotation_of_an_unread_photo_starts_from_what_is_shown() {
     use glister_domain::QuarterTurn;
 
-    let mut store = LibraryStore::open_in_memory().expect("store");
+    let mut import = library_import();
+    // The import holds a rotation for a.jpg that its file does not: the
+    // photo is shown as its file says, upright.
+    import.items[0].item.orientation = Orientation::Rotate90;
+    import.items.push(imported_photo("c.jpg"));
+    let mut store = imported(&import);
+    let (id, b, c) = (
+        path_id(&store, "a.jpg"),
+        path_id(&store, "b.jpg"),
+        path_id(&store, "c.jpg"),
+    );
+    // b.jpg, which has edits, is shown as the library says, and so is
+    // c.jpg once its file is read.
     store
-        .merge_shotwell(&shotwell_batch(), Path::new("/shotwell"))
-        .expect("merge");
-    let id = path_id(&store, "a.jpg");
-    // Shotwell holds a rotation the file does not: the photo is shown
-    // as its file says, upright.
-    store
-        .connection
-        .execute(
-            "UPDATE media_items SET orientation = 6 WHERE id = ?1",
-            [id.get()],
-        )
-        .expect("shotwell's orientation");
-    // Shotwell stores no edits as NULL, or as an empty text.
-    let shown = store.shown_as_their_files(&[id]).expect("shown");
-    assert_eq!(shown.len(), 1);
-    assert_eq!(shown[0].0, id);
-    store
-        .connection
-        .execute(
-            "UPDATE shotwell_items SET transformations = '' WHERE item_id = ?1",
-            [id.get()],
-        )
-        .expect("no edits");
-    let shown = store.shown_as_their_files(&[id]).expect("shown");
-    assert_eq!(shown.len(), 1);
+        .record_file_facts(&[(c, read_facts())], &TimeZone::UTC)
+        .expect("read");
+    assert_eq!(
+        store.shown_as_their_files(&[id, b, c]),
+        Ok(vec![(id, RelativePath::new("a.jpg").expect("path"))])
+    );
 
     let change = store
         .rotate(&[id], QuarterTurn::Clockwise, &[(id, Orientation::Normal)])
         .expect("rotate")[0];
 
-    // A quarter turn from upright, not from Shotwell's orientation.
+    // A quarter turn from upright, not from the orientation imported.
     assert_eq!(change.after.orientation, Orientation::Rotate90);
     // Undoing puts back what the library held, shown as the file says.
     assert_eq!(change.before.orientation, Orientation::Rotate90);

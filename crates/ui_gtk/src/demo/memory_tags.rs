@@ -129,7 +129,6 @@ impl MemoryTags {
                 parent: *parent,
                 name: name.clone(),
                 items: self.items(*id),
-                shotwell_names: Vec::new(),
             })
             .collect();
         let gone: Vec<TagId> = subtree.iter().map(|(id, _, _)| *id).collect();

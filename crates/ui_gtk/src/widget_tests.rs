@@ -952,7 +952,7 @@ impl LibrarySource for SmallLibrary {
             let _ = reloads.try_send(items);
             Ok(ImportReport {
                 added,
-                updated: 0,
+                already_there: 0,
                 outside: 0,
                 missing: 0,
                 events: 2,

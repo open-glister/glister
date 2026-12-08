@@ -169,15 +169,23 @@ fn an_import_maps_items_events_and_tags() {
             with_edits: 1,
             // No file exists under ROOT.
             missing: 4,
-            merged: ShotwellMergeCounts {
-                items_inserted: 4,
-                events_inserted: 2,
+            added: ImportCounts {
+                items_added: 4,
+                events_added: 2,
                 tags_created: 3,
                 tag_links_added: 3,
-                ..ShotwellMergeCounts::default()
+                ..ImportCounts::default()
             },
             ..ImportSummary::default()
         }
+    );
+
+    // Its edits are the photo's own from then on, in Glister's form.
+    let edited = store.edited_photos().expect("edited photos");
+    assert_eq!(edited.len(), 1);
+    assert_eq!(
+        glister_edits::Edits::from_text(&edited[0].transformations).straighten_degrees,
+        Some(1.5)
     );
 
     let summer = item_at(&store, "2024/06/15/summer.jpg");
@@ -281,10 +289,11 @@ fn flags_and_ratings_follow_shotwell() {
             photo(1, flags::photo::TRASH, 0),
             photo(2, flags::photo::FLAGGED, 0),
             photo(3, flags::photo::FAVORITE, 0),
-            photo(4, 0, flags::RATING_FIVE),
+            photo(4, 0, 5),
             photo(5, flags::photo::HIDDEN, 0),
             photo(6, flags::photo::OFFLINE, flags::RATING_REJECTED),
-            photo(7, 0, 4),
+            photo(7, 0, flags::RATING_FOUR),
+            photo(8, 0, 3),
         ],
         videos: vec![
             video(1, flags::video::TRASH),
@@ -300,7 +309,7 @@ fn flags_and_ratings_follow_shotwell() {
     let summary = import(&shotwell, &mut store);
 
     assert_eq!(summary.trashed, 2);
-    assert_eq!(summary.favourites, 4);
+    assert_eq!(summary.favourites, 5);
     assert_eq!(summary.hidden, 2);
     assert_eq!(summary.offline, 2);
     // Trashed items leave the timeline but stay in the library.
@@ -308,15 +317,16 @@ fn flags_and_ratings_follow_shotwell() {
         .into_iter()
         .map(|(_, item)| item.path.as_path().to_owned())
         .collect();
-    assert_eq!(visible.len(), 8);
+    assert_eq!(visible.len(), 9);
     assert!(!visible.contains(&PathBuf::from("p1.jpg")));
     assert!(!visible.contains(&PathBuf::from("v1.mp4")));
-    let favourites: Vec<_> = ["p2.jpg", "p3.jpg", "p4.jpg", "v2.mp4"]
+    // Flagged, or four stars and more.
+    let favourites: Vec<_> = ["p2.jpg", "p3.jpg", "p4.jpg", "p7.jpg", "v2.mp4"]
         .iter()
         .map(|path| item_at(&store, path).favourite)
         .collect();
-    assert_eq!(favourites, [true; 4]);
-    assert!(!item_at(&store, "p7.jpg").favourite);
+    assert_eq!(favourites, [true; 5]);
+    assert!(!item_at(&store, "p8.jpg").favourite);
     assert!(!item_at(&store, "p5.jpg").favourite);
     // The deprecated flag and a rejected rating hide it.
     let hidden: Vec<_> = ["p5.jpg", "p6.jpg", "p2.jpg", "p7.jpg", "v2.mp4"]
@@ -362,54 +372,49 @@ fn an_import_counts_the_files_not_on_disk_and_imports_them_all_the_same() {
 
     assert_eq!(summary.missing, 3);
     assert_eq!(summary.offline, 0, "Shotwell did not know");
-    assert_eq!(summary.merged.items_inserted, 5);
+    assert_eq!(summary.added.items_added, 5);
     assert_eq!(all_items(&store).len(), 5);
 }
 
 #[test]
-fn a_second_import_updates_instead_of_duplicating() {
+fn a_second_import_adds_what_is_new_and_changes_nothing_else() {
     let scratch = Scratch::new("rerun");
     let mut library = sample_library();
     let shotwell = scratch.shotwell(&library);
     let mut store = LibraryStore::open_in_memory().expect("store");
     import(&shotwell, &mut store);
-    let first_timeline = store.timeline().expect("timeline");
+    let first = all_items(&store);
 
+    // Changed in Shotwell since, and one photo more, in an event and
+    // with a tag the library has.
     library.photos[0].flags = flags::photo::FLAGGED;
     library.photos[1].title = Some("New title".to_owned());
+    let mut new = SyntheticPhoto::new(9, in_root("2024/06/15/new.jpg"));
+    new.event_id = library.photos[0].event_id;
+    library.photos.push(new);
+    library.tags[1].source_ids.push("9".to_owned());
     std::fs::remove_file(&shotwell).expect("remove");
     let shotwell = scratch.shotwell(&library);
     let summary = import(&shotwell, &mut store);
 
     assert_eq!(
-        summary.merged,
-        ShotwellMergeCounts {
-            items_updated: 4,
-            events_updated: 2,
-            ..ShotwellMergeCounts::default()
+        summary.added,
+        ImportCounts {
+            items_added: 1,
+            items_already_there: 4,
+            events_added: 1,
+            tag_links_added: 1,
+            ..ImportCounts::default()
         }
     );
-    let timeline = store.timeline().expect("timeline");
-    assert_eq!(
-        timeline.iter().map(|entry| entry.id).collect::<Vec<_>>(),
-        first_timeline
-            .iter()
-            .map(|entry| entry.id)
-            .collect::<Vec<_>>()
-    );
-    assert!(item_at(&store, "2024/06/15/summer.jpg").favourite);
-    assert_eq!(
-        item_at(&store, "2024/01/15/winter.png").title.as_deref(),
-        Some("New title")
-    );
-    assert_eq!(store.events().expect("events").len(), 2);
-    let tag_counts: Vec<_> = store
-        .tags()
-        .expect("tags")
-        .iter()
-        .map(|tag| tag.item_count)
-        .collect();
-    assert_eq!(tag_counts, [2, 0, 1]);
+    // What the library held is as it was.
+    let now = all_items(&store);
+    assert_eq!(now.len(), first.len() + 1);
+    for held in &first {
+        assert!(now.contains(held));
+    }
+    assert!(!item_at(&store, "2024/06/15/summer.jpg").favourite);
+    item_at(&store, "2024/06/15/new.jpg");
 }
 
 #[test]
@@ -537,7 +542,7 @@ fn an_externally_edited_photo_keeps_its_original_and_the_edit_path() {
     );
     let mut store = LibraryStore::open_in_memory().expect("store");
     let summary = import(&shotwell, &mut store);
-    assert_eq!(summary.merged.items_inserted, 2);
+    assert_eq!(summary.added.items_added, 2);
     item_at(&store, "a.jpg");
 }
 
@@ -559,7 +564,7 @@ fn a_library_never_edited_externally_has_no_backing_photo_table() {
     assert_eq!(read.items.len(), 1);
     assert_eq!(read.items[0].editable_path, None);
     let mut store = LibraryStore::open_in_memory().expect("store");
-    assert_eq!(import(&shotwell, &mut store).merged.items_inserted, 1);
+    assert_eq!(import(&shotwell, &mut store).added.items_added, 1);
 }
 
 #[test]

@@ -13,8 +13,15 @@ use std::{
 };
 
 use glister_domain::MediaKind;
-use glister_library_store::ShotwellSourceId;
 use rusqlite::{Connection, OpenFlags, Row, types::ValueRef};
+
+/// A row of Shotwell's `PhotoTable` (kind [`MediaKind::Photo`]) or
+/// `VideoTable` (kind [`MediaKind::Video`]).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct ShotwellSourceId {
+    pub kind: MediaKind,
+    pub id: i64,
+}
 
 /// A `PhotoTable` or `VideoTable` row, with the columns the import uses.
 /// Columns one table lacks are `None`.

@@ -570,6 +570,23 @@ pub(crate) const SCHEMA_V3_SQL: &str = r#"
 ALTER TABLE preferences ADD COLUMN tag_suggestions INTEGER NOT NULL DEFAULT 0 CHECK (tag_suggestions IN (0, 1));
 "#;
 
+/// Migration 4: the library keeps nothing of where an import came from
+/// (#119, `crate::import`).
+pub(crate) const SCHEMA_V4_SQL: &str = r#"
+-- What an import from Shotwell remembered of it, to merge the next one:
+-- an import now adds what the library does not hold, once, as Glister's
+-- own. The edits kept there as Shotwell's text, for the photos never
+-- edited in Glister, go with it: only the importer can convert them.
+DROP TABLE shotwell_item_tags;
+DROP TABLE shotwell_tags;
+DROP TABLE shotwell_events;
+DROP TABLE shotwell_items;
+
+-- Bit 4 of `edited` told a capture time set in Glister from one set in
+-- Shotwell, for the merge: nothing reads it any more.
+UPDATE media_items SET edited = edited & ~16 WHERE edited & 16 <> 0;
+"#;
+
 /// Migration 2: the edits made in Glister (`crate::photo_edits`).
 pub(crate) const SCHEMA_V2_SQL: &str = r#"
 -- A photo's edits made in Glister, in the form Shotwell stores its own

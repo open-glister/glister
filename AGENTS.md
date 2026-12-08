@@ -8,6 +8,14 @@ It is its own product, not a clone of any existing photo application. It
 manages its library itself: it imports, edits and deletes media, and files it
 when the user chooses "Keep my library organised".
 
+Glister is family software, not a professional photo tool: it serves a
+household's pictures, not a studio's workflow (no star ratings, no colour
+labels, no stacks of versions).
+
+Another program's library is imported once (Shotwell's first). The import
+turns everything into Glister's own data: the library keeps no table, column
+or value that belongs to the program it came from.
+
 NEVER USE CLAUDE MEMORY FEATURE. Your memory is the project's `.md` files,
 GitHub issues and comments. AGENTS.md/CLAUDE.md are symlinks of each other.
 

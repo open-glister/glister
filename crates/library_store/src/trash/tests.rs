@@ -184,10 +184,7 @@ fn a_deleted_item_takes_its_faces_and_memberships_along() {
              UPDATE media_items SET event_id = 1;
              INSERT INTO faces (id, item_id, x, y, width, height, origin, status)
                  VALUES (1, 1, 0.1, 0.1, 0.2, 0.2, 0, 0), (2, 2, 0.1, 0.1, 0.2, 0.2, 0, 0);
-             INSERT INTO face_scans (item_id, embedder) VALUES (1, 'model'), (2, 'model');
-             INSERT INTO shotwell_items (shotwell_kind, shotwell_id, item_id, shotwell_path,
-                                         flags, rating)
-                 VALUES (0, 7, 1, X'2F612E6A7067', 0, 0);",
+             INSERT INTO face_scans (item_id, embedder) VALUES (1, 'model'), (2, 'model');",
         )
         .expect("organise");
     store.move_to_trash(&[id(1)], NOW).expect("moved");
@@ -213,14 +210,6 @@ fn a_deleted_item_takes_its_faces_and_memberships_along() {
     }
     assert_eq!(
         count(&store, "SELECT COUNT(*) FROM faces WHERE item_id = 2"),
-        1
-    );
-    // A later Shotwell import leaves it deleted.
-    assert_eq!(
-        count(
-            &store,
-            "SELECT COUNT(*) FROM shotwell_items WHERE item_id IS NULL"
-        ),
         1
     );
     assert_eq!(

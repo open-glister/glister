@@ -4,17 +4,17 @@
 //! Rotating a set of photos by a quarter turn.
 //!
 //! A photo's orientation says how its stored pixels are turned to show
-//! it. Until the user rotates it, it is the file's own (or Shotwell's,
-//! for a photo imported from it). Rotating changes the orientation in the
-//! library only, and marks it set in Glister ([`EditedFacts::ORIENTATION`]):
-//! the file is never written, and reading it or importing from Shotwell
-//! again no longer replaces the orientation. The photo is then shown as
-//! the library says ([`LibraryStore::edited_photos`]), and its sidecar
-//! mirrors the orientation (`crate::sidecars`).
+//! it. Until the user rotates it, it is the file's own. Rotating changes
+//! the orientation in the library only, and marks it set by the user
+//! ([`EditedFacts::ORIENTATION`]): the file is never written, and reading
+//! it no longer replaces the orientation. The photo is then shown as the
+//! library says ([`LibraryStore::edited_photos`]), and its sidecar
+//! mirrors the orientation (`crate::sidecars`). A photo the user rotated
+//! in another program comes in marked the same way (`crate::import`).
 //!
-//! A photo from Shotwell without edits made there is shown as its file
-//! says until then, whatever orientation Shotwell holds for it. Its first
-//! rotation starts from what is shown: the caller reads the files of
+//! A photo whose file the library has not read yet is shown as its file
+//! says, whatever the library holds for it. Its first rotation starts
+//! from what is shown: the caller reads the files of
 //! [`LibraryStore::shown_as_their_files`] and hands their orientations to
 //! [`LibraryStore::rotate`].
 //!
@@ -91,9 +91,8 @@ pub(crate) fn photo_states(
 
 impl LibraryStore {
     /// The photos among `ids` shown as their files say although the
-    /// library holds another orientation for them, with their paths:
-    /// those from Shotwell without edits made there, not rotated nor
-    /// edited in Glister yet.
+    /// library may hold another orientation for them, with their paths:
+    /// those whose file it has not read yet, neither rotated nor edited.
     pub fn shown_as_their_files(
         &self,
         ids: &[MediaItemId],
@@ -101,9 +100,8 @@ impl LibraryStore {
         let ids: Rc<Vec<Value>> = Rc::new(ids.iter().map(|id| Value::from(id.get())).collect());
         let mut statement = self.connection.prepare_cached(
             "SELECT m.id, m.relative_path FROM media_items m \
-             JOIN shotwell_items s ON s.item_id = m.id AND s.shotwell_kind = 0 \
              WHERE m.id IN rarray(?1) AND m.kind = 0 AND m.edited & ?2 = 0 \
-               AND coalesce(trim(s.transformations, char(32, 9, 10, 13)), '') = '' \
+               AND m.file_facts_read = 0 \
                AND NOT EXISTS (SELECT 1 FROM photo_edits g \
                                WHERE g.item_id = m.id AND g.transformations IS NOT NULL)",
         )?;

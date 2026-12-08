@@ -1100,6 +1100,7 @@ dependencies = [
  "glister-domain",
  "glister-edits",
  "glister-library-store",
+ "glister-media",
  "jiff",
  "rusqlite",
  "tempfile",

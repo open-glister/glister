@@ -243,15 +243,12 @@ few-megabyte saving is not worth it (Q5).
 
 - **Path**: `photo.tif` becomes `photo.jxl` in the same directory, in both management modes. If
   `photo.jxl` exists on disk or in the database, refuse rather than invent a name.
-- **Database**: the same `media_items` row keeps its id, so albums, tags, events, favourites,
-  faces and the Shotwell mapping stay attached (`shotwell_items` maps Shotwell rows to `item_id`;
-  "Glister's own path may change without breaking the mapping", `schema.rs`). Update
-  `relative_path`, `file_size`, `mime_type`, and set `file_facts_read = 1`. Otherwise a later
-  Shotwell import overwrites size and type with the TIFF's values, because `update_file_facts`
-  writes Shotwell's values while `file_facts_read = 0` (`shotwell.rs`). Pixel size and orientation
-  are unchanged.
+- **Database**: the same `media_items` row keeps its id, so albums, tags, events, favourites
+  and faces stay attached. Update `relative_path`, `file_size`, `mime_type`, and set
+  `file_facts_read = 1`. Pixel size and orientation are unchanged.
 - **Shotwell**: Glister never writes Shotwell's database. Shotwell keeps pointing at `photo.tif`
-  and shows it missing once the TIFF is deleted. A re-import still updates the right item.
+  and shows it missing once the TIFF is deleted. The library keeps nothing of Shotwell's (#119):
+  importing from it again would add `photo.tif` as a new item whose file is missing.
 - **Thumbnails and face crops**: keyed by item id and fingerprinted by size and mtime
   (`crates/media/src/cache.rs`), so they miss once and re-render. The app's in-memory path map
   must be refreshed through the normal notification path.

@@ -505,13 +505,13 @@ fn import_found_shotwell(
         .map_err(|error| format!("Cannot read the library: {error}"))?;
     step(ImportStep::Verifying);
     let after = import::fingerprint(shotwell).map_err(|error| unreadable(&error))?;
-    let merged = summary.merged;
+    let added = summary.added;
     Ok(ImportReport {
-        added: merged.items_inserted,
-        updated: merged.items_updated,
+        added: added.items_added,
+        already_there: added.items_already_there,
         outside: summary.skipped_outside_root,
         missing: summary.missing,
-        events: merged.events_inserted + merged.events_updated,
+        events: added.events_added,
         tags: summary.tags_read,
         elapsed: started.elapsed(),
         shotwell_unchanged: before == after,
@@ -1104,7 +1104,6 @@ fn deleted_tag(deleted: StoreDeletedTag) -> DeletedTag {
         parent: deleted.tag.parent.map(tag_id),
         name: deleted.tag.name,
         items: deleted.items.into_iter().map(item_id).collect(),
-        shotwell_names: deleted.shotwell_names,
     }
 }
 
@@ -1121,7 +1120,6 @@ fn store_deleted_tag(deleted: DeletedTag) -> Option<StoreDeletedTag> {
             parent,
         },
         items: media_items(&deleted.items),
-        shotwell_names: deleted.shotwell_names,
     })
 }
 
@@ -1889,8 +1887,9 @@ impl LibrarySource for StoreSource {
         };
         let started = Instant::now();
         let write = self.library.run(move |opened| {
-            // A photo from Shotwell shown as its file says turns from
-            // there: its file is read, on the library's thread.
+            // A photo whose file the library has not read yet is shown as
+            // its file says, and turns from there: its file is read, on
+            // the library's thread.
             let shown: Vec<_> = match &opened.root {
                 Some(root) => opened
                     .store

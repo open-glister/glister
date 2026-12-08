@@ -191,7 +191,7 @@ mod tests {
         assert!(import(&database, Some(&wrong), &shotwell).is_err());
         let summary = import(&database, Some(&right), &shotwell).expect("import");
 
-        assert_eq!(summary.merged.items_inserted, 1);
+        assert_eq!(summary.added.items_added, 1);
         assert_eq!(
             LibraryStore::open(&database).expect("store").library_root(),
             Ok(Some(right))
@@ -281,7 +281,6 @@ mod tests {
         let turned = store.edited_photos().expect("edited photos");
         assert_eq!(turned.len(), 1);
         assert_eq!(turned[0].orientation, Orientation::Normal);
-        assert!(turned[0].turned);
     }
 
     #[test]

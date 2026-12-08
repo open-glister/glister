@@ -4,10 +4,11 @@
 //! Read-only import of a Shotwell library database.
 //!
 //! [`import_shotwell`] reads a Shotwell `photo.db` from a private copy, so
-//! that nothing is ever written to it or beside it, and merges its photos, videos, events and tags into a
-//! Glister library. It can run again at any time: a new run updates what an
-//! earlier one imported instead of adding it twice (see
-//! [`LibraryStore::merge_shotwell`] for which values a new run refreshes).
+//! that nothing is ever written to it or beside it, and adds its photos,
+//! videos, events and tags to a Glister library, in Glister's own terms
+//! ([`LibraryStore::import_library`]): the library keeps nothing of
+//! Shotwell's. It is meant to run once. Run again, it adds the files the
+//! library does not hold yet, and changes nothing already there.
 //!
 //! Mapping decisions, from Shotwell's source:
 //!
@@ -21,33 +22,29 @@
 //!   user's edit, which reading the file again never replaces
 //!   ([`LibraryStore::record_file_facts`]).
 //! - Rotation: Shotwell keeps the orientation a photo is shown in, and
-//!   leaves the file's as it was. The import keeps Shotwell's, and when
-//!   the file is first read and states another, the photo is marked
-//!   rotated, exactly as one rotated in Glister
-//!   ([`LibraryStore::record_file_facts`]). A photo whose file was read
-//!   before this rule existed is not marked by importing again.
+//!   leaves the file's as it was. The import reads each photo's file for
+//!   its own: where Shotwell's is another, the photo comes in rotated,
+//!   exactly as one rotated in Glister. A photo whose file cannot be read
+//!   then is not: it takes its file's orientation once it is read.
 //! - Favourite: Shotwell's "flagged" mark, its deprecated favourite flag, or
-//!   a five-star rating (what Shotwell turns that flag into).
-//! - Trash: the item enters Glister's Trash on the first import that sees
-//!   it trashed, starting its 30 days then.
+//!   four stars and more. Glister has no stars: the ratings are not kept.
+//! - Trash: the item enters Glister's Trash, starting its 30 days then.
 //! - Hidden: Shotwell's deprecated hidden flag, or a rejected rating (what
-//!   Shotwell turns that flag into, and hides by default). A re-import
-//!   changes it only where Shotwell's changed, as for favourites.
+//!   Shotwell turns that flag into, and hides by default).
 //! - Offline: Glister has no such state. The items are imported as usual
-//!   and counted. Shotwell's raw flags and rating are kept with the
-//!   mapping.
+//!   and counted.
 //! - Edits: the `transformations` text (straightening, crop, colour
-//!   adjustments) is kept verbatim, and shown as the Glister edits that
-//!   come closest ([`edits::convert`]); a part that cannot be read is
-//!   logged here, with the photo's Shotwell id, and left out. Red-eye
-//!   fixes are not converted, and the copy an external editor wrote is
-//!   not used (its path is kept): both are counted. The original file is
-//!   the one imported, and is never written.
+//!   adjustments) becomes the Glister edits that come closest
+//!   ([`edits::convert`]), the photo's own from then on; a part that
+//!   cannot be read is logged here, with the photo's Shotwell id, and
+//!   left out. Red-eye fixes are not converted, and the copy an external
+//!   editor wrote is not used: both are counted. The original file is the
+//!   one imported, and is never written.
 
 #![forbid(unsafe_code)]
 
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     ffi::OsStr,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -58,8 +55,7 @@ use glister_domain::{
     PixelSize, RelativePath,
 };
 use glister_library_store::{
-    LibraryStore, ShotwellBatch, ShotwellEvent, ShotwellItem, ShotwellMergeCounts, ShotwellTag,
-    StoreError,
+    ImportCounts, ImportedEvent, ImportedItem, ImportedTag, LibraryImport, LibraryStore, StoreError,
 };
 use jiff::{Timestamp, tz::TimeZone};
 
@@ -92,8 +88,8 @@ pub mod flags {
 
     /// `Rating.REJECTED` (Photo.vala).
     pub const RATING_REJECTED: i64 = -1;
-    /// `Rating.FIVE`.
-    pub const RATING_FIVE: i64 = 5;
+    /// `Rating.FOUR`: from there up, a favourite in Glister.
+    pub const RATING_FOUR: i64 = 4;
 }
 
 #[derive(Clone, Debug)]
@@ -144,7 +140,10 @@ pub struct ImportSummary {
     /// disk now, whatever Shotwell's offline flag says. They are imported
     /// all the same.
     pub missing: u32,
-    pub merged: ShotwellMergeCounts,
+    /// How many photos the user rotated in Shotwell: shown there in
+    /// another orientation than their file states.
+    pub rotated: u32,
+    pub added: ImportCounts,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -222,7 +221,8 @@ pub fn survey_shotwell(shotwell_db: &Path) -> Result<ShotwellSurvey, ImportError
 }
 
 /// Import the Shotwell database at `shotwell_db` into `store`. The Shotwell
-/// database is only read; the merge into `store` is one transaction.
+/// database is only read, and each photo's file for its orientation; the
+/// addition to `store` is one transaction.
 pub fn import_shotwell(
     shotwell_db: &Path,
     store: &mut LibraryStore,
@@ -243,7 +243,17 @@ pub fn import_shotwell(
         tags_read: library.tags.len() as u32,
         ..ImportSummary::default()
     };
+    // Where each of Shotwell's events is among those imported.
+    let event_index: HashMap<i64, usize> = library
+        .events
+        .iter()
+        .enumerate()
+        .map(|(index, event)| (event.id, index))
+        .collect();
     let mut items = Vec::with_capacity(library.items.len());
+    // Where each of Shotwell's items is among those imported.
+    let mut item_index = HashMap::with_capacity(library.items.len());
+    let mut events_with_items = vec![false; library.events.len()];
     for source in library.items {
         match source.source.kind {
             MediaKind::Photo => summary.photos_read += 1,
@@ -261,36 +271,43 @@ pub fn import_shotwell(
         // One stat per item, in the pass that reads them: an error other
         // than "not found" (a folder that cannot be read) is not counted.
         summary.missing += u32::from(matches!(source.filename.try_exists(), Ok(false)));
-        let item = convert(source, path, options, now_unix, &mut summary);
+        let event = source.event_id.and_then(|id| event_index.get(&id).copied());
+        if let Some(event) = event {
+            events_with_items[event] = true;
+        }
+        item_index.insert(source.source, items.len());
+        let mut item = convert(source, path, options, now_unix, &mut summary);
+        item.event = event;
         items.push(item);
     }
 
-    let events_with_items: HashSet<i64> = items
-        .iter()
-        .filter_map(|item| item.shotwell_event)
-        .collect();
-    let events: Vec<ShotwellEvent> = library
+    summary.events_without_items = events_with_items.iter().filter(|with| !**with).count() as u32;
+    let events = library
         .events
         .into_iter()
-        .filter(|event| events_with_items.contains(&event.id))
-        .map(|event| ShotwellEvent {
-            id: event.id,
+        .map(|event| ImportedEvent {
             name: event.name.filter(|name| !name.is_empty()),
-            key: event.key,
+            key: event.key.and_then(|key| item_index.get(&key).copied()),
         })
         .collect();
-    summary.events_without_items = summary.events_read - events.len() as u32;
     let tags = library
         .tags
         .into_iter()
-        .map(|tag| ShotwellTag {
-            name: tag.name,
-            members: tag.members,
+        .map(|tag| ImportedTag {
+            path: tag_levels(&tag.name)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            members: tag
+                .members
+                .iter()
+                .filter_map(|member| item_index.get(member).copied())
+                .collect(),
         })
         .collect();
 
-    summary.merged = store.merge_shotwell(
-        &ShotwellBatch {
+    summary.added = store.import_library(
+        &LibraryImport {
             items,
             events,
             tags,
@@ -300,13 +317,36 @@ pub fn import_shotwell(
     Ok(summary)
 }
 
+/// The levels of the tag Shotwell names `name`. Shotwell names a tag in a
+/// tree by its path (`/Places/Paris`): it is the tag "Paris" under the tag
+/// "Places". Empty levels are skipped; a name with no level (`/`), or not
+/// starting with `/`, is one level, the name itself.
+fn tag_levels(name: &str) -> Vec<&str> {
+    match name.strip_prefix('/') {
+        Some(path) if path.split('/').any(|level| !level.is_empty()) => {
+            path.split('/').filter(|level| !level.is_empty()).collect()
+        }
+        _ => vec![name],
+    }
+}
+
+/// Whether the photo at `file` is shown in Shotwell in another
+/// orientation than its file states: the user rotated it there. Not so
+/// when the file cannot be read.
+fn rotated_in_shotwell(file: &Path, shown: Orientation) -> bool {
+    glister_media::metadata::read_photo_metadata(file)
+        .ok()
+        .and_then(|metadata| Orientation::from_exif(metadata.orientation.exif_value()))
+        .is_some_and(|stated| stated != shown)
+}
+
 fn convert(
     source: SourceItem,
     path: RelativePath,
     options: &ImportOptions,
     now_unix: i64,
     summary: &mut ImportSummary,
-) -> ShotwellItem {
+) -> ImportedItem {
     let kind = source.source.kind;
     let flags = source.flags;
     let (trashed, offline, favourite, hidden) = match kind {
@@ -323,12 +363,13 @@ fn convert(
             false,
         ),
     };
-    let favourite = favourite || source.rating == flags::RATING_FIVE;
+    let favourite = favourite || source.rating >= flags::RATING_FOUR;
     let hidden = hidden || source.rating == flags::RATING_REJECTED;
     let with_edits = source
         .transformations
         .as_deref()
         .is_some_and(|text| !text.trim().is_empty());
+    let mut edits = None;
     if let Some(text) = source.transformations.as_deref() {
         let converted = edits::convert(text);
         for problem in converted.problems {
@@ -338,7 +379,15 @@ fn convert(
             );
         }
         summary.red_eye_skipped += u32::from(converted.red_eye_skipped);
+        edits = (!converted.edits.is_empty()).then(|| converted.edits.to_text());
     }
+    let orientation = source
+        .orientation
+        .and_then(|value| u16::try_from(value).ok())
+        .and_then(Orientation::from_exif)
+        .unwrap_or_default();
+    let rotated = kind == MediaKind::Photo && rotated_in_shotwell(&source.filename, orientation);
+    summary.rotated += u32::from(rotated);
     summary.external_copies_skipped += u32::from(source.editable_path.is_some());
     summary.trashed += u32::from(trashed);
     summary.offline += u32::from(offline);
@@ -371,11 +420,7 @@ fn convert(
         pixel_size: source.width.zip(source.height).and_then(|(width, height)| {
             PixelSize::new(u32::try_from(width).ok()?, u32::try_from(height).ok()?)
         }),
-        orientation: source
-            .orientation
-            .and_then(|value| u16::try_from(value).ok())
-            .and_then(Orientation::from_exif)
-            .unwrap_or_default(),
+        orientation,
         video_duration: source.clip_duration,
         favourite,
         hidden,
@@ -390,16 +435,12 @@ fn convert(
             ..CaptureFacts::default()
         },
     };
-    ShotwellItem {
-        source: source.source,
+    ImportedItem {
         item,
-        exposure_time: source.exposure_time,
-        shotwell_event: source.event_id.filter(|id| *id > 0),
-        shotwell_path: source.filename,
-        flags,
-        rating: source.rating,
-        transformations: source.transformations,
-        editable_path: source.editable_path,
+        // Decided by the caller, which knows the events.
+        event: None,
+        edits,
+        rotated,
     }
 }
 

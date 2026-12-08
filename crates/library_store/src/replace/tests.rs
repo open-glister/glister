@@ -365,43 +365,7 @@ fn emptying_the_trash_takes_the_replaced_file_alone_and_its_item_frees_it() {
 }
 
 #[test]
-fn shotwells_record_goes_with_the_file_it_describes() {
-    let (mut store, id) = library();
-    store
-        .connection
-        .execute(
-            "INSERT INTO shotwell_items (shotwell_kind, shotwell_id, item_id, shotwell_path, \
-                flags, rating, transformations) VALUES (0, 1, ?1, X'2F61', 0, 0, '[crop]')",
-            [id.get()],
-        )
-        .expect("shotwell");
-    let mapped = |store: &LibraryStore| count(store, "SELECT item_id FROM shotwell_items");
-
-    let file = replace(&mut store, id, "2020/a.png");
-    assert_eq!(mapped(&store), file.get());
-    let edited: Vec<MediaItemId> = store
-        .edited_photos()
-        .expect("edits")
-        .into_iter()
-        .map(|edits| edits.item)
-        .collect();
-    assert_eq!(edited, vec![file]);
-
-    store
-        .journal_replacement(&Replacement {
-            item: id,
-            from: path("2020/a.png"),
-            to: path("2020/a.jpg"),
-            placed: None,
-            sidecar: None,
-        })
-        .expect("journal");
-    store.put_back(file, 200).expect("put back");
-    assert_eq!(mapped(&store), id.get());
-}
-
-#[test]
-fn glisters_edits_go_with_the_file_they_were_made_on() {
+fn edits_go_with_the_file_they_were_made_on() {
     let (mut store, id) = library();
     let crop = "[crop]\nleft=1\ntop=2\nright=30\nbottom=40\n\n";
     store

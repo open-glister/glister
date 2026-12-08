@@ -91,19 +91,15 @@ pub(crate) fn counted(value: u32, one: &str, many: &str) -> String {
 fn report_text(report: &ImportReport) -> String {
     let mut text = format!(
         "Imported {}, {} and {} in {:.1} s.",
-        counted(
-            report.added + report.updated,
-            "photo or video",
-            "photos and videos"
-        ),
+        counted(report.added, "photo or video", "photos and videos"),
         counted(report.events, "event", "events"),
         counted(report.tags, "tag", "tags"),
         report.elapsed.as_secs_f64(),
     );
-    if report.updated > 0 {
+    if report.already_there > 0 {
         text.push_str(&format!(
-            " {} of them, imported before, were brought up to date.",
-            thousands(report.updated as usize)
+            " {} already in the library were left as they are.",
+            thousands(report.already_there as usize)
         ));
     }
     if report.outside > 0 {
@@ -117,7 +113,7 @@ fn report_text(report: &ImportReport) -> String {
         text.push_str(&format!(
             "\n\n{} of {} not found — see Missing files.",
             thousands(report.missing as usize),
-            counted(report.added + report.updated, "original", "originals"),
+            counted(report.added + report.already_there, "original", "originals"),
         ));
     }
     text.push_str(if report.shotwell_unchanged {
@@ -375,7 +371,7 @@ mod tests {
         );
         let report = ImportReport {
             added: 2,
-            updated: 1_000,
+            already_there: 1_000,
             outside: 3,
             missing: 1_001,
             events: 4,
@@ -386,9 +382,9 @@ mod tests {
         let text = report_text(&report);
         assert!(
             text.starts_with(
-                "Imported 1,002 photos and videos, 4 events and 0 tags in 0.4 s. 1,000 of them, \
-                 imported before, were brought up to date. 3 outside the library's folder were \
-                 left out.\n\n1,001 of 1,002 originals not found — see Missing files."
+                "Imported 2 photos and videos, 4 events and 0 tags in 0.4 s. 1,000 already in \
+                 the library were left as they are. 3 outside the library's folder were left \
+                 out.\n\n1,001 of 1,002 originals not found — see Missing files."
             ),
             "{text}"
         );

@@ -161,7 +161,7 @@ fn a_generated_library_goes_from_shotwell_to_thumbnails_untouched() {
         glister_app::import::import(&database, Some(&library), &shotwell).expect("import");
 
     assert_eq!(summary.skipped_outside_root, 0);
-    assert_eq!(summary.merged.items_inserted as usize, manifest.items.len());
+    assert_eq!(summary.added.items_added as usize, manifest.items.len());
     assert_eq!(
         snapshot(shotwell.parent().expect("folder")),
         shotwell_before

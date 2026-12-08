@@ -2,25 +2,22 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! The photos shown otherwise than their file says, which the thumbnails,
-//! the viewer and exported copies render: those with edits made in
-//! Shotwell (#29) or in Glister, and those rotated in Glister
-//! (`crate::orientations`).
+//! the viewer and exported copies render: those with edits, and those
+//! rotated (`crate::orientations`).
 //!
-//! Glister keeps its edits as text (`glister_edits`, which this crate
-//! does not read) in `photo_edits`, and Shotwell's, verbatim, in
-//! `shotwell_items`: whoever renders them converts those. Once a photo is
-//! edited in Glister, those edits are the photo's: they replace
-//! Shotwell's, which a Shotwell import keeps updating underneath.
-//! Reverted, they are empty, and the photo is shown without any edit.
+//! A photo's edits are kept as text (`glister_edits`, which this crate
+//! does not read) in `photo_edits`, whether made in Glister or brought
+//! by an import (`crate::import`). Reverted, they are empty, and the
+//! photo is shown without any edit.
 //!
 //! A photo is edited in the orientation it is shown in: its first edit
-//! gives the library that orientation, which may be its file's rather
-//! than Shotwell's (`LibraryStore::shown_as_their_files`). Its edits then
-//! hold it there, as they hold the photo's look: a Shotwell import no
-//! longer changes it, and a photo whose edits were reverted is still
-//! shown in it. As the edits are its file's, so is that orientation: it
-//! goes with the file when the file is replaced. A rotation made in
-//! Glister is the item's, and stays ([`EditedFacts::ORIENTATION`]).
+//! gives the library that orientation, which is its file's when the
+//! library has not read the file yet
+//! (`LibraryStore::shown_as_their_files`). Its edits then hold it there,
+//! as they hold the photo's look: a photo whose edits were reverted is
+//! still shown in it. As the edits are its file's, so is that
+//! orientation: it goes with the file when the file is replaced. A
+//! rotation is the item's, and stays ([`EditedFacts::ORIENTATION`]).
 //!
 //! Each change reports what the photo held before and after it, and
 //! [`LibraryStore::restore_edits`] puts either back exactly: that is how
@@ -41,30 +38,22 @@ use crate::{
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditedPhoto {
     pub item: MediaItemId,
-    /// Its edits: Glister's text if it holds some, else Shotwell's
-    /// `transformations` text, verbatim ([`Self::shotwell`] tells which);
-    /// empty for a photo without edits.
+    /// Its edits, as text; empty for a photo without edits.
     pub transformations: String,
-    /// Whether the edits are Shotwell's, in Shotwell's form.
-    pub shotwell: bool,
-    /// The orientation the photo is shown in: the library's, which holds
-    /// the rotations made in Shotwell and in Glister.
+    /// The orientation the photo is shown in, even when its edits change
+    /// nothing: the library's, which holds its rotations.
     pub orientation: Orientation,
     /// The photo's stored pixel size, which a crop and a straightening
     /// change.
     pub pixel_size: Option<PixelSize>,
-    /// Whether the photo was rotated or edited in Glister: it is then
-    /// shown in `orientation` even when its edits change nothing.
-    pub turned: bool,
 }
 
-/// A photo's edits made in Glister and its orientation: what undoing or
-/// redoing an edit puts back.
+/// A photo's edits and its orientation: what undoing or redoing an edit
+/// puts back.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EditsState {
     pub id: MediaItemId,
-    /// Glister's edits, as text; `None` when Glister holds none
-    /// (Shotwell's, if any, are shown).
+    /// Its edits, as text; `None` when it never had any.
     pub transformations: Option<String>,
     pub orientation: OrientationState,
 }
@@ -95,33 +84,21 @@ fn edits_state(transaction: &Transaction<'_>, id: MediaItemId) -> StoreResult<Op
     }))
 }
 
-/// The photos shown edited, `filter` added to each part: Shotwell's
-/// edits where Glister holds none, then Glister's, then the photos only
-/// rotated. The last part repeats the condition of the partial index
-/// `media_items_turned` (`EditedFacts::ORIENTATION`), so it reads the
-/// rotated photos only.
+/// The photos shown edited, `filter` added to each part: those with
+/// edits, then the photos only rotated. The last part repeats the
+/// condition of the partial index `media_items_turned`
+/// (`EditedFacts::ORIENTATION`), so it reads the rotated photos only.
 fn edited_sql(filter: &str) -> String {
     format!(
-        "SELECT m.id, s.transformations, m.orientation, m.width, m.height, \
-                m.edited & 32 <> 0, 1 \
-         FROM shotwell_items s JOIN media_items m ON m.id = s.item_id \
-         WHERE s.shotwell_kind = 0 AND trim(s.transformations, char(32, 9, 10, 13)) <> '' \
-           AND NOT EXISTS (SELECT 1 FROM photo_edits g \
-                           WHERE g.item_id = m.id AND g.transformations IS NOT NULL) {filter} \
-         UNION ALL \
-         SELECT m.id, g.transformations, m.orientation, m.width, m.height, 1, 0 \
+        "SELECT m.id, g.transformations, m.orientation, m.width, m.height \
          FROM photo_edits g JOIN media_items m ON m.id = g.item_id \
          WHERE m.kind = 0 AND g.transformations IS NOT NULL {filter} \
          UNION ALL \
-         SELECT m.id, '', m.orientation, m.width, m.height, 1, 0 \
+         SELECT m.id, '', m.orientation, m.width, m.height \
          FROM media_items m \
          WHERE m.edited & 32 <> 0 AND m.kind = 0 \
            AND NOT EXISTS (SELECT 1 FROM photo_edits g \
-                           WHERE g.item_id = m.id AND g.transformations IS NOT NULL) \
-           AND NOT EXISTS ( \
-               SELECT 1 FROM shotwell_items s \
-               WHERE s.item_id = m.id AND s.shotwell_kind = 0 \
-                 AND trim(s.transformations, char(32, 9, 10, 13)) <> '') {filter}"
+                           WHERE g.item_id = m.id AND g.transformations IS NOT NULL) {filter}"
     )
 }
 
@@ -132,16 +109,12 @@ fn edited_photo(row: &rusqlite::Row<'_>) -> rusqlite::Result<EditedPhoto> {
         transformations: row.get(1)?,
         orientation: orientation_from_db(row, 2)?,
         pixel_size: pixel_size_from_db(row, 3)?,
-        turned: row.get(5)?,
-        shotwell: row.get(6)?,
     })
 }
 
 impl LibraryStore {
-    /// Every library photo with edits made in Shotwell or Glister, or
-    /// rotated in Glister, trashed or not, in one query and in no
-    /// particular order. Shotwell's last import holds its edits: each
-    /// import replaces them with Shotwell's current ones.
+    /// Every library photo with edits, or rotated, trashed or not, in
+    /// one query and in no particular order.
     pub fn edited_photos(&self) -> StoreResult<Vec<EditedPhoto>> {
         let mut statement = self.connection.prepare_cached(&edited_sql(""))?;
         let edits = statement
@@ -160,10 +133,10 @@ impl LibraryStore {
             .optional()?)
     }
 
-    /// Gives the photo `id` the edits `transformations` (Glister's text;
-    /// empty for none), which replace any it had, Shotwell's included, in
-    /// `shown`, the orientation it is shown in. A photo rotated in Glister
-    /// keeps the library's, which is the one shown. `None` when `id` is not
+    /// Gives the photo `id` the edits `transformations` (as text; empty
+    /// for none), which replace any it had, in `shown`, the orientation
+    /// it is shown in. A rotated photo keeps the library's, which is the
+    /// one shown. `None` when `id` is not
     /// a photo of the library.
     pub fn set_edits(
         &mut self,
@@ -212,10 +185,10 @@ impl LibraryStore {
     }
 }
 
-/// Makes `transformations` Glister's edits of `id`, `None` for none; what
-/// its sidecar holds stays recorded. The item is then mirrored to its
+/// Makes `transformations` the edits of `id`, `None` for none; what its
+/// sidecar holds stays recorded. The item is then mirrored to its
 /// sidecar, as after any change made in Glister.
-fn write_edits(
+pub(crate) fn write_edits(
     transaction: &Transaction<'_>,
     id: MediaItemId,
     transformations: Option<&str>,
@@ -234,8 +207,6 @@ fn write_edits(
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
     use crate::EditedFacts;
 
@@ -260,21 +231,18 @@ mod tests {
         );
     }
 
-    /// The item Shotwell's photo `shotwell_id` was imported as.
-    fn imported(store: &LibraryStore, shotwell_id: i64) -> MediaItemId {
-        store
-            .connection
-            .query_row(
-                "SELECT item_id FROM shotwell_items WHERE shotwell_id = ?1",
-                [shotwell_id],
-                |row| id_from_db(row, 0, MediaItemId::new),
-            )
-            .expect("imported")
+    /// A library holding `import`, and its photos `a.jpg` and `b.jpg`.
+    fn imported(import: &crate::LibraryImport) -> (LibraryStore, MediaItemId, MediaItemId) {
+        let store = crate::tests::imported(import);
+        let (a, b) = (
+            crate::tests::path_id(&store, "a.jpg"),
+            crate::tests::path_id(&store, "b.jpg"),
+        );
+        (store, a, b)
     }
 
-    /// What `edited_photos` says of `id`: its edits and whether it is
-    /// listed turned; `None` when not listed.
-    fn shown(store: &LibraryStore, id: MediaItemId) -> Option<(String, bool)> {
+    /// The edits `edited_photos` lists `id` with; `None` when not listed.
+    fn shown(store: &LibraryStore, id: MediaItemId) -> Option<String> {
         let listed = store
             .edited_photos()
             .expect("edits")
@@ -285,100 +253,70 @@ mod tests {
             listed,
             "alone, the same"
         );
-        listed.map(|photo| (photo.transformations, photo.turned))
+        listed.map(|photo| photo.transformations)
     }
 
     #[test]
-    fn glister_edits_replace_shotwells_until_undone() {
-        let mut store = LibraryStore::open_in_memory().expect("store");
-        let batch = crate::tests::shotwell_batch();
-        let root = Path::new("/shotwell");
-        store.merge_shotwell(&batch, root).expect("merge");
-        let id = imported(&store, 2);
-        let shotwells = "[adjustments]\nexposure=0.5\n".to_owned();
-        assert_eq!(shown(&store, id), Some((shotwells.clone(), false)));
-        let from_shotwell = |store: &LibraryStore| {
-            store
-                .edited_photo(id)
-                .expect("read")
-                .expect("listed")
-                .shotwell
-        };
-        assert!(from_shotwell(&store));
+    fn imported_edits_are_replaced_and_put_back_as_any_others() {
+        let (mut store, _, id) = imported(&crate::tests::library_import());
+        let brought = "[adjustments]\nexposure=0.5\n".to_owned();
+        assert_eq!(shown(&store, id), Some(brought.clone()));
 
         let crop = "[crop]\nleft=1\ntop=2\nright=30\nbottom=40\n\n";
         let change = store
             .set_edits(id, crop, Orientation::Normal)
             .expect("edit")
             .expect("a photo");
-        assert_eq!(change.before.transformations, None);
+        assert_eq!(change.before.transformations, Some(brought.clone()));
         assert_eq!(change.after.transformations.as_deref(), Some(crop));
         assert_eq!(change.after.orientation.edited, EditedFacts::empty());
-        assert_eq!(shown(&store, id), Some((crop.to_owned(), true)));
-        assert!(!from_shotwell(&store), "Glister's own now");
+        assert_eq!(shown(&store, id), Some(crop.to_owned()));
 
-        // A new import keeps Glister's, and the orientation it was made in.
-        let mut turned = batch.clone();
-        turned.items[1].item.orientation = Orientation::Rotate90;
-        store.merge_shotwell(&turned, root).expect("merge again");
-        assert_eq!(shown(&store, id), Some((crop.to_owned(), true)));
-        let orientation = |store: &LibraryStore| {
-            store
-                .connection
-                .query_row(
-                    "SELECT orientation FROM media_items WHERE id = ?1",
-                    [id.get()],
-                    |row| row.get::<_, u16>(0),
-                )
-                .expect("orientation")
-        };
-        assert_eq!(orientation(&store), Orientation::Normal.exif());
-
-        // Reverted: no edit at all, in the orientation it was shown in.
+        // Reverted: no edit at all, the photo still listed.
         let reverted = store
             .set_edits(id, "", Orientation::Normal)
             .expect("revert")
             .expect("a photo");
-        assert_eq!(orientation(&store), Orientation::Normal.exif());
-        assert_eq!(shown(&store, id), Some((String::new(), true)));
+        assert_eq!(shown(&store, id), Some(String::new()));
 
-        // Undone, step by step, back to Shotwell's.
+        // Undone, step by step, back to the edits the import brought.
         store.restore_edits(&reverted.before).expect("undo revert");
-        assert_eq!(shown(&store, id), Some((crop.to_owned(), true)));
+        assert_eq!(shown(&store, id), Some(crop.to_owned()));
         let undone = store
             .restore_edits(&change.before)
             .expect("undo edit")
             .expect("a photo");
         assert_eq!(undone.after, change.before);
-        assert_eq!(shown(&store, id), Some((shotwells, false)));
+        assert_eq!(shown(&store, id), Some(brought));
         // Redone.
         store.restore_edits(&change.after).expect("redo");
-        assert_eq!(shown(&store, id), Some((crop.to_owned(), true)));
+        assert_eq!(shown(&store, id), Some(crop.to_owned()));
     }
 
     #[test]
-    fn glister_edits_are_due_in_the_sidecar_and_shotwells_never() {
-        let mut store = LibraryStore::open_in_memory().expect("store");
-        store
-            .merge_shotwell(&crate::tests::shotwell_batch(), Path::new("/shotwell"))
-            .expect("merge");
-        let id = imported(&store, 2);
-        let edits_due = |store: &LibraryStore| {
+    fn edits_are_due_in_the_sidecar_until_written_and_leave_it_once_gone() {
+        let (mut store, id, with_edits) = imported(&crate::tests::library_import());
+        let edits_due = |store: &LibraryStore, photo: MediaItemId| {
             store
                 .sidecars_due()
                 .expect("due")
                 .into_iter()
-                .find(|due| due.id == id)
+                .find(|due| due.id == photo)
                 .map(|due| (due.wanted.transformations, due.written.transformations))
         };
-        assert_eq!(edits_due(&store), None, "Shotwell's edits stay its own");
+        // Those an import brought are due as any others.
+        assert_eq!(
+            edits_due(&store, with_edits),
+            Some((Some("[adjustments]\nexposure=0.5\n".to_owned()), None))
+        );
+        assert_eq!(edits_due(&store, id), None);
 
         let crop = "[crop]\nleft=1\ntop=2\nright=30\nbottom=40\n\n";
         let change = store
             .set_edits(id, crop, Orientation::Normal)
             .expect("edit")
             .expect("a photo");
-        assert_eq!(edits_due(&store), Some((Some(crop.to_owned()), None)));
+        assert_eq!(edits_due(&store, id), Some((Some(crop.to_owned()), None)));
         let wanted = |store: &LibraryStore| {
             store
                 .sidecars_due()
@@ -392,30 +330,26 @@ mod tests {
         store
             .record_sidecars(&[(id, written.clone())])
             .expect("record");
-        assert_eq!(edits_due(&store), None);
+        assert_eq!(edits_due(&store, id), None);
 
-        // Reverted, then undone back to Shotwell's: either way, Glister's
-        // come back out.
+        // Reverted, then undone back to none: either way, they come back
+        // out.
         store
             .set_edits(id, "", Orientation::Normal)
             .expect("revert");
-        assert_eq!(edits_due(&store), Some((None, Some(crop.to_owned()))));
+        assert_eq!(edits_due(&store, id), Some((None, Some(crop.to_owned()))));
         store.restore_edits(&change.before).expect("undo");
-        assert_eq!(edits_due(&store), Some((None, Some(crop.to_owned()))));
+        assert_eq!(edits_due(&store, id), Some((None, Some(crop.to_owned()))));
         store
             .record_sidecars(&[(id, wanted(&store))])
             .expect("record");
-        assert_eq!(edits_due(&store), None);
+        assert_eq!(edits_due(&store, id), None);
         assert_eq!(written.transformations.as_deref(), Some(crop));
     }
 
     #[test]
-    fn a_sidecars_edits_are_taken_unless_glister_holds_some() {
-        let mut store = LibraryStore::open_in_memory().expect("store");
-        store
-            .merge_shotwell(&crate::tests::shotwell_batch(), Path::new("/shotwell"))
-            .expect("merge");
-        let (first, second) = (imported(&store, 1), imported(&store, 2));
+    fn a_sidecars_edits_are_taken_unless_the_photo_holds_some() {
+        let (mut store, first, second) = imported(&crate::tests::library_import());
         let reverted = store
             .set_edits(second, "", Orientation::Normal)
             .expect("revert")
@@ -435,8 +369,8 @@ mod tests {
             .expect("read");
         assert!(changed, "shown otherwise");
 
-        assert_eq!(shown(&store, first), Some((crop.to_owned(), true)));
-        assert_eq!(shown(&store, second), Some((String::new(), true)));
+        assert_eq!(shown(&store, first), Some(crop.to_owned()));
+        assert_eq!(shown(&store, second), Some(String::new()));
         assert_eq!(
             store
                 .edited_photo(second)
@@ -456,13 +390,9 @@ mod tests {
 
     #[test]
     fn a_photo_shown_as_its_file_is_edited_in_that_orientation() {
-        let mut store = LibraryStore::open_in_memory().expect("store");
-        let mut batch = crate::tests::shotwell_batch();
-        batch.items[0].item.orientation = Orientation::Rotate90;
-        store
-            .merge_shotwell(&batch, Path::new("/shotwell"))
-            .expect("merge");
-        let id = imported(&store, 1);
+        let mut import = crate::tests::library_import();
+        import.items[0].item.orientation = Orientation::Rotate90;
+        let (mut store, id, _) = imported(&import);
         assert_eq!(shown(&store, id), None, "shown as its file");
 
         let change = store
@@ -488,23 +418,15 @@ mod tests {
     }
 
     #[test]
-    fn lists_the_photos_edited_in_shotwell_as_imported_last() {
-        let mut store = LibraryStore::open_in_memory().expect("store");
-        let mut batch = crate::tests::shotwell_batch();
-        let root = Path::new("/shotwell");
-        store.merge_shotwell(&batch, root).expect("merge");
+    fn lists_the_photos_an_import_brought_edits_for() {
+        let mut import = crate::tests::library_import();
+        // Empty edits are none.
+        import.items[0].edits = Some(String::new());
+        let (store, _, _) = imported(&import);
         let edits = store.edited_photos().expect("edits");
         assert_eq!(edits.len(), 1, "only the photo with edits");
         assert_eq!(edits[0].transformations, "[adjustments]\nexposure=0.5\n");
-        assert_eq!(edits[0].orientation, batch.items[1].item.orientation);
-        assert_eq!(edits[0].pixel_size, batch.items[1].item.pixel_size);
-
-        // Edited again in Shotwell, and the other one reset there.
-        batch.items[0].transformations = Some("[crop]\nleft=1\ntop=2\nright=3\nbottom=4\n".into());
-        batch.items[1].transformations = Some("  \n".into());
-        store.merge_shotwell(&batch, root).expect("merge again");
-        let edits = store.edited_photos().expect("edits");
-        assert_eq!(edits.len(), 1);
-        assert!(edits[0].transformations.starts_with("[crop]"));
+        assert_eq!(edits[0].orientation, import.items[1].item.orientation);
+        assert_eq!(edits[0].pixel_size, import.items[1].item.pixel_size);
     }
 }

@@ -4,9 +4,9 @@
 //! The library root, and the facts read from the files themselves.
 //!
 //! An item's file-derived columns first hold what the import knew (for a
-//! Shotwell import, Shotwell's values). Reading the file then replaces
-//! each fact the file records, and marks the item read: from then on a
-//! Shotwell import no longer touches them. The describing facts (capture
+//! library described by another program, that program's values). Reading
+//! the file then replaces each fact the file records, and marks the item
+//! read. The describing facts (capture
 //! time, location, title, comment) are compared first: an imported value
 //! the file contradicts or lacks is the user's correction, and stays (see
 //! [`crate::edits`]).
@@ -55,9 +55,8 @@ pub struct FileFacts {
     pub mime_type: Option<String>,
     pub captured: Option<CaptureTime>,
     pub pixel_size: Option<PixelSize>,
-    /// Kept for photos from Shotwell, whose orientation holds the rotations
-    /// made there, and for photos rotated in Glister; Shotwell does not
-    /// rotate videos, so a video's comes from its file.
+    /// Kept for the photos the user rotated; a video's always comes from
+    /// its file.
     pub orientation: Option<Orientation>,
     pub video_duration: Option<Duration>,
     /// The camera, exposure and capture modes, when the file's metadata
@@ -76,8 +75,7 @@ pub struct FileFacts {
     /// The orientation a photo's XMP sidecar states (`tiff:Orientation`),
     /// if any.
     pub sidecar_orientation: Option<Orientation>,
-    /// The edits made in Glister a photo's XMP sidecar states, as
-    /// Shotwell's `transformations` text, if any.
+    /// The edits a photo's XMP sidecar states, as their text, if any.
     pub sidecar_edits: Option<String>,
 }
 
@@ -142,10 +140,7 @@ impl LibraryStore {
     /// A capture time, title or comment the file's XMP sidecar states fills
     /// in one the library holds no edit for (see `edits::sidecar_time`), and
     /// an orientation it states that is not the file's is a rotation the
-    /// user made: the photo keeps it. On its first read, a photo from
-    /// Shotwell whose orientation there is not its file's was rotated
-    /// there: it is marked rotated, as by [`LibraryStore::rotate`], so the
-    /// rotation is shown, exported and mirrored to the sidecar. The edits
+    /// user made: the photo keeps it. The edits
     /// a photo's sidecar states become its own, as made in Glister, unless
     /// it holds some made in Glister already, even reverted or undone.
     pub fn record_file_facts(
@@ -217,9 +212,7 @@ pub(crate) fn record_facts(
                 mime_type = COALESCE(?3, mime_type), \
                 width = COALESCE(?4, width), height = COALESCE(?5, height), \
                 orientation = CASE \
-                    WHEN kind = 0 \
-                     AND (edited & ?19 <> 0 \
-                          OR EXISTS (SELECT 1 FROM shotwell_items WHERE item_id = ?1)) \
+                    WHEN kind = 0 AND edited & ?19 <> 0 \
                     THEN orientation ELSE COALESCE(?6, orientation) END, \
                 video_duration_ms = COALESCE(?7, video_duration_ms), \
                 camera_make = CASE WHEN ?8 THEN ?9 ELSE camera_make END, \
@@ -248,14 +241,6 @@ pub(crate) fn record_facts(
         )?;
         let mut take_orientation = transaction.prepare_cached(
             "UPDATE media_items SET orientation = ?2, sidecar_orientation = ?2 WHERE id = ?1",
-        )?;
-        // A Shotwell photo whose orientation there is not its file's was
-        // rotated in Shotwell: a rotation like one made in Glister.
-        let mut rotated_in_shotwell = transaction.prepare_cached(
-            "UPDATE media_items SET edited = edited | ?3, sidecar_mirror = 1 \
-             WHERE id = ?1 AND kind = 0 AND edited & ?3 = 0 AND orientation <> ?2 \
-               AND EXISTS (SELECT 1 FROM shotwell_items \
-                           WHERE item_id = ?1 AND shotwell_kind = 0)",
         )?;
         for (id, facts) in facts {
             let read = |statement: &mut rusqlite::CachedStatement<'_>| {
@@ -311,7 +296,7 @@ pub(crate) fn record_facts(
             );
             let (mut described, mut edited) = reconcile(described, edited, from_file, source, zone);
             // After the file's, so that a title or comment kept as an edit,
-            // the user's or Shotwell's, wins over the sidecar's. Not
+            // the user's or an import's, wins over the sidecar's. Not
             // recorded as written: unless the user changes the item,
             // nothing is mirrored for it, and its sidecar keeps them as
             // they are.
@@ -350,9 +335,7 @@ pub(crate) fn record_facts(
             }
             if let Some(time) = from_sidecar {
                 described.captured = Some(time);
-                edited = edited
-                    .union(EditedFacts::CAPTURE_TIME)
-                    .union(EditedFacts::CAPTURE_TIME_IN_GLISTER);
+                edited = edited.union(EditedFacts::CAPTURE_TIME);
                 // The sidecar holds it already: no write is due.
                 record_sidecar.execute(params![
                     id.get(),
@@ -391,14 +374,6 @@ pub(crate) fn record_facts(
             // pictures are loaded again.
             if let Some(edits) = &facts.sidecar_edits {
                 changed |= take_edits.execute(params![id.get(), edits])? > 0;
-            }
-            if let Some(file) = facts.orientation.filter(|_| !already_read) {
-                // Shown turned from now on: a change to the timeline too.
-                changed |= rotated_in_shotwell.execute(params![
-                    id.get(),
-                    file.exif(),
-                    EditedFacts::ORIENTATION.bits(),
-                ])? > 0;
             }
             changed |= read(&mut timeline_columns)? != before;
         }

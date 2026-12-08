@@ -266,19 +266,18 @@ fn import_shotwell(database: &Path, library_root: Option<PathBuf>, shotwell: &Pa
     let started = std::time::Instant::now();
     match import::import(database, library_root.as_deref(), shotwell) {
         Ok(summary) => {
-            let merged = summary.merged;
+            let added = summary.added;
             println!(
                 "Imported from Shotwell in {:.0} ms: {} photos and {} videos read, {} outside \
-                 the library root skipped; {} items added, {} updated, {} skipped as already \
-                 in the library; {} events, {} tags.",
+                 the library root skipped; {} items added, {} left as already in the \
+                 library; {} events, {} tags.",
                 started.elapsed().as_secs_f64() * 1000.0,
                 summary.photos_read,
                 summary.videos_read,
                 summary.skipped_outside_root,
-                merged.items_inserted,
-                merged.items_updated,
-                merged.items_path_taken,
-                merged.events_inserted + merged.events_updated,
+                added.items_added,
+                added.items_already_there,
+                added.events_added,
                 summary.tags_read,
             );
         }

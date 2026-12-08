@@ -78,7 +78,7 @@ pub(crate) fn delete_chunk(
         .map(|(id, _)| *id)
         .collect();
     // Faces, album and tag memberships and scans go with the rows; events
-    // and Shotwell's import records forget them.
+    // forget them.
     transaction.execute(
         "DELETE FROM media_items WHERE id IN rarray(?1)",
         [id_array(&deleted)],

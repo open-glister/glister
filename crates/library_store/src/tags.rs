@@ -48,9 +48,6 @@ pub struct DeletedTag {
     pub tag: Tag,
     /// The items that carried it, those in the Trash included.
     pub items: Vec<MediaItemId>,
-    /// The Shotwell names that mapped to it, so a later import finds it
-    /// again once it is back.
-    pub shotwell_names: Vec<String>,
 }
 
 /// Fails with [`StoreError::UnknownTag`] unless `tag` exists.
@@ -194,7 +191,6 @@ impl LibraryStore {
                             name: row.get(2)?,
                         },
                         items: Vec::new(),
-                        shotwell_names: Vec::new(),
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?
@@ -222,21 +218,11 @@ impl LibraryStore {
                     .items
                     .push(id_from_db(row, 1, MediaItemId::new)?);
             }
-            let mut statement = transaction.prepare_cached(
-                "SELECT tag_id, name FROM shotwell_tags WHERE tag_id IN rarray(?1) \
-                 ORDER BY tag_id, name",
-            )?;
-            let mut rows = statement.query([std::rc::Rc::clone(&ids)])?;
-            while let Some(row) = rows.next()? {
-                let id = id_from_db(row, 0, TagId::new)?;
-                deleted[index[&id]].shotwell_names.push(row.get(1)?);
-            }
         }
         for deleted in &deleted {
             mirror(&transaction, &deleted.items)?;
         }
-        // The tags under it, and every membership, go with it; the
-        // Shotwell names that mapped to them map to nothing.
+        // The tags under it, and every membership, go with it.
         transaction.execute("DELETE FROM tags WHERE id = ?1", [tag.get()])?;
         transaction.commit()?;
         Ok(deleted)
@@ -267,13 +253,6 @@ impl LibraryStore {
                 ],
             )?;
             restored.extend(add_items(&transaction, deleted.id, &deleted.items)?);
-            // Unless an import made the tag again meanwhile.
-            let mut map = transaction.prepare_cached(
-                "UPDATE shotwell_tags SET tag_id = ?1 WHERE name = ?2 AND tag_id IS NULL",
-            )?;
-            for name in &deleted.shotwell_names {
-                map.execute(params![deleted.id.get(), name])?;
-            }
         }
         transaction.commit()?;
         restored.sort_unstable();

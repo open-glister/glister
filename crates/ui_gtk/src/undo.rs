@@ -373,7 +373,6 @@ mod tests {
             parent: None,
             name: "Trip".to_owned(),
             items,
-            shotwell_names: Vec::new(),
         };
         history.record(Entry {
             what: "deleted the tag".to_owned(),

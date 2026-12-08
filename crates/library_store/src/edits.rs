@@ -5,11 +5,12 @@
 //!
 //! Four facts describe an item both here and in its file: its capture
 //! time, location, title and comment. Until Glister first reads the file,
-//! they hold what an import knew: Shotwell's values, which are the file's
-//! unless the user corrected them in Shotwell. So the first read compares
-//! the two. Where the file agrees, its value is kept (with its UTC offset,
-//! which Shotwell's lacks); where it disagrees or records nothing, the
-//! imported value is the user's correction: it is kept and marked edited.
+//! they hold what the import of another program's library knew
+//! ([`crate::LibraryImport`]): the file's values, unless the user corrected
+//! them there. So the first read compares the two. Where the file agrees,
+//! its value is kept (with its UTC offset, which the imported one lacks);
+//! where it disagrees or records nothing, the imported value is the user's
+//! correction: it is kept and marked edited.
 //!
 //! An edited value is never replaced by reading the file. It is written to
 //! the file's XMP sidecar (see [`crate::sidecars`]); the original is never
@@ -17,18 +18,9 @@
 //! it differs from the file's, is the user's too ([`sidecar_time`]): so a
 //! library whose database was lost gets them back.
 //!
-//! A later Shotwell import changes a value only where Shotwell's changed
-//! since the import before, comparing what Shotwell stores (its capture
-//! time as Unix seconds, not the wall-clock time this computer's zone
-//! makes of it). A changed value is taken unmarked, and the file's next
-//! read compares the two again, as after the first import. A value
-//! Shotwell no longer has was cleared there: it is cleared, marked. A
-//! capture time set in Glister is newer than anything Shotwell holds: no
-//! import replaces or clears it.
-//!
-//! A value Shotwell read from a tag Glister does not read (EXIF IFD0
-//! `DateTime`, IPTC captions) also counts as a correction: it is kept the
-//! same, only marked.
+//! A value the other program read from a tag Glister does not read (EXIF
+//! IFD0 `DateTime`, IPTC captions) also counts as a correction: it is kept
+//! the same, only marked.
 
 use glister_domain::{CaptureTime, GeoPoint, Orientation};
 use jiff::{
@@ -36,8 +28,8 @@ use jiff::{
     tz::{AmbiguousOffset, Offset, TimeZone},
 };
 
-/// Which of an item's describing facts the user set, in Glister or in
-/// Shotwell, without its file holding it.
+/// Which of an item's describing facts the user set, in Glister or in the
+/// library it was imported from, without its file holding it.
 ///
 /// The bits are stored in the library database: never renumber one.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -48,14 +40,11 @@ impl EditedFacts {
     pub const LOCATION: Self = Self(1 << 1);
     pub const TITLE: Self = Self(1 << 2);
     pub const COMMENT: Self = Self(1 << 3);
-    /// The capture time was set in Glister, not Shotwell (it is also
-    /// [`Self::CAPTURE_TIME`]). Shotwell's corrections keep following
-    /// Shotwell, where the user may correct them again; Glister's would
-    /// be undone by the next import, which still holds the old value.
-    pub const CAPTURE_TIME_IN_GLISTER: Self = Self(1 << 4);
+    // Bit 4 told a capture time set in Glister from one set in Shotwell,
+    // until the library kept nothing of Shotwell's: migration 4 cleared it.
     /// The photo was rotated in Glister (`crate::orientations`): it is
-    /// shown in the orientation the library holds, which neither its file
-    /// nor a Shotwell import replaces. The partial index
+    /// shown in the orientation the library holds, which its file does not
+    /// replace. The partial index
     /// `media_items_turned` repeats this bit's value.
     pub const ORIENTATION: Self = Self(1 << 5);
 
@@ -176,10 +165,9 @@ pub(crate) fn same_comment(a: &str, b: &str) -> bool {
 /// wrote is a value the user set: in Glister, for a library rebuilt from
 /// its sidecars after its database was lost, or in another program. It
 /// fills in a capture time the library holds no edit for, replacing what
-/// the file or a Shotwell import says. An edit the library holds (set in
-/// Glister, or corrected in Shotwell and already compared with the file)
-/// is newer than anything its sidecar may still hold, and stays; so does
-/// a value Shotwell changed since Glister mirrored the old one.
+/// the file or an import says. An edit the library holds (set in Glister,
+/// or an import's correction already compared with the file) is newer
+/// than anything its sidecar may still hold, and stays.
 pub(crate) fn sidecar_time(
     edited: EditedFacts,
     file: Option<CaptureTime>,
@@ -288,102 +276,10 @@ pub(crate) struct Described {
 /// from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Incoming {
-    /// The first, or the first since a Shotwell import changed a value:
-    /// the stored values are an import's, to compare with.
+    /// The first: the stored values are an import's, to compare with.
     FirstRead,
     /// A later one.
     Reread,
-}
-
-/// The describing facts as Shotwell stores them, which a re-import
-/// compares with the import before.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct ShotwellFacts {
-    /// Shotwell's `exposure_time`, Unix seconds.
-    pub(crate) exposure_time: Option<i64>,
-    pub(crate) location: Option<GeoPoint>,
-    pub(crate) title: Option<String>,
-    pub(crate) comment: Option<String>,
-}
-
-/// The stored facts and their edited marks after a Shotwell import whose
-/// values are `incoming` (as stored) and `now` (as Shotwell stores them),
-/// where `last` is what the import before stored, when known; and whether
-/// the file must be compared with them again.
-pub(crate) fn apply_shotwell(
-    stored: Described,
-    edited: EditedFacts,
-    incoming: Described,
-    now: &ShotwellFacts,
-    last: Option<&ShotwellFacts>,
-) -> (Described, EditedFacts, bool) {
-    let (captured, time_edited, time_again) =
-        if edited.contains(EditedFacts::CAPTURE_TIME_IN_GLISTER) {
-            (stored.captured, true, false)
-        } else {
-            shotwell_field(
-                stored.captured,
-                edited.contains(EditedFacts::CAPTURE_TIME),
-                incoming.captured,
-                &now.exposure_time,
-                last.map(|last| &last.exposure_time),
-            )
-        };
-    let (location, location_edited, location_again) = shotwell_field(
-        stored.location,
-        edited.contains(EditedFacts::LOCATION),
-        incoming.location,
-        &now.location,
-        last.map(|last| &last.location),
-    );
-    let (title, title_edited, title_again) = shotwell_field(
-        stored.title,
-        edited.contains(EditedFacts::TITLE),
-        incoming.title,
-        &now.title,
-        last.map(|last| &last.title),
-    );
-    let (comment, comment_edited, comment_again) = shotwell_field(
-        stored.comment,
-        edited.contains(EditedFacts::COMMENT),
-        incoming.comment,
-        &now.comment,
-        last.map(|last| &last.comment),
-    );
-    (
-        Described {
-            captured,
-            location,
-            title,
-            comment,
-        },
-        with_facts(
-            edited,
-            [time_edited, location_edited, title_edited, comment_edited],
-        ),
-        time_again || location_again || title_again || comment_again,
-    )
-}
-
-/// One fact after a Shotwell import: its value, whether it is edited, and
-/// whether the file must be compared with it again.
-fn shotwell_field<T, R: PartialEq>(
-    stored: Option<T>,
-    edited: bool,
-    incoming: Option<T>,
-    now: &Option<R>,
-    last: Option<&Option<R>>,
-) -> (Option<T>, bool, bool) {
-    if last == Some(now) {
-        return (stored, edited, false);
-    }
-    match incoming {
-        Some(value) => (Some(value), false, true),
-        // Cleared in Shotwell.
-        None if last.is_some_and(Option::is_some) => (None, true, false),
-        // Not known before, and nothing now: nothing to change.
-        None => (stored, edited, false),
-    }
 }
 
 /// `edited` with the four describing facts' marks replaced by `marks`
@@ -619,7 +515,6 @@ mod tests {
         let corrected = time(wall_clock(1990, 7, 14, 18, 30), None);
         let without_offset = time(file.local, None);
         let nothing = EditedFacts::empty();
-        let in_glister = EditedFacts::CAPTURE_TIME.union(EditedFacts::CAPTURE_TIME_IN_GLISTER);
 
         assert_eq!(
             sidecar_time(nothing, Some(file), Some(corrected), None),
@@ -641,11 +536,7 @@ mod tests {
             sidecar_time(nothing, Some(file), Some(elsewhere), None),
             Some(elsewhere)
         );
-        // An edit the library holds stays: set in Glister or in Shotwell.
-        assert_eq!(
-            sidecar_time(in_glister, Some(file), Some(corrected), None),
-            None
-        );
+        // An edit the library holds stays.
         assert_eq!(
             sidecar_time(EditedFacts::CAPTURE_TIME, Some(file), Some(corrected), None),
             None
@@ -735,61 +626,5 @@ mod tests {
 
         assert_eq!(kept, described(Some(edit), Some("From the file")));
         assert_eq!(edited, EditedFacts::CAPTURE_TIME.union(newer_bit));
-    }
-
-    #[test]
-    fn shotwell_changes_only_what_it_changed_since_the_import_before() {
-        let edit = time(wall_clock(1998, 7, 14, 18, 30), None);
-        let stored = Described {
-            captured: Some(edit),
-            title: Some("Set in Glister".to_owned()),
-            comment: Some("Kept".to_owned()),
-            ..Described::default()
-        };
-        let edited = EditedFacts::CAPTURE_TIME.union(EditedFacts::TITLE);
-        let last = ShotwellFacts {
-            exposure_time: Some(100),
-            title: Some("Old".to_owned()),
-            comment: Some("Note".to_owned()),
-            ..ShotwellFacts::default()
-        };
-        // The same values, whatever wall-clock time this zone makes of
-        // them: nothing changes.
-        let incoming = Described {
-            captured: Some(time(wall_clock(2024, 7, 14, 18, 30), None)),
-            title: Some("Old".to_owned()),
-            comment: Some("Note".to_owned()),
-            ..Described::default()
-        };
-        assert_eq!(
-            apply_shotwell(stored.clone(), edited, incoming.clone(), &last, Some(&last)),
-            (stored.clone(), edited, false)
-        );
-
-        // A new time is taken unmarked, to compare with the file again; a
-        // cleared comment is cleared, marked.
-        let now = ShotwellFacts {
-            exposure_time: Some(200),
-            comment: None,
-            ..last.clone()
-        };
-        let incoming = Described {
-            comment: None,
-            ..incoming
-        };
-        let (described, marks, again) =
-            apply_shotwell(stored.clone(), edited, incoming.clone(), &now, Some(&last));
-        assert_eq!(described.captured, incoming.captured);
-        assert_eq!(described.title, stored.title);
-        assert_eq!(described.comment, None);
-        assert_eq!(marks, EditedFacts::TITLE.union(EditedFacts::COMMENT));
-        assert!(again);
-
-        // Unknown before: what Shotwell has is taken; what it lacks is
-        // left.
-        let (described, marks, _) = apply_shotwell(stored.clone(), edited, incoming, &now, None);
-        assert_eq!(described.title.as_deref(), Some("Old"));
-        assert_eq!(described.comment.as_deref(), Some("Kept"));
-        assert_eq!(marks, EditedFacts::empty());
     }
 }

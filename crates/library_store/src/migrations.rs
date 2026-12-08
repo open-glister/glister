@@ -17,7 +17,7 @@ use rusqlite::{Connection, Transaction};
 
 use crate::{
     StoreError, StoreResult,
-    schema::{SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL},
+    schema::{SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL},
 };
 
 struct Migration {
@@ -48,9 +48,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V3_SQL,
         then: None,
     },
+    Migration {
+        version: 4,
+        description: "nothing kept of where an import came from",
+        sql: SCHEMA_V4_SQL,
+        then: None,
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -255,10 +261,6 @@ mod tests {
                 "places",
                 "preferences",
                 "replaced_files",
-                "shotwell_events",
-                "shotwell_item_tags",
-                "shotwell_items",
-                "shotwell_tags",
                 "sidecar_keywords",
                 "source_files",
                 "sqlite_sequence",
@@ -309,16 +311,21 @@ mod tests {
     }
 
     #[test]
-    fn a_version_1_library_upgrades_with_no_edit_made_in_glister() {
+    fn a_library_imported_from_shotwell_upgrades_keeping_nothing_of_it() {
         let mut connection = Connection::open_in_memory().expect("open");
         apply_through(&mut connection, 1).expect("version 1");
-        // A photo with edits from Shotwell, and one rotated in Glister.
+        // A photo with edits Shotwell's import kept as Shotwell's text, and
+        // one rotated in Glister whose date was set there too.
         connection
             .execute_batch(
                 "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
                     imported_at_unix, orientation, edited, file_facts_read) VALUES \
                     (1, 0, X'61', 10, 'image/jpeg', 0, 1, 0, 1), \
-                    (2, 0, X'62', 10, 'image/jpeg', 0, 6, 32, 1); \
+                    (2, 0, X'62', 10, 'image/jpeg', 0, 6, 32 | 16 | 1, 1); \
+                 INSERT INTO tags (id, name) VALUES (1, 'Sea'); \
+                 INSERT INTO item_tags (tag_id, item_id) VALUES (1, 1); \
+                 INSERT INTO shotwell_tags (name, path, tag_id) VALUES ('Sea', 'Sea', 1); \
+                 INSERT INTO shotwell_item_tags (item_id, name) VALUES (1, 'Sea'); \
                  INSERT INTO shotwell_items (shotwell_kind, shotwell_id, item_id, \
                     shotwell_path, flags, rating, transformations) \
                     VALUES (0, 1, 1, X'2F61', 0, 0, '[adjustments]\nexposure=1\n');",
@@ -328,15 +335,33 @@ mod tests {
         let store = crate::LibraryStore::from_connection(connection, None).expect("upgrade");
 
         assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
+        assert!(
+            !tables(&store.connection)
+                .iter()
+                .any(|table| table.starts_with("shotwell"))
+        );
+        // The store cannot read Shotwell's edits: only the rotation shows.
         let edited: Vec<(i64, String)> = store
             .edited_photos()
             .expect("edits")
             .into_iter()
             .map(|photo| (photo.item.get(), photo.transformations))
             .collect();
-        assert_eq!(edited.len(), 2);
-        assert!(edited.contains(&(1, "[adjustments]\nexposure=1\n".to_owned())));
-        assert!(edited.contains(&(2, String::new())));
+        assert_eq!(edited, [(2, String::new())]);
+        // Who set the date is no longer told.
+        let marks: Vec<i64> = store
+            .connection
+            .prepare("SELECT edited FROM media_items ORDER BY id")
+            .expect("prepare")
+            .query_map([], |row| row.get(0))
+            .expect("query")
+            .collect::<rusqlite::Result<_>>()
+            .expect("rows");
+        assert_eq!(marks, [0, 32 | 1]);
+        assert_eq!(
+            store.tagged_count(glister_domain::TagId::new(1).expect("id")),
+            Ok(1)
+        );
     }
 
     #[test]

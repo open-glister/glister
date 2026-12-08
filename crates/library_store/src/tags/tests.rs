@@ -4,7 +4,7 @@
 use glister_domain::{CaptureFacts, MediaItem, MediaKind, Orientation, PixelSize, RelativePath};
 
 use super::*;
-use crate::{KeywordsWritten, SidecarKeywords};
+use crate::{ImportedItem, ImportedTag, KeywordsWritten, LibraryImport, SidecarKeywords};
 
 fn photo(index: u64) -> MediaItem {
     MediaItem {
@@ -66,49 +66,51 @@ fn listed(store: &LibraryStore) -> Vec<(String, u32)> {
         .collect()
 }
 
-/// Shotwell gave `items` the tag it names `name`, which became `tag`, as
-/// an import records it: the items are not marked changed in Glister.
-fn from_shotwell(store: &LibraryStore, tag: TagId, name: &str, items: &[MediaItemId]) {
-    let path = crate::shotwell::shotwell_levels(name).join("|");
+/// A library of `count` photos as an import brought it, with `tags`: the
+/// path of each from the top, and which of the photos carry it.
+fn imported(
+    count: u64,
+    tags: &[(&[&str], std::ops::Range<usize>)],
+) -> (LibraryStore, Vec<MediaItemId>) {
+    let import = LibraryImport {
+        items: (1..=count)
+            .map(|index| ImportedItem {
+                item: photo(index),
+                event: None,
+                edits: None,
+                rotated: false,
+            })
+            .collect(),
+        events: Vec::new(),
+        tags: tags
+            .iter()
+            .map(|(path, members)| ImportedTag {
+                path: path.iter().map(|level| (*level).to_owned()).collect(),
+                members: members.clone().collect(),
+            })
+            .collect(),
+    };
+    let mut store = LibraryStore::open_in_memory().expect("store");
     store
-        .connection
-        .execute(
-            "INSERT INTO shotwell_tags (name, path, tag_id) VALUES (?1, ?2, ?3) \
-             ON CONFLICT DO NOTHING",
-            params![name, path, tag.get()],
-        )
-        .expect("Shotwell tag");
-    for item in items {
-        store
-            .connection
-            .execute(
-                "INSERT INTO shotwell_item_tags (item_id, name) VALUES (?1, ?2)",
-                params![item.get(), name],
-            )
-            .expect("from Shotwell");
-        store
-            .connection
-            .execute(
-                "UPDATE media_items SET sidecar_mirror = 0 WHERE id = ?1",
-                [item.get()],
-            )
-            .expect("not changed in Glister");
-    }
+        .import_library(&import, std::path::Path::new("/photos"))
+        .expect("import");
+    let mut ids: Vec<MediaItemId> = store
+        .timeline()
+        .expect("timeline")
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    ids.sort_unstable();
+    (store, ids)
 }
 
-/// What Shotwell gave each item, and the tag each Shotwell name maps to.
-fn shotwell_links(store: &LibraryStore) -> Vec<(String, i64, Option<i64>)> {
-    store
-        .connection
-        .prepare(
-            "SELECT name, item_id, tag_id FROM shotwell_item_tags JOIN shotwell_tags USING (name) \
-             ORDER BY name, item_id",
-        )
-        .expect("prepare")
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-        .expect("query")
-        .collect::<rusqlite::Result<_>>()
-        .expect("links")
+/// The tag named `name`, the only one of that name.
+fn named(store: &LibraryStore, name: &str) -> TagId {
+    let tags = store.tags().expect("tags");
+    let mut named = tags.iter().filter(|tag| tag.name == name);
+    let tag = named.next().expect("the tag");
+    assert!(named.next().is_none(), "one tag of that name");
+    tag.id
 }
 
 #[test]
@@ -244,10 +246,7 @@ fn a_deleted_tag_comes_back_with_its_id_its_sub_tags_and_their_items() {
     store.add_tag(paris, &ids[1..3]).expect("paris");
     store.add_tag(louvre, &ids[3..]).expect("louvre");
     store.add_tag(other, &ids).expect("other");
-    from_shotwell(&store, places, "/Places", &ids[..1]);
-    from_shotwell(&store, other, "Other", &ids[..1]);
     let listed_before = listed(&store);
-    let shotwell_before = shotwell_links(&store);
 
     let deleted = store.delete_tag(places).expect("deleted");
 
@@ -258,32 +257,21 @@ fn a_deleted_tag_comes_back_with_its_id_its_sub_tags_and_their_items() {
                 id: places,
                 tag: tag("Places", None),
                 items: ids[..2].to_vec(),
-                shotwell_names: vec!["/Places".to_owned()],
             },
             DeletedTag {
                 id: paris,
                 tag: tag("Paris", Some(places)),
                 items: ids[1..3].to_vec(),
-                shotwell_names: Vec::new(),
             },
             DeletedTag {
                 id: louvre,
                 tag: tag("Louvre", Some(paris)),
                 items: ids[3..].to_vec(),
-                shotwell_names: Vec::new(),
             },
         ]
     );
-    // The items stay, with their other tags, and what Shotwell gave them
-    // is still known; its name for the tag maps to nothing.
+    // The items stay, with their other tags.
     assert_eq!(listed(&store), [("Other".to_owned(), 4)]);
-    assert_eq!(
-        shotwell_links(&store),
-        [
-            ("/Places".to_owned(), ids[0].get(), None),
-            ("Other".to_owned(), ids[0].get(), Some(other.get())),
-        ]
-    );
     assert_eq!(store.timeline().expect("timeline").len(), 4);
     assert_eq!(
         store.delete_tag(places),
@@ -294,7 +282,6 @@ fn a_deleted_tag_comes_back_with_its_id_its_sub_tags_and_their_items() {
     restored.sort_unstable();
     assert_eq!(restored, ids);
     assert_eq!(listed(&store), listed_before);
-    assert_eq!(shotwell_links(&store), shotwell_before);
     assert_eq!(store.tag_items(louvre), Ok(vec![ids[3]]));
     // Restored already: it cannot come back twice.
     assert!(store.restore_tags(&deleted).is_err());
@@ -374,14 +361,9 @@ fn write_keywords(store: &mut LibraryStore, there: &[&str]) {
 
 #[test]
 fn tags_changed_in_glister_are_due_as_keywords_until_written() {
-    let (mut store, ids) = library(3);
-    let places = create(&mut store, "Places", None);
-    let paris = store
-        .create_tag(&tag("Paris", Some(places)), &ids[..3])
-        .expect("Paris");
-    from_shotwell(&store, places, "/Places", &[]);
-    from_shotwell(&store, paris, "/Places/Paris", &ids[..3]);
-    // Tags as Shotwell gave them are not written.
+    let (mut store, ids) = imported(3, &[(&["Places"], 0..0), (&["Places", "Paris"], 0..3)]);
+    let paris = named(&store, "Paris");
+    // Tags as an import gave them are not written.
     assert_eq!(keywords_due(&store), []);
 
     let beach = store
@@ -401,7 +383,7 @@ fn tags_changed_in_glister_are_due_as_keywords_until_written() {
     write_keywords(&mut store, &["Paris"]);
     assert_eq!(keywords_due(&store), []);
 
-    // Removing a tag from Shotwell changes the item, but there is nothing
+    // Removing a tag an import gave changes the item, but there is nothing
     // of Glister's to take out of its sidecar.
     store.remove_tag(paris, &ids[1..2]).expect("removed");
     assert_eq!(keywords_due(&store), []);
@@ -430,22 +412,17 @@ fn tags_changed_in_glister_are_due_as_keywords_until_written() {
 }
 
 #[test]
-fn renaming_or_deleting_a_tag_from_shotwell_mirrors_its_items_tags_from_then_on() {
-    let (mut store, ids) = library(3);
-    let places = create(&mut store, "Places", None);
-    let paris = store
-        .create_tag(&tag("Paris", Some(places)), &ids[..2])
-        .expect("Paris");
-    let beach = store
-        .create_tag(&tag("Beach", None), &ids[..1])
-        .expect("Beach");
-    let other = store
-        .create_tag(&tag("Other", None), &ids[2..])
-        .expect("Other");
-    from_shotwell(&store, places, "/Places", &[]);
-    from_shotwell(&store, paris, "/Places/Paris", &ids[..2]);
-    from_shotwell(&store, beach, "Beach", &ids[..1]);
-    from_shotwell(&store, other, "Other", &ids[2..]);
+fn renaming_or_deleting_an_imported_tag_mirrors_its_items_tags_from_then_on() {
+    let (mut store, ids) = imported(
+        3,
+        &[
+            (&["Places"], 0..0),
+            (&["Places", "Paris"], 0..2),
+            (&["Beach"], 0..1),
+            (&["Other"], 2..3),
+        ],
+    );
+    let places = named(&store, "Places");
     assert_eq!(keywords_due(&store), []);
 
     // Renamed: the paths change on every item under it, not on the others.

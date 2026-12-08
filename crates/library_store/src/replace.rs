@@ -12,9 +12,7 @@
 //!
 //! What belongs to a file goes with it: its path, size, modification
 //! time, type, pixel size, orientation, duration, content hash, capture
-//! modes, Shotwell's record of it (`shotwell_items`), whose edits and
-//! orientation describe that file, and the edits made in Glister
-//! (`photo_edits`), in that file's frame. The item's perceptual signature and
+//! modes, and its edits (`photo_edits`), in that file's frame. The item's perceptual signature and
 //! face scan are forgotten, so Duplicates and People look at the new file;
 //! a rescan keeps the names of the faces it finds where they were. The
 //! item's capture time stays, marked edited: it is no longer the new
@@ -371,12 +369,7 @@ impl LibraryStore {
                 "INSERT INTO replaced_files (file_id, item_id) VALUES (?1, ?2)",
                 params![file.get(), item.get()],
             )?;
-            // Shotwell's record, and its edits, are the old file's, and so
-            // are Glister's.
-            transaction.execute(
-                "UPDATE shotwell_items SET item_id = ?2 WHERE item_id = ?1",
-                params![item.get(), file.get()],
-            )?;
+            // Its edits are the old file's.
             swap_edits(transaction, item, file)?;
             forget_looks(transaction, &[item])?;
             transaction.execute(
@@ -468,14 +461,6 @@ impl LibraryStore {
             transaction.execute(
                 "UPDATE media_items SET trashed_at_unix = NULL WHERE id = ?1",
                 [item.get()],
-            )?;
-            // Shotwell's record goes with the file it describes, if
-            // either has it.
-            transaction.execute(
-                "UPDATE shotwell_items \
-                 SET item_id = CASE item_id WHEN ?1 THEN ?2 ELSE ?1 END \
-                 WHERE item_id IN (?1, ?2)",
-                params![item.get(), file.get()],
             )?;
             swap_edits(transaction, item, file)?;
             forget_looks(transaction, &[item, file])?;

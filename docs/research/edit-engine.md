@@ -14,7 +14,7 @@ The replacement importer reads Shotwell's stored data and produces Glister's edi
 | `[adjustments]` sliders | Shadows 0…32, highlights −32…0. Exposure, contrast, temperature, tint and saturation each run −16…16. Zero is neutral. Accept fractional values such as `exposure=1.5`. |
 | `[redeye]` or an external-editor copy | Skip and count each unsupported kind in the import summary. Keep the original photo and any usable adjustments on the same item. Glister's own red-eye tool remains available. |
 
-An existing library gets the conversion by re-running the Shotwell import. Keep the raw text as provenance in `shotwell_items.transformations`. On re-import, refresh the imported baseline underneath a user's native edits. An explicit Revert that clears all edits must still show the original. Undoing the first native edit can reveal the imported baseline again. The library store already distinguishes these states. [Edit precedence and undo](../../crates/library_store/src/photo_edits.rs)
+Decided since (#119): the import converts each photo's edits once, into Glister's own edits, and the library keeps nothing of Shotwell's text. An imported edit is then an edit like any other: Revert clears it and Undo brings it back. [Edits in the library](../../crates/library_store/src/photo_edits.rs)
 
 ## How close the sliders need to be
 

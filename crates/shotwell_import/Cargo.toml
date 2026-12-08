@@ -20,6 +20,8 @@ glister-domain = { path = "../domain" }
 glister-library-store = { path = "../library_store" }
 # Glister's edits, which Shotwell's are converted into.
 glister-edits = { path = "../edits" }
+# Reads each photo's own orientation, to tell those rotated in Shotwell.
+glister-media = { path = "../media" }
 jiff = "1.1.0"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 # The private copy of Shotwell's database that the import reads.

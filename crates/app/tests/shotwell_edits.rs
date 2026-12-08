@@ -258,11 +258,8 @@ fn shotwell_edits_show_in_the_timeline_thumbnail_and_viewer() {
     );
     people.stop_scanner();
 
-    // Cropped again in Shotwell and imported again: the thumbnails the
-    // window keeps are forgotten once the timeline has the new edits, and
-    // made again from them.
-    let mut kept = glister_ui_gtk::thumbnails::ThumbnailCache::default();
-    kept.insert(edited.id, 512, thumbnail.clone());
+    // Cropped again in Shotwell and imported again: the library holds
+    // the photo, with its edits, and keeps both as they are.
     let mut recropped = edited_in_shotwell;
     recropped.transformations = Some("[crop]\nleft=0\ntop=0\nright=99\nbottom=99\n".to_owned());
     std::fs::remove_file(&shotwell).expect("replace Shotwell's database");
@@ -275,20 +272,9 @@ fn shotwell_edits_show_in_the_timeline_thumbnail_and_viewer() {
     )
     .expect("Shotwell db");
     let report = wait(source.import_shotwell(Box::new(|_| {}))).expect("import again");
-    assert_eq!(report.updated, 2);
-    assert!(
-        kept.get(edited.id, 512).is_some(),
-        "kept until the timeline changes"
-    );
-    let timeline = wait(source.timeline()).expect("the new timeline");
-    let square = timeline
-        .iter()
-        .find(|item| item.id == edited.id)
-        .expect("the edited photo");
-    assert_eq!(square.aspect_ratio, 1.0);
-    assert!(kept.get(edited.id, 512).is_none(), "forgotten");
-    let thumbnail = wait(source.thumbnail(edited.id, 1000)).expect("thumbnail");
-    assert_eq!((thumbnail.width(), thumbnail.height()), (100, 100));
+    assert_eq!((report.added, report.already_there), (0, 2));
+    let again = wait(source.thumbnail(edited.id, 1000)).expect("thumbnail");
+    assert_eq!((again.width(), again.height()), (200, 300));
 
     assert_eq!(
         fingerprint(&photo).expect("the original's state"),

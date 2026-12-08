@@ -31,11 +31,6 @@ use crate::{
     codec::{captured_from_db, id_from_db},
 };
 
-/// The marks a capture time set in Glister gets, and the only ones
-/// [`LibraryStore::restore_capture_times`] restores.
-const CAPTURE_TIME_MARKS: EditedFacts =
-    EditedFacts::CAPTURE_TIME.union(EditedFacts::CAPTURE_TIME_IN_GLISTER);
-
 /// How the capture times of a set of items change.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CaptureTimeChange {
@@ -78,20 +73,19 @@ impl CaptureTimeChanged {
         CaptureTimeState {
             id: self.id,
             captured: Some(self.captured),
-            edited: self.previous_edited.union(CAPTURE_TIME_MARKS),
+            edited: self.previous_edited.union(EditedFacts::CAPTURE_TIME),
         }
     }
 }
 
-/// An item's capture time and the marks saying who set it: what undoing
-/// or redoing a change of capture time puts back.
+/// An item's capture time and whether the user set it: what undoing or
+/// redoing a change of capture time puts back.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CaptureTimeState {
     pub id: MediaItemId,
     /// `None`: no capture time; the item shows its import time.
     pub captured: Option<CaptureTime>,
-    /// Only [`EditedFacts::CAPTURE_TIME`] and
-    /// [`EditedFacts::CAPTURE_TIME_IN_GLISTER`] count.
+    /// Only [`EditedFacts::CAPTURE_TIME`] counts.
     pub edited: EditedFacts,
 }
 
@@ -137,8 +131,8 @@ fn new_time_sql(change: CaptureTimeChange) -> &'static str {
 
 impl LibraryStore {
     /// Changes the capture time of the items `ids` as `change` says, in
-    /// one transaction, and marks it set in Glister: reading the file or
-    /// importing from Shotwell again never replaces it. The items' sidecars
+    /// one transaction, and marks it edited: reading the file never
+    /// replaces it. The items' sidecars
     /// mirror all their edited values from then on (`crate::sidecars`).
     /// Ids of items that no longer exist are skipped, but a shift whose
     /// reference no longer exists changes nothing. If any item would leave the years 1 to
@@ -155,7 +149,7 @@ impl LibraryStore {
             return Err(StoreError::YearOutOfRange(year));
         }
         let ids: Rc<Vec<Value>> = Rc::new(ids.iter().map(|id| Value::from(id.get())).collect());
-        let marks = CAPTURE_TIME_MARKS;
+        let mark = EditedFacts::CAPTURE_TIME;
         let transaction = self.connection.transaction()?;
         let parameter = match change {
             CaptureTimeChange::Set(time) => time.seconds(),
@@ -195,7 +189,7 @@ impl LibraryStore {
                  RETURNING id, captured_local, captured_utc_offset",
                 new_time_sql(change)
             ))?;
-            let mut rows = update.query(params![ids, parameter, marks.bits()])?;
+            let mut rows = update.query(params![ids, parameter, mark.bits()])?;
             while let Some(row) = rows.next()? {
                 let id = id_from_db(row, 0, MediaItemId::new)?;
                 // Never NULL: SQLite gives NULL only for a date outside
@@ -250,7 +244,7 @@ impl LibraryStore {
             )?;
             update
                 .query_map(
-                    params![states_json(states), CAPTURE_TIME_MARKS.bits()],
+                    params![states_json(states), EditedFacts::CAPTURE_TIME.bits()],
                     |row| {
                         Ok((
                             id_from_db(row, 0, MediaItemId::new)?,

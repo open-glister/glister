@@ -282,7 +282,7 @@ fn build(
                 photo_flags |= flags::photo::FLAGGED;
             }
             if one_in(item.number, 2, 150) {
-                rating = flags::RATING_FIVE;
+                rating = flags::RATING_FOUR;
             }
             if one_in(item.number, 3, 100) {
                 rating = flags::RATING_REJECTED;

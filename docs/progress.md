@@ -1772,6 +1772,26 @@
   an avatar now asks for its crop again by itself, at once if on screen, else when it next
   is (`face_avatar::forget_all`). Heavy jobs leave four physical cores free (`AGENTS.md`,
   `tools/isolated`). Open decision: #119, the library keeps nothing of Shotwell's.
+- 2026-12-08, #119 decided and done: the library keeps nothing of Shotwell's. The store has one
+  neutral, one-time import (`LibraryStore::import_library`, `crates/library_store/src/import.rs`):
+  an item whose path the library holds is left as it is, with everything about it; the others
+  come in with their event, tags, edits and rotation, all Glister's own from then on. The
+  importer converts Shotwell's edits into Glister's when it reads them, and tells a photo
+  rotated in Shotwell by reading the photo's own orientation (0.3 ms a file on the laptop's
+  SSD, first pass, one thread; a file that cannot be read comes in as its file will say).
+  Migration 4 drops the four `shotwell_*` tables and clears the mark that told a capture time
+  set in Glister from one set in Shotwell, which only the merge read. An event or a tag comes
+  with the first of its items that is added. Shotwell's stars are not kept: four or more make
+  a favourite, as its flag does. Gone on purpose: the merge that followed Shotwell import after
+  import (and its store code, about 40 tests), the path of an externally edited copy, ratings.
+  The migration cannot convert the Shotwell edits a version 3 library stores verbatim (the
+  store does not know Shotwell's format): the maintainer's were converted by a one-off tool
+  before his upgrade, on a backed-up database, after a rehearsal on a synthetic library made
+  by the installed alpha.9. `AGENTS.md`: Glister is family software, and an import leaves
+  nothing of the program it came from. Review (Fable tier, one round): nothing in the new
+  import; three states only a version 3 library could be left in (keywords written for an
+  unmarked item, a photo unread and rotated in Shotwell, a library orientation that is not
+  the file's on a photo nobody rotated), each counted on the maintainer's library: none.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
@@ -1827,12 +1847,11 @@
    screen: #2.
 
 ## Known limits (declined at review, M0 scope)
-- A Shotwell re-import brings back a tag deleted in Glister, with all its Shotwell links: no
-  deletion marker is kept. Accepted by the maintainer for his test phase (2026-12-04).
+- Importing from Shotwell a second time adds only the items the library does not hold (#119):
+  nothing else changes. A new photo of an event imported before gets an event of its own, and
+  an item deleted for good in Glister that Shotwell still lists comes back, its file missing.
 - A running window does not see a Shotwell import made by another `glister` process.
 - Importing a database onto itself (`--import-shotwell` pointing at Glister's own database).
-- A Shotwell re-import overwrites an event's name and key photo changed in Glister: the import
-  updates both from Shotwell every time, as it did before events could be edited.
 
 ## Backlog
 GitHub issues on open-glister/glister (milestones M0–M5, labels `alpha`, `alpha-nice`, `later`,

@@ -59,11 +59,10 @@
 //! kept item is gone or in the Trash is left as it is, so no picture loses
 //! its last copy outside the Trash.
 //!
-//! A copy the user rotated, in Glister or in Shotwell, passes its rotation
-//! on: the kept item, unless rotated itself, turns to show the picture as
-//! the first such copy showed it. Signatures are of the pictures as their
-//! files show them, so this takes each file's own orientation, which the
-//! caller reads.
+//! A copy the user rotated passes its rotation on: the kept item, unless
+//! rotated itself, turns to show the picture as the first such copy showed
+//! it. Signatures are of the pictures as their files show them, so this
+//! takes each file's own orientation, which the caller reads.
 //!
 //! The faces the user named or otherwise corrected in a copy move to the
 //! kept item, turned as its file shows the picture, in the same
@@ -258,9 +257,8 @@ fn turned_by(orientation: Orientation, turns: u8) -> Orientation {
 /// How a photo of a removal is shown, for its kept item to show as it.
 struct Looks {
     orientation: Orientation,
-    /// Shown in `orientation`: rotated or edited in Glister, or edited in
-    /// Shotwell.
-    /// Otherwise it shows as its file says.
+    /// Shown in `orientation`: rotated or edited. Otherwise it shows as
+    /// its file says.
     by_library: bool,
     path: RelativePath,
     signature: Option<PictureSignature>,
@@ -701,10 +699,7 @@ impl LibraryStore {
     fn looks(&self, ids: &[MediaItemId]) -> StoreResult<HashMap<MediaItemId, Looks>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT m.id, m.orientation, \
-                    m.edited & ?2 <> 0 OR EXISTS ( \
-                        SELECT 1 FROM shotwell_items s \
-                        WHERE s.item_id = m.id AND s.shotwell_kind = 0 \
-                          AND trim(s.transformations, char(32, 9, 10, 13)) <> '') \
+                    m.edited & ?2 <> 0 \
                     OR EXISTS (SELECT 1 FROM photo_edits g \
                                WHERE g.item_id = m.id AND g.transformations IS NOT NULL), \
                     m.relative_path, p.signature \
