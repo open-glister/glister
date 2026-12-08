@@ -51,7 +51,8 @@ scrubber {
 .glass-header button,
 .small-dialog button,
 .edit-card button,
-.mode-bar button {
+.mode-bar button,
+.video-trim button {
     background-image: none;
     background-color: alpha(@theme_fg_color, 0.08);
     border: none;
@@ -65,14 +66,16 @@ scrubber {
 .glass-header button.flat,
 .small-dialog button.flat,
 .edit-card button.flat,
-.mode-bar button.flat {
+.mode-bar button.flat,
+.video-trim button.flat {
     background-color: transparent;
 }
 
 .glass-header button:hover,
 .small-dialog button:hover,
 .edit-card button:hover,
-.mode-bar button:hover {
+.mode-bar button:hover,
+.video-trim button:hover {
     background-color: alpha(@theme_fg_color, 0.14);
 }
 
@@ -83,7 +86,8 @@ scrubber {
 .edit-card button:active,
 .edit-card button:checked,
 .mode-bar button:active,
-.mode-bar button:checked {
+.mode-bar button:checked,
+.video-trim button:active {
     background-color: alpha(@theme_fg_color, 0.18);
 }
 
@@ -91,7 +95,8 @@ scrubber {
 .glass-header button.suggested-action,
 .small-dialog button.suggested-action,
 .edit-card button.suggested-action,
-.mode-bar button.suggested-action {
+.mode-bar button.suggested-action,
+.video-trim button.suggested-action {
     background-color: alpha(@glister_accent_bg_color, 0.82);
     color: @glister_accent_fg_color;
 }
@@ -99,7 +104,8 @@ scrubber {
 .glass-header button.suggested-action:hover,
 .small-dialog button.suggested-action:hover,
 .edit-card button.suggested-action:hover,
-.mode-bar button.suggested-action:hover {
+.mode-bar button.suggested-action:hover,
+.video-trim button.suggested-action:hover {
     background-color: @glister_accent_bg_color;
 }
 
@@ -908,6 +914,12 @@ button.settings-tab:checked {
     border-radius: 22px;
     background-color: @glister_veil;
     border: 1px solid alpha(@theme_fg_color, 0.10);
+}
+
+/* A video's trim row, under its controls (video_player.rs): clear of the
+   pane's round corners. */
+.video-trim {
+    margin: 0 10px 6px;
 }
 
 /* A Motion Photo's badge (motion_photo.rs): a pill as round as its

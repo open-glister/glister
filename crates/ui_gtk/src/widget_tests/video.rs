@@ -12,14 +12,14 @@ use gstreamer::prelude::*;
 use gtk::{glib, prelude::*};
 
 use super::{
-    SmallLibrary, controller, descendants, press_escape, press_in_viewer, run_for, shown_timeline,
-    small_window, tile_centre,
+    SmallLibrary, controller, descendants, dialog_button, press_escape, press_in_viewer, run_for,
+    shown_timeline, small_window, tile_centre,
 };
 use crate::{
     demo::generate_items,
     hover_preview::DWELL,
     picture_view::PictureView,
-    source::{ItemId, MediaKind, TimelineItem},
+    source::{ItemId, MediaKind, TimelineItem, VideoEdit},
     tile::Tile,
     video_player,
 };
@@ -264,6 +264,105 @@ fn a_video_plays_pauses_seeks_and_stops_once_left() {
     assert!(pipeline.property::<bool>("mute"));
     press_escape(&window);
     assert_torn_down(pipeline);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn edit_trims_a_video_from_where_it_shows_once_agreed() {
+    if let Some(reason) = missing(&[PLAYING, H264]) {
+        eprintln!("{reason}");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let clip = dir.path().join("clip.mp4");
+    encode(&clip, (320, 240), 4, X264, "");
+    let (items, id) = items_with_a_video(4, 4.0 / 3.0);
+    let library = Rc::new(SmallLibrary::new(items));
+    library.video_files.borrow_mut().insert(id, clip.clone());
+    let (window, root) = small_window(Rc::clone(&library));
+    open(&root, id);
+    let picture = viewer_picture(&root);
+    wait_until("the first frame", Duration::from_secs(10), || {
+        picture.has_video()
+    });
+    assert!(press_in_viewer(&root, "space"));
+    let controls = video_controls(&root);
+    let seek = descendants::<gtk::Scale>(controls.upcast_ref())
+        .pop()
+        .expect("the seek bar");
+    let seek_to = |seconds: f64| {
+        seek.emit_by_name::<bool>("change-value", &[&gtk::ScrollType::Jump, &seconds]);
+        run_for(Duration::from_millis(300));
+    };
+    let button = |root: &gtk::Widget, tooltip: &str| {
+        descendants::<gtk::Button>(root).into_iter().find(|button| {
+            button.is_drawable() && button.tooltip_text().as_deref() == Some(tooltip)
+        })
+    };
+    let label_of = |tooltip: &str| {
+        button(controls.upcast_ref(), tooltip)
+            .and_then(|button| button.label())
+            .map(|label| label.to_string())
+    };
+
+    // Edit shows the trim row under the controls, keeping the whole.
+    let edit = descendants::<gtk::Label>(&root)
+        .into_iter()
+        .find(|label| label.label() == "Edit")
+        .and_then(|label| label.ancestor(gtk::Button::static_type()))
+        .and_downcast::<gtk::Button>()
+        .expect("Edit");
+    assert!(edit.is_sensitive());
+    edit.emit_clicked();
+    let trim = button(controls.upcast_ref(), "Trim the video to what is kept").expect("Trim…");
+    assert!(!trim.is_sensitive());
+    assert_eq!(label_of("Start here").as_deref(), Some("Start 0:00"));
+    assert_eq!(label_of("End here").as_deref(), Some("End 0:04"));
+
+    // Each end is set where the video is; Esc closes the row only.
+    seek_to(1.2);
+    button(controls.upcast_ref(), "Start here")
+        .expect("start")
+        .emit_clicked();
+    assert_eq!(label_of("Start here").as_deref(), Some("Start 0:01"));
+    assert!(trim.is_sensitive());
+    press_escape(&window);
+    assert!(!trim.is_drawable());
+    assert!(controls.is_visible(), "still in the viewer");
+    edit.emit_clicked();
+    assert_eq!(label_of("Start here").as_deref(), Some("Start 0:00"));
+    button(controls.upcast_ref(), "Start here")
+        .expect("start")
+        .emit_clicked();
+    seek_to(2.6);
+    button(controls.upcast_ref(), "End here")
+        .expect("end")
+        .emit_clicked();
+    assert_eq!(label_of("End here").as_deref(), Some("End 0:02"));
+
+    // Trim… asks, then hands the video and what it keeps over.
+    trim.emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert!(!trim.is_drawable());
+    dialog_button("Trim 1 video to 0:01–0:02?", "Trim")
+        .1
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    let near = |at: Duration, seconds: f64| (at.as_secs_f64() - seconds).abs() < 0.15;
+    let edits = library.video_edits.borrow();
+    assert!(
+        matches!(
+            &edits[..],
+            [(ids, VideoEdit::Trim { file, kept })]
+                if ids == &[id]
+                    && *file == clip
+                    && near(kept.start, 1.2)
+                    && near(kept.end, 2.6)
+        ),
+        "{edits:?}"
+    );
+    drop(edits);
     window.close();
     run_for(Duration::from_millis(50));
 }

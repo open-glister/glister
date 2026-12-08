@@ -30,7 +30,7 @@ use glister_library_store::{
 };
 use glister_media::{
     Edited, PaddedThumbnail, PoolConfig, Thumbnail, ThumbnailCache, ThumbnailError, ThumbnailPool,
-    ThumbnailTicket,
+    ThumbnailTicket, video_edit::Edit,
 };
 use glister_shotwell_import::{ImportOptions, import_shotwell, survey_shotwell};
 use glister_ui_gtk::source::{
@@ -42,7 +42,7 @@ use glister_ui_gtk::source::{
     LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling,
     Relinked, RemovedDuplicates, Rotated, ScannedFile, ShotwellLibrary, ShotwellSearch,
     ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredEye, StoredOrientation, Tag,
-    TagId, TimelineItem, Turn, VideoRescaling,
+    TagId, TimelineItem, Turn, VideoEdit, VideoRescaling,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -2702,28 +2702,33 @@ impl LibrarySource for StoreSource {
         )
     }
 
-    fn turn_videos(
+    fn edit_videos(
         &self,
         ids: Vec<ItemId>,
-        turn: Turn,
+        edit: VideoEdit,
     ) -> LocalFuture<Result<ShrinkReport, String>> {
-        let turn = match turn {
+        let quarter = |turn| match turn {
             Turn::Left => QuarterTurn::CounterClockwise,
             Turn::Right => QuarterTurn::Clockwise,
         };
+        let (what, edit, chosen_on) = match edit {
+            VideoEdit::Turn(turn) => ("videos turned", Edit::Turn(quarter(turn)), None),
+            VideoEdit::Trim { file, kept } => ("video trimmed", Edit::Trim(kept), Some(file)),
+        };
         self.shrink_heavy(
-            "videos turned",
+            what,
             ids,
             Box::new(|_| {}),
             Arc::new(AtomicBool::new(false)),
             Box::new(move |library, cache, ids, cancel, progress| {
-                video_edits::turn(
+                video_edits::edit(
                     library,
                     &organise::files::Disk,
                     &folder_import::Disk,
                     cache,
                     ids,
-                    turn,
+                    &edit,
+                    chosen_on.as_deref(),
                     &glister_media::reencode::work_dir(),
                     cancel,
                     progress,

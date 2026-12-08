@@ -1638,6 +1638,25 @@
   composed QuickTime track offset, quitting mid-file, free space counted twice (existing limits).
   Fragile: a thumbnail asked for the old path between the commit and the mapping refresh may be
   cached under a matching fingerprint; turning again names the copy `a-1-1.mp4`.
+- 2026-12-08: videos trim (#110). Edit, on a video, opens a trim row under its controls: Start
+  and End take the position shown (marks on the seek bar), Trim… asks, then the job runs through
+  the same path as a turn (`glister_media::video_edit::edit`, `Edit::Trim`; the UI's
+  `VideoEdit`, one confirmation, note and undo for both). ffmpeg copies the packets from the
+  keyframe at or before the start to the keyframe decoded at or after the end (`-ss` at that
+  keyframe, `-t` to the next one's decoding time), then the original's movie metadata is carried
+  as a re-encode does. Gates: same streams, codecs, orientation and container facts; each
+  stream a run of the original's packets, byte for byte (SHA-256), all shifted by one time;
+  the video exactly the chosen keyframe-to-keyframe run; a full decode without error giving one
+  frame per packet; GStreamer reads it. Open GOPs (HEVC with leading pictures that need the group
+  before) fail the decode gate and are kept, said. Landmark: `video trimmed:`.
+  Astra (xhigh) review: taken — a trim names the file it was chosen on, and the job keeps an
+  item holding another file by then (a second trim queued on the first one's result, or after an
+  undo, would otherwise cut the wrong footage); a file with a top-level box ffmpeg would not
+  write again (an XMP `uuid` packet) is refused. Declined: the audio ending at the end keyframe's
+  decoding time (what was chosen is always kept), Cancel on the confirmation closing the trim
+  row, and the viewer playing the trimmed file after an undo (as for a turn).
+  Untested on real phone files: an iPhone `.mov` with Apple's timed-metadata tracks (`mebx`) may
+  make ffmpeg refuse the copy, which keeps the video and says why.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

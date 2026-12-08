@@ -15,7 +15,7 @@ use super::{
     CTRL, NONE, SHRUNK_FILES, SmallLibrary, click, descendants, dialog_button, generate_items,
     label_shown, open_first_photo, press_shortcut, run_for, shown_timeline, small_window,
 };
-use crate::source::{ItemId, LibraryChange, MediaKind, Turn};
+use crate::source::{ItemId, LibraryChange, MediaKind, Turn, VideoEdit};
 
 /// The drawable buttons that rotate left and right, in that order.
 fn rotate_buttons(root: &gtk::Widget) -> (gtk::Button, gtk::Button) {
@@ -113,14 +113,15 @@ fn the_header_rotates_the_selected_photos_and_undo_turns_them_back() {
     run_for(Duration::from_millis(100));
     // The video asks first, as its file is written again; cancelled, it
     // stays as it is.
-    let (message, detail) = crate::main_window::turn_confirmation(1, Turn::Right);
+    let (message, detail, _) =
+        crate::main_window::video_confirmation(1, &VideoEdit::Turn(Turn::Right));
     assert_eq!(message, "Rotate 1 video right?");
     let (dialog, cancel) = dialog_button(&message, "Cancel");
     assert!(label_shown(dialog.upcast_ref(), &detail));
     assert!(detail.contains("The originals go to the Trash and can be restored for 30 days."));
     cancel.emit_clicked();
     run_for(Duration::from_millis(100));
-    assert!(library.video_turns.borrow().is_empty());
+    assert!(library.video_edits.borrow().is_empty());
 
     // The photo alone turned at once, and shows turned; the selection
     // stays, to turn it again.
@@ -150,12 +151,12 @@ fn the_header_rotates_the_selected_photos_and_undo_turns_them_back() {
         Some(&(vec![photo.id], Turn::Left))
     );
     run_for(Duration::from_millis(100));
-    let (message, _) = crate::main_window::turn_confirmation(1, Turn::Left);
+    let (message, ..) = crate::main_window::video_confirmation(1, &VideoEdit::Turn(Turn::Left));
     dialog_button(&message, "Rotate").1.emit_clicked();
     run_for(Duration::from_millis(100));
     assert_eq!(
-        *library.video_turns.borrow(),
-        [(vec![video.id], Turn::Left)]
+        *library.video_edits.borrow(),
+        [(vec![video.id], VideoEdit::Turn(Turn::Left))]
     );
     assert!(label_shown(&root, "Rotated 1 video left."));
     assert!(press_shortcut(&window, "<Control>z"));
@@ -234,10 +235,13 @@ fn the_viewer_rotates_the_video_it_shows_once_agreed() {
 
     right.emit_clicked();
     run_for(Duration::from_millis(100));
-    let (message, _) = crate::main_window::turn_confirmation(1, Turn::Right);
+    let (message, ..) = crate::main_window::video_confirmation(1, &VideoEdit::Turn(Turn::Right));
     dialog_button(&message, "Rotate").1.emit_clicked();
     run_for(Duration::from_millis(100));
-    assert_eq!(*library.video_turns.borrow(), [(vec![video], Turn::Right)]);
+    assert_eq!(
+        *library.video_edits.borrow(),
+        [(vec![video], VideoEdit::Turn(Turn::Right))]
+    );
     assert!(library.rotations.borrow().is_empty());
     window.close();
     run_for(Duration::from_millis(50));

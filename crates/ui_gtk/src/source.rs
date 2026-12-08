@@ -438,6 +438,20 @@ pub enum Turn {
     Right,
 }
 
+/// What is done to a video, written in its file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VideoEdit {
+    /// A quarter turn.
+    Turn(Turn),
+    /// Keeps what plays between the times `kept`, from its start, as
+    /// chosen on its file `file`: a video holding another file by then
+    /// is kept as it is.
+    Trim {
+        file: PathBuf,
+        kept: std::ops::Range<Duration>,
+    },
+}
+
 /// How the library shows a photo, exactly as it stores it: what undoing
 /// or redoing a rotation puts back. The interface reads only `id`; it
 /// hands the rest back to the library untouched.
@@ -1150,15 +1164,15 @@ pub trait LibrarySource {
     /// on, and the timeline changes at once, with their new shapes.
     fn rotate(&self, ids: Vec<ItemId>, turn: Turn) -> LocalFuture<Result<Rotated, String>>;
 
-    /// Turns the videos among `ids` a quarter turn, one at a time in the
-    /// background: each is copied with its new orientation, nothing
-    /// re-encoded, and the copy replaces it once it is proven to differ
-    /// only there; the originals go to the Trash. Completes with what was
-    /// turned and what was kept, and why.
-    fn turn_videos(
+    /// Makes `edit` to the videos among `ids`, one at a time in the
+    /// background: each is copied with the edit made, nothing re-encoded,
+    /// and the copy replaces it once it is proven to differ only as asked;
+    /// the originals go to the Trash. Completes with what was edited and
+    /// what was kept, and why.
+    fn edit_videos(
         &self,
         ids: Vec<ItemId>,
-        turn: Turn,
+        edit: VideoEdit,
     ) -> LocalFuture<Result<ShrinkReport, String>>;
 
     /// Puts back `orientations` exactly, as [`LibrarySource::rotate`]

@@ -92,7 +92,7 @@ use tempfile::{Builder, TempPath};
 pub use crate::shrink::Kept;
 
 pub(crate) mod movie;
-mod probe;
+pub(crate) mod probe;
 
 use probe::{Packets, Probe, Stream, packets, probe};
 
@@ -117,7 +117,7 @@ const POLL: Duration = Duration::from_millis(50);
 /// Given to `ffmpeg` and `ffprobe` before each file they read: whatever
 /// the file says, nothing is read but files on this computer, and so
 /// nothing over the network, on any version's defaults.
-const LOCAL_FILES: [&str; 2] = ["-protocol_whitelist", "file"];
+pub(crate) const LOCAL_FILES: [&str; 2] = ["-protocol_whitelist", "file"];
 
 /// The audio codecs MP4 holds as they are, by ffmpeg's names.
 const MP4_AUDIO: [&str; 7] = ["aac", "mp3", "ac3", "eac3", "opus", "flac", "alac"];
@@ -431,7 +431,12 @@ pub(crate) struct Run<'a> {
     cancel: &'a AtomicBool,
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
+    /// Runs stopped once `cancel` is set.
+    pub(crate) fn new(cancel: &'a AtomicBool) -> Self {
+        Self { cancel }
+    }
+
     /// Runs `command`, called `name` in messages, giving `on_line` each
     /// line it writes to its output as it comes. Returns what it wrote to
     /// its error output.
@@ -694,7 +699,7 @@ fn check_streams(
 
 /// Each creation time, location, make and model the original's container
 /// states is the same in the result's.
-fn check_metadata(source: &Probe, result: &Probe) -> Result<(), Kept> {
+pub(crate) fn check_metadata(source: &Probe, result: &Probe) -> Result<(), Kept> {
     for (fact, keys) in FACTS {
         for key in keys {
             let Some(value) = source.tags.get(*key) else {

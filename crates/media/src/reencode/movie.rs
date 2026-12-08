@@ -85,9 +85,11 @@ fn invalid(error: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }
 
-/// The top-level `moov` of `file`: where it starts, and its bytes.
-fn movie_box(file: &mut File) -> io::Result<(u64, Vec<u8>)> {
+/// The boxes at the top of `file`: each one's type, where it starts and
+/// its size.
+fn top_level(file: &mut File) -> io::Result<Vec<([u8; 4], u64, u64)>> {
     let length = file.metadata()?.len();
+    let mut boxes = Vec::new();
     let mut at = 0;
     while at + 8 <= length {
         file.seek(SeekFrom::Start(at))?;
@@ -107,20 +109,36 @@ fn movie_box(file: &mut File) -> io::Result<(u64, Vec<u8>)> {
         if size < header_len {
             return Err(invalid("a box smaller than its header"));
         }
-        if &header[4..8] == b"moov" {
-            if size > MAX_MOVIE_BOX || at + size > length {
-                return Err(invalid("the movie box is too large or truncated"));
-            }
-            file.seek(SeekFrom::Start(at))?;
-            let mut data = vec![0; size as usize];
-            file.read_exact(&mut data)?;
-            return Ok((at, data));
-        }
+        boxes.push((header[4..8].try_into().map_err(invalid)?, at, size));
         at = at
             .checked_add(size)
             .ok_or_else(|| invalid("a box past the end of the file"))?;
     }
-    Err(invalid("no movie box"))
+    Ok(boxes)
+}
+
+/// The types of the boxes at the top of `file`, in order.
+pub(crate) fn top_level_kinds(file: &mut File) -> io::Result<Vec<[u8; 4]>> {
+    Ok(top_level(file)?
+        .into_iter()
+        .map(|(kind, ..)| kind)
+        .collect())
+}
+
+/// The top-level `moov` of `file`: where it starts, and its bytes.
+fn movie_box(file: &mut File) -> io::Result<(u64, Vec<u8>)> {
+    let length = file.metadata()?.len();
+    let (_, at, size) = top_level(file)?
+        .into_iter()
+        .find(|(kind, ..)| kind == b"moov")
+        .ok_or_else(|| invalid("no movie box"))?;
+    if size > MAX_MOVIE_BOX || at + size > length {
+        return Err(invalid("the movie box is too large or truncated"));
+    }
+    file.seek(SeekFrom::Start(at))?;
+    let mut data = vec![0; size as usize];
+    file.read_exact(&mut data)?;
+    Ok((at, data))
 }
 
 /// The handler type of a `trak`'s media (`vide`, `soun`…).
@@ -279,7 +297,7 @@ fn with_matrix(trak: &[u8], matrix: [i32; 9]) -> io::Result<Vec<u8>> {
 /// Gives `copy`, re-encoded from `original` with its frame scaled by
 /// `scale`, the original's movie metadata, as the module says. `copy`'s
 /// movie box must be its last box, as ffmpeg writes it.
-pub(super) fn carry(original: &Path, copy: &Path, scale: f64) -> io::Result<()> {
+pub(crate) fn carry(original: &Path, copy: &Path, scale: f64) -> io::Result<()> {
     let (_, source) = movie_box(&mut File::open(original)?)?;
     let from = read_original(&source)?;
     let mut file = OpenOptions::new().read(true).write(true).open(copy)?;
@@ -395,7 +413,7 @@ pub(super) fn metadata_of(file: &Path) -> io::Result<Original> {
 /// whose movie box must be last: how tests give a synthetic clip the
 /// metadata phones write.
 #[cfg(test)]
-pub(super) fn append_to_movie(file: &Path, boxes: &[u8]) -> io::Result<()> {
+pub(crate) fn append_to_movie(file: &Path, boxes: &[u8]) -> io::Result<()> {
     let mut handle = OpenOptions::new().read(true).write(true).open(file)?;
     let (at, mut moov) = movie_box(&mut handle)?;
     if header_len(&moov) != 8 || at + moov.len() as u64 != handle.metadata()?.len() {

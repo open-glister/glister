@@ -10,10 +10,10 @@
 //!
 //! An MP4 or QuickTime video says how to show its frames in its video
 //! track's display matrix (`tkhd`): phones record upright and turn the
-//! picture there. [`turn`] copies the file and sets that matrix, 36
-//! bytes, to the next quarter turn; nothing else changes, so the frames,
-//! the sound and every box Glister does not know stay as they are, byte
-//! for byte. Only a matrix that is a plain rotation or mirror is turned;
+//! picture there. A turn ([`Edit::Turn`]) copies the file and sets that
+//! matrix, 36 bytes, to the next quarter turn; nothing else changes, so
+//! the frames, the sound and every box Glister does not know stay as they
+//! are, byte for byte. Only a matrix that is a plain rotation or mirror is turned;
 //! a video in another container, or with more than one video track, is
 //! refused.
 //!
@@ -21,15 +21,42 @@
 //! length and bytes but for the matrix, which reads back as asked, and
 //! GStreamer, which plays and reads videos in the library, reads the new
 //! orientation from it.
+//!
+//! # Trimming
+//!
+//! A trim keeps what plays between two times, without re-encoding:
+//! `ffmpeg` copies the packets (`-c copy`), so the copy can only start on
+//! a keyframe, where decoding may start, and ends just before one. The
+//! start moves back to the keyframe at or before it, and the end on to the
+//! next keyframe decoded at or after it (phones put one every second or
+//! so): the copy keeps at least what the user chose. Then the original's
+//! movie metadata (dates, place, make and model, display matrix) is
+//! carried into the copy box for box, as a re-encode does
+//! ([`crate::reencode`]). A file with a box at its top that ffmpeg would
+//! not write again, such as an XMP packet, is refused.
+//!
+//! The gates: the copy holds the original's streams, in order and in
+//! their codecs, with the same orientation and container facts; each
+//! stream's packets are a run of the original's, byte for byte, every one
+//! shifted by the same time, so sound and picture stay in step; the video
+//! is exactly the original's packets from the first keyframe to the last
+//! one before the end; decoded whole, it reports no error and gives one
+//! frame per packet; and GStreamer reads it.
 
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use glister_domain::{Orientation, QuarterTurn};
 use tempfile::{Builder, TempPath};
 
 use crate::reencode::movie::{self, TrackMatrix};
+use crate::reencode::probe::{self, Packet, Probe, Stream};
+use crate::reencode::{LOCAL_FILES, Run, check_metadata};
 use crate::shrink::Kept;
 
 /// The start of every working file's name: what a crash left can be told
@@ -98,25 +125,48 @@ fn matrix_of(orientation: Orientation, width: i32, height: i32) -> [i32; 9] {
     ]
 }
 
-/// A video edited and proven sound, in the working folder; removed when
-/// dropped.
-#[derive(Debug)]
-pub struct EditedVideo {
-    /// Its name ends with the original's extension.
-    pub file: TempPath,
-    /// How it shows its frames.
-    pub orientation: Orientation,
+/// What is done to a video.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Edit {
+    /// A quarter turn.
+    Turn(QuarterTurn),
+    /// Keeps what plays between these times, from its start.
+    Trim(Range<Duration>),
 }
 
-/// Copies `source` into `work_dir` turned a quarter `turn`, as the module
-/// says.
-pub fn turn(source: &Path, turn: QuarterTurn, work_dir: &Path) -> Result<EditedVideo, Kept> {
+/// Copies `source` into `work_dir` with `edit` made, as the module says,
+/// unless `cancel` is set first. The copy, proven sound, is removed when
+/// dropped; its name ends with the original's extension.
+pub fn edit(
+    source: &Path,
+    edit: &Edit,
+    work_dir: &Path,
+    cancel: &AtomicBool,
+) -> Result<TempPath, Kept> {
     let extension = source
         .extension()
         .and_then(|extension| extension.to_str())
         .map(str::to_ascii_lowercase)
         .filter(|extension| ISO_MEDIA.contains(&extension.as_str()))
-        .ok_or_else(|| Kept::Refused("Glister turns only MP4 and QuickTime videos".to_owned()))?;
+        .ok_or_else(|| Kept::Refused("Glister edits only MP4 and QuickTime videos".to_owned()))?;
+    let file = Builder::new()
+        .prefix(TEMPORARY_PREFIX)
+        .suffix(&format!(".{extension}"))
+        .tempfile_in(work_dir)
+        .map_err(|error| failed("cannot make a working file:", error))?;
+    match edit {
+        Edit::Turn(quarter) => turn(source, *quarter, file),
+        Edit::Trim(kept) => trim(source, kept, file.into_temp_path(), &Run::new(cancel)),
+    }
+}
+
+/// Copies `source` into `copy` turned a quarter `turn`, as the module
+/// says.
+fn turn(
+    source: &Path,
+    turn: QuarterTurn,
+    mut copy: tempfile::NamedTempFile,
+) -> Result<TempPath, Kept> {
     let track = File::open(source)
         .and_then(|mut file| movie::video_track_matrix(&mut file))
         .map_err(|error| Kept::Refused(format!("cannot read its movie header: {error}")))?;
@@ -125,11 +175,6 @@ pub fn turn(source: &Path, turn: QuarterTurn, work_dir: &Path) -> Result<EditedV
     })?;
     let turned = orientation.turned(turn);
     let matrix = matrix_of(turned, track.width, track.height);
-    let mut copy = Builder::new()
-        .prefix(TEMPORARY_PREFIX)
-        .suffix(&format!(".{extension}"))
-        .tempfile_in(work_dir)
-        .map_err(|error| failed("cannot make a working file:", error))?;
     File::open(source)
         .and_then(|mut original| io::copy(&mut original, copy.as_file_mut()))
         .map_err(|error| failed("cannot copy it:", error))?;
@@ -138,10 +183,7 @@ pub fn turn(source: &Path, turn: QuarterTurn, work_dir: &Path) -> Result<EditedV
     let file = copy.into_temp_path();
     check_turned(source, &file, track, matrix)?;
     check_read_as(&file, turned)?;
-    Ok(EditedVideo {
-        file,
-        orientation: turned,
-    })
+    Ok(file)
 }
 
 fn failed(what: &str, error: impl std::fmt::Display) -> Kept {
@@ -226,6 +268,317 @@ fn check_read_as(file: &Path, orientation: Orientation) -> Result<(), Kept> {
     if read != Some(orientation) {
         return Err(Kept::Failed(format!(
             "GStreamer reads the copy as {read:?}, not {orientation:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// How far the times the user chose, from GStreamer's position, may be
+/// from `ffprobe`'s, in seconds.
+const CHOSEN_SLACK: f64 = 1e-3;
+
+/// Where a trim cuts the video, by the index of its packets: from the
+/// keyframe `first` up to, but without, the keyframe `end`, or to the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Cut {
+    first: usize,
+    end: Option<usize>,
+}
+
+/// A packet's time when it shows, in seconds of `stream`.
+fn shown(stream: &Stream, packet: &Packet) -> Option<f64> {
+    packet.time.map(|time| stream.seconds(time))
+}
+
+/// A packet's time when it is decoded, in seconds of `stream`.
+fn decoded(stream: &Stream, packet: &Packet) -> Option<f64> {
+    packet
+        .decoded
+        .or(packet.time)
+        .map(|time| stream.seconds(time))
+}
+
+/// The cut of the `video` stream, whose packets are `packets`, keeping
+/// at least `kept`, in seconds of its own timeline, as the module says.
+fn cut(packets: &[Packet], video: &Stream, kept: &Range<f64>) -> Result<Cut, Kept> {
+    if kept.start >= kept.end {
+        return Err(Kept::Refused("its start is not before its end".to_owned()));
+    }
+    let keys: Vec<usize> = (0..packets.len())
+        .filter(|&index| packets[index].key && packets[index].time.is_some())
+        .collect();
+    let &earliest = keys
+        .first()
+        .ok_or_else(|| Kept::Refused("its video has no keyframe".to_owned()))?;
+    let first = keys
+        .iter()
+        .rev()
+        .copied()
+        .find(|&index| {
+            shown(video, &packets[index]).is_some_and(|time| time <= kept.start + CHOSEN_SLACK)
+        })
+        .unwrap_or(earliest);
+    let end = keys.iter().copied().find(|&index| {
+        index > first
+            && decoded(video, &packets[index]).is_some_and(|time| time >= kept.end - CHOSEN_SLACK)
+    });
+    if first == earliest && end.is_none() {
+        return Err(Kept::Refused(
+            "it would keep the whole video: its keyframes are too far apart".to_owned(),
+        ));
+    }
+    Ok(Cut { first, end })
+}
+
+/// The video stream of `probe`, if it has one, and only one.
+fn only_video(probe: &Probe) -> Result<&Stream, Kept> {
+    let videos: Vec<&Stream> = probe
+        .streams
+        .iter()
+        .filter(|stream| stream.kind == "video")
+        .collect();
+    match videos[..] {
+        [video] if !video.attached_picture => Ok(video),
+        _ => Err(Kept::Refused(
+            "it does not hold exactly one video track".to_owned(),
+        )),
+    }
+}
+
+/// The boxes a trim may find at the top of a file: what ffmpeg writes
+/// again, or empty space. Any other one, such as an XMP packet, would be
+/// lost.
+const TRIMMED_BOXES: [&[u8; 4]; 6] = [b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide"];
+
+/// ffmpeg's muxer for the container `file`'s extension names.
+fn muxer(file: &Path) -> &'static str {
+    match file
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("mov" | "qt") => "mov",
+        Some("3gp") => "3gp",
+        Some("3g2") => "3g2",
+        _ => "mp4",
+    }
+}
+
+/// The threads a full decode takes: half the computer's.
+fn threads() -> String {
+    (std::thread::available_parallelism().map_or(2, usize::from) / 2)
+        .max(1)
+        .to_string()
+}
+
+/// Copies what plays of `source` in `kept` into `copy`, as the module
+/// says.
+fn trim(
+    source: &Path,
+    kept: &Range<Duration>,
+    copy: TempPath,
+    run: &Run,
+) -> Result<TempPath, Kept> {
+    let kinds = File::open(source)
+        .and_then(|mut file| movie::top_level_kinds(&mut file))
+        .map_err(|error| Kept::Refused(format!("cannot read its boxes: {error}")))?;
+    if let Some(other) = kinds.iter().find(|kind| !TRIMMED_BOXES.contains(kind)) {
+        return Err(Kept::Refused(format!(
+            "its file holds a {} box a trim would lose",
+            String::from_utf8_lossy(other)
+        )));
+    }
+    let original = probe::probe(source, run)?;
+    let video = only_video(&original)?;
+    let packets = probe::packet_list(source, video.index, run)?;
+    // The user's times count from the start of what plays.
+    let origin = original.start.unwrap_or(0.0);
+    let chosen = origin + kept.start.as_secs_f64()..origin + kept.end.as_secs_f64();
+    let cut = cut(&packets, video, &chosen)?;
+    let from = shown(video, &packets[cut.first]).unwrap_or(origin);
+    let mut command = Command::new("ffmpeg");
+    command.args(["-nostdin", "-hide_banner", "-nostats", "-v", "error", "-y"]);
+    command.args(LOCAL_FILES);
+    command
+        .arg("-ss")
+        .arg(format!("{:.6}", (from - origin).max(0.0)));
+    command.arg("-i").arg(source);
+    command.args(["-map", "0", "-c", "copy", "-map_metadata", "0"]);
+    if let Some(to) = cut.end.and_then(|end| decoded(video, &packets[end])) {
+        // ffmpeg stops before the first packet decoded this long after
+        // the start: the end keyframe.
+        let length = ((to - from) * 1e6).floor() / 1e6;
+        command.arg("-t").arg(format!("{length:.6}"));
+    }
+    command.args(["-f", muxer(&copy)]).arg(&*copy);
+    run.lines(command, "ffmpeg", &mut |_| {})?;
+    movie::carry(source, &copy, 1.0)
+        .map_err(|error| failed("cannot carry its metadata:", error))?;
+    check_trimmed(source, &copy, &original, &packets, cut, run)?;
+    let video_packets = cut.end.unwrap_or(packets.len()) - cut.first;
+    check_decodes(&copy, video_packets, run)?;
+    let read = |file: &Path| crate::read_video_metadata(file).map(|video| video.orientation);
+    match (read(source), read(&copy)) {
+        (_, Err(error)) => Err(failed("GStreamer cannot read the copy:", error)),
+        (Ok(before), Ok(after)) if before != after => Err(Kept::Failed(format!(
+            "GStreamer reads the copy as {after:?}, the original as {before:?}"
+        ))),
+        _ => Ok(copy),
+    }
+}
+
+/// The gate on the packets, as the module says: `copy` holds `source`'s
+/// streams, as `original` reads, and each is a run of the original's
+/// packets shifted by one time; the video's, whose packets are `packets`,
+/// is the run `cut` chose.
+fn check_trimmed(
+    source: &Path,
+    copy: &Path,
+    original: &Probe,
+    packets: &[Packet],
+    cut: Cut,
+    run: &Run,
+) -> Result<(), Kept> {
+    let result = probe::probe(copy, run)?;
+    let same = original.streams.len() == result.streams.len()
+        && original
+            .streams
+            .iter()
+            .zip(&result.streams)
+            .all(|(before, after)| {
+                (&before.kind, &before.codec, before.index, before.rotation)
+                    == (&after.kind, &after.codec, after.index, after.rotation)
+            });
+    if !same {
+        return Err(Kept::Failed(
+            "the copy does not hold the original's streams as they were".to_owned(),
+        ));
+    }
+    check_metadata(original, &result)?;
+    let video = only_video(original)?;
+    let kept = &packets[cut.first..cut.end.unwrap_or(packets.len())];
+    let made = probe::packet_list(copy, video.index, run)?;
+    let made_video = only_video(&result)?;
+    let same_packets = made.len() == kept.len()
+        && made
+            .iter()
+            .zip(kept)
+            .all(|(made, kept)| made.hash == kept.hash);
+    if !same_packets || !made.first().is_some_and(|packet| packet.key) {
+        return Err(Kept::Failed(
+            "its video is not the original's, from keyframe to keyframe".to_owned(),
+        ));
+    }
+    let (Some(from), Some(start)) = (shown(video, &kept[0]), shown(made_video, &made[0])) else {
+        return Err(Kept::Failed("its video has no times".to_owned()));
+    };
+    let shift = from - start;
+    let to = cut
+        .end
+        .and_then(|end| decoded(video, &packets[end]))
+        .unwrap_or(f64::INFINITY);
+    for (before, after) in original.streams.iter().zip(&result.streams) {
+        let (all, made) = if before.index == video.index {
+            (packets.to_vec(), made.clone())
+        } else {
+            (
+                probe::packet_list(source, before.index, run)?,
+                probe::packet_list(copy, after.index, run)?,
+            )
+        };
+        if made.is_empty() {
+            let lost = all
+                .iter()
+                .any(|packet| shown(before, packet).is_some_and(|time| time >= from && time < to));
+            if lost {
+                return Err(Kept::Failed(format!("its {} stream was lost", before.kind)));
+            }
+            continue;
+        }
+        let start = run_start(before, &all, after, &made, shift).ok_or_else(|| {
+            Kept::Failed(format!(
+                "its {} stream is not the original's, in step with the video",
+                before.kind
+            ))
+        })?;
+        if before.index == video.index && start != cut.first {
+            return Err(Kept::Failed(
+                "its video does not start where it was cut".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Where in `all`, the packets of `stream`, the packets `made` of the
+/// copy's `copied` stream start, if they are a run of them, byte for byte,
+/// each `shift` seconds earlier.
+fn run_start(
+    stream: &Stream,
+    all: &[Packet],
+    copied: &Stream,
+    made: &[Packet],
+    shift: f64,
+) -> Option<usize> {
+    let first = made.first()?;
+    // A tick of either time base, and the microsecond ffmpeg's start is
+    // rounded to.
+    let tick = |stream: &Stream| stream.seconds(1).abs();
+    let slack = 1.5 * tick(stream).max(tick(copied)) + 1e-6;
+    let in_step = |before: &Packet, after: &Packet| {
+        before.hash == after.hash
+            && match (shown(stream, before), shown(copied, after)) {
+                (Some(before), Some(after)) => (before - shift - after).abs() <= slack,
+                (None, None) => true,
+                _ => false,
+            }
+    };
+    let start = (0..all.len()).find(|&index| in_step(&all[index], first))?;
+    let run = all.get(start..start + made.len())?;
+    run.iter()
+        .zip(made)
+        .all(|(before, after)| in_step(before, after))
+        .then_some(start)
+}
+
+/// The gate on the decoding: `copy`'s video decodes whole, without an
+/// error, into `frames` frames.
+fn check_decodes(copy: &Path, frames: usize, run: &Run) -> Result<(), Kept> {
+    let mut command = Command::new("ffmpeg");
+    command.args([
+        "-nostdin",
+        "-hide_banner",
+        "-nostats",
+        "-v",
+        "error",
+        "-xerror",
+    ]);
+    command.args(LOCAL_FILES);
+    command.args(["-threads", &threads(), "-i"]).arg(copy);
+    command.args([
+        "-map",
+        "0:v:0",
+        "-fps_mode",
+        "passthrough",
+        "-f",
+        "null",
+        "-",
+    ]);
+    command.args(["-progress", "pipe:1"]);
+    let mut decoded = None;
+    let errors = run.lines(command, "ffmpeg", &mut |line| {
+        if let Some(count) = line.strip_prefix("frame=") {
+            decoded = count.trim().parse::<usize>().ok();
+        }
+    })?;
+    if let Some(error) = errors.lines().find(|line| !line.trim().is_empty()) {
+        return Err(Kept::Failed(format!("decoding it reported: {error}")));
+    }
+    if decoded != Some(frames) {
+        return Err(Kept::Failed(format!(
+            "it decodes to {} frames, not {frames}",
+            decoded.unwrap_or(0)
         )));
     }
     Ok(())

@@ -9,8 +9,10 @@
 //! sends the original to the Trash for 30 days.
 //!
 //! Each item is read again just before it is edited: one no longer a
-//! video out of the Trash is kept, and so is one whose file changed while
-//! it was edited, or whose item holds another file by then. Before each,
+//! video out of the Trash is kept, and so is one whose file is not the
+//! one the edit was chosen on, if it says (a trim's times hold for that
+//! file only), or changed while it was edited, or whose item holds
+//! another file by then. Before each,
 //! the cache and the item's folder must each have room for a copy of it,
 //! with [`FREE_SPACE_MARGIN`](crate::heavy::FREE_SPACE_MARGIN) to spare.
 //! A failure keeps the item as it is; those replaced before stay
@@ -22,11 +24,11 @@
 
 use std::{path::Path, sync::atomic::AtomicBool};
 
-use glister_domain::{MediaItemId, MediaKind, QuarterTurn, RelativePath};
+use glister_domain::{MediaItemId, MediaKind, RelativePath};
 use glister_media::{
     ThumbnailCache,
     reencode::Kept,
-    video_edit::{self, TEMPORARY_PREFIX},
+    video_edit::{self, Edit, TEMPORARY_PREFIX},
 };
 
 use crate::{
@@ -36,18 +38,19 @@ use crate::{
     organise::files::FileSystem,
 };
 
-/// Turns the videos `items` a quarter `turn`, in their order, as the
-/// module says, through `files` and `disk`, making each in `work_dir`;
-/// forgets their thumbnails in `cache`. `progress` hears before each item
-/// and at the end.
+/// Makes `edit`, chosen on the file `chosen_on` if it says, to the
+/// videos `items`, in their order, as the module says, through `files`
+/// and `disk`, making each in `work_dir`; forgets their thumbnails in
+/// `cache`. `progress` hears before each item and at the end.
 #[allow(clippy::too_many_arguments)]
-pub fn turn(
+pub fn edit(
     library: &Library,
     files: &dyn FileSystem,
     disk: &dyn Storage,
     cache: &ThumbnailCache,
     items: &[MediaItemId],
-    turn: QuarterTurn,
+    edit: &Edit,
+    chosen_on: Option<&Path>,
     work_dir: &Path,
     cancel: &AtomicBool,
     progress: &dyn Fn(Progress),
@@ -66,6 +69,9 @@ pub fn turn(
             Err(error) => return Outcome::Kept(error),
         };
         let source = path.resolve(root);
+        if chosen_on.is_some_and(|chosen_on| chosen_on != source) {
+            return Outcome::Kept("its file changed since the edit was chosen".to_owned());
+        }
         let before = match identity(&source) {
             Ok(before) => before,
             Err(error) => return Outcome::Kept(format!("cannot read its file: {error}")),
@@ -79,7 +85,7 @@ pub fn turn(
         ) {
             return Outcome::Kept(why);
         }
-        let edited = match video_edit::turn(&source, turn, work_dir) {
+        let edited = match video_edit::edit(&source, edit, work_dir, cancel) {
             Ok(edited) => edited,
             Err(Kept::Cancelled) => return Outcome::Cancelled,
             Err(kept) => return Outcome::Kept(kept.to_string()),
@@ -93,7 +99,7 @@ pub fn turn(
                 path: &path,
                 source: &source,
                 before,
-                file: &edited.file,
+                file: &edited,
                 saved: 0,
             },
         )

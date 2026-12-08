@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Videos turned without re-encoding, on clips GStreamer's test sources
-//! make: each quarter turn from each orientation phones record, what is
+//! Videos turned and trimmed without re-encoding, on clips GStreamer's
+//! test sources make: each quarter turn from each orientation phones
+//! record, trims at the start, in the middle and to the end, what is
 //! refused, and the gates.
 
 use std::fs::{self, OpenOptions};
@@ -12,6 +13,20 @@ use std::path::PathBuf;
 use crate::synthetic::{Clip, video_clip};
 
 use super::*;
+
+/// `source` turned a quarter `way`, in `work`.
+fn turn(source: &Path, way: QuarterTurn, work: &Path) -> Result<TempPath, Kept> {
+    edit(source, &Edit::Turn(way), work, &AtomicBool::new(false))
+}
+
+/// The orientation of `path`'s display matrix.
+fn orientation(path: &Path) -> Option<Orientation> {
+    orientation_of(
+        movie::video_track_matrix(&mut File::open(path).expect("open"))
+            .expect("matrix")
+            .matrix,
+    )
+}
 
 fn clip(dir: &Path, name: &str, orientation: Option<&str>, muxer: &str) -> PathBuf {
     let path = dir.join(name);
@@ -64,14 +79,13 @@ fn a_video_turns_with_only_its_matrix_changed() {
         fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).expect("read-only");
         let before = fs::read(&source).expect("read");
         let right = turn(&source, QuarterTurn::Clockwise, work.path()).expect("turned right");
-        assert_eq!(right.orientation, Orientation::Rotate90);
+        assert_eq!(orientation(&right), Some(Orientation::Rotate90));
         assert!(
             right
-                .file
                 .to_string_lossy()
                 .ends_with(&format!(".{}", &name[5..]))
         );
-        let read = crate::read_video_metadata(&right.file).expect("read");
+        let read = crate::read_video_metadata(&right).expect("read");
         assert_eq!(read.orientation, crate::metadata::Orientation::Rotate90);
         assert_eq!(
             (read.width, read.height),
@@ -82,13 +96,13 @@ fn a_video_turns_with_only_its_matrix_changed() {
         assert_eq!(fs::read(&source).expect("read"), before, "{muxer}");
 
         // Turned back, it is the original again, byte for byte.
-        let back = turn(&right.file, QuarterTurn::CounterClockwise, work.path()).expect("back");
-        assert_eq!(back.orientation, Orientation::Normal);
+        let back = turn(&right, QuarterTurn::CounterClockwise, work.path()).expect("back");
+        assert_eq!(orientation(&back), Some(Orientation::Normal));
         let matrix = |path: &Path| {
             movie::video_track_matrix(&mut File::open(path).expect("open")).expect("matrix")
         };
-        assert_eq!(matrix(&back.file).matrix, matrix(&source).matrix);
-        assert_eq!(fs::read(&back.file).expect("read"), before, "{muxer}");
+        assert_eq!(matrix(&back).matrix, matrix(&source).matrix);
+        assert_eq!(fs::read(&back).expect("read"), before, "{muxer}");
     }
 }
 
@@ -104,7 +118,11 @@ fn each_orientation_a_phone_records_turns_both_ways() {
         let source = clip(dir.path(), &format!("{tag}.mp4"), Some(tag), "mp4mux");
         for way in [QuarterTurn::Clockwise, QuarterTurn::CounterClockwise] {
             let turned = turn(&source, way, work.path()).expect("turned");
-            assert_eq!(turned.orientation, orientation.turned(way), "{tag} {way:?}");
+            assert_eq!(
+                self::orientation(&turned),
+                Some(orientation.turned(way)),
+                "{tag} {way:?}"
+            );
         }
     }
 }
@@ -177,4 +195,212 @@ fn the_byte_gate_catches_any_other_change() {
     bytes.pop();
     fs::write(&copy, &bytes).expect("write");
     assert!(check_turned(&source, &copy, track, matrix).is_err());
+}
+
+/// A five-second clip, a keyframe each second, with the metadata a phone
+/// writes.
+fn long_clip(dir: &Path, name: &str, muxer: &str) -> PathBuf {
+    let path = dir.join(name);
+    video_clip(
+        &path,
+        &Clip {
+            frames: 150,
+            muxer,
+            ..Clip::default()
+        },
+    )
+    .expect("clip");
+    movie::append_to_movie(
+        &path,
+        &crate::synthetic::phone_movie_metadata("+48.8584+002.2945/", "Glister", "Test Phone", &[]),
+    )
+    .expect("metadata");
+    path
+}
+
+fn trim(source: &Path, seconds: Range<f64>, work: &Path) -> Result<TempPath, Kept> {
+    let kept = Duration::from_secs_f64(seconds.start)..Duration::from_secs_f64(seconds.end);
+    edit(source, &Edit::Trim(kept), work, &AtomicBool::new(false))
+}
+
+/// What `ffprobe` and GStreamer read of `path`: its packets of `stream`
+/// and how long it plays.
+fn read(path: &Path, stream: u32) -> (Vec<Packet>, f64) {
+    let cancel = AtomicBool::new(false);
+    let packets = probe::packet_list(path, stream, &Run::new(&cancel)).expect("packets");
+    let duration = crate::read_video_metadata(path).expect("read").duration;
+    (packets, duration.unwrap_or_default().as_secs_f64())
+}
+
+#[test]
+fn a_trim_keeps_whole_seconds_around_what_was_chosen() {
+    let dir = tempfile::tempdir().expect("dir");
+    let work = tempfile::tempdir().expect("work");
+    for (muxer, name) in [("mp4mux", "clip.mp4"), ("qtmux", "clip.mov")] {
+        let source = long_clip(dir.path(), name, muxer);
+        let before = fs::read(&source).expect("read");
+        let (all, _) = read(&source, 0);
+        // In the middle, at the start, to the end: from the keyframe
+        // before, to the one after.
+        for (chosen, frames, seconds) in [
+            (1.5..3.2, 30..120, 3.0),
+            (0.0..0.4, 0..30, 1.0),
+            (2.0..5.0, 60..150, 3.0),
+        ] {
+            let trimmed = trim(&source, chosen.clone(), work.path()).expect("trimmed");
+            assert!(trimmed.to_string_lossy().ends_with(&name[4..]));
+            let (packets, duration) = read(&trimmed, 0);
+            let hashes =
+                |packets: &[Packet]| packets.iter().map(|p| p.hash.clone()).collect::<Vec<_>>();
+            assert_eq!(hashes(&packets), hashes(&all[frames]), "{muxer} {chosen:?}");
+            assert!(
+                (duration - seconds).abs() < 0.1,
+                "{muxer} {chosen:?}: {duration}"
+            );
+            // The phone's metadata stays.
+            let result = probe::probe(&trimmed, &Run::new(&AtomicBool::new(false))).expect("probe");
+            assert_eq!(result.tags.get("make").map(String::as_str), Some("Glister"));
+        }
+        // The original is only read.
+        assert_eq!(fs::read(&source).expect("read"), before, "{muxer}");
+    }
+}
+
+#[test]
+fn what_cannot_be_trimmed_is_refused() {
+    let dir = tempfile::tempdir().expect("dir");
+    let work = tempfile::tempdir().expect("work");
+    let source = long_clip(dir.path(), "clip.mp4", "mp4mux");
+    // Its keyframes keep it whole.
+    assert!(matches!(
+        trim(&source, 0.2..4.5, work.path()),
+        Err(Kept::Refused(_))
+    ));
+    // An end before the start.
+    assert!(matches!(
+        trim(&source, 3.0..2.0, work.path()),
+        Err(Kept::Refused(_))
+    ));
+    // Another container.
+    let other = dir.path().join("clip.mkv");
+    fs::copy(&source, &other).expect("copy");
+    assert!(matches!(
+        trim(&other, 1.0..2.0, work.path()),
+        Err(Kept::Refused(_))
+    ));
+    // A box it would lose: XMP, at the top of the file.
+    let xmp = dir.path().join("xmp.mp4");
+    let mut bytes = fs::read(&source).expect("read");
+    bytes.extend_from_slice(&[0, 0, 0, 24]);
+    bytes.extend_from_slice(b"uuid");
+    bytes.extend_from_slice(&[0xBE; 16]);
+    fs::write(&xmp, bytes).expect("write");
+    let kept = trim(&xmp, 1.0..2.0, work.path()).expect_err("kept");
+    assert!(kept.to_string().contains("uuid"), "{kept}");
+    // Nothing is left behind.
+    assert_eq!(fs::read_dir(work.path()).expect("work").count(), 0);
+}
+
+#[test]
+fn the_trim_gate_catches_sound_out_of_step() {
+    let dir = tempfile::tempdir().expect("dir");
+    let source = long_clip(dir.path(), "clip.mp4", "mp4mux");
+    let cancel = AtomicBool::new(false);
+    let run = Run::new(&cancel);
+    let original = probe::probe(&source, &run).expect("probe");
+    let packets = probe::packet_list(&source, 0, &run).expect("packets");
+    let cut = Cut {
+        first: 30,
+        end: Some(90),
+    };
+    let copy = |name: &str, audio_delay: &str| {
+        let path = dir.path().join(name);
+        let status = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-ss", "1", "-i"])
+            .arg(&source)
+            .args(["-itsoffset", audio_delay, "-ss", "1", "-i"])
+            .arg(&source)
+            .args([
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-c",
+                "copy",
+                "-map_metadata",
+                "0",
+            ])
+            .args(["-t", "1.999"])
+            .arg(&path)
+            .status()
+            .expect("ffmpeg runs");
+        assert!(status.success());
+        movie::carry(&source, &path, 1.0).expect("carried");
+        path
+    };
+    let in_step = copy("in-step.mp4", "0");
+    check_trimmed(&source, &in_step, &original, &packets, cut, &run).expect("in step");
+    let late = copy("late.mp4", "0.2");
+    assert!(matches!(
+        check_trimmed(&source, &late, &original, &packets, cut, &run),
+        Err(Kept::Failed(_))
+    ));
+}
+
+/// A five-second clip ffmpeg encodes with `video` (codec and options): a
+/// keyframe each second, and AAC sound.
+fn ffmpeg_clip(dir: &Path, name: &str, video: &[&str]) -> PathBuf {
+    let path = dir.join(name);
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg("testsrc2=s=320x240:r=30:d=5")
+        .args(["-f", "lavfi", "-i", "sine=f=440:r=48000:d=5"])
+        .args(video)
+        .args(["-c:a", "aac", "-shortest"])
+        .arg(&path)
+        .status()
+        .expect("ffmpeg runs");
+    assert!(status.success());
+    path
+}
+
+#[test]
+fn frames_shown_out_of_order_are_trimmed_whole() {
+    let dir = tempfile::tempdir().expect("dir");
+    let work = tempfile::tempdir().expect("work");
+    // B-frames in closed groups, as phones record.
+    let source = ffmpeg_clip(
+        dir.path(),
+        "b-frames.mp4",
+        &[
+            "-c:v",
+            "libx264",
+            "-g",
+            "30",
+            "-sc_threshold",
+            "0",
+            "-bf",
+            "2",
+        ],
+    );
+    let (all, _) = read(&source, 0);
+    let trimmed = trim(&source, 1.5..3.2, work.path()).expect("trimmed");
+    let (packets, duration) = read(&trimmed, 0);
+    assert_eq!(packets.len(), 90);
+    assert_eq!(packets[0].hash, all[30].hash);
+    assert!((duration - 3.0).abs() < 0.1, "{duration}");
+    // Open groups: frames after a keyframe that need the group before.
+    // Trimmed, they would not decode: the decode gate keeps the video.
+    let source = ffmpeg_clip(
+        dir.path(),
+        "open.mp4",
+        &[
+            "-c:v",
+            "libx265",
+            "-x265-params",
+            "keyint=30:min-keyint=30:open-gop=1:bframes=3:log-level=error",
+        ],
+    );
+    let kept = trim(&source, 1.5..3.2, work.path()).expect_err("kept");
+    assert!(kept.to_string().contains("decodes to"), "{kept}");
 }

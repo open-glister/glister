@@ -38,7 +38,8 @@ use crate::{
         LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail, OrganiseProgress,
         OrganiseReport, PhotoEditor, PhotoRescaling, RemovedDuplicates, Rotated, ScannedFile,
         ShotwellLibrary, ShotwellSearch, ShownEye, ShrinkProgress, ShrinkReport, StoredDate,
-        StoredEdits, StoredEye, StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoRescaling,
+        StoredEdits, StoredEye, StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoEdit,
+        VideoRescaling,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -205,7 +206,7 @@ struct SmallLibrary {
     /// Every shrinking of videos asked for, in order.
     video_shrinks: RefCell<Vec<Vec<ItemId>>>,
     /// Every turn of videos asked for, in order.
-    video_turns: RefCell<Vec<(Vec<ItemId>, Turn)>>,
+    video_edits: RefCell<Vec<(Vec<ItemId>, VideoEdit)>>,
     /// Shrinking says how far it is, then waits for a message here, when
     /// set; cancelled meanwhile, it shrinks nothing.
     shrink_gate: RefCell<Option<async_channel::Receiver<()>>>,
@@ -284,7 +285,7 @@ impl SmallLibrary {
             video_rescaling: Cell::default(),
             heavy_videos: Rc::default(),
             video_shrinks: RefCell::default(),
-            video_turns: RefCell::default(),
+            video_edits: RefCell::default(),
             shrink_gate: RefCell::default(),
         }
     }
@@ -792,14 +793,14 @@ impl LibrarySource for SmallLibrary {
         ready(Ok(restored))
     }
 
-    /// Each video is replaced by its turned file, numbered as a shrunk
+    /// Each video is replaced by its edited file, numbered as a shrunk
     /// one's.
-    fn turn_videos(
+    fn edit_videos(
         &self,
         ids: Vec<ItemId>,
-        turn: Turn,
+        edit: VideoEdit,
     ) -> LocalFuture<Result<ShrinkReport, String>> {
-        self.video_turns.borrow_mut().push((ids.clone(), turn));
+        self.video_edits.borrow_mut().push((ids.clone(), edit));
         ready(Ok(ShrinkReport {
             replaced: ids
                 .iter()

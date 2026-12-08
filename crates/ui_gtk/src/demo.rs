@@ -32,7 +32,8 @@ use crate::source::{
     ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime,
     LocalFuture, MediaKind, OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling,
     RemovedDuplicates, Rotated, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate,
-    StoredEdits, StoredEye, StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoRescaling,
+    StoredEdits, StoredEye, StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoEdit,
+    VideoRescaling,
 };
 
 mod memory_events;
@@ -994,10 +995,10 @@ impl LibrarySource for DemoSource {
     }
 
     /// The demo's videos have no files.
-    fn turn_videos(
+    fn edit_videos(
         &self,
         _ids: Vec<ItemId>,
-        _turn: Turn,
+        _edit: VideoEdit,
     ) -> LocalFuture<Result<ShrinkReport, String>> {
         Box::pin(std::future::ready(Err(
             "The demo library has no files.".to_owned()

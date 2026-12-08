@@ -33,7 +33,9 @@
 //! ✎ Edit opens the Edit card over the bottom of a photo, in place of the
 //! filmstrip ([`crate::edit_card`]): the picture shows each change at
 //! once, at the size of the screen, and its full picture is decoded again
-//! once the card closes. The card follows ← and → to the next photo.
+//! once the card closes. The card follows ← and → to the next photo. On a
+//! video, Edit opens its trim row, under its controls, which stay with
+//! the header until it closes ([`crate::video_player`]).
 //!
 //! The ⌗ button beside the rotate buttons opens the crop mode
 //! ([`crate::crop_mode`]) on a photo: the header keeps only its title and
@@ -61,6 +63,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
+    ops::Range,
     path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
@@ -734,20 +737,36 @@ impl Viewer {
         self.edit_card.flush();
     }
 
-    /// Opens the Edit card on the photo shown, or closes it. Whether the
-    /// photo may be edited.
+    /// Opens the Edit card on the photo shown, or the trim row under the
+    /// video shown, or closes it. Whether the item may be edited.
     pub fn toggle_editing(self: &Rc<Self>) -> bool {
         if self.edit_card.item().is_some() {
             self.edit_card.close();
             return true;
         }
-        self.edit_shown()
+        match self.to_rotate() {
+            Some(item) if matches!(item.kind, MediaKind::Video { .. }) => {
+                let open = self.video.toggle_trim();
+                self.show_header();
+                open
+            }
+            _ => self.edit_shown(),
+        }
+    }
+
+    /// Sets what hears a video trimmed: the video, the file it was
+    /// trimmed on and what it keeps.
+    pub fn connect_trim(&self, trimmed: impl Fn(ItemId, PathBuf, Range<Duration>) + 'static) {
+        self.video.connect_trim(trimmed);
     }
 
     /// Opens the Edit card on the photo shown, if it may be edited, as it
     /// may be rotated: whether it was.
     fn edit_shown(self: &Rc<Self>) -> bool {
-        let Some(item) = self.to_rotate() else {
+        let Some(item) = self
+            .to_rotate()
+            .filter(|item| item.kind == MediaKind::Photo)
+        else {
             return false;
         };
         if self.edit_card.item() == Some(item.id) {
@@ -1019,7 +1038,21 @@ impl Viewer {
             self.edit_shown();
         }
         self.redraw(ids, "viewer: rotated, full resolution");
-        // A video shown plays from its file, written again turned.
+        self.replay(ids);
+    }
+
+    /// The files of the videos `ids` were written again, edited: their
+    /// posters are made again, and the one shown plays its new file.
+    pub fn replaced(self: &Rc<Self>, ids: &HashSet<ItemId>) {
+        if !self.is_open() {
+            return;
+        }
+        self.redraw(ids, "viewer: replaced, full resolution");
+        self.replay(ids);
+    }
+
+    /// The video shown, if among `ids`, plays again, from its file.
+    fn replay(self: &Rc<Self>, ids: &HashSet<ItemId>) {
         let video = {
             let state = self.state.borrow();
             state
@@ -1586,6 +1619,8 @@ impl Viewer {
         }
         if self.mode_item().is_some() {
             self.cancel_mode();
+        } else if self.video.trimming() {
+            self.video.end_trim();
         } else if self.edit_card.item().is_some() {
             self.edit_card.close();
         } else if slideshow_alone == Some(false) {
@@ -2079,12 +2114,13 @@ impl Viewer {
         let item = state.items.get(state.index).filter(|item| item.id == id);
         self.share
             .update(item, self.shareable.get() && missing.is_none());
-        // Photos and videos turn; a photo alone crops and edits.
+        // Photos and videos turn and edit (a video trims); a photo alone
+        // crops.
         let turnable = self.rotatable.get() && missing.is_none() && item.is_some();
-        let editable = turnable && item.is_some_and(|item| item.kind == MediaKind::Photo);
+        let croppable = turnable && item.is_some_and(|item| item.kind == MediaKind::Photo);
         self.rotate.set_sensitive(turnable);
-        self.rotate.crop.set_sensitive(editable);
-        self.edit_button.set_sensitive(editable);
+        self.rotate.crop.set_sensitive(croppable);
+        self.edit_button.set_sensitive(turnable);
     }
 
     fn thumbnail_arrived(&self, id: ItemId, edge: u32, texture: Option<gdk::Texture>) {
@@ -2213,7 +2249,8 @@ impl Viewer {
         }
         let near_bottom = y > f64::from(self.widget.height()) - FILMSTRIP_ZONE;
         let playing = self.state.borrow().slideshow.is_some();
-        let editing = self.edit_card.item().is_some() || self.mode_item().is_some();
+        let editing =
+            self.edit_card.item().is_some() || self.mode_item().is_some() || self.video.trimming();
         self.set_filmstrip(near_bottom && !self.faces_button.is_active() && !playing && !editing);
     }
 
@@ -2248,8 +2285,9 @@ impl Viewer {
                             bounds.contains_point(&graphene::Point::new(x as f32, y as f32))
                         })
             };
-            // A mode keeps its header, and the pointer.
-            let resting = if viewer.mode_item().is_some() {
+            // A mode keeps its header, and the pointer; a trim, its
+            // controls.
+            let resting = if viewer.mode_item().is_some() || viewer.video.trimming() {
                 true
             } else if viewer.controls.widget.is_visible() {
                 over(viewer.controls.widget.upcast_ref())

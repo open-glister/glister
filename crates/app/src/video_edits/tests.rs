@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Turning videos in a library in a temporary folder, with synthetic
-//! clips: each video asked for holds its turned copy, its original waits
-//! in the Trash, and what cannot be turned is kept and said.
+//! Turning and trimming videos in a library in a temporary folder, with
+//! synthetic clips: each video asked for holds its edited copy, its
+//! original waits in the Trash, and what cannot be edited is kept and
+//! said.
 
 use std::{fs, path::PathBuf, sync::atomic::AtomicBool, time::Duration};
 
-use glister_domain::{CaptureFacts, MediaItem, Orientation, PixelSize};
+use glister_domain::{CaptureFacts, MediaItem, Orientation, PixelSize, QuarterTurn};
 use glister_media::synthetic::{Clip, video_clip};
 
 use super::*;
@@ -66,7 +67,7 @@ impl Fixture {
             video_clip(
                 &root.join(path),
                 &Clip {
-                    frames: 30,
+                    frames: 90,
                     muxer,
                     ..Clip::default()
                 },
@@ -96,13 +97,18 @@ impl Fixture {
     }
 
     fn turn(&self, items: &[MediaItemId], way: QuarterTurn) -> Report {
-        turn(
+        self.edit(items, &Edit::Turn(way), None)
+    }
+
+    fn edit(&self, items: &[MediaItemId], what: &Edit, chosen_on: Option<&Path>) -> Report {
+        edit(
             &self.library,
             &files::Disk,
             &Disk,
             &self.cache,
             items,
-            way,
+            what,
+            chosen_on,
             &self.work_dir(),
             &AtomicBool::new(false),
             &|_| {},
@@ -193,4 +199,32 @@ fn what_is_no_longer_a_video_out_of_the_trash_is_kept() {
     assert!(report.replaced.is_empty());
     assert_eq!(report.kept.len(), 1);
     assert!(fixture.item(original).trashed_at_unix.is_some());
+}
+
+#[test]
+fn a_trimmed_video_plays_as_long_as_its_kept_part() {
+    let fixture = Fixture::new();
+    let a = fixture.clips[0];
+    let trim = Edit::Trim(Duration::from_millis(1200)..Duration::from_millis(1800));
+    let file = fixture.root.join(CLIPS[0]);
+    let report = fixture.edit(&[a], &trim, Some(&file));
+    assert_eq!(report.replaced.len(), 1, "{:?}", report.kept);
+    // From the keyframe at one second to the one at two.
+    let duration = fixture.item(a).video_duration.expect("duration");
+    assert!(
+        duration.abs_diff(Duration::from_secs(1)) < Duration::from_millis(100),
+        "{duration:?}"
+    );
+    let (_, original) = report.replaced[0];
+    assert!(fixture.item(original).trashed_at_unix.is_some());
+
+    // Chosen again on the file it held before: its times do not hold for
+    // the new one.
+    let again = fixture.edit(&[a], &trim, Some(&file));
+    assert!(again.replaced.is_empty());
+    assert!(
+        again.kept[0].1.contains("changed since"),
+        "{:?}",
+        again.kept
+    );
 }

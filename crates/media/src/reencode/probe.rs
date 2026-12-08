@@ -13,7 +13,7 @@ use super::{Kept, Run, failed};
 
 /// One stream of a file.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Stream {
+pub(crate) struct Stream {
     pub index: u32,
     /// `video`, `audio`, `data`, `subtitle`…
     pub kind: String,
@@ -52,10 +52,12 @@ impl Stream {
 
 /// A file as `ffprobe` reads it.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Probe {
+pub(crate) struct Probe {
     /// ffmpeg's names of its container, comma-separated.
     pub format: String,
     pub duration: Option<f64>,
+    /// When it starts playing, in seconds, if it says.
+    pub start: Option<f64>,
     /// The container's tags, their keys as `ffprobe`'s flat output writes
     /// them (`com_apple_quicktime_make`).
     pub tags: BTreeMap<String, String>,
@@ -75,12 +77,12 @@ type Fraction = (u64, u64);
 type Rates = BTreeMap<u32, (Option<Fraction>, Option<Fraction>)>;
 
 /// Reads `path`'s container, streams and tags.
-pub(super) fn probe(path: &Path, run: &Run) -> Result<Probe, Kept> {
+pub(crate) fn probe(path: &Path, run: &Run) -> Result<Probe, Kept> {
     let mut command = Command::new("ffprobe");
     command
         .args(["-v", "error", "-show_entries"])
         .arg(
-            "format=format_name,duration:format_tags:stream=index,codec_type,codec_name,width,\
+            "format=format_name,start_time,duration:format_tags:stream=index,codec_type,codec_name,width,\
              height,pix_fmt,field_order,color_transfer,avg_frame_rate,r_frame_rate,time_base:\
              stream_disposition=attached_pic:stream_side_data",
         )
@@ -113,6 +115,7 @@ fn read_entry(probe: &mut Probe, rates: &mut Rates, key: &str, value: &str) {
     match key {
         "format.format_name" => probe.format = value.to_owned(),
         "format.duration" => probe.duration = value.parse().ok(),
+        "format.start_time" => probe.start = value.parse().ok(),
         _ => {}
     }
     let Some(rest) = key.strip_prefix("streams.stream.") else {
@@ -249,6 +252,50 @@ pub(super) fn packets(path: &Path, stream: u32, hashed: bool, run: &Run) -> Resu
         }
     })?;
     Ok(packets)
+}
+
+/// One packet of a stream, as the file stores it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Packet {
+    /// When it shows, or is decoded without that, in the stream's time
+    /// base.
+    pub time: Option<i64>,
+    /// When it is decoded.
+    pub decoded: Option<i64>,
+    /// It starts a keyframe: decoding may start there.
+    pub key: bool,
+    /// `ffprobe`'s SHA-256 of its payload.
+    pub hash: String,
+}
+
+/// Every packet of `stream` in `path`, in file order.
+pub(crate) fn packet_list(path: &Path, stream: u32, run: &Run) -> Result<Vec<Packet>, Kept> {
+    let mut command = Command::new("ffprobe");
+    command
+        .args(["-v", "error", "-select_streams"])
+        .arg(stream.to_string())
+        .args(["-show_entries", "packet=pts,dts,flags,data_hash"])
+        .args(["-show_data_hash", "SHA256", "-of", "compact=p=0"])
+        .args(super::LOCAL_FILES)
+        .arg(path);
+    let mut list = Vec::new();
+    run.lines(command, "ffprobe", &mut |line| {
+        let mut packet = Packet::default();
+        for field in line.split('|') {
+            match field.split_once('=') {
+                Some(("pts", value)) => packet.time = value.parse().ok().or(packet.time),
+                Some(("dts", value)) => {
+                    packet.decoded = value.parse().ok();
+                    packet.time = packet.time.or(packet.decoded);
+                }
+                Some(("flags", value)) => packet.key = value.starts_with('K'),
+                Some(("data_hash", value)) => packet.hash = value.to_owned(),
+                _ => {}
+            }
+        }
+        list.push(packet);
+    })?;
+    Ok(list)
 }
 
 #[cfg(test)]

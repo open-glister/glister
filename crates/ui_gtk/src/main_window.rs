@@ -85,12 +85,12 @@ mod missing;
 mod on_this_day;
 mod replace;
 mod share;
-mod turn_videos;
+mod video_edits;
 
 #[cfg(test)]
 pub(crate) use heavy::confirmation_text as shrink_confirmation;
 #[cfg(test)]
-pub(crate) use turn_videos::confirmation_text as turn_confirmation;
+pub(crate) use video_edits::confirmation_text as video_confirmation;
 
 use crate::{
     albums,
@@ -122,7 +122,7 @@ use crate::{
     source::{
         Album, AlbumId, Colours, Crop, DeletedTag, Event, EventId, HeavyKind, ImportFrom, ItemId,
         LibraryChange, LibrarySource, LocalFuture, MediaKind, StoredEye, Tag, TagId, TimelineItem,
-        Turn,
+        Turn, VideoEdit,
     },
     timeline_view::TimelineView,
     trash,
@@ -2246,7 +2246,7 @@ impl Navigation {
     /// stored: only how the library shows them changes; every view then
     /// shows them turned, and the rotation can be undone. The videos' files
     /// are written again turned, once the user agrees
-    /// ([`Self::turn_videos`]).
+    /// ([`Self::edit_videos`]).
     fn rotate(self: &Rc<Self>, items: Vec<TimelineItem>, turn: Turn) -> bool {
         let (ids, videos): (Vec<TimelineItem>, Vec<TimelineItem>) = {
             let missing = self.missing.borrow();
@@ -2257,7 +2257,10 @@ impl Navigation {
         };
         let ids: Vec<ItemId> = ids.iter().map(|item| item.id).collect();
         if !videos.is_empty() {
-            self.turn_videos(videos.iter().map(|item| item.id).collect(), turn);
+            self.edit_videos(
+                videos.iter().map(|item| item.id).collect(),
+                VideoEdit::Turn(turn),
+            );
         }
         if ids.is_empty() {
             return !videos.is_empty();
@@ -3776,6 +3779,12 @@ pub fn build_with(
             }
         },
     );
+    let weak = Rc::downgrade(&navigation);
+    viewer.connect_trim(move |id, file, kept| {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.edit_videos(vec![id], VideoEdit::Trim { file, kept });
+        }
+    });
     let weak = Rc::downgrade(&navigation);
     viewer.connect_change_date(move |item| {
         if let Some(navigation) = weak.upgrade() {
