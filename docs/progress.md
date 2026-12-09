@@ -1901,6 +1901,13 @@
   decide the same on arm64. Tools: `tools/model-tools/`, `crates/faces/examples/compare_embedders.rs`.
   Describing with a copy of the model for each thread scales poorly (#122, not an easy fit: `ort`
   runs a session through `&mut self`).
+- 2026-12-09: `v0.1.0-alpha.11` released (#120, #80): tag suggestions for videos, vectors in
+  384 bytes (schema v5), both embedders with 16-bit stored weights. Built by the release workflow
+  for amd64 (68.8 MB) and arm64 (66.9 MB); both models load after installing on Debian testing and
+  Ubuntu 26.04, on both architectures. The Ubuntu install check failed twice on 404s from Ubuntu's
+  security mirror and passed on a re-run. Not installed on the maintainer's machines yet: at its
+  first start a library upgrades to schema 5, then describes its items and scans its faces again
+  in the background.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
