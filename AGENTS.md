@@ -275,6 +275,11 @@ performance only when the machine is otherwise idle. Report the load, the
 power source (AC or battery) and the power profile with every number, and
 never compare numbers taken on different power states without saying so.
 
+Spare the SSD: avoid huge writes when they can be avoided (gigabytes of scratch
+copies, a library or a cache regenerated for nothing, full rebuilds repeated).
+Keep large scratch data in memory (`/dev/shm`): the laptop has 128 GB of
+LPDDR5X, and Ulmus 192 GB of DDR5 for what needs more. Moderate writes are fine.
+
 Headless or test GUI runs never touch the maintainer's session or profile:
 run them through `tools/isolated` (for example `tools/isolated cargo test
 --workspace`), which does all of the following. If you must do it by hand,
