@@ -1884,6 +1884,17 @@
   frames in the pipeline (a frame costs 143 ms all in on one thread, 75 of them the model).
   For #80, the model tooling is in `target/model-tools` (uv, Python 3.12, onnx, onnxruntime
   1.23.2, the version Debian ships).
+- 2026-12-09: smaller models (#80), DINOv2 measured, nothing adopted. Tools in
+  `tools/model-tools/` (pinned onnx and onnxruntime 1.23.2 in `target/model-tools`, a script that
+  makes the candidates, a script that compares them with fp32 through `glister-themes-worker` on
+  Caltech-101). One candidate holds: the weights stored as 16-bit floats and widened to fp32 at
+  load, 44.5 MB instead of 88.5 MB, same speed and memory; 6 of 7,909 offers change side at 0.7
+  (the 8-bit storage of vectors changes 17). 8-bit weights change 2.5 % of the offers and run
+  slower; the publisher's integer and 4-bit files change 12 to 28 %, and three of them do not load
+  in Debian's ONNX Runtime. Waiting on the maintainer: whether 0.08 % at the threshold is "no
+  quality loss", where the converted file comes from, and the identity. Not measured: arm64,
+  SFace. Results and method: `docs/research/smaller-models.md`.
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
