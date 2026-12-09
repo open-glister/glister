@@ -17,3 +17,6 @@
 /private/
 /recovery/
 /debs/
+
+# Python bytecode of the scripts under tools/.
+__pycache__/
