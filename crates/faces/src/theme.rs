@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Themes: a whole photo described by DINOv2 ViT-S/14 (Meta, Apache-2.0),
-//! so that photos alike, a car, a meal, a speaker, have close vectors.
-//! Tag suggestions compare a photo with the photos already carrying a tag.
+//! Themes: a whole picture described by DINOv2 ViT-S/14 (Meta, Apache-2.0),
+//! so that pictures alike, a car, a meal, a speaker, have close vectors.
+//! Tag suggestions compare an item with the items already carrying a tag.
 //!
 //! A photo is described from its cached thumbnail, unedited
 //! (`glister_media::ThumbnailCache::unedited_picture`): the reduced copy
-//! the grid shows, made once for both, and all the model looks at.
+//! the grid shows, made once for both, and all the model looks at. A
+//! video is described by the frames along it
+//! (`glister_media::video_frames`), one vector each: a clip moves on from
+//! what it opened on, and its poster alone misses what comes next. The
+//! frames are not kept, only their vectors.
 //! Preprocessing as the model's `preprocessor_config.json`: the short side
 //! resized to 256 pixels (bicubic), the centre 224 × 224 cropped, each
 //! channel scaled to 0..1 then normalised with ImageNet's mean and
@@ -30,16 +34,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Embedding, FaceError};
 
-/// A photo for `glister-themes-worker` to describe.
+/// A photo or a video for `glister-themes-worker` to describe.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Describe {
     pub id: u64,
     /// As bytes: Linux file names need not be UTF-8.
     #[serde(with = "crate::protocol::path_bytes")]
     pub path: PathBuf,
-    /// The photo's key in the thumbnail cache: it is described from its
-    /// thumbnail.
+    /// The item's key in the thumbnail cache: a photo is described from
+    /// its thumbnail.
     pub key: String,
+    /// A video: described by the frames along it.
+    pub video: bool,
 }
 
 /// The worker's answer to a [`Describe`].
@@ -49,14 +55,16 @@ pub struct Described {
     pub theme: Theme,
 }
 
-/// What the worker found of a photo.
+/// What the worker found of a photo or a video.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Theme {
-    Vector(Vec<f32>),
-    /// The photo cannot be decoded: not to be tried again.
+    /// One vector for a photo; one for each frame looked at in a video,
+    /// in the video's order.
+    Vectors(Vec<Vec<f32>>),
+    /// The file cannot be decoded: not to be tried again.
     Undecodable,
-    /// The photo could not be read now: to be tried again.
+    /// The file could not be read now: to be tried again.
     Unread,
 }
 
@@ -172,12 +180,13 @@ mod tests {
             // Not UTF-8: Latin-1 "café".
             path: PathBuf::from(std::ffi::OsStr::from_bytes(b"/photos/caf\xe9.jpg")),
             key: "item-7".into(),
+            video: true,
         };
         let sent = String::from_utf8(line(&request)).expect("JSON is UTF-8");
         assert!(sent.ends_with('\n') && !sent.trim_end().contains('\n'));
         assert_eq!(message::<Describe>(&sent), Some(request));
         for theme in [
-            Theme::Vector(vec![0.25, -1.0e-7, 0.123_456_79]),
+            Theme::Vectors(vec![vec![0.25, -1.0e-7, 0.123_456_79], vec![1.0]]),
             Theme::Undecodable,
             Theme::Unread,
         ] {

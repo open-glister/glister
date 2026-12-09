@@ -13,6 +13,9 @@
 //! The same frame serves the cached thumbnail (`render_poster`), the
 //! viewer, at the video's own size ([`decode_video_poster`]), and a video
 //! not yet imported, read where it is ([`decode_video_thumbnail`]).
+//!
+//! Tag suggestions look at more of a video than its poster
+//! ([`video_frames`]): a clip moves on from what it opened on.
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -30,6 +33,11 @@ use crate::thumbnail::{
 /// Upper bound on each pipeline state change (open, seek).
 const STEP_TIMEOUT: gst::ClockTime = gst::ClockTime::from_seconds(15);
 const MAX_POSTER_OFFSET: gst::ClockTime = gst::ClockTime::from_seconds(5);
+/// [`video_frames`] takes one frame for each such stretch of a video.
+const FRAME_INTERVAL: gst::ClockTime = gst::ClockTime::from_seconds(5);
+/// The most frames [`video_frames`] takes of one video: a long one is
+/// looked at less often, two minutes or two hours cost the same.
+const MAX_FRAMES: u64 = 24;
 
 fn init() -> Result<(), ThumbnailError> {
     static INIT: OnceLock<Result<(), String>> = OnceLock::new();
@@ -48,9 +56,85 @@ pub(crate) fn render_poster(
     path: &Path,
     cancellable: &gio::Cancellable,
 ) -> Result<Thumbnail, ThumbnailError> {
-    let frame = packed(&poster_sample(path, cancellable)?)?;
+    reduced(&poster_sample(path, cancellable)?)
+}
+
+/// The frame of `sample` at the cached thumbnail size.
+fn reduced(sample: &gst::Sample) -> Result<Thumbnail, ThumbnailError> {
+    let frame = packed(sample)?;
     let (width, height) = thumbnail::fit(frame.width, frame.height, THUMBNAIL_SHORT_EDGE);
     Ok(thumbnail::downscale(&frame, width, height))
+}
+
+/// Gives `frame` what the video at `path` shows along its length: one
+/// frame for every 5 s of it (`FRAME_INTERVAL`), one at least and 24 at
+/// most (`MAX_FRAMES`), each oriented, at the cached thumbnail size, in
+/// the video's order. A frame is the keyframe at the middle of its
+/// stretch, which costs a third of the exact frame (10 to 36 ms against
+/// 75 to 110, hardware decoding, 1080p to 4K), in one pipeline for the
+/// whole video. A video that cannot seek gives the frame it opens on.
+///
+/// Nothing is kept of the frames: whoever asks keeps what it made of
+/// them.
+pub fn video_frames(
+    path: &Path,
+    cancellable: &gio::Cancellable,
+    mut frame: impl FnMut(Thumbnail),
+) -> Result<(), ThumbnailError> {
+    let (playbin, sink) = pipeline_for(&uri_of(path)?)?;
+    run(&playbin, cancellable, |bus| {
+        frames_from(&playbin, bus, &sink, &mut frame)
+    })
+}
+
+fn frames_from(
+    playbin: &gst::Element,
+    bus: &gst::Bus,
+    sink: &gst_app::AppSink,
+    frame: &mut dyn FnMut(Thumbnail),
+) -> Result<(), ThumbnailError> {
+    open(playbin, bus)?;
+    let pull = || {
+        sink.try_pull_preroll(STEP_TIMEOUT)
+            .ok_or_else(|| error("no video frame"))
+    };
+    let times = playbin
+        .query_duration::<gst::ClockTime>()
+        .map(frame_times)
+        .unwrap_or_default();
+    let mut shown = None;
+    for time in times {
+        if playbin
+            .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, time)
+            .is_err()
+        {
+            break;
+        }
+        wait_for_preroll(bus)?;
+        let sample = pull()?;
+        // Where keyframes are far apart, two times fall on one keyframe.
+        let keyframe = sample.buffer().and_then(gst::BufferRef::pts);
+        if shown.is_some() && keyframe == shown {
+            continue;
+        }
+        shown = keyframe.or(Some(time));
+        frame(reduced(&sample)?);
+    }
+    if shown.is_none() {
+        frame(reduced(&pull()?)?);
+    }
+    Ok(())
+}
+
+/// The times [`video_frames`] looks at in a video that lasts `duration`:
+/// the middle of each of its equal stretches.
+fn frame_times(duration: gst::ClockTime) -> Vec<gst::ClockTime> {
+    let count = (duration.nseconds() / FRAME_INTERVAL.nseconds()).clamp(1, MAX_FRAMES);
+    (0..count)
+        .map(|index| {
+            gst::ClockTime::from_nseconds(duration.nseconds() * (2 * index + 1) / (2 * count))
+        })
+        .collect()
 }
 
 /// The poster frame `render_poster` makes the thumbnail of, oriented, at
@@ -103,6 +187,11 @@ fn poster_sample(
     path: &Path,
     cancellable: &gio::Cancellable,
 ) -> Result<gst::Sample, ThumbnailError> {
+    poster_sample_at(&uri_of(path)?, cancellable)
+}
+
+/// The URI of the video file at `path`, for a pipeline.
+fn uri_of(path: &Path) -> Result<gst::glib::GString, ThumbnailError> {
     init()?;
     if !path.is_file() {
         return Err(ThumbnailError::Io(std::io::Error::from(
@@ -110,8 +199,7 @@ fn poster_sample(
         )));
     }
     // URIs need an absolute path; callers may pass a relative one.
-    let uri = gst::glib::filename_to_uri(std::path::absolute(path)?, None).map_err(error)?;
-    poster_sample_at(&uri, cancellable)
+    gst::glib::filename_to_uri(std::path::absolute(path)?, None).map_err(error)
 }
 
 /// [`poster_sample`] of the video at `uri`.
@@ -119,6 +207,13 @@ fn poster_sample_at(
     uri: &str,
     cancellable: &gio::Cancellable,
 ) -> Result<gst::Sample, ThumbnailError> {
+    let (playbin, sink) = pipeline_for(uri)?;
+    poster(&playbin, &sink, cancellable)
+}
+
+/// A pipeline, not started, that plays the video at `uri` into the sink
+/// returned: RGB frames, oriented.
+fn pipeline_for(uri: &str) -> Result<(gst::Element, gst_app::AppSink), ThumbnailError> {
     let sink = gst_app::AppSink::builder()
         .caps(
             &gst::Caps::builder("video/x-raw")
@@ -161,16 +256,27 @@ fn poster_sample_at(
         )
         .build()
         .map_err(error)?;
-    poster(&playbin, &sink, cancellable)
+    Ok((playbin, sink))
 }
 
-/// Takes the frame from `pipeline`, whose video ends in `sink`, then stops
-/// the pipeline, however it ended. Cancelling `cancellable` ends the wait.
+/// Takes the poster frame from `pipeline`, whose video ends in `sink`.
 fn poster(
     pipeline: &gst::Element,
     sink: &gst_app::AppSink,
     cancellable: &gio::Cancellable,
 ) -> Result<gst::Sample, ThumbnailError> {
+    run(pipeline, cancellable, |bus| {
+        poster_from(pipeline, bus, sink)
+    })
+}
+
+/// Has `take` use `pipeline`, then stops the pipeline, however it ended.
+/// Cancelling `cancellable` ends the wait under way.
+fn run<T>(
+    pipeline: &gst::Element,
+    cancellable: &gio::Cancellable,
+    take: impl FnOnce(&gst::Bus) -> Result<T, ThumbnailError>,
+) -> Result<T, ThumbnailError> {
     let bus = pipeline
         .bus()
         .ok_or_else(|| error("pipeline without bus"))?;
@@ -182,7 +288,7 @@ fn poster(
             "glister-cancelled",
         )));
     });
-    let result = poster_from(pipeline, &bus, sink);
+    let result = take(&bus);
     let _ = pipeline.set_state(gst::State::Null);
     if let Some(handler) = handler {
         cancellable.disconnect_cancelled(handler);
@@ -195,8 +301,7 @@ fn poster_from(
     bus: &gst::Bus,
     sink: &gst_app::AppSink,
 ) -> Result<gst::Sample, ThumbnailError> {
-    playbin.set_state(gst::State::Paused).map_err(error)?;
-    wait_for_preroll(bus)?;
+    open(playbin, bus)?;
     if let Some(duration) = playbin.query_duration::<gst::ClockTime>() {
         let target = (duration / 10).min(MAX_POSTER_OFFSET);
         if target > gst::ClockTime::ZERO
@@ -242,6 +347,32 @@ fn packed(sample: &gst::Sample) -> Result<Thumbnail, ThumbnailError> {
     })
 }
 
+/// Opens the video: the pipeline paused on a first frame.
+fn open(playbin: &gst::Element, bus: &gst::Bus) -> Result<(), ThumbnailError> {
+    if playbin.set_state(gst::State::Paused).is_err() {
+        // What refused is on the bus.
+        return Err(bus
+            .pop_filtered(&[gst::MessageType::Error])
+            .and_then(|message| match message.view() {
+                gst::MessageView::Error(failure) => Some(failed(failure.error())),
+                _ => None,
+            })
+            .unwrap_or_else(|| error("cannot open the video")));
+    }
+    wait_for_preroll(bus)
+}
+
+/// What a pipeline's error says of the video: one it could not open or
+/// read (GStreamer's resource errors) is no verdict on it, and may be
+/// read another time; any other cannot be decoded.
+fn failed(failure: gst::glib::Error) -> ThumbnailError {
+    if failure.is::<gst::ResourceError>() {
+        ThumbnailError::Io(std::io::Error::other(failure))
+    } else {
+        error(failure)
+    }
+}
+
 /// Waits until the pipeline reached `PAUSED` with a frame, failed, or was
 /// cancelled.
 fn wait_for_preroll(bus: &gst::Bus) -> Result<(), ThumbnailError> {
@@ -254,11 +385,12 @@ fn wait_for_preroll(bus: &gst::Bus) -> Result<(), ThumbnailError> {
         ],
     ) {
         Some(message) => match message.view() {
-            gst::MessageView::Error(failure) => Err(error(failure.error())),
+            gst::MessageView::Error(failure) => Err(failed(failure.error())),
             gst::MessageView::Application(_) => Err(ThumbnailError::Cancelled),
             _ => Ok(()),
         },
-        None => Err(error("timed out")),
+        // Not a verdict on the video: it may be read another time.
+        None => Err(ThumbnailError::Io(std::io::ErrorKind::TimedOut.into())),
     }
 }
 
@@ -422,6 +554,91 @@ mod tests {
 
         // Stored 320 × 240, turned a quarter: 120 on its short side.
         assert_eq!((thumbnail.width, thumbnail.height), (120, 160));
+    }
+
+    #[test]
+    fn a_video_is_looked_at_every_few_seconds_along_it() {
+        let seconds = |times: Vec<gst::ClockTime>| -> Vec<f64> {
+            times
+                .iter()
+                .map(|time| time.mseconds() as f64 / 1000.0)
+                .collect()
+        };
+        // A short clip: its middle. Then the middle of each 5 s or so.
+        assert_eq!(seconds(frame_times(gst::ClockTime::from_seconds(3))), [1.5]);
+        assert_eq!(
+            seconds(frame_times(gst::ClockTime::from_seconds(12))),
+            [3.0, 9.0]
+        );
+        // A long one: 24 frames, evenly spread.
+        let hour = seconds(frame_times(gst::ClockTime::from_seconds(3600)));
+        assert_eq!(hour.len(), 24);
+        assert_eq!((hour[0], hour[1], hour[23]), (75.0, 225.0, 3525.0));
+        assert_eq!(seconds(frame_times(gst::ClockTime::ZERO)), [0.0]);
+    }
+
+    #[test]
+    fn a_videos_frames_are_upright_and_change_with_it() {
+        gst::init().expect("GStreamer");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("clip.mov");
+        // Twelve seconds of a ball moving over black, every frame a
+        // keyframe, tagged as turned a quarter clockwise.
+        let pipeline = gst::parse::launch(&format!(
+            "videotestsrc pattern=ball num-buffers=120 ! \
+             video/x-raw,width=320,height=240,framerate=10/1 ! \
+             taginject tags=\"image-orientation=(string)rotate-90\" ! jpegenc ! qtmux ! \
+             filesink location=\"{}\"",
+            path.display()
+        ))
+        .expect("pipeline");
+        pipeline.set_state(gst::State::Playing).expect("play");
+        let message = pipeline
+            .bus()
+            .expect("bus")
+            .timed_pop_filtered(
+                gst::ClockTime::from_seconds(30),
+                &[gst::MessageType::Eos, gst::MessageType::Error],
+            )
+            .expect("encoded");
+        assert!(matches!(message.view(), gst::MessageView::Eos(_)));
+        pipeline.set_state(gst::State::Null).expect("stop");
+
+        let mut frames = Vec::new();
+        video_frames(&path, &gio::Cancellable::new(), |frame| frames.push(frame)).expect("frames");
+
+        // One for each 5 s or so: at 3 s and at 9 s.
+        assert_eq!(frames.len(), 2);
+        assert!(
+            frames
+                .iter()
+                .all(|frame| (frame.width, frame.height) == (240, 320))
+        );
+        assert_ne!(frames[0].pixels, frames[1].pixels);
+    }
+
+    #[test]
+    fn a_file_that_is_no_video_has_no_frames() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let absent = video_frames(
+            &dir.path().join("absent.mp4"),
+            &gio::Cancellable::new(),
+            |_| {},
+        );
+        assert!(matches!(absent, Err(ThumbnailError::Io(_))));
+        let text = dir.path().join("notes.mp4");
+        std::fs::write(&text, b"not a video").expect("write");
+        let mut frames = 0;
+        let read = video_frames(&text, &gio::Cancellable::new(), |_| frames += 1);
+        assert!(matches!(read, Err(ThumbnailError::Decode(_))));
+        assert_eq!(frames, 0);
+        // One that cannot be read now is not said to be undecodable.
+        let locked = dir.path().join("locked.mp4");
+        std::fs::write(&locked, b"not read").expect("write");
+        std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000))
+            .expect("lock");
+        let read = video_frames(&locked, &gio::Cancellable::new(), |_| {});
+        assert!(matches!(read, Err(ThumbnailError::Io(_))), "{read:?}");
     }
 
     #[test]

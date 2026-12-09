@@ -379,10 +379,10 @@ fn suggestions_card(
 ) -> gtk::Box {
     let store = Rc::clone(source);
     setting_card(
-        "Suggest photos for tags",
-        "Glister describes each photo locally, on this computer, in the background, so \
-         that a tag can find the photos that look like its own. The first pass over a \
-         large library takes a while. Turned off, what it described is kept.",
+        "Suggest photos and videos for tags",
+        "Glister describes each photo and video locally, on this computer, in the \
+         background, so that a tag can find those that look like its own. The first pass \
+         over a large library takes a while. Turned off, what it described is kept.",
         source.tag_suggestions_enabled(),
         false,
         move |on| store.set_tag_suggestions_enabled(on),

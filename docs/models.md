@@ -46,9 +46,18 @@ Tag suggestions describe each photo with the class token of DINOv2 ViT-S/14
 (384 values; short side to 256, bicubic, centre crop 224, ImageNet normalisation;
 `glister_faces::theme`). The model looks at the photo's thumbnail in the grid's cache, as
 its file shows it (unedited): the reduced copy made once for the grid and for this, rendered
-and cached by the pass when the grid has not shown the photo yet. A photo is suggested for a
-tag when the mean similarity of its three closest tagged photos reaches 0.7; the tag needs
-three tagged photos.
+and cached by the pass when the grid has not shown the photo yet.
+
+A video is described by the frames along it, one vector each: one frame for every 5 s of
+it, one at least and 24 at most, each the keyframe at the middle of its stretch
+(`glister_media::video_frames`). The frames are not kept, only their vectors. A video is
+offered for a tag when any of its frames looks like the tag, and counts as one example of
+its tag, by its closest frame.
+
+An item is suggested for a tag when the mean similarity of its three closest tagged items
+reaches 0.7; the tag needs three tagged items described. A vector is stored as 384 signed
+bytes, scaled so that its largest value is 127 or -127 (`item_themes`), and compared as it
+is stored.
 
 | Role | File | Size | SHA-256 | Licence |
 |---|---|---|---|---|
@@ -58,8 +67,8 @@ Source: [onnx-community/dinov2-small](https://huggingface.co/onnx-community/dino
 at revision `8b1f705a3a7f6f062f6bdd21986c1583d3ef105d`, file `onnx/model.onnx`, an ONNX
 export of Meta's [facebook/dinov2-small](https://huggingface.co/facebook/dinov2-small)
 ([DINOv2](https://github.com/facebookresearch/dinov2), Apache-2.0). Its identity in the
-database is `dinov2-small`: another file gets another identity, and the photos are
-described again.
+database is `dinov2-small`: another file gets another identity, and the photos and videos
+are described again.
 
 ## Runtime
 

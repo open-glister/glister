@@ -306,8 +306,8 @@ impl CollectionPage {
                 ),
                 Some(Collection::TagSuggestions(_)) => (
                     "No suggestions",
-                    "Glister suggests photos that look like at least three with this tag. \
-                     It looks at new photos in the background, at the pace set in \
+                    "Glister suggests photos and videos that look like at least three with \
+                     this tag. It looks at new ones in the background, at the pace set in \
                      Settings → Background work.",
                 ),
                 Some(Collection::Trash) => (

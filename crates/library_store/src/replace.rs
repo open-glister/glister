@@ -219,7 +219,7 @@ pub(crate) fn forget_looks(
         [&items],
     )?;
     transaction.execute(
-        "DELETE FROM photo_themes WHERE item_id IN rarray(?1)",
+        "DELETE FROM item_themes WHERE item_id IN rarray(?1)",
         [&items],
     )?;
     Ok(())

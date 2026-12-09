@@ -2898,12 +2898,12 @@ impl LibrarySource for StoreSource {
             return Box::pin(std::future::ready(Ok(Vec::new())));
         };
         let read = self.with_store("read the tag", move |store| {
-            Ok((store.tag_items(tag)?, themes::vectors(store)?))
+            Ok((store.tag_items(tag)?, themes::described(store)?))
         });
         Box::pin(async move {
-            let (members, vectors) = read.await?;
+            let (members, described) = read.await?;
             on_thread("glister-suggestions", move || {
-                themes::suggestions(&members, vectors)
+                themes::suggestions(&members, &described)
                     .into_iter()
                     .map(item_id)
                     .collect()

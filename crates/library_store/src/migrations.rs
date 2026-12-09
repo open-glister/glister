@@ -17,7 +17,7 @@ use rusqlite::{Connection, Transaction};
 
 use crate::{
     StoreError, StoreResult,
-    schema::{SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL},
+    schema::{SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL},
 };
 
 struct Migration {
@@ -54,9 +54,56 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V4_SQL,
         then: None,
     },
+    Migration {
+        version: 5,
+        description: "themes of videos, in bytes",
+        sql: SCHEMA_V5_SQL,
+        then: Some(themes_in_bytes),
+    },
 ];
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 4;
+/// Migration 5, after its SQL: each photo's theme in `photo_themes`, 384
+/// little-endian f32, goes to `item_themes` as 384 signed bytes, the
+/// largest value at 127 or -127; a photo that could not be decoded stays
+/// so. A vector without a direction (all zeros, or not numbers) is left
+/// out: its photo is described again.
+fn themes_in_bytes(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
+    {
+        let mut read = transaction.prepare("SELECT item_id, embedder, vector FROM photo_themes")?;
+        let mut write = transaction
+            .prepare("INSERT INTO item_themes (item_id, embedder, vectors) VALUES (?1, ?2, ?3)")?;
+        let mut rows = read.query([])?;
+        while let Some(row) = rows.next()? {
+            let (item, embedder): (i64, String) = (row.get(0)?, row.get(1)?);
+            let vector: Option<Vec<u8>> = row.get(2)?;
+            let bytes = match vector {
+                None => None,
+                Some(vector) => {
+                    let values: Vec<f32> = vector
+                        .chunks_exact(4)
+                        .map(|value| f32::from_le_bytes([value[0], value[1], value[2], value[3]]))
+                        .collect();
+                    let largest = values
+                        .iter()
+                        .fold(0.0_f32, |largest, value| largest.max(value.abs()));
+                    if !(largest > 0.0 && largest.is_finite()) {
+                        continue;
+                    }
+                    Some(
+                        values
+                            .iter()
+                            .map(|value| (value / largest * 127.0).round() as i8 as u8)
+                            .collect::<Vec<u8>>(),
+                    )
+                }
+            };
+            write.execute(rusqlite::params![item, embedder, bytes])?;
+        }
+    }
+    transaction.execute_batch("DROP TABLE photo_themes;")
+}
+
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 5;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -252,11 +299,11 @@ mod tests {
                 "file_moves",
                 "file_replacements",
                 "item_tags",
+                "item_themes",
                 "library",
                 "media_items",
                 "persons",
                 "photo_edits",
-                "photo_themes",
                 "picture_signatures",
                 "places",
                 "preferences",
@@ -418,6 +465,59 @@ mod tests {
         assert_eq!(store.tag_suggestions_enabled(), Ok(false));
         store.set_tag_suggestions_enabled(true).expect("on");
         assert_eq!(store.tag_suggestions_enabled(), Ok(true));
+    }
+
+    #[test]
+    fn a_version_4_library_upgrades_keeping_the_photos_described() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 4).expect("version 4");
+        // A photo described, one that could not be decoded, one whose
+        // vector has no direction, and a video.
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (id, kind, relative_path, file_size, mime_type, \
+                    imported_at_unix, orientation, edited, file_facts_read) VALUES \
+                    (1, 0, X'61', 10, 'image/jpeg', 0, 1, 0, 1), \
+                    (2, 0, X'62', 10, 'image/jpeg', 0, 1, 0, 1), \
+                    (3, 0, X'63', 10, 'image/jpeg', 0, 1, 0, 1), \
+                    (4, 1, X'64', 10, 'video/mp4', 0, 1, 0, 1); \
+                 INSERT INTO photo_themes (item_id, embedder, vector) VALUES \
+                    (2, 'one', NULL), (3, 'one', zeroblob(1536));",
+            )
+            .expect("insert");
+        // Unit length: 0.6 and -0.8, then zeros.
+        let mut vector = vec![0.0_f32; crate::THEME_VALUES];
+        (vector[0], vector[1]) = (0.6, -0.8);
+        let stored: Vec<u8> = vector
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        connection
+            .execute(
+                "INSERT INTO photo_themes (item_id, embedder, vector) VALUES (1, 'one', ?1)",
+                [stored],
+            )
+            .expect("insert a theme");
+
+        let store = crate::LibraryStore::from_connection(connection, None).expect("upgrade");
+
+        assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
+        assert!(!tables(&store.connection).contains(&"photo_themes".to_owned()));
+        let id = |value| glister_domain::MediaItemId::new(value).expect("id");
+        // The same direction, to a byte's precision.
+        let mut kept = vec![0_u8; crate::THEME_VALUES];
+        (kept[0], kept[1]) = (95, -127_i8 as u8);
+        assert_eq!(store.theme_vectors("one"), Ok(vec![(id(1), kept)]));
+        // The photo described and the undecodable one are not described
+        // again; the one without a direction is, and the video for the
+        // first time.
+        let pending: Vec<_> = store
+            .items_without_theme("one")
+            .expect("list")
+            .iter()
+            .map(|file| file.id)
+            .collect();
+        assert_eq!(pending, [id(4), id(3)]);
     }
 
     #[test]

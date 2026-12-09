@@ -587,6 +587,23 @@ DROP TABLE shotwell_items;
 UPDATE media_items SET edited = edited & ~16 WHERE edited & 16 <> 0;
 "#;
 
+/// Migration 5: a video has themes too, one for each frame looked at, and
+/// a vector is kept in a quarter of the space (#120, `crate::themes`).
+/// `migrations::themes_in_bytes` then moves `photo_themes` into it.
+pub(crate) const SCHEMA_V5_SQL: &str = r#"
+-- What an item shows (glister_faces::theme), by `embedder`: one vector for
+-- a photo, one for each frame looked at in a video
+-- (glister_media::video_frames), in the video's order. A vector is 384
+-- signed bytes, its values scaled so that the largest is 127 or -127:
+-- only its direction counts. NULL when the file cannot be decoded.
+-- Machine state, made again when the file changes or the model does.
+CREATE TABLE item_themes (
+    item_id INTEGER PRIMARY KEY REFERENCES media_items (id) ON DELETE CASCADE,
+    embedder TEXT NOT NULL,
+    vectors BLOB CHECK (vectors IS NULL OR (length(vectors) > 0 AND length(vectors) % 384 = 0))
+);
+"#;
+
 /// Migration 2: the edits made in Glister (`crate::photo_edits`).
 pub(crate) const SCHEMA_V2_SQL: &str = r#"
 -- A photo's edits made in Glister, in the form Shotwell stores its own

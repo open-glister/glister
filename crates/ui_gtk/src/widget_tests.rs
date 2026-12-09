@@ -3022,7 +3022,11 @@ fn a_tag_says_that_suggestions_are_off_instead_of_offering_them() {
     library.tags.create("Cars", None, &all[..3]).expect("Cars");
     let (window, root) = small_window(Rc::clone(&library));
 
-    turn_off_in_settings(&window, Tab::Recognition, "Suggest photos for tags");
+    turn_off_in_settings(
+        &window,
+        Tab::Recognition,
+        "Suggest photos and videos for tags",
+    );
     assert!(!library.tag_suggestions.get());
     choose_in_sidebar(&root, "Cars");
     assert!(header_button(&root, "Find suggestions").is_none());
@@ -3049,7 +3053,11 @@ fn turning_suggestions_off_over_a_tag_closes_its_suggestions() {
     run_for(Duration::from_millis(100));
 
     // Settings opens over the suggestions, which follow it.
-    turn_off_in_settings(&window, Tab::Recognition, "Suggest photos for tags");
+    turn_off_in_settings(
+        &window,
+        Tab::Recognition,
+        "Suggest photos and videos for tags",
+    );
     assert!(header_button(&root, "Find suggestions").is_none());
     assert!(header_button(&root, "Suggestions are off").is_some());
     assert!(label_shown(&root, "Cars"), "back on the tag");

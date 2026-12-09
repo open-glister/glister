@@ -3,7 +3,7 @@
 
 //! `glister-themes-worker --model FILE --thumbnails DIR [--threads N]`
 //!
-//! Describes photos for tag suggestions at idle CPU and I/O priority,
+//! Describes photos and videos for tag suggestions at idle CPU and I/O priority,
 //! away from the window: the models and what decoding allocates live
 //! here, and go back to the system when the pass ends and this exits.
 //! Each line of stdin is a [`Describe`], answered on stdout with one
@@ -101,14 +101,32 @@ fn describe(
     if !request.path.is_file() {
         return Theme::Unread;
     }
-    // From its cached thumbnail, rendered now if the grid has not yet:
-    // one decode for the grid and this.
-    let described = thumbnails
-        .unedited_picture(&request.key, &request.path, &gio::Cancellable::new())
+    let cancellable = gio::Cancellable::new();
+    let described = if request.video {
+        // A vector for each frame along it, each frame let go once
+        // described. One that fails leaves the video for another time.
+        let mut vectors = Ok(Vec::new());
+        glister_media::video_frames(&request.path, &cancellable, |frame| {
+            if let Ok(described) = &mut vectors {
+                match embedder.embed(&frame) {
+                    Ok(vector) => described.push(vector.as_slice().to_vec()),
+                    Err(error) => vectors = Err(error),
+                }
+            }
+        })
         .map_err(FaceError::Decode)
-        .and_then(|picture| embedder.embed(&picture));
+        .and(vectors)
+    } else {
+        // From its cached thumbnail, rendered now if the grid has not
+        // yet: one decode for the grid and this.
+        thumbnails
+            .unedited_picture(&request.key, &request.path, &cancellable)
+            .map_err(FaceError::Decode)
+            .and_then(|picture| embedder.embed(&picture))
+            .map(|vector| vec![vector.as_slice().to_vec()])
+    };
     match described {
-        Ok(vector) => Theme::Vector(vector.as_slice().to_vec()),
+        Ok(vectors) => Theme::Vectors(vectors),
         Err(FaceError::Decode(ThumbnailError::Decode(_))) => Theme::Undecodable,
         Err(FaceError::Decode(_)) => Theme::Unread,
         Err(error) => {

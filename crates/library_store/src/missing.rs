@@ -90,7 +90,7 @@ impl LibraryStore {
             [&moved_ids],
         )?;
         transaction.execute(
-            "DELETE FROM photo_themes WHERE item_id IN rarray(?1)",
+            "DELETE FROM item_themes WHERE item_id IN rarray(?1)",
             [&moved_ids],
         )?;
         transaction.commit()?;

@@ -1838,6 +1838,52 @@
   finding; it proposed the table scan and the batches above. gpt-6.2-astra's audit stopped at
   its usage limit. `agy` over SSH ignores the keyring: run it with `SSH_CONNECTION`,
   `SSH_CLIENT` and `SSH_TTY` unset to use the machine's own sign-in.
+- 2026-12-09: tag suggestions for videos (#120), schema v5. A video is described by the frames
+  along it: one for every 5 s, 1 to 24, each the keyframe at the middle of its stretch, in one
+  GStreamer pipeline (`glister_media::video_frames`), in the themes worker; the frames are not
+  kept, only their vectors. Measured on a real library (aggregates only; laptop, on AC,
+  balanced, load average 2 to 6, hardware decoding): opening a video takes 80-115 ms, a
+  keyframe 10-36 ms (4K: 35), an exact frame 75-110; the worker takes 271 ms a video with 8
+  threads (6 frames a video, 45 ms a frame all in) and 781 ms with one. Why several frames: in
+  64 % of the videos of two frames or more, a frame is below 0.7 to the poster frame. Tagged
+  videos ranked against their tag's photos (area under the curve): 0.917 with the poster frame,
+  0.928 with the mean of the frames, 0.933 with the best of a frame every 10 s, 0.940 with the
+  best of a frame every 5 s; photos among photos, 0.943.
+  The rule: an item is scored by its best vector, and each tagged item counts once among the
+  three closest, by its own closest vector (gpt-6.2-astra's point on the design). Counting
+  each vector instead let one tagged video's frames be the three examples: per item, videos
+  rank 0.954 instead of 0.946 with a quarter fewer untagged videos offered, photos 0.986
+  instead of 0.985.
+  Storage, the maintainer's choice of three measured: a vector is 384 signed bytes, its largest
+  value at 127 or -127, in `item_themes`, instead of 1,536 bytes of f32 in `photo_themes`: a
+  quarter of the space, for photos too. Two photos' similarity moves by 0.0004 on average and
+  0.003 at worst; 0.2 % of the offers differ, and the 200 shown for a tag are 99.8 % the same
+  (16-bit floats: 0.02 %). Migration 5 converts the stored vectors (`themes_in_bytes`): on a
+  copy of a real library every vector is kept, 0.9999 to its original at worst, and the upgrade
+  takes 1.05 s with the copy it keeps. The database file does not shrink by itself: the pages
+  freed are used again, and nothing compacts the live file. Fewer frames, measured and not
+  chosen: every 10 s and 12 at most keeps 55 % of the vectors and ranks the same, but offers
+  13 % fewer of a tag's own videos.
+  "Find suggestions" compares the bytes as stored, written so that the compiler multiplies
+  eight values at a time on any x86-64 (25 ns a pair of vectors; 43 ns widening first; f32 20 ns
+  over four times the memory), and its threads take the candidates in blocks of 256: equal
+  shares put every video in one thread's share (1.3 s). `suggestions_at_scale`, 50,000 photos
+  of which 2,600 tagged: 400-426 ms before, 287-291 after; with 2,000 videos of 6 frames, 100
+  of them tagged: 498-510 ms. Reading the vectors of a real library: 24 ms instead of about 100.
+  Failures: a timeout, or a file GStreamer cannot open or read (its resource errors), leaves
+  the video for another pass; any other error records it as undecodable, as a photo's does.
+  Review: gpt-6.2-astra high, on the workstation, one round: 1 fix (a file that could not be
+  read was recorded as undecodable), 1 declined (32 long videos in one batch, at one thread,
+  delay turning suggestions off by up to two minutes of idle-priority work).
+  32b09cc's vectors, checked on a real library against the stored ones: a tag's own hidden
+  photos rank 0.943 with stored vectors, 0.942 new or mixed; a new photo against stored
+  examples is offered 7 % less often, at the edge of the threshold, and as often when all are
+  new. Nothing is described again.
+  Not measured: machines without hardware decoding; several worker threads opening a hardware
+  decoder at once on other graphics cards (8 at once are fine here). Not tried: scaling the
+  frames in the pipeline (a frame costs 143 ms all in on one thread, 75 of them the model).
+  For #80, the model tooling is in `target/model-tools` (uv, Python 3.12, onnx, onnxruntime
+  1.23.2, the version Debian ships).
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
