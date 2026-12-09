@@ -44,8 +44,11 @@ the old ones.
 
 Tag suggestions describe each photo with the class token of DINOv2 ViT-S/14
 (384 values; short side to 256, bicubic, centre crop 224, ImageNet normalisation;
-`glister_faces::theme`). A photo is suggested for a tag when the mean similarity of its
-three closest tagged photos reaches 0.7; the tag needs three tagged photos.
+`glister_faces::theme`). The model looks at the photo's thumbnail in the grid's cache, as
+its file shows it (unedited): the reduced copy made once for the grid and for this, rendered
+and cached by the pass when the grid has not shown the photo yet. A photo is suggested for a
+tag when the mean similarity of its three closest tagged photos reaches 0.7; the tag needs
+three tagged photos.
 
 | Role | File | Size | SHA-256 | Licence |
 |---|---|---|---|---|

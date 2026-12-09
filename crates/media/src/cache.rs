@@ -145,14 +145,11 @@ impl ThumbnailCache {
     }
 
     /// The picture at `path`, upright and unedited, at the cached size, for
-    /// the background jobs that look at a reduced copy (Duplicates'
-    /// signatures, tags' themes): its thumbnail cached under `key` when it
-    /// was made from this version of the file, else one rendered now.
-    ///
-    /// `None` for a JPEG, which decodes in process at a reduced DCT scale
-    /// as fast as this would read the cache. Anything else (a HEIC, a PNG)
-    /// decodes at full size however small the copy asked: once per photo
-    /// for the grid and these jobs together, not once each.
+    /// the background jobs that look at a reduced copy (tags' themes, and
+    /// Duplicates' signatures of pictures other than JPEGs): its thumbnail
+    /// cached under `key` when it was made from this version of the file,
+    /// else one rendered now, as the grid renders it. A photo is decoded
+    /// once for the grid and these jobs together, not once each.
     ///
     /// A rendered copy is cached only when `key` has no thumbnail at all,
     /// even one written meanwhile: one made with the photo's edits shares
@@ -162,16 +159,10 @@ impl ThumbnailCache {
         key: &str,
         path: &Path,
         cancellable: &gio::Cancellable,
-    ) -> Result<Option<Thumbnail>, ThumbnailError> {
-        let mut head = [0; 3];
-        if io::Read::read_exact(&mut fs::File::open(path)?, &mut head).is_ok()
-            && crate::jpeg::is_jpeg(&head)
-        {
-            return Ok(None);
-        }
+    ) -> Result<Thumbnail, ThumbnailError> {
         let fingerprint = SourceFingerprint::of(path)?;
         if let Some(image) = self.load(key, fingerprint) {
-            return Ok(Some(image));
+            return Ok(image);
         }
         let rendered = thumbnail::render_photo(path, cancellable)?;
         // Read back through the cache's JPEG, as a later call would read
@@ -182,7 +173,7 @@ impl ThumbnailCache {
         // A failed store (disk full, read-only cache) only costs the grid
         // its own render later.
         let _ = self.write(key, &jpeg, Existing::Keep);
-        Ok(Some(image))
+        Ok(image)
     }
 
     /// Forgets `key` (its item left the library).
@@ -335,13 +326,15 @@ mod tests {
                 .expect("picture")
         };
 
-        // A JPEG decodes faster in process: nothing read, nothing cached.
-        assert!(picture("jpeg", &write("jpg")).is_none());
-        assert!(!cache.path_for("jpeg").exists());
+        // A JPEG is rendered and cached as the grid's thumbnail.
+        let jpeg = write("jpg");
+        let rendered = picture("jpeg", &jpeg);
+        let fingerprint = SourceFingerprint::of(&jpeg).expect("fingerprint");
+        assert_eq!(cache.load("jpeg", fingerprint), Some(rendered));
 
         // A HEIC is rendered upright, cached, then read from the cache.
         let heic = write("heic");
-        let rendered = picture("heic", &heic).expect("rendered");
+        let rendered = picture("heic", &heic);
         assert_eq!((rendered.width, rendered.height), (64, 128));
         let fingerprint = SourceFingerprint::of(&heic).expect("fingerprint");
         // The same pixels as the cache gives back.
@@ -354,7 +347,7 @@ mod tests {
         cache.store("heic", fingerprint, &marked).expect("store");
         assert_eq!(
             picture("heic", &heic),
-            Some(cache.load("heic", fingerprint).expect("hit"))
+            cache.load("heic", fingerprint).expect("hit")
         );
 
         // A thumbnail made with the photo's edits is left in place.
@@ -363,7 +356,7 @@ mod tests {
             ..fingerprint
         };
         cache.store("edited", edited, &marked).expect("store");
-        let unedited = picture("edited", &heic).expect("rendered");
+        let unedited = picture("edited", &heic);
         assert_eq!((unedited.width, unedited.height), (64, 128));
         assert!(cache.load("edited", edited).is_some());
         assert!(cache.load("edited", fingerprint).is_none());

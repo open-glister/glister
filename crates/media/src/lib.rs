@@ -44,8 +44,8 @@ mod tests;
 pub use cache::{SourceFingerprint, ThumbnailCache};
 pub use edited::{Edited, EditingPhoto, FaceFrames, Fractions, to_stored, to_upright};
 pub use perceptual::{
-    MAX_CELL_DIFFERENCE, SIGNATURE_BYTES, Signature, picture_signature, signature_of,
-    signatures_match,
+    MAX_CELL_DIFFERENCE, SIGNATURE_BYTES, Signature, photo_signature, picture_signature,
+    signature_of, signatures_match,
 };
 pub use pool::{MediaKind, PoolConfig, ThumbnailPool, ThumbnailResult, ThumbnailTicket};
 pub use thumbnail::{

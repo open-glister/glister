@@ -5,7 +5,9 @@
 //! and the photos that look like a tag's own.
 //!
 //! The [`Describer`] gives each photo out of the Trash a theme vector
-//! (`glister_faces::theme`), newest first, in a `glister-themes-worker`
+//! (`glister_faces::theme`), from its thumbnail in the grid's cache
+//! (rendered and cached if the grid has not yet), newest first, in a
+//! `glister-themes-worker`
 //! process that lives as long as the pass: what the models and the
 //! decoding held goes back to the system with it. The worker runs as
 //! many threads as "Settings → Background work" gives, read again before
@@ -36,7 +38,10 @@ use std::{
 };
 
 use glister_domain::MediaItemId;
-use glister_faces::theme::{self, Describe, Described, THEME_EMBEDDER_ID, Theme};
+use glister_faces::{
+    Embedding,
+    theme::{self, Describe, Described, THEME_EMBEDDER_ID, Theme},
+};
 use glister_library_store::{LibraryStore, StoreResult, UnreadFile};
 use glister_media::ThumbnailCache;
 
@@ -72,7 +77,7 @@ pub(crate) struct Describer {
     /// The model file, once known.
     model: Arc<Mutex<Option<PathBuf>>>,
     stop: Arc<AtomicBool>,
-    /// The grid's thumbnails, which describe a picture other than a JPEG.
+    /// The grid's thumbnails: a photo is described from its own.
     thumbnails: ThumbnailCache,
 }
 
@@ -324,7 +329,7 @@ impl Drop for Worker {
 /// Takes a while on a large tag: never on the library's thread.
 pub(crate) fn suggestions(
     members: &[MediaItemId],
-    vectors: Vec<(MediaItemId, Vec<f32>)>,
+    vectors: Vec<(MediaItemId, Embedding)>,
 ) -> Vec<MediaItemId> {
     let members: std::collections::HashSet<MediaItemId> = members.iter().copied().collect();
     let (examples, candidates): (Vec<_>, Vec<_>) = vectors
@@ -334,14 +339,18 @@ pub(crate) fn suggestions(
 }
 
 /// The theme vectors to match tags against ([`suggestions`]).
-pub(crate) fn vectors(store: &LibraryStore) -> StoreResult<Vec<(MediaItemId, Vec<f32>)>> {
-    store.theme_vectors(THEME_EMBEDDER_ID)
+pub(crate) fn vectors(store: &LibraryStore) -> StoreResult<Vec<(MediaItemId, Embedding)>> {
+    let vectors = store.theme_vectors(THEME_EMBEDDER_ID)?;
+    Ok(vectors
+        .into_iter()
+        .map(|(id, vector)| (id, Embedding::from_stored(vector)))
+        .collect())
 }
 
 /// `candidates` alike enough to `examples`, most alike first.
 fn rank(
-    examples: &[(MediaItemId, Vec<f32>)],
-    candidates: &[(MediaItemId, Vec<f32>)],
+    examples: &[(MediaItemId, Embedding)],
+    candidates: &[(MediaItemId, Embedding)],
 ) -> Vec<MediaItemId> {
     if examples.len() < MIN_EXAMPLES {
         return Vec::new();
@@ -372,10 +381,10 @@ fn rank(
 }
 
 /// The mean of `vector`'s [`CLOSEST`] best similarities to `examples`.
-fn closeness(vector: &[f32], examples: &[(MediaItemId, Vec<f32>)]) -> f32 {
+fn closeness(vector: &Embedding, examples: &[(MediaItemId, Embedding)]) -> f32 {
     let mut best = [f32::NEG_INFINITY; CLOSEST];
     for (_, example) in examples {
-        let similarity: f32 = vector.iter().zip(example).map(|(a, b)| a * b).sum();
+        let similarity = vector.similarity(example);
         if similarity > best[CLOSEST - 1] {
             best[CLOSEST - 1] = similarity;
             best.sort_by(|a, b| b.total_cmp(a));
@@ -393,11 +402,11 @@ mod tests {
     }
 
     /// A unit vector at `angle` radians in the first plane.
-    fn at(angle: f32) -> Vec<f32> {
+    fn at(angle: f32) -> Embedding {
         let mut vector = vec![0.0; 384];
         vector[0] = angle.cos();
         vector[1] = angle.sin();
-        vector
+        Embedding::from_stored(vector)
     }
 
     #[test]
@@ -418,5 +427,38 @@ mod tests {
         assert_eq!(rank(&examples, &candidates), [id(13), id(11), id(10)]);
         // Too few examples: nothing.
         assert_eq!(rank(&examples[..2], &candidates), Vec::new());
+    }
+
+    /// "Find suggestions" on a large tag at the reference scale: 50,000
+    /// photos described, 2,600 of them carrying the tag. Prints its time:
+    /// `cargo test --release -p glister-app suggestions_at_scale -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement; run in release with --nocapture"]
+    fn suggestions_at_scale() {
+        const PHOTOS: i64 = 50_000;
+        const TAGGED: i64 = 2_600;
+        // A small deterministic generator (xorshift64*).
+        let mut state = 7_u64;
+        let mut signed = move || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            let bits = state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 40;
+            bits as f32 / (1_u64 << 23) as f32 - 1.0
+        };
+        let vectors: Vec<_> = (1..=PHOTOS)
+            .map(|photo| {
+                let vector = (0..384).map(|_| signed()).collect();
+                (id(photo), Embedding::normalized(vector).expect("non-zero"))
+            })
+            .collect();
+        let members: Vec<_> = (1..=TAGGED).map(|photo| id(photo * 19)).collect();
+        let started = Instant::now();
+        let found = suggestions(&members, vectors);
+        println!(
+            "{PHOTOS} photos, {TAGGED} tagged: {} suggested in {:.0} ms",
+            found.len(),
+            started.elapsed().as_secs_f64() * 1000.0
+        );
     }
 }

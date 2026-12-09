@@ -273,11 +273,22 @@ fn a_file_and_its_thumbnail_match_through_the_decoders() {
 
     let cancellable = gio::Cancellable::new();
     let signature = |path: &Path| picture_signature(path, &cancellable).expect("signature");
-    let full = signature(&full);
-    assert!(signatures_match(&full, &signature(&thumbnail)));
+    let original = signature(&full);
+    assert!(signatures_match(&original, &signature(&thumbnail)));
     // Through glycin's sandbox: the same.
-    assert!(signatures_match(&full, &signature(&png)));
-    assert!(!signatures_match(&full, &signature(&burst)));
+    assert!(signatures_match(&original, &signature(&png)));
+    assert!(!signatures_match(&original, &signature(&burst)));
+
+    // In the library, a JPEG is signed from its original and nothing is
+    // cached; any other picture from its thumbnail, cached for the grid.
+    let thumbnails = ThumbnailCache::new(dir.path().join("cache"));
+    let signed = |key: &str, path: &Path| {
+        photo_signature(&thumbnails, key, path, &cancellable).expect("signature")
+    };
+    assert_eq!(signed("jpeg", &full), original);
+    assert!(!thumbnails.path_for("jpeg").exists());
+    assert!(signatures_match(&original, &signed("png", &png)));
+    assert!(thumbnails.path_for("png").exists());
 }
 
 #[test]

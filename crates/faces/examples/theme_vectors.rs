@@ -4,8 +4,10 @@
 //! Computes theme vectors for a list of photos, for calibrating tag
 //! suggestions on aggregate statistics.
 //!
-//! `theme_vectors MODEL OUTPUT WORKERS < list`, where each line of the
-//! list is `id<TAB>path`. Writes, for each photo described, its id as a
+//! `theme_vectors MODEL OUTPUT WORKERS THUMBNAILS < list`, where each line
+//! of the list is `id<TAB>path` and THUMBNAILS a folder that caches the
+//! photos' thumbnails under their ids, as the application's does: a photo
+//! is described from its thumbnail. Writes, for each photo described, its id as a
 //! little-endian i64 then its 384 little-endian f32. Prints only counts
 //! and timings, never a path.
 
@@ -16,13 +18,15 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 
 use glister_faces::theme::ThemeEmbedder;
+use glister_media::ThumbnailCache;
 
 fn main() {
     let arguments: Vec<String> = std::env::args().collect();
-    let [_, model, output, workers] = arguments.as_slice() else {
-        eprintln!("usage: theme_vectors MODEL OUTPUT WORKERS < list");
+    let [_, model, output, workers, thumbnails] = arguments.as_slice() else {
+        eprintln!("usage: theme_vectors MODEL OUTPUT WORKERS THUMBNAILS < list");
         std::process::exit(2);
     };
+    let thumbnails = ThumbnailCache::new(PathBuf::from(thumbnails));
     let workers: usize = workers.parse().expect("WORKERS is a number");
     let model = PathBuf::from(model);
     // Paths are bytes: Linux file names need not be UTF-8.
@@ -44,13 +48,18 @@ fn main() {
     let threads: Vec<_> = (0..workers)
         .map(|_| {
             let (queue, results, model) = (queue.clone(), results.clone(), model.clone());
+            let thumbnails = thumbnails.clone();
             std::thread::spawn(move || {
                 let mut embedder = ThemeEmbedder::new(&model, 1).expect("the model loads");
                 loop {
                     let Some((id, path)) = queue.lock().expect("queue").next() else {
                         break;
                     };
-                    let result = embedder.embed_file(&path).map(|vector| (id, vector));
+                    let result = thumbnails
+                        .unedited_picture(&id.to_string(), &path, &gio::Cancellable::new())
+                        .map_err(glister_faces::FaceError::Decode)
+                        .and_then(|picture| embedder.embed(&picture))
+                        .map(|vector| (id, vector));
                     if results.send(result).is_err() {
                         break;
                     }

@@ -101,14 +101,12 @@ fn describe(
     if !request.path.is_file() {
         return Theme::Unread;
     }
-    // A picture other than a JPEG from its cached thumbnail: one decode
-    // for the grid, Duplicates and this.
-    let cancellable = gio::Cancellable::new();
-    let described = match thumbnails.unedited_picture(&request.key, &request.path, &cancellable) {
-        Ok(Some(picture)) => embedder.embed(&picture),
-        Ok(None) => embedder.embed_file(&request.path),
-        Err(error) => Err(FaceError::Decode(error)),
-    };
+    // From its cached thumbnail, rendered now if the grid has not yet:
+    // one decode for the grid and this.
+    let described = thumbnails
+        .unedited_picture(&request.key, &request.path, &gio::Cancellable::new())
+        .map_err(FaceError::Decode)
+        .and_then(|picture| embedder.embed(&picture));
     match described {
         Ok(vector) => Theme::Vector(vector.as_slice().to_vec()),
         Err(FaceError::Decode(ThumbnailError::Decode(_))) => Theme::Undecodable,

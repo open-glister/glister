@@ -18,7 +18,7 @@
 //! DCT scale ([`picture_signature`]). Any other picture decodes at full
 //! size in glycin's sandbox however small the copy asked (a HEIC costs
 //! hundreds of milliseconds), so Duplicates signs it from its cached
-//! thumbnail, unedited (`ThumbnailCache::unedited_picture`), rendering and
+//! thumbnail, unedited ([`photo_signature`]), rendering and
 //! caching one if needed: 1 level from its original's signature in every
 //! test scene, the next frame of a burst still 5 or more away.
 //!
@@ -47,9 +47,12 @@
 //! told from a copy by any signature this coarse; Duplicates leaves the
 //! decision to the user.
 
-use std::path::Path;
+use std::{fs, io, path::Path};
 
-use crate::thumbnail::{Fit, Thumbnail, ThumbnailError, decode_original};
+use crate::{
+    ThumbnailCache, jpeg,
+    thumbnail::{Fit, Thumbnail, ThumbnailError, decode_original},
+};
 
 /// Cells across and down.
 pub const SIGNATURE_SIDE: usize = 16;
@@ -76,6 +79,24 @@ pub fn picture_signature(
 ) -> Result<Signature, ThumbnailError> {
     let image = decode_original(path, cancellable, Some(Fit::ShortEdge(DECODE_SHORT_EDGE)))?;
     Ok(signature_of(&image))
+}
+
+/// The signature of the library's photo at `path`, whose thumbnail
+/// `thumbnails` caches under `key`: a JPEG's from the original, as
+/// [`picture_signature`] gives it; any other picture's from its thumbnail,
+/// unedited ([`ThumbnailCache::unedited_picture`]).
+pub fn photo_signature(
+    thumbnails: &ThumbnailCache,
+    key: &str,
+    path: &Path,
+    cancellable: &gio::Cancellable,
+) -> Result<Signature, ThumbnailError> {
+    let mut head = [0; 3];
+    if io::Read::read_exact(&mut fs::File::open(path)?, &mut head).is_ok() && jpeg::is_jpeg(&head) {
+        return picture_signature(path, cancellable);
+    }
+    let picture = thumbnails.unedited_picture(key, path, cancellable)?;
+    Ok(signature_of(&picture))
 }
 
 /// Whether two signatures may be of copies of one picture: no cell differs

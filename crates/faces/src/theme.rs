@@ -5,6 +5,9 @@
 //! so that photos alike, a car, a meal, a speaker, have close vectors.
 //! Tag suggestions compare a photo with the photos already carrying a tag.
 //!
+//! A photo is described from its cached thumbnail, unedited
+//! (`glister_media::ThumbnailCache::unedited_picture`): the reduced copy
+//! the grid shows, made once for both, and all the model looks at.
 //! Preprocessing as the model's `preprocessor_config.json`: the short side
 //! resized to 256 pixels (bicubic), the centre 224 × 224 cropped, each
 //! channel scaled to 0..1 then normalised with ImageNet's mean and
@@ -34,8 +37,8 @@ pub struct Describe {
     /// As bytes: Linux file names need not be UTF-8.
     #[serde(with = "crate::protocol::path_bytes")]
     pub path: PathBuf,
-    /// The photo's key in the thumbnail cache, which describes a picture
-    /// other than a JPEG.
+    /// The photo's key in the thumbnail cache: it is described from its
+    /// thumbnail.
     pub key: String,
 }
 
@@ -95,14 +98,6 @@ impl ThemeEmbedder {
             session: crate::runtime::session(model, threads)?,
             input: Vec::new(),
         })
-    }
-
-    /// Decodes the photo at `path` (sandboxed, oriented, reduced) and
-    /// describes it.
-    pub fn embed_file(&mut self, path: &Path) -> Result<Embedding, FaceError> {
-        let image =
-            glister_media::decode_photo_reduced(path, &gio::Cancellable::new(), RESIZE_SHORT_EDGE)?;
-        self.embed(&image)
     }
 
     /// Describes a decoded, oriented image.

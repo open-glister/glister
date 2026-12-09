@@ -7,7 +7,7 @@
 //!
 //! The [`Signer`] decodes each photo not signed yet, newest first, at a
 //! reduced size (a picture other than a JPEG from its cached thumbnail,
-//! `ThumbnailCache::unedited_picture`), on a thread of its own at idle CPU
+//! `glister_media::photo_signature`), on a thread of its own at idle CPU
 //! and I/O priority, and
 //! stores the signatures in batches. The indexer asks it to run once it
 //! has read the files, so new imports are signed too, and tells the
@@ -145,12 +145,7 @@ fn signature(
         return None;
     }
     let key = thumbnail_key(item_id(file.id));
-    let signed = match thumbnails.unedited_picture(&key, &path, cancellable) {
-        Ok(Some(picture)) => Ok(glister_media::signature_of(&picture)),
-        Ok(None) => glister_media::picture_signature(&path, cancellable),
-        Err(error) => Err(error),
-    };
-    match signed {
+    match glister_media::photo_signature(thumbnails, &key, &path, cancellable) {
         Ok(signature) => Some((file.id, Some(signature))),
         Err(ThumbnailError::Decode(_)) => Some((file.id, None)),
         Err(ThumbnailError::Io(_) | ThumbnailError::Cancelled) => None,

@@ -1798,6 +1798,46 @@
 - 2026-12-08: Glister and Sustain point to each other: the same component (the other
   application's icon, a few words, a way there) on both websites, under Install, and in both
   READMEs, under Support. Each site styles it with its own colours.
+- 2026-12-09: performance pass, measured on the synthetic library (50,000 photos, 2,000
+  videos; release, laptop, on AC, balanced; load average 1 to 6, from this session's own jobs
+  only). Two changes, both to tag suggestions, no migration:
+  1. The pass describes every photo from its thumbnail in the grid's cache
+     (`ThumbnailCache::unedited_picture`, now for JPEGs too), rendered and cached when the grid
+     has not shown the photo yet. Since 1c87cad a JPEG was decoded at full size in glycin's
+     sandbox for the 224 pixels the model looks at. The worker alone, 480 JPEGs of 4 to 6 MB,
+     old and new run in turn, twice: with 8 threads 43.6-44.3 ms a photo before, 27.2-27.5
+     after with an empty cache and 34.1-34.3 with a full one; with 1 thread 143.8 before, 86.0
+     and 73.8 after. The vectors move a little: against the old ones, cosine 0.990 at the
+     median and 0.949 at worst on 8 public-domain photos (two different photos: 0.23 at the
+     median). The embedder keeps its identity, so the vectors already stored stay and are
+     compared with the new ones, as a HEIC's (from its thumbnail since c8b80fa) already was
+     with a JPEG's. A full pass now leaves every photo's thumbnail on disk (25 KB each here,
+     about 1.3 GB for 50,000), which the grid then reads instead of rendering. Duplicates'
+     signer is unchanged: its rule for a JPEG moved to `glister_media::photo_signature`.
+  2. "Find suggestions" compares vectors with `Embedding::similarity` (eight sums the compiler
+     vectorises) instead of one running sum: a tag of 2,600 photos among 50,000 described,
+     1,139-1,244 ms before, 396-456 after, on every processor (`suggestions_at_scale`, an
+     ignored test). Loading the 50,000 vectors takes about 100 ms more (sqlite3), unchanged.
+  Measured and left alone. DINOv2 on the processor does not scale with threads: 75 ms a photo
+  on one thread, 144 each on four threads of one 8-core cache domain and 280 each on eight
+  (27.8 and 28.6 photos a second), 105 each on 2 + 2 threads across the two domains; twelve
+  threads reach 43 a second. Shared prepacked weights (`with_prepacked_weights`) and one model
+  fed batches change nothing (30 a second at best); batches of 8 inside one-thread sessions
+  are worse (21 a second over 8 processes, against 40 one photo at a time). So more background
+  threads buy little here, and a full cache above is slower than an empty one because all
+  eight threads then sit in the model at once. A smaller model (#80) is what would move it,
+  for videos too (#120), whose poster frames are already in the same cache.
+  Everyday interactions under Xvfb, where only the processor-side landmarks count: favourite
+  2-3 ms; select all 1.7 ms; a tag's items 4.5 ms; search 20 ms; a rotation reads the timeline
+  again (47-61 ms on the library thread, 5 ms of grouping on the main loop), then the copies
+  twice (22-27 ms each), the heavy lists (48-58 ms) and the events (10-17 ms), all off the main
+  loop (#102: no change proposed). Reading the timeline as a table scan sorted afterwards
+  instead of walking its index would save about 20 ms of 60 (sqlite3 shell, rows printed): not
+  done, the read is off the main loop and the start within its budget. Not measured: anything
+  on the GPU (scrolling, #75). Review: Gemini 4 Neon (xhigh, through `agy`), one round, no
+  finding; it proposed the table scan and the batches above. gpt-6.2-astra's audit stopped at
+  its usage limit. `agy` over SSH ignores the keyring: run it with `SSH_CONNECTION`,
+  `SSH_CLIENT` and `SSH_TTY` unset to use the machine's own sign-in.
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.
