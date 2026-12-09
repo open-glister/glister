@@ -1893,7 +1893,8 @@
   identical, 15 % faster, up to 60 MB more memory in the face worker. 8-bit and 4-bit weights and
   integer arithmetic are ruled out (2.5 to 28 % of the offers change). Decided by the maintainer:
   the 0.1 % is accepted; the files are made by `tools/model-tools/shrink_weights.py` and published
-  once as the release `models-1`, where `cargo xtask fetch-models` gets them; new identities
+  once as release `1` of `open-glister/glister-models` (a repository of its own, so that Glister's
+  releases page lists only versions of Glister), where `cargo xtask fetch-models` gets them; new identities
   (`dinov2-small-f16`, `sface-2021dec-f16`), so an existing library describes its items and scans
   its faces again in the background, what the user said untouched. The release workflow now loads
   both models after installing the package, on amd64 and arm64. Not measured: that the files

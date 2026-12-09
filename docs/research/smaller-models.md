@@ -133,7 +133,7 @@ of the model: 19 ms, and an eighth of the memory.
    one machine. `f16` changes 0.08 % of the offers, all at the threshold, less than the storage of
    vectors does: accepted, for both models.
 2. **Where the files come from.** They are made here, not downloaded from their publishers. They
-   are published once as the assets of the release `models-1` of the project and pinned by their
+   are published once as release `1` of `open-glister/glister-models` and pinned by their
    hashes like the other files, so the build needs no Python.
 3. **Identity.** Another file is another identity, as `docs/models.md` says: `dinov2-small-f16`
    and `sface-2021dec-f16`. An existing library describes its photos and videos again and scans

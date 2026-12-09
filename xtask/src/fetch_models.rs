@@ -27,7 +27,7 @@ pub(crate) struct Asset {
 }
 
 /// Detector: OpenCV Zoo at a pinned commit, served from Git LFS. The two
-/// embedders: the project's own release `models-1`, where they are kept
+/// embedders: release `1` of `open-glister/glister-models`, where they are kept
 /// with their weights stored as 16-bit floats (`docs/models.md`). Photos:
 /// Wikimedia Commons
 /// originals.
@@ -41,13 +41,13 @@ const ASSETS: &[Asset] = &[
     Asset {
         directory: "models",
         file: "face_recognition_sface_2021dec_f16.onnx",
-        url: "https://github.com/open-glister/glister/releases/download/models-1/face_recognition_sface_2021dec_f16.onnx",
+        url: "https://github.com/open-glister/glister-models/releases/download/1/face_recognition_sface_2021dec_f16.onnx",
         sha256: "88f6a59e8eadfe4694091be9c72bf6d5fd1a2d29c1a9c0b96916316b4cd4db25",
     },
     Asset {
         directory: "models",
         file: "dinov2_small_f16.onnx",
-        url: "https://github.com/open-glister/glister/releases/download/models-1/dinov2_small_f16.onnx",
+        url: "https://github.com/open-glister/glister-models/releases/download/1/dinov2_small_f16.onnx",
         sha256: "4674886ab6e37eb6581bde639f999ad821f4178106820bc69da8d098d1fe79fd",
     },
     Asset {

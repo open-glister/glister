@@ -84,9 +84,10 @@ and the files are half the size (issue #80).
 
 - Made with `tools/model-tools/shrink_weights.py SOURCE.onnx DIR` (its `f16.onnx`), after
   `tools/model-tools/setup.sh`. The same source and the pinned tools give the same bytes.
-- Published once as the assets of the release
-  [`models-1`](https://github.com/open-glister/glister/releases/tag/models-1) of this
-  repository, where `cargo xtask fetch-models` downloads them.
+- Published once as release `1` of
+  [open-glister/glister-models](https://github.com/open-glister/glister-models), a repository of
+  its own so that Glister's releases list only versions of Glister. `cargo xtask fetch-models`
+  downloads them from there.
 - What it costs, measured against the sources (`docs/research/smaller-models.md`): about
   one suggestion or face pair in a thousand at a threshold changes side; the people model
   placed 1 face of 16,697 otherwise. The face worker uses up to 60 MB more memory.
