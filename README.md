@@ -27,6 +27,9 @@ Status: early alpha. The timeline, the viewer, People (face recognition, on your
 machine only), tags and their suggestions, events, albums, search, duplicates, phone
 and Shotwell imports work; camera raw files and a Flatpak do not yet. Debian packages
 for amd64 and arm64 are on the [releases page](https://github.com/open-glister/glister/releases).
+A package is about 130 MB, almost all of it the models that recognise faces and
+suggest tags: they come with Glister, so nothing is downloaded after you install
+it and your photos never leave your computer.
 See [the plan](docs/plan.html).
 
 ## Support
