@@ -28,13 +28,14 @@ Place names (/usr/share/glister/places.bin)
 
 Face models (/usr/share/glister/models/)
 
-    From OpenCV Zoo (https://github.com/opencv/opencv_zoo), unmodified.
+    From OpenCV Zoo (https://github.com/opencv/opencv_zoo).
 
-    face_recognition_sface_2021dec.onnx: SFace by Yaoyao Zhong, converted
-    to ONNX by Chengrui Wang, Apache License 2.0
-    (/usr/share/common-licenses/Apache-2.0).
+    face_recognition_sface_2021dec_f16.onnx: SFace by Yaoyao Zhong,
+    converted to ONNX by Chengrui Wang, Apache License 2.0
+    (/usr/share/common-licenses/Apache-2.0). Modified by the Glister
+    project: the weights are stored as 16-bit floats.
 
-    face_detection_yunet_2026may.onnx: YuNet, under the MIT licence:
+    face_detection_yunet_2026may.onnx: YuNet, unmodified, under the MIT licence:
 
     MIT License
 
@@ -58,10 +59,10 @@ Face models (/usr/share/glister/models/)
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
 
-Theme model (/usr/share/glister/models/dinov2_small.onnx)
+Theme model (/usr/share/glister/models/dinov2_small_f16.onnx)
 
     DINOv2 ViT-S/14 by Meta Platforms, Inc. and affiliates
     (https://github.com/facebookresearch/dinov2), as exported to ONNX by
-    onnx-community (https://huggingface.co/onnx-community/dinov2-small),
-    unmodified. Apache License 2.0
-    (/usr/share/common-licenses/Apache-2.0).
+    onnx-community (https://huggingface.co/onnx-community/dinov2-small).
+    Apache License 2.0 (/usr/share/common-licenses/Apache-2.0). Modified
+    by the Glister project: the weights are stored as 16-bit floats.

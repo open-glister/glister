@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! SFace embeddings (OpenCV Zoo, `face_recognition_sface_2021dec`, fp32).
+//! SFace embeddings (OpenCV Zoo, `face_recognition_sface_2021dec`, its
+//! weights stored as 16-bit floats and computed in fp32: `docs/models.md`).
 
 use std::path::Path;
 

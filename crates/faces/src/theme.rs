@@ -82,9 +82,9 @@ pub fn message<T: for<'de> Deserialize<'de>>(line: &str) -> Option<T> {
 
 /// Identifies the model and its preprocessing: vectors of different
 /// identifiers are not comparable.
-pub const THEME_EMBEDDER_ID: &str = "dinov2-small";
+pub const THEME_EMBEDDER_ID: &str = "dinov2-small-f16";
 /// The file of the model in the models directory.
-pub const THEME_MODEL_FILE: &str = "dinov2_small.onnx";
+pub const THEME_MODEL_FILE: &str = "dinov2_small_f16.onnx";
 /// Values in a theme vector.
 pub const THEME_DIMENSIONS: usize = 384;
 /// Side of the square the model sees.

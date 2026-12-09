@@ -58,6 +58,12 @@ def shrink(model, as_int8=frozenset(), as_f16=True):
             widen.append(helper.make_node("Cast", [tensor.name + "_f16"], [tensor.name], to=TensorProto.FLOAT))
         else:
             kept.append(tensor)
+    # Older models list their weights among the graph's inputs too: a
+    # weight that a node now produces is no input.
+    widened = {node.output[0] for node in widen}
+    inputs = [value for value in graph.input if value.name not in widened]
+    del graph.input[:]
+    graph.input.extend(inputs)
     nodes = widen + list(graph.node)
     del graph.initializer[:]
     graph.initializer.extend(kept)

@@ -4,7 +4,7 @@
 //! `cargo xtask fetch-models`: downloads the pinned face and theme models
 //! and the public-domain face test photos, and checks every file's SHA-256.
 //!
-//! Neither is committed: the models weigh 128 MB, and the photos are only
+//! Neither is committed: the models weigh 64 MB, and the photos are only
 //! test input. Sources and licences: `docs/models.md`. Files already
 //! present with the right hash are kept; a download is written beside its
 //! target and renamed into place only once verified. Needs `curl`.
@@ -26,8 +26,10 @@ pub(crate) struct Asset {
     pub(crate) sha256: &'static str,
 }
 
-/// Face models: OpenCV Zoo at a pinned commit, served from Git LFS. Theme
-/// model: Hugging Face at a pinned revision. Photos: Wikimedia Commons
+/// Detector: OpenCV Zoo at a pinned commit, served from Git LFS. The two
+/// embedders: the project's own release `models-1`, where they are kept
+/// with their weights stored as 16-bit floats (`docs/models.md`). Photos:
+/// Wikimedia Commons
 /// originals.
 const ASSETS: &[Asset] = &[
     Asset {
@@ -38,15 +40,15 @@ const ASSETS: &[Asset] = &[
     },
     Asset {
         directory: "models",
-        file: "face_recognition_sface_2021dec.onnx",
-        url: "https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_recognition_sface/face_recognition_sface_2021dec.onnx",
-        sha256: "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+        file: "face_recognition_sface_2021dec_f16.onnx",
+        url: "https://github.com/open-glister/glister/releases/download/models-1/face_recognition_sface_2021dec_f16.onnx",
+        sha256: "88f6a59e8eadfe4694091be9c72bf6d5fd1a2d29c1a9c0b96916316b4cd4db25",
     },
     Asset {
         directory: "models",
-        file: "dinov2_small.onnx",
-        url: "https://huggingface.co/onnx-community/dinov2-small/resolve/8b1f705a3a7f6f062f6bdd21986c1583d3ef105d/onnx/model.onnx",
-        sha256: "f22797eabf810a75e41de68d378541ebea372122b25c4ce3ef25ff618250c20a",
+        file: "dinov2_small_f16.onnx",
+        url: "https://github.com/open-glister/glister/releases/download/models-1/dinov2_small_f16.onnx",
+        sha256: "4674886ab6e37eb6581bde639f999ad821f4178106820bc69da8d098d1fe79fd",
     },
     Asset {
         directory: "test-images/faces",

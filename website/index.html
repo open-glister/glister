@@ -170,7 +170,8 @@
         <h3>Debian / Ubuntu<span class="muted">, native .deb (amd64 or arm64)</span></h3>
         <p>Installs on <strong>Debian testing (forky)</strong>, <strong>Debian unstable (sid)</strong> and <strong>Ubuntu 26.04</strong>. Debian 13 (trixie) and Ubuntu 24.04 are too old: they lack the ONNX runtime and image loaders Glister needs. There is no Flatpak yet.</p>
         <pre><code>sudo apt install ./glister_&lt;version&gt;_&lt;arch&gt;.deb</code></pre>
-        <p>The package is about 130 MB, and almost all of that is the models that recognise faces and suggest tags. They come with Glister so that nothing is downloaded after you install it and your photos never leave your computer. Without them, Glister would be about 12 MB.</p>
+        <p>The package is about 70 MB, and almost all of that is the models that recognise faces and suggest tags. They come with Glister so that nothing is downloaded after you install it and your photos never leave your computer. Without them, Glister would be about 12 MB.</p>
+        <p>The models were twice that size. We halved them by storing their numbers at half precision, and we measured what it costs: about one suggestion in a thousand changes, always one that was on the borderline.</p>
         <div class="actions">
           <a class="button button-primary" href="https://github.com/open-glister/glister/releases">Download</a>
           <a class="button button-secondary" href="https://github.com/open-glister/glister/blob/main/docs/packaging.md">Build from source</a>

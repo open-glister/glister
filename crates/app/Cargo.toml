@@ -49,8 +49,8 @@ assets = [
     # `cargo xtask fetch-places` (`docs/models.md`, `docs/places.md`).
     # By name, each with its licence in `data/NOTICE`.
     ["../../models/face_detection_yunet_2026may.onnx", "usr/share/glister/models/", "644"],
-    ["../../models/face_recognition_sface_2021dec.onnx", "usr/share/glister/models/", "644"],
-    ["../../models/dinov2_small.onnx", "usr/share/glister/models/", "644"],
+    ["../../models/face_recognition_sface_2021dec_f16.onnx", "usr/share/glister/models/", "644"],
+    ["../../models/dinov2_small_f16.onnx", "usr/share/glister/models/", "644"],
     ["../../places/places.bin", "usr/share/glister/", "644"],
     ["../../data/NOTICE", "usr/share/doc/glister/NOTICE", "644"],
     # Written by `tools/build-deb` (`cargo xtask crate-notices`).

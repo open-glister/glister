@@ -1,7 +1,8 @@
 # Smaller models in the package: measurements (issue #80)
 
-Status: research, 2026-12-09. DINOv2 is measured; SFace is not started. Nothing here is adopted:
-the one candidate that holds is a decision for the maintainer (§5).
+Status: measured and decided, 2026-12-09. Both embedders ship with their weights stored as 16-bit
+floats (§5); `docs/models.md` has the files. Below, "fp32", "the source" and "the shipped file"
+are the files shipped until then, as their publishers give them.
 
 Evidence labels: **measured** (run here, on public files) and **inference** (reasoned, not
 verified). Experiments ran on Juniperus (Ryzen AI Max+ PRO 395), on AC, `balanced` profile, under
@@ -18,8 +19,12 @@ verified). Experiments ran on Juniperus (Ryzen AI Max+ PRO 395), on AC, `balance
 - **Measured:** every other candidate is ruled out: 8-bit weights change 2.5 % of the offers and
   run slower; integer arithmetic and 4-bit weights change 12 to 28 %. Three of the six smaller
   files the model's publisher offers do not load in Debian's ONNX Runtime 1.23.
-- **Not measured:** arm64 (does the 16-bit file load and decide the same there), and the noise
-  floor between amd64 and arm64 that the issue sets as the bar. SFace.
+- **Measured:** the same candidate holds for SFace (§6): 19.4 MB instead of 38.7 MB, about one
+  pair of faces in a thousand changes side at a threshold, and the people model placed 1 face of
+  16,697 otherwise. It runs 15 % faster and uses up to 60 MB more memory.
+- **Not measured:** arm64 (that the 16-bit files decide the same there; the release workflow now
+  checks that they load), and the noise floor between amd64 and arm64 that the issue sets as the
+  bar.
 
 ## 1. Method
 
@@ -28,6 +33,7 @@ Debian's `libonnxruntime1.23`, into `target/model-tools`).
 
 - `shrink_weights.py MODEL.onnx DIR` writes the candidates of §2. The files are reproducible: two
   runs give the same bytes.
+- `crates/faces/examples/compare_embedders.rs` compares two files of the face embedder (§6).
 - `compare.py --worker BIN --images DIR --work DIR REFERENCE CANDIDATE...` has every model describe
   every image through `glister-themes-worker`, so with Glister's decoding and preprocessing and the
   system's ONNX Runtime (1.23.2+dfsg-6.1), then compares each candidate with the reference.
@@ -44,7 +50,7 @@ folder: 1,530 images, 771,135 pairs, 1,212 offered by fp32).
 
 ## 2. Candidates
 
-Made here from the shipped file (`dinov2_small.onnx`, 88,532,934 B):
+Made here from the source file (`dinov2_small.onnx`, 88,532,934 B):
 
 | Name | What changes | Size |
 |---|---|---|
@@ -121,22 +127,74 @@ laptop. One image takes 73 ms on one thread; with 8 threads, each with its own c
 as the worker has, 24 ms an image (3.0 times faster, not 8). The same 8 threads sharing one copy
 of the model: 19 ms, and an eighth of the memory.
 
-## 5. What is left to decide
+## 5. Decisions (maintainer, 2026-12-09)
 
-Adopting `f16` for DINOv2 takes 44 MB off the package. Before it can be adopted:
+1. **The bar.** The issue asked for no change beyond the noise floor, which no candidate meets on
+   one machine. `f16` changes 0.08 % of the offers, all at the threshold, less than the storage of
+   vectors does: accepted, for both models.
+2. **Where the files come from.** They are made here, not downloaded from their publishers. They
+   are published once as the assets of the release `models-1` of the project and pinned by their
+   hashes like the other files, so the build needs no Python.
+3. **Identity.** Another file is another identity, as `docs/models.md` says: `dinov2-small-f16`
+   and `sface-2021dec-f16`. An existing library describes its photos and videos again and scans
+   its photos for faces again, in the background. What the user said (names, boxes, "not a face",
+   rejections) is not touched. Keeping the identities was measured harmless (the stored vectors
+   of the two DINOv2 files differ in 3.6 % of their bytes, by one unit) but would have left
+   vectors of two files in one library.
 
-1. **The bar.** The issue asks for no change beyond the noise floor. `f16` changes 0.08 % of the
-   offers, all at the threshold, less than the storage of vectors does. Whether that counts as no
-   quality loss is the maintainer's call.
-2. **arm64.** Load `f16.onnx` with Debian's ONNX Runtime on arm64 and run `compare.py` there.
-3. **Where the file comes from.** It is made here, not downloaded. Either `cargo xtask
-   fetch-models` converts the pinned download (the build then needs these Python tools, or the
-   conversion is rewritten in Rust), or the converted file is published once as a release asset of
-   the project and pinned by its hash like the others.
-4. **Identity.** Another file is another identity (`docs/models.md`): every photo and video is
-   described again in the background. The stored vectors of the two models differ in 3.6 % of
-   their bytes, by one unit, so keeping the identity is measured harmless, but it changes that
-   rule.
+Left open: arm64. The release workflow loads both models on arm64 after installing the package;
+running the comparisons there is not done.
 
-SFace has the same first candidate (37 MB to about 18.5 MB). Its measures (LFW pairs with YuNet
-crops, the three thresholds, the clustering of the portrait sheets) are not written yet.
+## 6. SFace
+
+Candidate: `shrink_weights.py` on `face_recognition_sface_2021dec.onnx` (38,696,353 B) gives
+`f16.onnx`, 19,446,897 B, SHA-256
+`88f6a59e8eadfe4694091be9c72bf6d5fd1a2d29c1a9c0b96916316b4cd4db25`. The model has no `MatMul`, so
+the 8-bit candidates of §2 do not apply; OpenCV Zoo's int8 file was three times slower
+(`docs/research/faces.md`).
+
+**Measured**, on the graph ONNX Runtime keeps: the source lists its weights among the graph's
+inputs, so ONNX Runtime does not treat them as constants. In `f16` they are constants, and the
+optimiser goes further (three `BatchNormalization` fused, convolutions in its blocked layout).
+The running graph is therefore not the source's: faster, with more memory.
+
+Tool: `cargo run --release -p glister-faces --example compare_embedders -- REFERENCE.onnx
+CANDIDATE.onnx THREADS < list`, each line `label<TAB>path`. Each photo is decoded once and analysed
+with each embedder: Glister's detection, alignment and embedding, the system's ONNX Runtime. It then counts the pairs of faces that change side at each threshold of
+`Thresholds::SFACE`, and runs the people model (`FaceSet::recompute`) on both: each label with two
+photos or more is a person named from the best face of up to three of its photos.
+
+[LFW](http://vis-www.cs.umass.edu/lfw/) (`lfw.tgz`, SHA-256
+`055f7d9c632d7370e6fb4afc7468d40f970c34a80d4c6f50ffec63f5a8d536c0`): 13,233 photos of 5,749
+people, 16,697 faces found, 139,386,556 pairs, 3,191 faces named. The source file compared with
+itself differs in nothing.
+
+| `f16` against the source, on LFW | |
+|---|---|
+| Same face, cosine: minimum, 0.1 %, median | 0.9999607, 0.9999933, 0.9999994 |
+| Largest shift of a pair's similarity | 0.0051 |
+| `link` 0.74: 65,077 pairs | 38 by the source only, 32 by `f16` only |
+| `auto` 0.55: 236,735 pairs | 19 and 17 |
+| `suggest` 0.36: 399,036 pairs | 201 and 272 |
+| Faces with a person: 8,393 | 1 face placed otherwise |
+| Faces in an unnamed cluster: 169 | none clustered otherwise |
+| "Is this X?" suggestions: 6 | none differs |
+
+At `suggest` the changes lean one way (272 against 201). The pairs share faces, so they are not
+independent, and a paired test on them would overstate it; the net effect is 71 pairs in 399,036.
+
+The synthetic portraits (`docs/showcase-sources.md`, the two sheets cut into 24 cells, 8 people):
+no pair changes side at any threshold; named or not, every face is placed and clustered the same.
+
+A sample of hand-named photos of the maintainer's own library (aggregates only, nothing kept):
+under 0.1 % of the pairs change side at each threshold, no face is placed or clustered otherwise,
+and no suggestion differs.
+
+Speed and memory, `glister-faces-worker` on 300 to 400 LFW photos, alternating:
+
+| | Source | `f16` |
+|---|---|---|
+| A photo, one thread | 21.6 to 23.8 ms | 19.2 to 19.4 ms |
+| Ready after | 61 to 74 ms | 138 to 142 ms |
+| Peak memory, one thread | 110 MB | 176 MB |
+| Peak memory, eight threads | 558 MB | 579 MB |

@@ -11,7 +11,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 for needed in models/face_detection_yunet_2026may.onnx \
-    models/face_recognition_sface_2021dec.onnx models/dinov2_small.onnx \
+    models/face_recognition_sface_2021dec_f16.onnx models/dinov2_small_f16.onnx \
     places/places.bin; do
     [ -f "$needed" ] || {
         echo "build-deb: $needed is missing; run cargo xtask fetch-models and fetch-places" >&2

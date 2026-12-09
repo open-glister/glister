@@ -159,6 +159,11 @@ jobs:
           fi
           # Loaded at run time, so not seen by ldd.
           ldconfig -p | grep -q 'libonnxruntime\.so'
+          # Each worker loads its models before it reads a request: a model
+          # this target's ONNX Runtime cannot run fails here.
+          glister-faces-worker --models /usr/share/glister/models < /dev/null
+          glister-themes-worker --model /usr/share/glister/models/dinov2_small_f16.onnx \
+            --thumbnails "$(mktemp -d)" < /dev/null
           dpkg -s glister | grep -E '^(Package|Version|Architecture|Status):'
 
   # The only job that may write: it attaches the .deb files once every

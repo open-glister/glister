@@ -15,7 +15,7 @@ One package holds everything:
 | Installed | What |
 |---|---|
 | `/usr/bin/glister`, `/usr/bin/glister-faces-worker`, `/usr/bin/glister-themes-worker` | The application, its face worker and its tag-suggestion worker |
-| `/usr/share/glister/models/` | The two face models and the theme model (`docs/models.md`), about 128 MB |
+| `/usr/share/glister/models/` | The two face models and the theme model (`docs/models.md`), about 64 MB |
 | `/usr/share/glister/places.bin` | The place index (`docs/places.md`) |
 | `/usr/share/doc/glister/NOTICE` | Glister's licence and where its source is; the credits and notices Shotwell's ported code, GeoNames and the models require |
 | `/usr/share/doc/glister/CRATE-NOTICES` | The licences and notices of the Rust crates built into the executables, written by `cargo xtask crate-notices` at each build |

@@ -3,7 +3,9 @@
 People (issue #37, design in `docs/research/faces.md`) uses two ONNX models, and tag
 suggestions a third (below).
 Neither the models nor the test photos are committed. `cargo xtask fetch-models`
-downloads them from the pinned URLs below and checks each SHA-256:
+downloads them from the pinned URLs below and checks each SHA-256. The two embedders are
+kept with their weights stored as 16-bit floats, half their size (below, "Smaller
+files"):
 
 - models into `models/`;
 - test photos into `test-images/faces/`.
@@ -16,10 +18,12 @@ anything: how the models reach users is a packaging decision (below).
 | Role | File | Size | SHA-256 | Licence |
 |---|---|---|---|---|
 | Detector, YuNet (dynamic input) | `face_detection_yunet_2026may.onnx` | 229,738 B | `ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0` | MIT, © 2020 Shiqi Yu |
-| Embedder, SFace (MobileFaceNet, fp32) | `face_recognition_sface_2021dec.onnx` | 38,696,353 B | `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` | Apache-2.0 |
+| Embedder, SFace (MobileFaceNet, 16-bit stored weights) | `face_recognition_sface_2021dec_f16.onnx` | 19,446,897 B | `88f6a59e8eadfe4694091be9c72bf6d5fd1a2d29c1a9c0b96916316b4cd4db25` | Apache-2.0 |
 
 Source: [OpenCV Zoo](https://github.com/opencv/opencv_zoo) at commit
-`48b10fa505aeb51fbd127fc60a5c660040e823b7`, files served by Git LFS:
+`48b10fa505aeb51fbd127fc60a5c660040e823b7`, files served by Git LFS. The detector is
+downloaded from there; the embedder is made from the file there (38,696,353 B, SHA-256
+`0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79`):
 
 - `https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/face_detection_yunet_2026may.onnx`
   ([licence](https://github.com/opencv/opencv_zoo/blob/main/models/face_detection_yunet/LICENSE));
@@ -35,7 +39,7 @@ disclosed. See `docs/research/faces.md` §1.3.
 
 The int8 variants are not used: they were three times slower on the CPU in the study.
 
-Identities. The code names the pair `yunet-2026may` + `sface-2021dec`
+Identities. The code names the pair `yunet-2026may` + `sface-2021dec-f16`
 (`glister_faces::Models`). Embeddings and thresholds belong to that pair: a different
 file must get a different identity, and its faces are re-embedded, never compared with
 the old ones.
@@ -61,14 +65,31 @@ is stored.
 
 | Role | File | Size | SHA-256 | Licence |
 |---|---|---|---|---|
-| Theme embedder, DINOv2 ViT-S/14 (fp32) | `dinov2_small.onnx` | 88,532,934 B | `f22797eabf810a75e41de68d378541ebea372122b25c4ce3ef25ff618250c20a` | Apache-2.0 |
+| Theme embedder, DINOv2 ViT-S/14 (16-bit stored weights) | `dinov2_small_f16.onnx` | 44,531,650 B | `4674886ab6e37eb6581bde639f999ad821f4178106820bc69da8d098d1fe79fd` | Apache-2.0 |
 
 Source: [onnx-community/dinov2-small](https://huggingface.co/onnx-community/dinov2-small)
-at revision `8b1f705a3a7f6f062f6bdd21986c1583d3ef105d`, file `onnx/model.onnx`, an ONNX
-export of Meta's [facebook/dinov2-small](https://huggingface.co/facebook/dinov2-small)
+at revision `8b1f705a3a7f6f062f6bdd21986c1583d3ef105d`, file `onnx/model.onnx`
+(88,532,934 B, SHA-256 `f22797eabf810a75e41de68d378541ebea372122b25c4ce3ef25ff618250c20a`),
+from which the file above is made. It is an ONNX export of Meta's [facebook/dinov2-small](https://huggingface.co/facebook/dinov2-small)
 ([DINOv2](https://github.com/facebookresearch/dinov2), Apache-2.0). Its identity in the
-database is `dinov2-small`: another file gets another identity, and the photos and videos
-are described again.
+database is `dinov2-small-f16`: another file gets another identity, and the photos and
+videos are described again.
+
+## Smaller files
+
+The two embedders are not shipped as their sources publish them. Every weight tensor of
+1,024 values or more is stored as 16-bit floats and widened to 32-bit floats by a `Cast`
+node, which ONNX Runtime runs once when the model loads: the computation stays in fp32,
+and the files are half the size (issue #80).
+
+- Made with `tools/model-tools/shrink_weights.py SOURCE.onnx DIR` (its `f16.onnx`), after
+  `tools/model-tools/setup.sh`. The same source and the pinned tools give the same bytes.
+- Published once as the assets of the release
+  [`models-1`](https://github.com/open-glister/glister/releases/tag/models-1) of this
+  repository, where `cargo xtask fetch-models` downloads them.
+- What it costs, measured against the sources (`docs/research/smaller-models.md`): about
+  one suggestion or face pair in a thousand at a threshold changes side; the people model
+  placed 1 face of 16,697 otherwise. The face worker uses up to 60 MB more memory.
 
 ## Runtime
 

@@ -1884,16 +1884,22 @@
   frames in the pipeline (a frame costs 143 ms all in on one thread, 75 of them the model).
   For #80, the model tooling is in `target/model-tools` (uv, Python 3.12, onnx, onnxruntime
   1.23.2, the version Debian ships).
-- 2026-12-09: smaller models (#80), DINOv2 measured, nothing adopted. Tools in
-  `tools/model-tools/` (pinned onnx and onnxruntime 1.23.2 in `target/model-tools`, a script that
-  makes the candidates, a script that compares them with fp32 through `glister-themes-worker` on
-  Caltech-101). One candidate holds: the weights stored as 16-bit floats and widened to fp32 at
-  load, 44.5 MB instead of 88.5 MB, same speed and memory; 6 of 7,909 offers change side at 0.7
-  (the 8-bit storage of vectors changes 17). 8-bit weights change 2.5 % of the offers and run
-  slower; the publisher's integer and 4-bit files change 12 to 28 %, and three of them do not load
-  in Debian's ONNX Runtime. Waiting on the maintainer: whether 0.08 % at the threshold is "no
-  quality loss", where the converted file comes from, and the identity. Not measured: arm64,
-  SFace. Results and method: `docs/research/smaller-models.md`.
+- 2026-12-09: smaller models (#80): both embedders ship with their weights stored as 16-bit
+  floats, widened to fp32 when the model loads. DINOv2 44.5 MB (was 88.5), SFace 19.4 MB (was
+  38.7); the package is 68.8 MB (was 128.4), 117.5 MB installed. Measured against the fp32 files
+  (`docs/research/smaller-models.md`): DINOv2 on Caltech-101, 6 of 7,909 offers change side at 0.7
+  (the 8-bit storage of vectors changes 17), same speed; SFace on LFW, 70 of 65,077 pairs change
+  side at `link`, 1 face of 16,697 placed otherwise by the people model, clusters and suggestions
+  identical, 15 % faster, up to 60 MB more memory in the face worker. 8-bit and 4-bit weights and
+  integer arithmetic are ruled out (2.5 to 28 % of the offers change). Decided by the maintainer:
+  the 0.1 % is accepted; the files are made by `tools/model-tools/shrink_weights.py` and published
+  once as the release `models-1`, where `cargo xtask fetch-models` gets them; new identities
+  (`dinov2-small-f16`, `sface-2021dec-f16`), so an existing library describes its items and scans
+  its faces again in the background, what the user said untouched. The release workflow now loads
+  both models after installing the package, on amd64 and arm64. Not measured: that the files
+  decide the same on arm64. Tools: `tools/model-tools/`, `crates/faces/examples/compare_embedders.rs`.
+  Describing with a copy of the model for each thread scales poorly (#122, not an easy fit: `ort`
+  runs a session through `&mut self`).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

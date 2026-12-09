@@ -32,9 +32,9 @@ pub struct Models {
 
 impl Models {
     pub const DETECTOR_FILE: &str = "face_detection_yunet_2026may.onnx";
-    pub const EMBEDDER_FILE: &str = "face_recognition_sface_2021dec.onnx";
+    pub const EMBEDDER_FILE: &str = "face_recognition_sface_2021dec_f16.onnx";
     pub const DETECTOR_ID: &str = "yunet-2026may";
-    pub const EMBEDDER_ID: &str = "sface-2021dec";
+    pub const EMBEDDER_ID: &str = "sface-2021dec-f16";
 
     /// The pinned model files in `directory`.
     pub fn in_directory(directory: &Path) -> Models {
