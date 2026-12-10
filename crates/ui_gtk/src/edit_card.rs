@@ -14,11 +14,15 @@
 //! shows the photo without any edit while it is held. Revert clears every
 //! edit after a confirmation, and can be undone too. Done and Esc close the
 //! card: there is nothing to save.
+//!
+//! The card follows the viewer to another photo, which takes a moment to
+//! decode: until then it shows nothing of the photo before, its sliders
+//! at rest and its controls dimmed, and takes no change.
 
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gtk::{gdk, glib, prelude::*};
@@ -375,14 +379,22 @@ impl EditCard {
         }
         self.end_session();
         self.state.borrow_mut().item = Some(id);
+        // Nothing of the photo before stays while this one is decoded: no
+        // histogram, the sliders at rest, and nothing to use.
+        self.show_colours();
         self.set_ready(false);
         self.widget.set_visible(true);
+        let started = Instant::now();
         let weak = Rc::downgrade(self);
         let task = glib::spawn_future_local(async move {
             let opened = editor.await;
             let Some(card) = weak.upgrade() else {
                 return;
             };
+            glister_profiler::profile!(
+                "edit card: photo opened after {:.1}ms",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
             card.state.borrow_mut().opening = None;
             match opened {
                 Ok(editor) => card.opened(editor),

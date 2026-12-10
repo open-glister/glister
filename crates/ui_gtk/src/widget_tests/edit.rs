@@ -4,8 +4,9 @@
 //! The viewer's Edit card: each change shows at once and is stored once
 //! the slider rests, as one step that Ctrl+Z undoes; ✦ Auto is a step
 //! too. Esc closes the card before the viewer, and the card follows the
-//! viewer to the next photo. Ctrl+E opens and closes it, as the header's
-//! Edit does, in the viewer or on the one item selected in the timeline.
+//! viewer to the next photo, showing nothing of the one before while it
+//! opens (#146). Ctrl+E opens and closes it, as the header's Edit does, in
+//! the viewer or on the one item selected in the timeline.
 
 use std::{rc::Rc, time::Duration};
 
@@ -122,11 +123,7 @@ fn the_card_follows_to_the_next_photo() {
     let library = Rc::new(SmallLibrary::new(items));
     let (window, root) = small_window(Rc::clone(&library));
     open_card(&root);
-    let frame = descendants::<crate::glass::GlassFrame>(&root)
-        .into_iter()
-        .find(|frame| !own_shortcuts(frame.upcast_ref()).is_empty())
-        .expect("the viewer")
-        .upcast::<gtk::Widget>();
+    let frame = viewer_frame(&root);
     // A change still moving is stored for its photo before moving on.
     slider(&root, "Contrast").set_value(2.0);
     assert!(press_own_shortcut(&frame, "Right|Page_Down"));
@@ -141,6 +138,92 @@ fn the_card_follows_to_the_next_photo() {
     // The next photo's own colours.
     assert_eq!(slider(&root, "Contrast").value(), 0.0);
     assert!(button_labelled(&root, "Done").is_some());
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// The viewer's frame, which takes its keys.
+fn viewer_frame(root: &gtk::Widget) -> gtk::Widget {
+    descendants::<crate::glass::GlassFrame>(root)
+        .into_iter()
+        .find(|frame| !own_shortcuts(frame.upcast_ref()).is_empty())
+        .expect("the viewer")
+        .upcast()
+}
+
+#[gtk::test]
+fn the_card_shows_nothing_of_the_photo_before_while_the_next_one_opens() {
+    let mut items = generate_items(20, 7);
+    for item in &mut items {
+        item.kind = MediaKind::Photo;
+    }
+    let library = Rc::new(SmallLibrary::new(items));
+    let (window, root) = small_window(Rc::clone(&library));
+    open_card(&root);
+    let frame = viewer_frame(&root);
+    let auto = button_labelled(&root, "✦ Auto").expect("Auto");
+    auto.emit_clicked();
+    run_for(Duration::from_millis(50));
+    let first = library.editors.borrow()[0];
+    assert_eq!(
+        *library.edits_stored.borrow(),
+        [(first, Some(AUTO_COLOURS))]
+    );
+    assert_eq!(slider(&root, "Shadows").value(), 6.0);
+
+    // Every key that moves, each to a photo that takes a while to decode.
+    for (moved, key) in [
+        "Right|Page_Down",
+        "Right|Page_Down",
+        "Left|Page_Up",
+        "End",
+        "Home",
+        "Right|Page_Down",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (open, gate) = async_channel::bounded(1);
+        library.edit_gate.replace(Some(gate));
+        assert!(press_own_shortcut(&frame, key), "{key}");
+        run_for(Duration::from_millis(100));
+        let shown = *library.editors.borrow().last().expect("a photo");
+        assert_eq!(library.editors.borrow().len(), moved + 2, "{key}");
+        // Not open yet: the photo before left nothing, and nothing takes
+        // a change, which could only be that photo's.
+        assert_eq!(slider(&root, "Shadows").value(), 0.0, "{key}");
+        assert!(!auto.is_sensitive(), "{key}");
+        assert!(!slider(&root, "Shadows").is_sensitive(), "{key}");
+        auto.emit_clicked();
+        run_for(Duration::from_millis(600));
+        assert_eq!(library.edits_stored.borrow().len(), moved + 1, "{key}");
+
+        // Open: Auto edits the photo shown, and no other.
+        open.send_blocking(()).expect("the card waits");
+        run_for(Duration::from_millis(100));
+        assert!(auto.is_sensitive(), "{key}");
+        let stored = library.colours.borrow().get(&shown).copied();
+        assert_eq!(
+            slider(&root, "Shadows").value(),
+            f64::from(stored.unwrap_or_default().shadows),
+            "{key}"
+        );
+        // Auto, or a slider on a photo Auto edited already, edits it.
+        let expected = if stored.is_none() {
+            auto.emit_clicked();
+            AUTO_COLOURS
+        } else {
+            slider(&root, "Contrast").set_value(moved as f64 + 1.0);
+            Colours {
+                contrast: moved as f32 + 1.0,
+                ..AUTO_COLOURS
+            }
+        };
+        run_for(Duration::from_millis(600));
+        let last = *library.edits_stored.borrow().last().expect("an edit");
+        assert_eq!(last, (shown, Some(expected)), "{key}");
+        assert_eq!(library.edits_stored.borrow().len(), moved + 2, "{key}");
+    }
     window.close();
     run_for(Duration::from_millis(50));
 }

@@ -2150,6 +2150,21 @@
   to the right of the size list, the custom edge between the two when it shows. The bar's
   two texts now count in the panel's width, which the removed texts no longer set. Not a
   hot path: nothing measured. Reviewed by gpt-6.2-sol with #139: nothing found here.
+- 2026-12-10: the Edit card shows nothing of the photo before while the next one opens
+  (#146, `edit_card.rs`, `style.css`). Not reproduced as reported: on HEAD, and in the
+  installed alpha.11, whose viewer follows the same way, the card is opened again on the
+  photo the viewer moves to, a change still moving is stored for the photo it was made on
+  first, and nothing made after the move is written to the photo before; a test over a
+  real library (`crates/app/tests/edit_card_window.rs`) and one over the test library,
+  with every key that moves, hold that. What was wrong is what the card showed meanwhile:
+  the next photo is decoded for editing on its own thread, and until it was, the card kept
+  the histogram and the sliders of the photo before, with controls that took no click but
+  looked as if they did (the glass buttons keep the text's colour when disabled). The card
+  is now empty, at rest and dimmed until its photo is open. With the card open the arrow
+  keys, Page Up/Down, Home and End are the only ways to another photo: the filmstrip is
+  hidden, the wheel zooms. New landmark `edit card: photo opened after`: 753 to 947 ms for
+  a 50-megapixel JPEG, five moves, while the viewer shows it in 34 to 64 ms (release, AC,
+  `balanced`, load average 3, a gate running: not idle).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

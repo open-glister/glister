@@ -190,6 +190,9 @@ struct SmallLibrary {
     restored_edits: RefCell<Vec<Vec<StoredEdits>>>,
     /// The photos opened in the Edit card or the crop mode, in order.
     editors: RefCell<Vec<ItemId>>,
+    /// A photo opens in the Edit card only once a message arrives here,
+    /// when set: its file takes that long to decode.
+    edit_gate: RefCell<Option<async_channel::Receiver<()>>>,
     /// Each photo's crop, and every crop stored, in order.
     crops: Rc<RefCell<std::collections::HashMap<ItemId, Crop>>>,
     crops_stored: RefCell<Vec<(ItemId, Crop)>>,
@@ -283,6 +286,7 @@ impl SmallLibrary {
             edits_stored: RefCell::default(),
             restored_edits: RefCell::default(),
             editors: RefCell::default(),
+            edit_gate: RefCell::default(),
             crops: Rc::default(),
             crops_stored: RefCell::default(),
             eyes: Rc::default(),
@@ -959,7 +963,13 @@ impl LibrarySource for SmallLibrary {
             eyes: Rc::clone(&self.eyes),
             histogram: std::array::from_fn(|level| (level % 50) as u64),
         });
-        ready(Ok(editor))
+        let gate = self.edit_gate.borrow().clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.recv().await;
+            }
+            Ok(editor)
+        })
     }
 
     fn set_colours(

@@ -292,6 +292,14 @@ scrubber {
     color: @glister_accent_bg_color;
 }
 
+/* Dimmed while the card's photo is being opened: the glass buttons keep
+   the text's colour, which alone would say they can be used. */
+.edit-card button:disabled,
+.edit-card scale:disabled,
+.edit-card .levels:disabled {
+    opacity: 0.5;
+}
+
 /* The radius matches the bubble's pane in main_window.rs. */
 .date-bubble {
     border-radius: 8px;
