@@ -2292,6 +2292,20 @@
   photos under a headless Wayland shell, naming the first group showed the card well
   before and after (the read took under 3 ms there). No landmark: no new path.
   Review (gpt-6.2-sol, the same round): nothing found.
+- 2026-12-10: the status pill's button centres its label, and its tick stands in the
+  pill's corner (#139 again; `style.css`, `notifications.rs`). The rule that gave the
+  pill's text its margins (`.notification-face label`) also matched the label inside a
+  button: every button of the pill (Show Imported, Undo, Cancel) had 13 px more after its
+  label than before it. The margins now belong to the text alone (`.notification-text`).
+  The tick's circle was 18 px from the pill's start, the text's inset, and 7 px from its
+  top: it is now 7 px from the start, the top and, beside one line, the bottom, and stays
+  beside the first line when the text wraps; the text still starts 12 px after it, and
+  18 px from the start without a tick. The pill keeps its height. Measured in the widget
+  test (16 px lines under Xvfb); with a larger font the tick stays 7 px from the start and
+  the top, and gets further from the bottom. Looked at enlarged, light and dark: a result
+  alone, with its button, with its button and Close, a note, Undo, a job with Cancel.
+  Test: `the_tick_follows_the_pills_end_and_a_button_centres_its_label`.
+  Review (gpt-6.2-sol, the same round): nothing found.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

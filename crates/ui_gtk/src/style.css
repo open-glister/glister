@@ -580,18 +580,18 @@ popover.hover-card-popover > arrow {
 }
 
 /* A face of the pill: its text keeps 18px from the pill's sides and 10px
-   from its top and bottom, the tick before it and the buttons after it
-   12px from it. */
+   from its top and bottom, the buttons after it 12px from it. */
 .notification-face {
-    margin: 5px 5px 5px 18px;
+    margin: 5px;
 }
 
-.notification-face label {
-    margin: 5px 13px 5px 0;
+.notification-text {
+    margin: 5px 13px;
 }
 
-.notification-face > image {
-    margin-right: 12px;
+/* After the tick, the text starts 12px from it. */
+.notification-tick + * > .notification-text {
+    margin-left: 0;
 }
 
 /* Its buttons fill its end, 6px from the pill's top, end and bottom (5px
@@ -617,8 +617,11 @@ popover.hover-card-popover > arrow {
     color: alpha(@glister_accent_bg_color, 0.38);
 }
 
-/* The tick before what a job did. */
+/* The tick before what a job did: a circle beside the first line, as far
+   from the pill's start as from its top, and from its bottom beside one
+   line. */
 .notification-tick {
+    margin: 2px 12px 2px 2px;
     padding: 4px;
     border-radius: 99px;
     background-color: @glister_accent_bg_color;

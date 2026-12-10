@@ -27,7 +27,8 @@
 //! Its button (Cancel, Undo, what a result offers) is in the accent, and
 //! fills the pill's end at one distance from its top, its end and its
 //! bottom, with corners that follow the pill's. Close, beside it or alone,
-//! is plain.
+//! is plain. The tick is a circle beside the first line, as far from the
+//! pill's start as from its top.
 //!
 //! The pill has two faces in a stack that eases its size: each thing it
 //! says is put on the face behind, which then comes to the front. A job's
@@ -207,10 +208,13 @@ impl Slot {
     fn new() -> Self {
         let tick = gtk::Image::from_icon_name("object-select-symbolic");
         tick.add_css_class("notification-tick");
-        tick.set_valign(gtk::Align::Center);
+        // In the pill's corner, beside the first line.
+        tick.set_valign(gtk::Align::Start);
         let label = gtk::Label::new(None);
         // A job's numbers keep their width as they count.
         label.add_css_class("numeric");
+        // Its margins, which a button's label does not take.
+        label.add_css_class("notification-text");
         label.set_wrap(true);
         label.set_xalign(0.0);
         label.set_max_width_chars(MAX_WIDTH_CHARS);
@@ -785,6 +789,72 @@ mod tests {
         assert!(whole(pill.front()));
 
         assert_eq!(warnings(), before, "GTK warned while the pill changed");
+        window.close();
+    }
+
+    /// The pill over a window's content, shown, with its window.
+    fn shown_pill() -> (Notifications, gtk::Window) {
+        // As the application styles it, whichever test ran before.
+        crate::style::install();
+        let notifications = Notifications::new();
+        let frame = gtk::Overlay::new();
+        frame.add_overlay(&notifications.widget);
+        let window = gtk::Window::new();
+        window.set_default_size(900, 600);
+        window.set_child(Some(&frame));
+        window.present();
+        (notifications, window)
+    }
+
+    #[gtk::test]
+    fn the_tick_follows_the_pills_end_and_a_button_centres_its_label() {
+        let (notifications, window) = shown_pill();
+        let (widget, pill) = (&notifications.widget, &notifications.pill);
+        let report = Report {
+            done: 2,
+            caption: "photos imported".to_owned(),
+            ..Report::default()
+        };
+        notifications.show_result(&report, Some(("Show Imported", Box::new(|| {}))));
+        run_until("the result", || widget.width() > 0);
+        let face = pill.front();
+        assert_eq!(face.label.layout().line_count(), 1);
+        let within = |inner: &gtk::Widget, outer: &gtk::Widget| {
+            let bounds = inner.compute_bounds(outer).expect("its place");
+            let (width, height) = (outer.width() as f32, outer.height() as f32);
+            // Its distance from the start, the top, the end and the bottom.
+            (
+                bounds.x(),
+                bounds.y(),
+                width - (bounds.x() + bounds.width()),
+                height - (bounds.y() + bounds.height()),
+            )
+        };
+        // The tick's circle is as far from the pill's start as from its
+        // top and bottom: a pixel apart at most, when the line's height is
+        // odd.
+        let (start, top, _, bottom) = within(face.tick.upcast_ref(), widget.upcast_ref());
+        assert!(start > 0.0);
+        assert!((start - top).abs() <= 1.0, "{start} {top}");
+        assert!((start - bottom).abs() <= 1.0, "{start} {bottom}");
+        // The text starts 12px after it.
+        let text = face.label.compute_bounds(widget).expect("the text");
+        let tick = face.tick.compute_bounds(widget).expect("the tick");
+        assert_eq!(text.x() - (tick.x() + tick.width()), 12.0);
+        // The button's label fills it between its paddings: as much of
+        // the button before it as after.
+        let label = face.action.child().expect("the button's label");
+        let (before, _, after, _) = within(&label, face.action.upcast_ref());
+        assert_eq!((before, after), (0.0, 0.0));
+
+        // Without a tick, the text keeps 18px from the pill's start and,
+        // without a button, from its end.
+        pill.hide_note();
+        notifications.show("Saved.");
+        run_until("the note", || widget.width() > 0);
+        let face = pill.front();
+        let (start, _, end, _) = within(face.label.upcast_ref(), widget.upcast_ref());
+        assert_eq!((start, end), (18.0, 18.0));
         window.close();
     }
 
