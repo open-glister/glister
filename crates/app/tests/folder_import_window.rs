@@ -183,13 +183,14 @@ fn a_folder_is_imported_through_the_window_and_left_as_it_was() {
     run_until(Duration::from_secs(30), "the import", || {
         button(&root, "Show Imported").is_some()
     });
-    for line in [
-        "photos and videos imported",
+    // What it did, in one sentence of the notifications.
+    let report = label_starting(&root, "2 photos and videos imported").expect("the report");
+    for part in [
         "repeated in the folder",
         "Copied in ",
         "1 file Glister does not import, left out.",
     ] {
-        assert!(label_starting(&root, line).is_some(), "{line}");
+        assert!(report.contains(part), "{part}: {report}");
     }
     assert_eq!(contents(&card), before);
 

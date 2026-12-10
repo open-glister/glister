@@ -9,11 +9,11 @@
 //! it holds; its one button imports them all, or those selected as in the
 //! timeline (click, Ctrl+click, Shift+click, a rubber band, Ctrl+A), and
 //! says how many and what they take. As it copies them into the library
-//! folder, each file the library then holds turns green, and the header
-//! shows the progress. Once done, a frosted card over them says what it
-//! did, its numbers first; a click puts it away. Its actions sit in the
-//! header's centre
-//! ([`FolderImportPage::header_items`]); errors go to the notifications.
+//! folder, each file the library then holds turns green. Its actions sit
+//! in the header's centre ([`FolderImportPage::header_items`]). How far
+//! the reading and the copying are, with Cancel, then what the import
+//! did, its numbers first, and errors go to the notifications, in every
+//! view.
 //!
 //! From a device, the user may also have the files imported deleted from
 //! it, with a check box in the header: off each time a device is read, and
@@ -34,19 +34,16 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
 };
 
 use gtk::{glib, prelude::*};
 
 use crate::{
     format,
-    glass::{GlassFrame, Pane},
     header_actions::HeaderItem,
     import_page::counted,
     layout::TileStyle,
-    notifications::Notifications,
-    report_card::{self, Report, ReportCard},
+    notifications::{Job, Notifications, Report},
     sidebar::thousands,
     source::{
         FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep, ImportBatch,
@@ -55,9 +52,6 @@ use crate::{
     },
     timeline_view::TimelineView,
 };
-
-/// How often the bar pulses while a folder is listed.
-const PULSE: Duration = Duration::from_millis(100);
 
 /// What the page shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,8 +73,8 @@ pub struct FolderImportPage {
     /// The text, in place of the grid: while reading, when nothing is new,
     /// when the reading stopped.
     info: gtk::ScrolledWindow,
-    /// The grid of new files, with the report over it once imported.
-    frame: GlassFrame,
+    /// The grid of new files.
+    grid: gtk::ScrolledWindow,
     files: TimelineView,
     /// What the scan found.
     scan: RefCell<FolderScan>,
@@ -93,17 +87,13 @@ pub struct FolderImportPage {
     /// What is under way, or what the folder holds.
     summary: gtk::Label,
     details: gtk::Label,
-    /// How far the reading is.
-    progress: gtk::ProgressBar,
-    /// How far the copying is, in the header.
-    copying: gtk::ProgressBar,
-    report: ReportCard,
+    /// How far the reading or the copying is, in the notifications.
+    job: RefCell<Option<Rc<Job>>>,
     /// "Delete after import": only for a device, off each time one is
     /// read.
     delete: gtk::CheckButton,
     /// "Import All (…)", or "Import Selected (…)" once some are.
     import: gtk::Button,
-    cancel: gtk::Button,
     show_imported: gtk::Button,
     /// "Check All Files": reads the device again with the files older than
     /// how far it was imported.
@@ -349,18 +339,18 @@ fn elapsed_text(report: &FolderReport) -> String {
 fn step_text(step: FolderScanStep) -> String {
     match step {
         FolderScanStep::Listing { found } => format!(
-            "{} found",
+            "Reading: {} found",
             counted(found, "photo or video", "photos and videos")
         ),
         FolderScanStep::Comparing { done, total } => format!(
-            "{} of {}",
+            "Comparing with the library: {} of {}",
             thousands(done as usize),
             thousands(total as usize)
         ),
     }
 }
 
-/// What an import did, as its card says it: from a `device`, or a
+/// What an import did, as the notifications say it: from a `device`, or a
 /// folder.
 fn report_of(report: &FolderReport, device: bool) -> Report {
     Report {
@@ -380,10 +370,6 @@ impl FolderImportPage {
     ) -> Rc<Self> {
         let summary = paragraph(&["settings-title"]);
         let details = paragraph(&["card-subtitle"]);
-        let progress = gtk::ProgressBar::new();
-        progress.set_show_text(true);
-        progress.add_css_class("import-progress");
-        progress.update_property(&[gtk::accessible::Property::Label("Reading progress")]);
 
         // Centred in the room below the header.
         let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -394,7 +380,6 @@ impl FolderImportPage {
         content.set_valign(gtk::Align::Center);
         content.append(&summary);
         content.append(&details);
-        content.append(&progress);
         let info = gtk::ScrolledWindow::new();
         info.set_hscrollbar_policy(gtk::PolicyType::Never);
         info.set_vexpand(true);
@@ -410,20 +395,12 @@ impl FolderImportPage {
         let grid = gtk::ScrolledWindow::new();
         grid.set_hscrollbar_policy(gtk::PolicyType::Never);
         grid.set_child(Some(&files));
-        let report = ReportCard::new(top_inset);
-        let frame = GlassFrame::new(&grid);
-        frame.add_pane(
-            &report.widget,
-            Pane::Frosted {
-                corner_radius: report_card::RADIUS,
-            },
-        );
-        frame.set_vexpand(true);
+        grid.set_vexpand(true);
 
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.add_css_class("people-view");
         widget.append(&info);
-        widget.append(&frame);
+        widget.append(&grid);
 
         let import = gtk::Button::new();
         import.add_css_class("suggested-action");
@@ -437,15 +414,6 @@ impl FolderImportPage {
         ));
         // A little apart from the button it changes.
         delete.set_margin_start(6);
-        let copying = gtk::ProgressBar::new();
-        copying.set_show_text(true);
-        copying.add_css_class("import-progress");
-        copying.set_valign(gtk::Align::Center);
-        copying.set_size_request(280, -1);
-        // Apart from Cancel as far as from the header's edges.
-        copying.set_margin_end(10);
-        copying.update_property(&[gtk::accessible::Property::Label("Import progress")]);
-        let cancel = gtk::Button::with_label("Cancel");
         let show_imported = gtk::Button::with_label("Show Imported");
         let check_all = gtk::Button::with_label("Check All Files");
         check_all.set_tooltip_text(Some(
@@ -456,7 +424,7 @@ impl FolderImportPage {
         let page = Rc::new(Self {
             widget,
             info,
-            frame,
+            grid,
             files,
             scan: RefCell::default(),
             scans: Cell::new(0),
@@ -465,12 +433,9 @@ impl FolderImportPage {
             name: RefCell::default(),
             summary,
             details,
-            progress,
-            copying,
-            report,
+            job: RefCell::default(),
             delete,
             import,
-            cancel,
             show_imported,
             check_all,
             state: Cell::new(State::Idle),
@@ -495,12 +460,6 @@ impl FolderImportPage {
                     chosen = (0..page.scan.borrow().files.len() as u32).collect();
                 }
                 page.confirm_and_start(chosen);
-            }
-        });
-        let weak = Rc::downgrade(&page);
-        page.cancel.connect_clicked(move |_| {
-            if let Some(page) = weak.upgrade() {
-                page.stop();
             }
         });
         let weak = Rc::downgrade(&page);
@@ -529,16 +488,13 @@ impl FolderImportPage {
 
     /// The header's actions on this page: once the folder is read, Check
     /// All Files for a device that left files unread, the import, then
-    /// Delete after import, for a device; while it is read or imported,
-    /// how far the copy is and Cancel; then Show Imported. Hidden ones
+    /// Delete after import, for a device; then Show Imported. Hidden ones
     /// take no place.
     pub fn header_items(&self) -> Vec<HeaderItem> {
         vec![
             HeaderItem::Button(self.check_all.clone()),
             HeaderItem::Button(self.import.clone()),
             HeaderItem::Pinned(self.delete.clone().upcast()),
-            HeaderItem::Pinned(self.copying.clone().upcast()),
-            HeaderItem::Button(self.cancel.clone()),
             HeaderItem::Button(self.show_imported.clone()),
         ]
     }
@@ -589,18 +545,16 @@ impl FolderImportPage {
             .set_visible(ready && new && self.device.borrow().is_some());
         self.check_all
             .set_visible(ready && self.scan.borrow().imported_before > 0);
-        self.cancel.set_visible(self.busy());
-        self.cancel.set_sensitive(true);
+        if !self.busy() {
+            self.job.replace(None);
+        }
         self.show_imported.set_visible(false);
-        self.progress.set_visible(state == State::Scanning);
-        self.copying.set_visible(state == State::Importing);
         self.details
             .set_visible(ready && !self.details.label().is_empty());
         // Photos first: the new ones alone, else the text.
         let grid = new && matches!(state, State::Ready | State::Importing | State::Done);
-        self.frame.set_visible(grid);
+        self.grid.set_visible(grid);
         self.info.set_visible(!grid);
-        self.report.widget.set_visible(state == State::Done);
         // Chosen while ready only: then they show what is imported.
         self.files.set_can_target(ready);
         if let Some(changed) = self.changed.borrow().as_ref() {
@@ -638,7 +592,7 @@ impl FolderImportPage {
     /// Selects every new file, as Ctrl+A does: whether they are shown to
     /// choose from.
     pub fn choose_all(&self) -> bool {
-        if self.state.get() != State::Ready || !self.frame.is_drawable() {
+        if self.state.get() != State::Ready || !self.grid.is_drawable() {
             return false;
         }
         self.files.select_all();
@@ -672,53 +626,42 @@ impl FolderImportPage {
             ImportFrom::Files(files) => (files_name(files), None),
             ImportFrom::Device { name, .. } => (name.clone(), Some(name.clone())),
         };
-        self.summary.set_label(match &from {
+        let reading = match &from {
             ImportFrom::Folder(_) => "Reading the folder…",
             ImportFrom::Files(_) => "Reading the files…",
             ImportFrom::Device { .. } => "Reading the device…",
-        });
+        };
+        self.summary.set_label(reading);
         self.device.replace(device);
         self.from.replace(Some(from.clone()));
         self.name.replace(name);
         self.details.set_label("");
-        self.progress.set_fraction(0.0);
-        self.progress.set_text(Some(""));
         self.delete.set_active(false);
         self.scan.replace(FolderScan::default());
         self.files.set_items(Vec::new());
         self.show_state(State::Scanning);
         let stop = self.new_stop();
-        // Listing a folder reports nothing until it is read, which takes a
-        // while for a phone's camera folder of thousands of files: the bar
-        // pulses on its own until the files are compared.
-        let listing = Rc::new(Cell::new(true));
-        let pulsing = Rc::clone(&listing);
-        let bar = self.progress.downgrade();
-        glib::timeout_add_local(PULSE, move || match bar.upgrade() {
-            Some(bar) if pulsing.get() => {
-                bar.pulse();
-                glib::ControlFlow::Continue
-            }
-            _ => glib::ControlFlow::Break,
-        });
-        let (summary, progress) = (self.summary.clone(), self.progress.clone());
-        let compared = Rc::clone(&listing);
+        let job = self.start_job(reading);
+        let summary = self.summary.clone();
+        // Listing a folder says how many files it found so far; only
+        // comparing them knows how far it is.
         let scan = self.source.scan_folder(
             from,
             Box::new(move |step| {
+                let mut fraction = 0.0;
                 if let FolderScanStep::Comparing { done, total } = step {
-                    compared.set(false);
                     summary.set_label("Comparing with the library…");
-                    progress.set_fraction(f64::from(done) / f64::from(total.max(1)));
+                    fraction = f64::from(done) / f64::from(total.max(1));
                 }
-                progress.set_text(Some(&step_text(step)));
+                if let Some(job) = job.upgrade() {
+                    job.progress(fraction, &step_text(step));
+                }
             }),
             stop,
         );
         let page = Rc::clone(self);
         glib::spawn_future_local(async move {
             let scan = scan.await;
-            listing.set(false);
             match scan {
                 Ok(Some(scan)) => {
                     page.summary.set_label(&summary_text(&scan));
@@ -791,20 +734,22 @@ impl FolderImportPage {
         if self.state.get() != State::Ready {
             return;
         }
-        self.copying.set_fraction(0.0);
-        self.copying.set_text(Some("Copying…"));
         self.show_state(State::Importing);
         let stop = self.new_stop();
-        let copying = self.copying.clone();
+        let job = self.start_job("Copying…");
         let (files, scan) = (self.files.clone(), self.scans.get());
         let import = self.source.import_folder(
             chosen,
             delete_from_device,
             Box::new(move |done| {
-                if done.bytes_total > 0 {
-                    copying.set_fraction(done.bytes_done as f64 / done.bytes_total as f64);
+                let fraction = if done.bytes_total > 0 {
+                    done.bytes_done as f64 / done.bytes_total as f64
+                } else {
+                    0.0
+                };
+                if let Some(job) = job.upgrade() {
+                    job.progress(fraction, &format!("Copying {}", progress_text(&done)));
                 }
-                copying.set_text(Some(&progress_text(&done)));
             }),
             Box::new(move |index| files.show_imported(grid_id(scan, index as usize))),
             stop,
@@ -813,19 +758,13 @@ impl FolderImportPage {
         glib::spawn_future_local(async move {
             match import.await {
                 Ok(report) => {
-                    page.report
-                        .show(&report_of(&report, page.device.borrow().is_some()));
                     // Green alone says what the library now holds.
                     page.files.clear_selection();
                     page.show_state(State::Done);
                     page.show_imported.set_visible(report.imported > 0);
-                    // The card says it, where the page is in sight.
-                    if !page.widget.is_drawable() {
-                        page.notifications.show(&format!(
-                            "Imported {}.",
-                            counted(report.imported, "photo or video", "photos and videos")
-                        ));
-                    }
+                    let device = page.device.borrow().is_some();
+                    page.notifications
+                        .show_result(&report_of(&report, device), None);
                 }
                 Err(error) => {
                     // Nothing was copied: the user may make room and retry.
@@ -836,17 +775,16 @@ impl FolderImportPage {
         });
     }
 
-    /// Stops the reading or the import under way, after the current file.
-    fn stop(&self) {
-        if !self.busy() {
-            return;
-        }
-        self.stop.borrow().store(true, Ordering::Relaxed);
-        self.cancel.set_sensitive(false);
-        if self.state.get() == State::Importing {
-            self.copying
-                .set_text(Some("Stopping after the current file…"));
-        }
+    /// Shows the reading or the copying in the notifications, saying
+    /// `text`, with Cancel, which stops it after the current file, until
+    /// the page is no longer busy.
+    fn start_job(self: &Rc<Self>, text: &str) -> std::rc::Weak<Job> {
+        let stop = Arc::clone(&self.stop.borrow());
+        let cancel = Box::new(move || stop.store(true, Ordering::Relaxed));
+        let job = Rc::new(self.notifications.start_job(text, Some(cancel)));
+        let weak = Rc::downgrade(&job);
+        self.job.replace(Some(job));
+        weak
     }
 }
 
@@ -959,11 +897,11 @@ mod tests {
                 done: 2_666,
                 total: 4_303
             }),
-            "2,666 of 4,303"
+            "Comparing with the library: 2,666 of 4,303"
         );
         assert_eq!(
             step_text(FolderScanStep::Listing { found: 1 }),
-            "1 photo or video found"
+            "Reading: 1 photo or video found"
         );
 
         let report = FolderReport {

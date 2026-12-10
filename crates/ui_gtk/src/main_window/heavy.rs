@@ -241,14 +241,6 @@ impl Navigation {
         }
     }
 
-    /// Stops the shrinking under way, if any, during the item it is on.
-    pub(super) fn stop_shrinking(&self) {
-        if let Some((_, cancel)) = self.shrinking.borrow().as_ref() {
-            cancel.store(true, Ordering::Relaxed);
-            self.collection.stop_shrinking.set_sensitive(false);
-        }
-    }
-
     /// Shrinks `items`, of `kind`, once confirmed, one at a time in the
     /// background, then says what it did and offers to undo it.
     /// What "Shrink…" would shrink of the selection of `view`, a timeline
@@ -317,33 +309,33 @@ impl Navigation {
         });
     }
 
-    /// Runs the shrinking of `ids`, of `kind`, its progress in the header.
+    /// Runs the shrinking of `ids`, of `kind`, its progress in the
+    /// notifications, with Cancel, which stops it during the item it is on.
     fn start_shrinking(self: &Rc<Self>, kind: HeavyKind, ids: Vec<ItemId>) {
         if self.shrinking.borrow().is_some() {
             return;
         }
         let started = Instant::now();
         let cancel = Arc::new(AtomicBool::new(false));
-        self.shrinking.replace(Some((kind, Arc::clone(&cancel))));
-        // Elsewhere, nothing shows the job: say where it does.
-        if self.current.get().heavy_kind().is_none() {
-            let list = match kind {
-                HeavyKind::Pictures => "Heavy pictures",
-                HeavyKind::Videos => "Heavy videos",
-            };
-            self.notifications.show(&format!(
-                "Shrinking in the background: {list} shows how far it is."
-            ));
-        }
-        let bar = self.collection.shrink_progress.clone();
-        bar.set_fraction(0.0);
-        bar.set_text(Some(&format!("0 of {}", ids.len())));
-        self.collection.stop_shrinking.set_sensitive(true);
-        self.collection.shrinking.set_visible(true);
+        let what = match kind {
+            HeavyKind::Pictures => "Shrinking photos",
+            HeavyKind::Videos => "Shrinking videos",
+        };
+        let stop = Arc::clone(&cancel);
+        let job = Rc::new(self.notifications.start_job(
+            &format!("{what}: 0 of {}", ids.len()),
+            Some(Box::new(move || stop.store(true, Ordering::Relaxed))),
+        ));
+        let shown = Rc::downgrade(&job);
+        self.shrinking.replace(Some(job));
         self.update_selection();
         let progress = Box::new(move |progress: ShrinkProgress| {
-            bar.set_fraction(progress.fraction());
-            bar.set_text(Some(&format!("{} of {}", progress.done, progress.total)));
+            if let Some(job) = shown.upgrade() {
+                job.progress(
+                    progress.fraction(),
+                    &format!("{what}: {} of {}", progress.done, progress.total),
+                );
+            }
         });
         let shrinking = match kind {
             HeavyKind::Pictures => self.source.shrink(ids, progress, cancel),
@@ -356,7 +348,6 @@ impl Navigation {
                 return;
             };
             navigation.shrinking.replace(None);
-            navigation.collection.shrinking.set_visible(false);
             navigation.update_selection();
             match result {
                 Ok(report) => navigation.shrunk(kind, &report),

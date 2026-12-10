@@ -21,9 +21,8 @@
 //! month, so each section is one year, the latest first.
 //!
 //! "Heavy pictures" and "Heavy videos" list the photos and the videos
-//! worth shrinking in one section, largest file first; while "Shrink…"
-//! runs in either, its progress and a Stop button sit in both headers
-//! ([`CollectionPage::shrinking`]): one runs at a time.
+//! worth shrinking in one section, largest file first. "Shrink…" runs
+//! one job at a time, its progress in the notifications.
 //!
 //! A smart album shows what its saved search finds, found again each time
 //! it opens; nothing is added to or removed from it by hand.
@@ -188,11 +187,6 @@ pub struct CollectionPage {
     pub empty_trash: gtk::Button,
     /// Saves the search shown as a smart album.
     pub save_search: gtk::Button,
-    /// Heavy pictures' or videos' progress while shrinking: [`Self::shrink_progress`]
-    /// and [`Self::stop_shrinking`]; hidden otherwise.
-    pub shrinking: gtk::Box,
-    pub shrink_progress: gtk::ProgressBar,
-    pub stop_shrinking: gtk::Button,
     shown: std::cell::Cell<Option<Collection>>,
     suggestions_on: std::cell::Cell<bool>,
 }
@@ -222,15 +216,6 @@ impl CollectionPage {
         widget.set_hexpand(true);
         widget.add_named(&scroller, Some("pictures"));
         widget.add_named(&empty, Some("empty"));
-        let shrink_progress = gtk::ProgressBar::new();
-        shrink_progress.set_show_text(true);
-        shrink_progress.set_valign(gtk::Align::Center);
-        shrink_progress.set_size_request(160, -1);
-        let stop_shrinking = gtk::Button::with_label("Stop");
-        let shrinking = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        shrinking.append(&shrink_progress);
-        shrinking.append(&stop_shrinking);
-        shrinking.set_visible(false);
         Self {
             widget,
             timeline,
@@ -259,9 +244,6 @@ impl CollectionPage {
             },
             empty_trash: destructive_button(None, "Empty Trash…"),
             save_search: gtk::Button::with_label("Save as smart album…"),
-            shrinking,
-            shrink_progress,
-            stop_shrinking,
             shown: std::cell::Cell::new(None),
             suggestions_on: std::cell::Cell::new(false),
         }
@@ -396,17 +378,8 @@ impl CollectionPage {
     }
 
     /// The page's actions, for the header: `selection`'s, then an event's,
-    /// an album's, a tag's, the Trash's or the search's own, or Heavy
-    /// pictures' or videos' progress.
+    /// an album's, a tag's, the Trash's or the search's own.
     pub fn header_items(&self, selection: Vec<HeaderItem>) -> Vec<HeaderItem> {
-        if matches!(
-            self.shown.get(),
-            Some(Collection::HeavyPictures | Collection::HeavyVideos)
-        ) {
-            let mut items = vec![HeaderItem::Pinned(self.shrinking.clone().upcast())];
-            items.extend(selection);
-            return items;
-        }
         let own = match self.shown.get() {
             Some(Collection::Album(_) | Collection::SmartAlbum(_)) => {
                 vec![&self.rename, &self.delete]

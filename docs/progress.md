@@ -1909,6 +1909,36 @@
   first start a library upgrades to schema 5, then describes its items and scans its faces again
   in the background.
 
+- 2026-12-10: night remarks, first batch. Website: the performance paragraph states three
+  claims, no "Measured" line (#123). "Add to tag" in the accent, and accent buttons of the
+  header dim while disabled (#126). Header 56 px (was 50): toggle buttons 26 px in a track
+  with 4 px around them, every other header button and the search field 34 px (#125).
+- 2026-12-10: one status pill (#124, `notifications.rs`). Notes, what a job did (a tick, one
+  sentence from `Report::text`, its button; until closed when the report has notes, else 10 s)
+  and running jobs share one frosted pill, as wide as what it says. A job fills the pill with
+  the accent as far as it is and ends with Cancel when it can be cancelled; of several jobs
+  the pill shows the one started last that can be cancelled, else the one started last; a
+  note takes the pill over and gives it back. Moved into it: reading and copying a folder or
+  a device (the page's two bars and the header's Cancel are gone), the Shotwell import's
+  steps, shrinking (the header's bar and Stop are gone), the face scan in every view (the
+  People page's line is gone; a scan that stopped says why until closed), and the results
+  that the card centred over the window gave (`report_card.rs` is removed). Settings →
+  "Keep my library organised" keeps its own bar, in its own window.
+  Mockups for the maintainer: `docs/mockups/status-pill.webp`, built (fill, accent tick) on
+  the left, alternative (nested bar, green tick) on the right, light and dark.
+  Reviewed by gpt-6.2-astra high: 3 fixed (a job without Cancel hid a job with one; the
+  scan's failure went after 4 s; the progress was not exposed to assistive technology), 1
+  declined (a result that arrives while a sticky one shows replaces it).
+  Measured (release, demo 50,000 items, headless GNOME Shell on the GPU, 1920x1200@100,
+  maximised Mosaic, wheel-like scrolling at ~1,250 px/s through Mutter's RemoteDesktop API,
+  3 x 5 s per session, 3 interleaved sessions each; AC, balanced, load average 2-6.7 from
+  this session's own builds), median fps per session: parent (aef38d8) 89.7-91.5, this
+  change 88.7-90.3, this change with a job's pill on screen (a temporary build) 87.7-91.1;
+  paint average 1.28-1.33 ms, 1.40-1.54 ms (the taller header blurs more) and 1.68-1.77 ms.
+  Not animated: the pill takes its new width at once (GTK's size interpolation measured the
+  rows narrower than they can be, with a warning each time). In the headless shell only
+  scrolling reached the window, not clicks or keys, so the pill was put there by the build.
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

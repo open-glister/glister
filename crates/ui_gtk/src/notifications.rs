@@ -1,330 +1,589 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! The one place the interface tells the user what happened: a frosted
-//! pane at the bottom of the window. Every status and error message goes
-//! through [`Notifications::show`], as a note that goes away by itself. A
-//! note about an action that can be undone offers an "Undo" button, as
-//! GNOME's toasts do ([`Notifications::show_undoable`]).
+//! The one place the interface tells the user what happens: a frosted
+//! pill at the bottom of the window, shown only while it has something to
+//! say, as wide as what it says.
 //!
-//! The same pane holds a job that runs while the user goes on browsing
-//! (an export): its progress, with Cancel, while it runs
-//! ([`Notifications::start_job`]), with a note above it. Then a card
-//! centred over the window says what it did, its numbers first, as an
-//! import's card says it ([`Job::report`]), until a click puts it away.
+//! It says one thing at a time:
+//!
+//! - a note, which goes away by itself ([`Notifications::show`]); one
+//!   about an action that can be undone offers "Undo", as GNOME's toasts
+//!   do ([`Notifications::show_undoable`]);
+//! - what a job did, after a tick, its numbers first
+//!   ([`Notifications::show_result`]): it stays longer, and until closed
+//!   when something went wrong;
+//! - otherwise a job that runs while the user goes on browsing (an
+//!   import, an export, the face scan; [`Notifications::start_job`]): the
+//!   pill fills with the accent as far as the job is, and ends with
+//!   Cancel when the job can be cancelled. Of several, it shows the one
+//!   started last that can be cancelled, so that the face scan never
+//!   hides an export's Cancel, else the one started last.
+//!
+//! A note or a result takes the pill over from a job, which comes back
+//! once it is gone.
 
 use std::{
     cell::{Cell, RefCell},
-    rc::Rc,
+    rc::{Rc, Weak},
     time::Duration,
 };
 
 use gtk::{glib, prelude::*};
 
-use crate::report_card::{Report, ReportCard};
+use crate::sidebar::thousands;
 
 /// How long a note stays.
 const SHOWN_FOR: Duration = Duration::from_secs(4);
 
-/// The note's corner radius, as its CSS draws it.
+/// How long what a job did stays: there is more to read, and a button to
+/// reach.
+const RESULT_SHOWN_FOR: Duration = Duration::from_secs(10);
+
+/// How long the pill takes to pass from a job to a note or back.
+const TRANSITION: Duration = Duration::from_millis(200);
+
+/// How wide a note's text gets before it wraps, in pixels and in
+/// characters.
+const MAX_WIDTH: i32 = 440;
+const MAX_WIDTH_CHARS: i32 = 60;
+
+/// The pill's corner radius, as its CSS draws it.
 pub const NOTE_RADIUS: f32 = 12.0;
 
-/// What a button of the pane does, once set.
-type Action = Rc<RefCell<Option<Box<dyn Fn()>>>>;
+/// A button after what a job did: its label, and what it does.
+pub type ResultAction<'a> = (&'a str, Box<dyn Fn()>);
 
-/// A button under a job's report: its label, and what it does.
-pub type ReportAction<'a> = (&'a str, Box<dyn Fn()>);
+/// What a job did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// How many the job did: the first number.
+    pub done: u32,
+    /// What that number counts: "photos exported".
+    pub caption: &'static str,
+    /// Its other numbers, with what they count; those not zero.
+    pub stats: Vec<(u32, &'static str)>,
+    /// A line on the job: "Copied in 12.3 s."
+    pub summary: String,
+    /// What went wrong or was left undone, one fact a line.
+    pub notes: String,
+}
 
-#[derive(Clone)]
-pub struct Notifications {
-    /// The frosted pane, for the window's glass frame.
-    pub widget: gtk::Box,
-    /// A job's report, frosted too, centred over the window.
-    pub report: Rc<ReportCard>,
-    note: gtk::Box,
-    label: gtk::Label,
-    /// Shown with a note about an action that can be undone.
-    undo: gtk::Button,
-    shown: Rc<RefCell<Shown>>,
-    job: gtk::Box,
-    job_label: gtk::Label,
-    job_progress: gtk::ProgressBar,
-    job_cancel: gtk::Button,
-    on_cancel: Action,
-    /// Whether a job holds the pane's progress.
-    running: Rc<Cell<bool>>,
-    report_action: gtk::Button,
-    on_report_action: Action,
+impl Report {
+    /// The report in a sentence, its numbers first: "214 photos imported,
+    /// 3 already in the library. Copied in 12.3 s.", then its notes, one a
+    /// line.
+    pub fn text(&self) -> String {
+        let mut text = format!("{} {}", thousands(self.done as usize), self.caption);
+        for (count, what) in &self.stats {
+            text.push_str(&format!(", {} {what}", thousands(*count as usize)));
+        }
+        text.push('.');
+        for more in [&self.summary, &self.notes] {
+            if !more.is_empty() {
+                text.push_str(if more == &self.notes { "\n" } else { " " });
+                text.push_str(more);
+            }
+        }
+        text
+    }
+}
+
+/// A job the pill shows.
+struct Running {
+    id: u32,
+    text: String,
+    fraction: f64,
+    /// What Cancel calls; `None` for a job that cannot be cancelled.
+    cancel: Option<Rc<dyn Fn()>>,
+    /// Cancel was clicked: it says it stops until it ends.
+    stopping: bool,
 }
 
 /// The note shown.
-#[derive(Default)]
 struct Shown {
-    /// What its Undo button does, if it has one.
-    on_undo: Option<Box<dyn Fn()>>,
+    /// What its button does, if it has one.
+    action: Option<Box<dyn Fn()>>,
+    /// Whether that button undoes an action.
+    undo: bool,
     /// Hides it once its time is up.
     hide: Option<glib::SourceId>,
 }
 
+/// How a note shows.
+struct Note<'a> {
+    message: &'a str,
+    /// After a tick: what a job did.
+    tick: bool,
+    /// Its button: the label, and what it does.
+    action: Option<ResultAction<'a>>,
+    /// Whether that button undoes an action.
+    undo: bool,
+    /// How long it stays; `None` until closed.
+    shown_for: Option<Duration>,
+}
+
+#[derive(Clone)]
+pub struct Notifications {
+    /// The frosted pill, for the window's glass frame.
+    pub widget: gtk::Overlay,
+    pill: Rc<Pill>,
+}
+
+struct Pill {
+    widget: gtk::Overlay,
+    /// The accent that fills the pill as far as the job shown is,
+    /// [`Self::fraction`] of its width.
+    fill: gtk::DrawingArea,
+    fraction: Rc<Cell<f64>>,
+    /// The job, or the note in its place.
+    pages: gtk::Stack,
+    note: gtk::Box,
+    tick: gtk::Image,
+    label: gtk::Label,
+    /// "Undo", or what a result offers.
+    action: gtk::Button,
+    close: gtk::Button,
+    /// The note shown, if any.
+    shown: RefCell<Option<Shown>>,
+    job: gtk::Box,
+    job_label: gtk::Label,
+    job_cancel: gtk::Button,
+    /// The jobs under way; the one started last shows.
+    jobs: RefCell<Vec<Running>>,
+    /// Jobs started so far: the id of the last one.
+    started: Cell<u32>,
+}
+
 impl Default for Notifications {
     fn default() -> Self {
-        Self::new(0)
+        Self::new()
     }
 }
 
-/// A button that runs what `action` holds when clicked, then `after`.
-fn run_on_click(button: &gtk::Button, action: &Action, after: impl Fn() + 'static) {
-    let action = Rc::clone(action);
-    button.connect_clicked(move |_| {
-        if let Some(action) = action.borrow().as_ref() {
-            action();
-        }
-        after();
-    });
-}
-
 impl Notifications {
-    /// Notifications for a window whose header is `top_inset` high.
-    pub fn new(top_inset: i32) -> Self {
+    pub fn new() -> Self {
+        let tick = gtk::Image::from_icon_name("object-select-symbolic");
+        tick.add_css_class("notification-tick");
+        tick.set_valign(gtk::Align::Center);
         let label = gtk::Label::new(None);
         label.set_wrap(true);
-        label.set_max_width_chars(60);
-        let undo = gtk::Button::with_label("Undo");
-        undo.set_valign(gtk::Align::Center);
-        undo.set_visible(false);
+        label.set_xalign(0.0);
+        label.set_max_width_chars(MAX_WIDTH_CHARS);
+        let action = gtk::Button::new();
+        action.set_valign(gtk::Align::Center);
+        let close = gtk::Button::from_icon_name("window-close-symbolic");
+        close.add_css_class("flat");
+        close.add_css_class("circular");
+        close.set_valign(gtk::Align::Center);
+        close.set_tooltip_text(Some("Close"));
         let note = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        note.set_halign(gtk::Align::Center);
+        note.append(&tick);
         note.append(&label);
-        note.append(&undo);
-        note.set_visible(false);
+        note.append(&action);
+        note.append(&close);
 
         let job_label = gtk::Label::new(None);
         job_label.add_css_class("numeric");
-        let job_progress = gtk::ProgressBar::new();
-        job_progress.set_valign(gtk::Align::Center);
-        job_progress.set_size_request(200, -1);
-        job_progress.update_property(&[gtk::accessible::Property::Label("Progress")]);
         let job_cancel = gtk::Button::with_label("Cancel");
         job_cancel.set_valign(gtk::Align::Center);
         let job = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        job.set_halign(gtk::Align::Center);
         job.append(&job_label);
-        job.append(&job_progress);
         job.append(&job_cancel);
-        job.set_visible(false);
 
-        let report = Rc::new(ReportCard::new(top_inset));
-        let report_action = gtk::Button::new();
-        report_action.add_css_class("flat");
-        report_action.set_halign(gtk::Align::Center);
-        report_action.set_margin_top(10);
-        report.widget.append(&report_action);
+        let pages = gtk::Stack::new();
+        pages.set_transition_type(gtk::StackTransitionType::Crossfade);
+        pages.set_transition_duration(TRANSITION.as_millis() as u32);
+        // As large as the page shown.
+        pages.set_hhomogeneous(false);
+        pages.set_vhomogeneous(false);
+        pages.add_child(&job);
+        pages.add_child(&note);
 
-        let widget = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        // Under the text, from edge to edge of the pill.
+        let fill = gtk::DrawingArea::builder()
+            .accessible_role(gtk::AccessibleRole::ProgressBar)
+            .build();
+        fill.update_property(&[
+            gtk::accessible::Property::Label("Progress"),
+            gtk::accessible::Property::ValueMin(0.0),
+            gtk::accessible::Property::ValueMax(1.0),
+        ]);
+        fill.add_css_class("notification-fill");
+        fill.set_visible(false);
+        let fraction = Rc::new(Cell::new(0.0));
+        let done = Rc::clone(&fraction);
+        fill.set_draw_func(move |fill, cairo, width, height| {
+            // Its CSS colour is the accent's.
+            let colour = fill.color();
+            cairo.set_source_rgba(
+                colour.red().into(),
+                colour.green().into(),
+                colour.blue().into(),
+                colour.alpha().into(),
+            );
+            cairo.rectangle(0.0, 0.0, f64::from(width) * done.get(), height.into());
+            // A failed fill leaves the pill plain.
+            let _ = cairo.fill();
+        });
+
+        let widget = gtk::Overlay::new();
         widget.add_css_class("notification");
+        widget.set_overflow(gtk::Overflow::Hidden);
         widget.set_halign(gtk::Align::Center);
         widget.set_valign(gtk::Align::End);
         widget.set_margin_bottom(24);
-        widget.append(&note);
-        widget.append(&job);
+        widget.set_child(Some(&fill));
+        widget.add_overlay(&pages);
+        widget.set_measure_overlay(&pages, true);
         widget.set_visible(false);
         // Read out by screen readers as it appears.
         widget.set_accessible_role(gtk::AccessibleRole::Status);
-        // The pane shows while any of its rows does.
-        let rows = [note.clone(), job.clone()];
-        for row in &rows {
-            let (pane, rows) = (widget.downgrade(), rows.clone().map(|row| row.downgrade()));
-            row.connect_visible_notify(move |_| {
-                if let Some(pane) = pane.upgrade() {
-                    pane.set_visible(
-                        rows.iter()
-                            .any(|row| row.upgrade().is_some_and(|row| row.get_visible())),
-                    );
-                }
-            });
-        }
 
-        let shown: Rc<RefCell<Shown>> = Rc::default();
-        // Weakly: the note owns its button.
-        let (weak_note, state) = (note.downgrade(), Rc::clone(&shown));
-        undo.connect_clicked(move |_| {
-            let on_undo = state.borrow_mut().on_undo.take();
-            if let Some(note) = weak_note.upgrade() {
-                hide(&note, &state);
-            }
-            if let Some(on_undo) = on_undo {
-                on_undo();
-            }
-        });
-        let on_cancel: Action = Rc::default();
-        let (button, text) = (job_cancel.downgrade(), job_label.downgrade());
-        run_on_click(&job_cancel, &on_cancel, move || {
-            if let (Some(button), Some(text)) = (button.upgrade(), text.upgrade()) {
-                button.set_sensitive(false);
-                text.set_label("Stopping…");
-            }
-        });
-        let on_report_action: Action = Rc::default();
-        let card = report.widget.downgrade();
-        run_on_click(&report_action, &on_report_action, move || {
-            if let Some(card) = card.upgrade() {
-                card.set_visible(false);
-            }
-        });
-        Self {
-            widget,
+        let pill = Rc::new(Pill {
+            widget: widget.clone(),
+            fill,
+            fraction,
+            pages,
             note,
+            tick,
             label,
-            undo,
-            shown,
+            action,
+            close,
+            shown: RefCell::default(),
             job,
             job_label,
-            job_progress,
             job_cancel,
-            on_cancel,
-            running: Rc::default(),
-            report,
-            report_action,
-            on_report_action,
-        }
+            jobs: RefCell::default(),
+            started: Cell::default(),
+        });
+        // Weakly: the pill owns its buttons.
+        let weak = Rc::downgrade(&pill);
+        pill.action.connect_clicked(move |_| {
+            let Some(pill) = weak.upgrade() else {
+                return;
+            };
+            let action = pill.hide_note().and_then(|shown| shown.action);
+            if let Some(action) = action {
+                action();
+            }
+        });
+        let weak = Rc::downgrade(&pill);
+        pill.close.connect_clicked(move |_| {
+            if let Some(pill) = weak.upgrade() {
+                pill.hide_note();
+            }
+        });
+        let weak = Rc::downgrade(&pill);
+        pill.job_cancel.connect_clicked(move |_| {
+            let Some(pill) = weak.upgrade() else {
+                return;
+            };
+            let cancel = {
+                let mut jobs = pill.jobs.borrow_mut();
+                shown_job(&jobs).and_then(|shown| {
+                    jobs[shown].stopping = true;
+                    jobs[shown].cancel.clone()
+                })
+            };
+            pill.show_current();
+            if let Some(cancel) = cancel {
+                cancel();
+            }
+        });
+        Self { widget, pill }
     }
 
     /// Tells the user `message`, in place of any note shown.
     pub fn show(&self, message: &str) {
-        self.show_note(message, None);
+        Pill::show_note(
+            &self.pill,
+            Note {
+                message,
+                tick: false,
+                action: None,
+                undo: false,
+                shown_for: Some(SHOWN_FOR),
+            },
+        );
     }
 
     /// Tells the user `message`, about an action that `undo` undoes, with
     /// an "Undo" button that calls it.
     pub fn show_undoable(&self, message: &str, undo: impl Fn() + 'static) {
-        self.show_note(message, Some(Box::new(undo)));
+        Pill::show_note(
+            &self.pill,
+            Note {
+                message,
+                tick: false,
+                action: Some(("Undo", Box::new(undo))),
+                undo: true,
+                shown_for: Some(SHOWN_FOR),
+            },
+        );
     }
 
     /// Hides the note shown if it offers to undo: another action took its
     /// place as the one Undo would undo.
     pub fn withdraw_undo(&self) {
-        if self.shown.borrow().on_undo.is_some() {
-            hide(&self.note, &self.shown);
+        let undo = (self.pill.shown.borrow().as_ref()).is_some_and(|shown| shown.undo);
+        if undo {
+            self.pill.hide_note();
         }
     }
 
-    /// Shows a job's progress, saying `text`, with a Cancel button that
-    /// calls `cancel`, then says it stops; in place of the last job's
-    /// report. `None` while another job runs.
-    pub fn start_job(&self, text: &str, cancel: impl Fn() + 'static) -> Option<Job> {
-        if self.running.replace(true) {
-            return None;
-        }
+    /// Tells the user `message`, about something that went wrong and
+    /// stays wrong (the face scan stopped), until closed.
+    pub fn show_problem(&self, message: &str) {
+        Pill::show_note(
+            &self.pill,
+            Note {
+                message,
+                tick: false,
+                action: None,
+                undo: false,
+                shown_for: None,
+            },
+        );
+    }
+
+    /// Says what a job did, `report`, after a tick when it did something,
+    /// with a button labelled `action.0` that calls `action.1`. It goes
+    /// away by itself, unless the report notes what went wrong: then it
+    /// stays until closed.
+    pub fn show_result(&self, report: &Report, action: Option<ResultAction>) {
+        Pill::show_note(
+            &self.pill,
+            Note {
+                message: &report.text(),
+                tick: report.done > 0,
+                action,
+                undo: false,
+                shown_for: report.notes.is_empty().then_some(RESULT_SHOWN_FOR),
+            },
+        );
+    }
+
+    /// Shows a job's progress, saying `text`, until the [`Job`] is
+    /// dropped; with a Cancel button that calls `cancel`, then says it
+    /// stops, when the job can be cancelled.
+    pub fn start_job(&self, text: &str, cancel: Option<Box<dyn Fn()>>) -> Job {
         glister_profiler::profile!("notification: job shown");
-        self.report.widget.set_visible(false);
-        self.on_cancel.replace(Some(Box::new(cancel)));
-        self.job_cancel.set_sensitive(true);
-        self.job_label.set_label(text);
-        self.job_progress.set_fraction(0.0);
-        self.job.set_visible(true);
-        Some(Job {
-            notifications: self.clone(),
-        })
+        let pill = &self.pill;
+        let id = pill.started.get() + 1;
+        pill.started.set(id);
+        pill.jobs.borrow_mut().push(Running {
+            id,
+            text: text.to_owned(),
+            fraction: 0.0,
+            cancel: cancel.map(Rc::from),
+            stopping: false,
+        });
+        pill.show_current();
+        Job {
+            pill: Rc::downgrade(pill),
+            id,
+        }
     }
+}
 
-    fn show_note(&self, message: &str, on_undo: Option<Box<dyn Fn()>>) {
+impl Pill {
+    fn show_note(pill: &Rc<Self>, note: Note) {
         glister_profiler::profile!("notification shown");
-        self.label.set_label(message);
-        self.undo.set_visible(on_undo.is_some());
-        self.note.set_visible(true);
-        let (note, state) = (self.note.clone(), Rc::clone(&self.shown));
-        let timeout = glib::timeout_add_local_once(SHOWN_FOR, move || {
-            // It ran: there is nothing left to remove.
-            state.borrow_mut().hide = None;
-            hide(&note, &state);
+        pill.label.set_label(note.message);
+        // At least as wide as its text, up to where it wraps: a wrapping
+        // label left to choose takes any width from one word's up,
+        // depending on the height it is offered.
+        let (width, _) = pill
+            .label
+            .create_pango_layout(Some(note.message))
+            .pixel_size();
+        pill.label.set_size_request(width.min(MAX_WIDTH), -1);
+        pill.tick.set_visible(note.tick);
+        pill.action.set_visible(note.action.is_some());
+        if let Some((label, _)) = &note.action {
+            pill.action.set_label(label);
+        }
+        pill.close.set_visible(note.shown_for.is_none());
+        let hide = note.shown_for.map(|shown_for| {
+            let weak = Rc::downgrade(pill);
+            glib::timeout_add_local_once(shown_for, move || {
+                if let Some(pill) = weak.upgrade() {
+                    // It ran: there is nothing left to remove.
+                    if let Some(shown) = pill.shown.borrow_mut().as_mut() {
+                        shown.hide = None;
+                    }
+                    pill.hide_note();
+                }
+            })
         });
-        let previous = self.shown.replace(Shown {
-            on_undo,
-            hide: Some(timeout),
-        });
-        if let Some(previous) = previous.hide {
+        let previous = pill.shown.replace(Some(Shown {
+            action: note.action.map(|(_, action)| action),
+            undo: note.undo,
+            hide,
+        }));
+        if let Some(previous) = previous.and_then(|previous| previous.hide) {
             previous.remove();
         }
+        pill.show_current();
     }
+
+    /// Hides the note shown, now, and returns it.
+    fn hide_note(&self) -> Option<Shown> {
+        let mut shown = self.shown.take();
+        if let Some(pending) = shown.as_mut().and_then(|shown| shown.hide.take()) {
+            pending.remove();
+        }
+        self.show_current();
+        shown
+    }
+
+    /// Shows what the pill says now: the note, else a job, else nothing.
+    fn show_current(&self) {
+        let noted = self.shown.borrow().is_some();
+        let jobs = self.jobs.borrow();
+        let job = shown_job(&jobs).map(|shown| &jobs[shown]);
+        if let Some(job) = job {
+            self.job_label.set_label(if job.stopping {
+                "Stopping…"
+            } else {
+                &job.text
+            });
+            self.job_cancel.set_visible(job.cancel.is_some());
+            self.job_cancel.set_sensitive(!job.stopping);
+            self.fraction.set(job.fraction);
+            self.fill
+                .update_property(&[gtk::accessible::Property::ValueNow(job.fraction)]);
+            self.fill.queue_draw();
+        }
+        self.fill.set_visible(job.is_some() && !noted);
+        if noted {
+            self.pages.set_visible_child(&self.note);
+        } else if job.is_some() {
+            self.pages.set_visible_child(&self.job);
+        }
+        self.widget.set_visible(noted || job.is_some());
+    }
+}
+
+/// Which of `jobs` the pill shows: the one started last that can be
+/// cancelled, else the one started last.
+fn shown_job(jobs: &[Running]) -> Option<usize> {
+    (jobs.iter().rposition(|job| job.cancel.is_some())).or(jobs.len().checked_sub(1))
 }
 
 /// A job shown in the notifications, from [`Notifications::start_job`]:
 /// its progress goes away with it.
 pub struct Job {
-    notifications: Notifications,
+    pill: Weak<Pill>,
+    id: u32,
 }
 
 impl Job {
-    /// Shows `fraction` of it done, saying `text` unless it stops.
+    /// Shows `fraction` of it done, saying `text`.
     pub fn progress(&self, fraction: f64, text: &str) {
-        let notifications = &self.notifications;
-        notifications
-            .job_progress
-            .set_fraction(fraction.clamp(0.0, 1.0));
-        if notifications.job_cancel.is_sensitive() {
-            notifications.job_label.set_label(text);
+        let Some(pill) = self.pill.upgrade() else {
+            return;
+        };
+        if let Some(job) = (pill.jobs.borrow_mut().iter_mut()).find(|job| job.id == self.id) {
+            job.fraction = fraction.clamp(0.0, 1.0);
+            text.clone_into(&mut job.text);
         }
-    }
-
-    /// Ends it with what it did, `report`, and a button labelled
-    /// `action.0` that calls `action.1`, until a click puts it away.
-    pub fn report(self, report: &Report, action: Option<ReportAction>) {
-        let notifications = &self.notifications;
-        notifications.report_action.set_visible(action.is_some());
-        if let Some((label, _)) = &action {
-            notifications.report_action.set_label(label);
-        }
-        notifications
-            .on_report_action
-            .replace(action.map(|(_, call)| call));
-        notifications.report.show(report);
+        pill.show_current();
     }
 }
 
 impl Drop for Job {
     fn drop(&mut self) {
-        let notifications = &self.notifications;
-        notifications.job.set_visible(false);
-        notifications.on_cancel.replace(None);
-        notifications.running.set(false);
+        if let Some(pill) = self.pill.upgrade() {
+            pill.jobs.borrow_mut().retain(|job| job.id != self.id);
+            pill.show_current();
+        }
     }
-}
-
-/// Hides `note`, whose state is `shown`, now.
-fn hide(note: &gtk::Box, shown: &RefCell<Shown>) {
-    let Shown { hide, .. } = shown.take();
-    if let Some(pending) = hide {
-        pending.remove();
-    }
-    note.set_visible(false);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_report_reads_as_a_sentence_its_numbers_first() {
+        let report = Report {
+            done: 1214,
+            caption: "photos imported",
+            stats: vec![(3, "already in the library")],
+            summary: "Copied in 12.3 s.".into(),
+            notes: "a.jpg: unreadable".into(),
+        };
+        assert_eq!(
+            report.text(),
+            "1,214 photos imported, 3 already in the library. Copied in 12.3 s.\na.jpg: unreadable"
+        );
+        let nothing = Report {
+            caption: "photos exported",
+            ..Report::default()
+        };
+        assert_eq!(nothing.text(), "0 photos exported.");
+    }
+
     #[gtk::test]
-    fn a_job_shows_its_progress_then_its_report_and_one_runs_at_a_time() {
-        let notifications = Notifications::new(0);
-        let pane = &notifications.widget;
+    fn the_pill_says_one_thing_at_a_time_and_goes_back_to_the_job() {
+        let notifications = Notifications::new();
+        let (widget, pill) = (&notifications.widget, &notifications.pill);
+        assert!(!widget.is_visible());
+
+        // A job that cannot be cancelled, then one that can: the last shows.
+        let scan = notifications.start_job("Looking for faces", None);
+        assert!(widget.is_visible() && pill.fill.is_visible());
+        assert!(!pill.job_cancel.is_visible());
         let cancelled = Rc::new(Cell::new(false));
         let cancel = Rc::clone(&cancelled);
-        let job = notifications
-            .start_job("Exporting…", move || cancel.set(true))
-            .expect("the job");
-        assert!(pane.is_visible() && notifications.job.get_visible());
-        assert!(notifications.start_job("Another", || {}).is_none());
-        job.progress(0.5, "Exporting 1 of 2");
-        assert_eq!(notifications.job_label.label(), "Exporting 1 of 2");
+        let export =
+            notifications.start_job("Exporting…", Some(Box::new(move || cancel.set(true))));
+        export.progress(0.5, "Exporting 1 of 2");
+        scan.progress(0.25, "Looking for faces: 1 of 4");
+        assert_eq!(pill.job_label.label(), "Exporting 1 of 2");
+        assert_eq!(pill.fraction.get(), 0.5);
+        assert!(pill.job_cancel.is_visible());
+
+        // A note takes the pill over, without the fill, then gives it back.
+        notifications.show("Rotated 1 photo.");
+        assert_eq!(
+            pill.pages.visible_child().as_ref(),
+            Some(pill.note.upcast_ref())
+        );
+        assert!(!pill.fill.is_visible() && !pill.tick.is_visible());
+        pill.hide_note();
+        assert_eq!(
+            pill.pages.visible_child().as_ref(),
+            Some(pill.job.upcast_ref())
+        );
+        assert!(pill.fill.is_visible());
 
         // Cancel says it stops; the progress no longer says otherwise.
-        notifications.job_cancel.emit_clicked();
+        pill.job_cancel.emit_clicked();
         assert!(cancelled.get());
-        job.progress(1.0, "Exporting 2 of 2");
-        assert_eq!(notifications.job_label.label(), "Stopping…");
+        export.progress(1.0, "Exporting 2 of 2");
+        assert_eq!(pill.job_label.label(), "Stopping…");
+        assert!(!pill.job_cancel.is_sensitive());
 
-        // Its report, with its button, in place of the progress; a note
-        // shows with it.
+        // A job that cannot be cancelled, started later, does not hide it.
+        let import = notifications.start_job("Importing…", None);
+        assert_eq!(pill.job_label.label(), "Stopping…");
+        drop(import);
+
+        // Once it ends, the job under it shows again.
+        drop(export);
+        assert_eq!(pill.job_label.label(), "Looking for faces: 1 of 4");
+        assert_eq!(pill.fraction.get(), 0.25);
+        drop(scan);
+        assert!(!widget.is_visible());
+    }
+
+    #[gtk::test]
+    fn a_result_shows_its_tick_and_button_and_stays_when_something_went_wrong() {
+        let notifications = Notifications::new();
+        let pill = &notifications.pill;
         let shown = Rc::new(Cell::new(false));
         let show = Rc::clone(&shown);
         let report = Report {
@@ -332,20 +591,39 @@ mod tests {
             caption: "photo exported",
             ..Report::default()
         };
-        job.report(
+        notifications.show_result(
             &report,
             Some(("Show in Files", Box::new(move || show.set(true)))),
         );
-        assert!(!notifications.job.get_visible());
-        assert!(notifications.report.widget.get_visible());
-        notifications.show("Rotated 1 photo.");
-        assert!(notifications.note.get_visible() && notifications.report.widget.get_visible());
-        hide(&notifications.note, &notifications.shown);
-        notifications.report_action.emit_clicked();
-        assert!(shown.get());
-        assert!(!pane.is_visible() && !notifications.report.widget.get_visible());
+        assert!(pill.tick.is_visible() && pill.action.is_visible());
+        assert!(!pill.close.is_visible(), "it goes away by itself");
+        assert_eq!(pill.label.label(), "1 photo exported.");
+        pill.action.emit_clicked();
+        assert!(shown.get() && !notifications.widget.is_visible());
 
-        // The next job may start.
-        assert!(notifications.start_job("Exporting…", || {}).is_some());
+        // Nothing done, and why: no tick, and it stays until closed.
+        let failed = Report {
+            caption: "photos exported",
+            notes: "The folder cannot be written.".into(),
+            ..Report::default()
+        };
+        notifications.show_result(&failed, None);
+        assert!(!pill.tick.is_visible() && !pill.action.is_visible());
+        assert!(
+            pill.shown
+                .borrow()
+                .as_ref()
+                .is_some_and(|shown| shown.hide.is_none())
+        );
+        pill.close.emit_clicked();
+        assert!(!notifications.widget.is_visible());
+
+        // An undoable note goes when another action takes Undo's place.
+        notifications.show("Saved.");
+        notifications.withdraw_undo();
+        assert!(notifications.widget.is_visible());
+        notifications.show_undoable("Deleted 1 photo.", || {});
+        notifications.withdraw_undo();
+        assert!(!notifications.widget.is_visible());
     }
 }

@@ -322,8 +322,12 @@ fn a_device_row_imports_its_dcim_and_deletes_only_what_was_verified() {
     run_until(Duration::from_secs(30), "the import", || {
         button(&root, "Show Imported").is_some()
     });
-    for line in ["repeated on the device", "deleted from the device"] {
-        assert!(label_starting(&root, line).is_some(), "{line}");
+    // What it did, in one sentence of the notifications.
+    let report = label_starting(&root, "2 photos and videos imported")
+        .expect("the report")
+        .label();
+    for part in ["repeated on the device", "deleted from the device"] {
+        assert!(report.contains(part), "{part}: {report}");
     }
     // Of two identical files, the first in the order of names was copied.
     assert_eq!(

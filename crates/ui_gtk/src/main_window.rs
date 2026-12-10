@@ -72,7 +72,6 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     rc::{Rc, Weak},
-    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
@@ -108,10 +107,10 @@ use crate::{
     hover_preview::{HoverPreview, Play},
     import_page::ImportPage,
     name_chooser::{self, Choice},
-    notifications::{NOTE_RADIUS, Notifications},
+    notifications::{Job, NOTE_RADIUS, Notifications},
     people_pages::{FaceGrid, PeopleContext, PeoplePages},
     people_source::{GroupId, PeopleSource, PersonId},
-    print, report_card,
+    print,
     scrubber::YearScrubber,
     search_field::SearchField,
     selection_actions::{self, Action, Selected, SelectionActions},
@@ -327,8 +326,8 @@ struct Navigation {
     /// The photos and the videos worth shrinking, largest first, as last
     /// read.
     heavy: RefCell<heavy::HeavyLists>,
-    /// While shrinking, which items, and what stops it: one job at a time.
-    shrinking: RefCell<Option<(HeavyKind, Arc<AtomicBool>)>>,
+    /// The shrinking under way, in the notifications: one job at a time.
+    shrinking: RefCell<Option<Rc<Job>>>,
     /// The items captured on this day in earlier years, as last read.
     on_this_day: RefCell<HashSet<ItemId>>,
     /// Favourites, the Trash, an event, an album or a tag.
@@ -3315,7 +3314,7 @@ pub fn build_with(
     pages_and_sidebar.append(&stack);
 
     let header = Header::new("Photos");
-    let notifications = Notifications::new(top_inset as i32);
+    let notifications = Notifications::new();
     let context = people
         .map(|people| PeopleContext::new(people, notifications.clone(), header.pending.clone()));
     let viewer = Viewer::new(source.clone(), context.as_ref(), &notifications);
@@ -3334,12 +3333,6 @@ pub fn build_with(
         &notifications.widget,
         Pane::Frosted {
             corner_radius: NOTE_RADIUS,
-        },
-    );
-    frame.add_pane(
-        &notifications.report.widget,
-        Pane::Frosted {
-            corner_radius: report_card::RADIUS,
         },
     );
     window.set_child(Some(&frame));
@@ -3510,15 +3503,6 @@ pub fn build_with(
             navigation.save_search();
         }
     });
-    let weak = Rc::downgrade(&navigation);
-    navigation
-        .collection
-        .stop_shrinking
-        .connect_clicked(move |_| {
-            if let Some(navigation) = weak.upgrade() {
-                navigation.stop_shrinking();
-            }
-        });
     let weak = Rc::downgrade(&navigation);
     navigation.collection.empty_trash.connect_clicked(move |_| {
         if let Some(navigation) = weak.upgrade() {
@@ -4055,6 +4039,7 @@ fn watch_people(
         if let Some(navigation) = navigation.upgrade() {
             navigation.set_enabled(on);
         }
+        pages.show_status();
         loop {
             context.source.changed().await;
             pages.show_status();

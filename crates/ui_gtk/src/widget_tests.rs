@@ -2095,7 +2095,7 @@ fn a_change_waiting_for_the_database_leaves_the_window_usable() {
         }]
     );
     assert!(!spinner.is_visible());
-    let note = descendants::<gtk::Box>(&root)
+    let note = descendants::<gtk::Overlay>(&root)
         .into_iter()
         .find(|widget| widget.has_css_class("notification"))
         .expect("the note");
@@ -3912,15 +3912,11 @@ fn an_empty_library_offers_shotwells_and_imports_it_untouched() {
     // While it runs, its progress shows and it cannot start again.
     import.emit_clicked();
     run_for(Duration::from_millis(100));
-    let progress = descendants::<gtk::ProgressBar>(&root)
-        .into_iter()
-        .find(|progress| progress.is_drawable())
-        .expect("the import's progress");
-    assert_eq!(
-        progress.text().as_deref(),
-        Some("Checking that Shotwell's library is unchanged…")
-    );
-    assert!((progress.fraction() - 2.0 / 3.0).abs() < 1e-9);
+    assert!(pill_says(
+        &root,
+        "Checking that Shotwell's library is unchanged…"
+    ));
+    assert!(pill_button(&root, "Cancel").is_none());
     assert!(!import.is_sensitive());
 
     // Done: what it did, that Shotwell's library is unchanged, and the
@@ -3932,7 +3928,10 @@ fn an_empty_library_offers_shotwells_and_imports_it_untouched() {
         report.contains("Shotwell's library is unchanged: same size, date and checksum"),
         "{report}"
     );
-    assert!(!progress.is_drawable());
+    assert!(!pill_says(
+        &root,
+        "Checking that Shotwell's library is unchanged…"
+    ));
     assert!(header_button(&root, "Import").is_none());
     header_button(&root, "Show Photos")
         .expect("Show Photos")
@@ -3980,12 +3979,22 @@ fn main_menu(root: &gtk::Widget) -> Vec<String> {
         .collect()
 }
 
-/// The shown progress bar.
-fn shown_progress(root: &gtk::Widget) -> gtk::ProgressBar {
-    descendants::<gtk::ProgressBar>(root)
+/// The notifications' pill, while it shows.
+fn pill(root: &gtk::Widget) -> Option<gtk::Widget> {
+    descendants::<gtk::Overlay>(root)
         .into_iter()
-        .find(|progress| progress.is_drawable())
-        .expect("the progress")
+        .find(|pill| pill.has_css_class("notification") && pill.is_drawable())
+        .and_upcast()
+}
+
+/// Whether the notifications' pill says `text`.
+fn pill_says(root: &gtk::Widget, text: &str) -> bool {
+    pill(root).is_some_and(|pill| label_shown(&pill, text))
+}
+
+/// The pill's button labelled `text`, while it shows.
+fn pill_button(root: &gtk::Widget, text: &str) -> Option<gtk::Button> {
+    pill(root).and_then(|pill| button_labelled(&pill, text))
 }
 
 #[gtk::test]
@@ -4046,23 +4055,23 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
             .all(|check| !check.is_drawable()),
         "no deletion from a folder"
     );
-    assert!(header_button(&root, "Cancel").is_none());
+    assert!(pill(&root).is_none());
 
-    // While it copies, its progress shows in the header, each file the
-    // library holds turns green, and Cancel stops it after the current
-    // file.
+    // While it copies, its progress shows in the notifications, each
+    // file the library holds turns green, and Cancel stops it after the
+    // current file.
     let size = |bytes| crate::format::file_size(bytes);
     let import_all = format!("Import All (4 photos, {})", size(8_000_000));
     header_button(&root, &import_all)
         .expect("Import All, centred in the header")
         .emit_clicked();
     run_for(Duration::from_millis(100));
-    let progress = shown_progress(&root);
-    assert_eq!(
-        progress.text().as_deref(),
-        Some(format!("2 of 4 · {} of {}", size(4_000_000), size(8_000_000)).as_str())
+    let copying = format!(
+        "Copying 2 of 4 · {} of {}",
+        size(4_000_000),
+        size(8_000_000)
     );
-    assert!((progress.fraction() - 0.5).abs() < 1e-9);
+    assert!(pill_says(&root, &copying));
     assert!(header_button(&root, &import_all).is_none());
     assert_eq!(header_title(&root), "DCIM");
     let green = || -> Vec<u32> {
@@ -4094,42 +4103,30 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
     assert_eq!(header_title(&root), "Photos");
     choose_in_sidebar(&root, "DCIM");
     assert_eq!(header_title(&root), "DCIM");
-    assert!(progress.is_drawable());
-    let cancel = header_button(&root, "Cancel").expect("Cancel");
+    assert!(pill_says(&root, &copying), "in every view");
+    let cancel = pill_button(&root, "Cancel").expect("Cancel");
     cancel.emit_clicked();
-    assert_eq!(
-        progress.text().as_deref(),
-        Some("Stopping after the current file…")
-    );
+    assert!(pill_says(&root, "Stopping…"));
     assert!(!cancel.is_sensitive());
 
-    // Done: what it did, in a card over the files, and the way to what
-    // it imported.
+    // Done: what it did, in the notifications until closed, as it left
+    // files out, and the way to what it imported.
     open_gate.send_blocking(()).expect("let the import finish");
-    run_for(Duration::from_millis(100));
-    let card = descendants::<gtk::Box>(&root)
-        .into_iter()
-        .find(|card| card.has_css_class("report-card") && card.is_drawable())
-        .expect("the report card")
-        .upcast::<gtk::Widget>();
-    for line in [
-        "2",
-        "photos and videos imported",
-        "already in the library",
-        "Copied in 1.5 s.",
-        "1 could not be read: Input/output error (os error 5).\n\
+    run_for(Duration::from_millis(400));
+    assert!(pill_says(
+        &root,
+        "2 photos and videos imported, 2 already in the library. Copied in 1.5 s.\n\
+         1 could not be read: Input/output error (os error 5).\n\
          1 file Glister does not import, left out.\n\
-         Cancelled: the other files were not copied.",
-    ] {
-        assert!(label_shown(&card, line), "{line}");
-    }
+         Cancelled: the other files were not copied."
+    ));
     assert_eq!(green(), [0, 1]);
-    assert!(!progress.is_drawable());
     assert!(
         !folder_row_shown(),
         "the folder's row goes once it is imported"
     );
-    assert!(header_button(&root, "Cancel").is_none());
+    pill_button(&root, "Close").expect("Close").emit_clicked();
+    assert!(pill(&root).is_none());
     header_button(&root, "Show Imported")
         .expect("Show Imported")
         .emit_clicked();
@@ -5414,7 +5411,7 @@ fn no_date_leaves_out_the_trash() {
 
 /// The note's Undo button, if it shows one.
 fn undo_button(root: &gtk::Widget) -> Option<gtk::Button> {
-    descendants::<gtk::Box>(root)
+    descendants::<gtk::Overlay>(root)
         .into_iter()
         .find(|widget| widget.has_css_class("notification"))
         .and_then(|note| button_labelled(note.upcast_ref(), "Undo"))
@@ -5996,12 +5993,10 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
         )]
     );
 
-    // Its progress shows in the window; Cancel stops it after the
+    // Its progress shows in the notifications; Cancel stops it after the
     // current photo.
-    let progress = shown_progress(&root);
-    assert!((progress.fraction() - 0.5).abs() < 1e-9);
-    assert!(label_shown(&root, "Exporting 1 of 2"));
-    let cancel = button_labelled(&root, "Cancel").expect("Cancel");
+    assert!(pill_says(&root, "Exporting 1 of 2"));
+    let cancel = pill_button(&root, "Cancel").expect("Cancel");
     cancel.emit_clicked();
     run_for(Duration::from_millis(50));
     assert!(!cancel.is_sensitive());
@@ -6018,39 +6013,25 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
     ));
     assert_eq!(library.exports.borrow().len(), 1);
 
-    // Done: what it did, its numbers first, in a card centred over the
-    // window, until a click puts it away.
+    // Done: what it did, its numbers first, in the notifications until
+    // closed, as it left photos out.
     open_gate.send_blocking(()).expect("let the export finish");
-    run_for(Duration::from_millis(100));
+    run_for(Duration::from_millis(400));
     let name = pictures.file_name().map_or_else(
         || pictures.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    assert!(label_shown(&root, "photo exported"));
-    assert!(label_shown(&root, &format!("Copied to {name} in 0.8 s.")));
-    assert!(label_shown(
+    assert!(pill_says(
         &root,
-        "1 could not be read: Input/output error (os error 5).\n\
-         Cancelled: the other photos were not exported."
+        &format!(
+            "1 photo exported. Copied to {name} in 0.8 s.\n\
+             1 could not be read: Input/output error (os error 5).\n\
+             Cancelled: the other photos were not exported."
+        )
     ));
-    assert!(!progress.is_drawable());
-    let card = descendants::<gtk::Widget>(&root)
-        .into_iter()
-        .find(|widget| widget.has_css_class("report-card") && widget.is_drawable())
-        .expect("the report");
-    assert_eq!(
-        (card.halign(), card.valign()),
-        (gtk::Align::Center, gtk::Align::Center)
-    );
-    let away = card
-        .observe_controllers()
-        .into_iter()
-        .filter_map(Result::ok)
-        .find_map(|controller| controller.downcast::<gtk::GestureClick>().ok())
-        .expect("its click");
-    away.emit_by_name::<()>("released", &[&1i32, &10.0f64, &10.0f64]);
+    pill_button(&root, "Close").expect("Close").emit_clicked();
     run_for(Duration::from_millis(50));
-    assert!(!label_shown(&root, "photo exported"));
+    assert!(pill(&root).is_none());
 
     // From the Share menu, it opens as last used; with the location kept
     // once Settings say so.
@@ -7377,7 +7358,7 @@ fn a_device_that_left_files_unread_offers_to_check_them_all() {
     let library = Rc::new(library);
     let page = crate::folder_import_page::FolderImportPage::new(
         library.clone(),
-        &crate::notifications::Notifications::new(0),
+        &crate::notifications::Notifications::new(),
         0,
     );
     let check_all = || {

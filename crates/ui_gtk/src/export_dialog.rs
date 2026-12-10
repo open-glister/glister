@@ -15,7 +15,7 @@
 //! starts as Downloads. Videos are left out. One export runs at a time.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -28,8 +28,7 @@ use gtk::{gio, glib, prelude::*};
 
 use crate::{
     import_page::counted,
-    notifications::Notifications,
-    report_card::Report,
+    notifications::{Notifications, Report},
     sidebar::thousands,
     small_dialog,
     source::{
@@ -352,14 +351,18 @@ fn export(
     settings: ExportSettings,
     show_in_files: Rc<dyn Fn(PathBuf)>,
 ) {
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopping = Arc::clone(&stop);
-    let Some(job) = notifications.start_job("Exporting…", move || {
-        stopping.store(true, Ordering::Relaxed);
-    }) else {
+    // One export at a time.
+    thread_local!(static EXPORTING: Cell<bool> = const { Cell::new(false) });
+    if EXPORTING.replace(true) {
         notifications.show("Another export is under way: wait for it, or cancel it.");
         return;
-    };
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = Arc::clone(&stop);
+    let job = notifications.start_job(
+        "Exporting…",
+        Some(Box::new(move || stopping.store(true, Ordering::Relaxed))),
+    );
     let job = Rc::new(job);
     let folder = settings.folder.clone();
     let shown = Rc::downgrade(&job);
@@ -379,12 +382,12 @@ fn export(
     // Closing the window does not cut a copy short: Glister quits once
     // the export ends.
     let hold = gio::Application::default().map(|app| app.hold());
+    let notifications = notifications.clone();
     glib::spawn_future_local(async move {
         let outcome = export.await;
         drop(hold);
-        let Ok(job) = Rc::try_unwrap(job) else {
-            return;
-        };
+        drop(job);
+        EXPORTING.set(false);
         match outcome {
             Ok(report) => {
                 let first = report.copies.first().cloned();
@@ -394,13 +397,13 @@ fn export(
                         Box::new(move || show_in_files(copy.clone())) as Box<dyn Fn()>,
                     )
                 });
-                job.report(&report_of(&report, &folder), action);
+                notifications.show_result(&report_of(&report, &folder), action);
             }
-            // Nothing was exported: the card says why until put away.
-            Err(error) => job.report(
+            // Nothing was exported: the pill says why until closed.
+            Err(error) => notifications.show_result(
                 &Report {
                     caption: "photos exported",
-                    summary: error,
+                    notes: error,
                     ..Report::default()
                 },
                 None,

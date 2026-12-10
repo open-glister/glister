@@ -30,7 +30,7 @@ use crate::{
     header_actions::{self, HeaderItem, linked},
     main_window::Page,
     name_chooser::{self, Choice},
-    notifications::Notifications,
+    notifications::{Job, Notifications},
     people_source::{
         FaceInfo, FaceRef, Group, GroupId, PeopleChange, PeopleOverview, PeopleSource, Person,
         PersonId, ScanStatus,
@@ -423,7 +423,6 @@ fn show_answers(context: &Rc<PeopleContext>, card: &gtk::Button, group: GroupId,
 /// Everyone, then the unnamed groups, then the hidden people.
 pub struct OverviewPage {
     pub widget: gtk::ScrolledWindow,
-    status: gtk::Label,
     empty: gtk::Label,
     people_heading: gtk::Label,
     people: gtk::FlowBox,
@@ -437,9 +436,6 @@ pub struct OverviewPage {
 
 impl OverviewPage {
     fn new(top_inset: i32) -> Self {
-        let status = gtk::Label::new(None);
-        status.add_css_class("scan-status");
-        status.set_xalign(0.0);
         let empty = gtk::Label::new(None);
         empty.add_css_class("people-empty");
         empty.set_wrap(true);
@@ -461,8 +457,7 @@ impl OverviewPage {
         content.add_css_class("people-page");
         content.set_margin_top(top_inset);
         for widget in [
-            status.upcast_ref::<gtk::Widget>(),
-            empty.upcast_ref(),
+            empty.upcast_ref::<gtk::Widget>(),
             people_heading.upcast_ref(),
             people.upcast_ref(),
             groups_heading.upcast_ref(),
@@ -477,7 +472,6 @@ impl OverviewPage {
         widget.add_css_class("people-view");
         Self {
             widget,
-            status,
             empty,
             people_heading,
             people,
@@ -487,12 +481,6 @@ impl OverviewPage {
             hidden_people,
             cards: RefCell::default(),
         }
-    }
-
-    fn set_status(&self, status: &ScanStatus) {
-        let text = scan_text(status);
-        self.status.set_visible(text.is_some());
-        self.status.set_label(text.as_deref().unwrap_or_default());
     }
 
     fn show(&self, context: &Rc<PeopleContext>, overview: &PeopleOverview, status: &ScanStatus) {
@@ -575,7 +563,6 @@ impl OverviewPage {
             } else {
                 "No faces found yet."
             });
-        self.set_status(status);
         self.cards.replace(cards);
         glister_profiler::profile!(
             "people: overview of {} people and {} groups shown in {:.1}ms",
@@ -1561,6 +1548,10 @@ pub struct PeoplePages {
     items: Rc<RefCell<Vec<TimelineItem>>>,
     /// Counts reads, so that only the latest is shown.
     reads: Cell<u64>,
+    /// The scan under way, in the notifications of every view.
+    scan: RefCell<Option<Job>>,
+    /// The scan's status as last shown.
+    scan_status: RefCell<ScanStatus>,
 }
 
 impl PeoplePages {
@@ -1580,6 +1571,8 @@ impl PeoplePages {
             sidebar,
             items,
             reads: Cell::new(0),
+            scan: RefCell::default(),
+            scan_status: RefCell::default(),
         })
     }
 
@@ -1595,9 +1588,29 @@ impl PeoplePages {
         }
     }
 
-    /// The scan's status changed.
+    /// Shows the scan's status in the notifications: how far it is while
+    /// it runs, in every view, and why it stopped, until closed.
     pub fn show_status(&self) {
-        self.overview.set_status(&self.context.source.scan_status());
+        let status = self.context.source.scan_status();
+        if self.scan_status.replace(status.clone()) == status {
+            return;
+        }
+        let notifications = &self.context.notifications;
+        let text = scan_text(&status).unwrap_or_default();
+        match status {
+            ScanStatus::Scanning { scanned, total, .. } if total > 0 => {
+                let mut scan = self.scan.borrow_mut();
+                scan.get_or_insert_with(|| notifications.start_job(&text, None))
+                    .progress(scanned as f64 / total as f64, &text);
+            }
+            ScanStatus::Failed(_) => {
+                self.scan.replace(None);
+                notifications.show_problem(&text);
+            }
+            _ => {
+                self.scan.replace(None);
+            }
+        }
     }
 
     /// Reads People again, for the sidebar and the page shown, `page`.

@@ -44,7 +44,6 @@ pub struct ImportPage {
     folder: gtk::Label,
     /// "Don't touch my files", said plainly.
     untouched: gtk::Box,
-    progress: gtk::ProgressBar,
     result: gtk::Label,
     import: gtk::Button,
     show_photos: gtk::Button,
@@ -132,7 +131,7 @@ fn report_text(report: &ImportReport) -> String {
 fn step_text(step: ImportStep) -> &'static str {
     match step {
         ImportStep::Checking => "Noting the state of Shotwell's library…",
-        ImportStep::Importing => "Importing…",
+        ImportStep::Importing => "Importing Shotwell's library…",
         ImportStep::Verifying => "Checking that Shotwell's library is unchanged…",
     }
 }
@@ -167,10 +166,6 @@ impl ImportPage {
             text
         });
 
-        let progress = gtk::ProgressBar::new();
-        progress.set_show_text(true);
-        progress.set_visible(false);
-        progress.update_property(&[gtk::accessible::Property::Label("Import progress")]);
         let result = paragraph(&["card-subtitle"]);
         result.set_visible(false);
 
@@ -183,7 +178,6 @@ impl ImportPage {
         content.append(&summary);
         content.append(&folder);
         content.append(&untouched);
-        content.append(&progress);
         content.append(&result);
         let widget = gtk::ScrolledWindow::new();
         widget.set_hscrollbar_policy(gtk::PolicyType::Never);
@@ -202,7 +196,6 @@ impl ImportPage {
             summary,
             folder,
             untouched,
-            progress,
             result,
             import,
             show_photos,
@@ -307,7 +300,6 @@ impl ImportPage {
             .set_visible(matches!(state, State::Found | State::Importing));
         self.import.set_sensitive(state == State::Found);
         self.show_photos.set_visible(state == State::Done);
-        self.progress.set_visible(state == State::Importing);
         self.result.set_visible(state == State::Done);
     }
 
@@ -316,22 +308,27 @@ impl ImportPage {
             return;
         }
         self.show_state(State::Importing);
-        self.progress.set_fraction(0.0);
-        self.progress
-            .set_text(Some(step_text(ImportStep::Checking)));
-        let progress = self.progress.clone();
+        // It cannot be cancelled: it is one transaction.
+        let job = Rc::new(
+            self.notifications
+                .start_job(step_text(ImportStep::Checking), None),
+        );
+        let shown = Rc::downgrade(&job);
         let import = self.source.import_shotwell(Box::new(move |step| {
             let done = match step {
                 ImportStep::Checking => 0.0,
                 ImportStep::Importing => 1.0,
                 ImportStep::Verifying => 2.0,
             };
-            progress.set_fraction(done / 3.0);
-            progress.set_text(Some(step_text(step)));
+            if let Some(job) = shown.upgrade() {
+                job.progress(done / 3.0, step_text(step));
+            }
         }));
         let page = Rc::clone(self);
         glib::spawn_future_local(async move {
-            match import.await {
+            let outcome = import.await;
+            drop(job);
+            match outcome {
                 Ok(report) => {
                     page.result.set_label(&report_text(&report));
                     page.show_state(State::Done);

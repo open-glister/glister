@@ -13,8 +13,8 @@ use gtk::prelude::*;
 
 use super::{
     CTRL, NONE, SHRUNK_FILES, SmallLibrary, choose_in_sidebar, click, descendants, dialog_button,
-    generate_items, header_button, header_title, ids_of, label_shown, open_settings,
-    press_shortcut, run_for, shown_timeline, sidebar_count, small_window,
+    generate_items, header_button, header_title, ids_of, label_shown, open_settings, pill_button,
+    pill_says, press_shortcut, run_for, shown_timeline, sidebar_count, small_window,
 };
 use crate::settings_window::Tab;
 use crate::source::{
@@ -142,16 +142,12 @@ fn heavy_pictures_shrinks_only_those_selected_once_confirmed() {
     dialog_button(&message, "Shrink").1.emit_clicked();
     run_for(Duration::from_millis(100));
     assert_eq!(*library.shrinks.borrow(), [vec![heavy[0], heavy[1]]]);
-    let bar = descendants::<gtk::ProgressBar>(&root)
-        .into_iter()
-        .find(|bar| bar.is_drawable())
-        .expect("the progress");
-    assert_eq!(bar.text().as_deref(), Some("0 of 2"));
+    assert!(pill_says(&root, "Shrinking photos: 0 of 2"));
     assert!(header_button(&root, "Shrink…").is_none_or(|button| !button.is_sensitive()));
 
     open_gate.send_blocking(()).expect("gate");
     run_for(Duration::from_millis(200));
-    assert!(!bar.is_drawable());
+    assert!(!pill_says(&root, "Shrinking videos: 0 of 2"));
     assert_eq!(ids_of(&shown_timeline(&root)), [heavy[2]]);
     assert_eq!(sidebar_count(&root, "Heavy pictures"), "1");
     assert!(label_shown(
@@ -195,9 +191,7 @@ fn stopped_shrinking_keeps_the_photos_and_says_so() {
     dialog_button("Shrink 1 photo?", "Shrink").1.emit_clicked();
     run_for(Duration::from_millis(100));
 
-    let stop = header_button(&root, "Stop").expect("Stop");
-    assert!(stop.is_drawable());
-    stop.emit_clicked();
+    pill_button(&root, "Cancel").expect("Cancel").emit_clicked();
     open_gate.send_blocking(()).expect("gate");
     run_for(Duration::from_millis(200));
     assert!(label_shown(
@@ -362,13 +356,7 @@ fn heavy_videos_shrinks_only_those_selected_one_job_at_a_time() {
         [vec![videos[0], videos[2]]]
     );
     assert!(library.shrinks.borrow().is_empty(), "no photo asked");
-    // Half through the first video of two: a quarter done.
-    let bar = descendants::<gtk::ProgressBar>(&root)
-        .into_iter()
-        .find(|bar| bar.is_drawable())
-        .expect("the progress");
-    assert_eq!(bar.text().as_deref(), Some("0 of 2"));
-    assert_eq!(bar.fraction(), 0.25);
+    assert!(pill_says(&root, "Shrinking videos: 0 of 2"));
 
     // Heavy pictures shows the same job, and offers no second one.
     choose_in_sidebar(&root, "Heavy pictures");
@@ -376,11 +364,11 @@ fn heavy_videos_shrinks_only_those_selected_one_job_at_a_time() {
     assert_eq!(ids_of(&view), pictures);
     assert!(press_shortcut(&window, "<Control>a"));
     assert!(header_button(&root, "Shrink…").is_none_or(|button| !button.is_sensitive()));
-    assert!(bar.is_drawable());
+    assert!(pill_says(&root, "Shrinking videos: 0 of 2"));
 
     open_gate.send_blocking(()).expect("gate");
     run_for(Duration::from_millis(200));
-    assert!(!bar.is_drawable());
+    assert!(!pill_says(&root, "Shrinking videos: 0 of 2"));
     assert!(label_shown(
         &root,
         &format!(

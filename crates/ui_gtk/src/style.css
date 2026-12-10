@@ -391,53 +391,6 @@ tile.imported .check-badge {
     color: white;
 }
 
-/* What a job did, in a frosted card centred over the window
-   (report_card.rs): its numbers first. The radius matches its pane. */
-.report-card {
-    padding: 28px 44px 24px 44px;
-    border-radius: 18px;
-    background-color: @glister_veil;
-    border: 1px solid alpha(@theme_fg_color, 0.10);
-    box-shadow: 0 10px 32px alpha(black, 0.28);
-}
-
-.report-tick {
-    padding: 12px;
-    border-radius: 99px;
-    background-color: @glister_imported_color;
-    color: white;
-    -gtk-icon-size: 28px;
-}
-
-.report-number {
-    font-size: 3.2em;
-    font-weight: 800;
-    font-feature-settings: "tnum";
-}
-
-.report-caption {
-    font-size: 1.1em;
-    font-weight: 600;
-}
-
-.report-stat-number {
-    font-size: 1.7em;
-    font-weight: bold;
-    font-feature-settings: "tnum";
-}
-
-.report-stat-caption,
-.report-note {
-    font-size: 0.9em;
-    color: alpha(@theme_fg_color, 0.8);
-}
-
-/* The import's progress bars (folder_import_page.rs): their counts a
-   little above the bar, not against it. */
-.import-progress > text {
-    margin-bottom: 4px;
-}
-
 /* A device's eject button in the sidebar (sidebar.rs): a flat icon that
    keeps the row as low as the others. */
 .sidebar-eject {
@@ -582,14 +535,33 @@ popover.hover-card-popover > arrow {
     color: alpha(@theme_fg_color, 0.8);
 }
 
-/* The note at the bottom of the window, frosted (notifications.rs). The
-   radius matches its pane in main_window.rs. */
+/* The pill at the bottom of the window, frosted (notifications.rs). The
+   radius matches its pane in main_window.rs. Its text keeps clear of the
+   edges; the fill under it reaches them. */
 .notification {
-    padding: 10px 18px;
     border-radius: 12px;
     background-color: @glister_veil;
     border: 1px solid alpha(@theme_fg_color, 0.10);
     box-shadow: 0 6px 20px alpha(black, 0.22);
+}
+
+.notification > stack {
+    margin: 10px 18px;
+}
+
+/* How far the job shown is: the accent, over the pill's full height,
+   drawn in this colour. */
+.notification-fill {
+    color: alpha(@glister_accent_bg_color, 0.38);
+}
+
+/* The tick before what a job did. */
+.notification-tick {
+    padding: 4px;
+    border-radius: 99px;
+    background-color: @glister_accent_bg_color;
+    color: @glister_accent_fg_color;
+    -gtk-icon-size: 14px;
 }
 
 /* People: pages on the view colour, as the timeline, under the header
