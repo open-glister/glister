@@ -2,15 +2,16 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! Folders in the sidebar: albums and tags dragged on each other, into a
-//! folder and out of it, and an album or a tag deleted from its row.
+//! folder made at once and named in its row, and out of it, and an album
+//! or a tag deleted from its row.
 
 use std::{rc::Rc, time::Duration};
 
 use gtk::{gdk, glib, prelude::*};
 
 use super::{
-    SmallLibrary, answer_popover, descendants, dialog_button, items_without_favourites,
-    label_shown, pill_button, pill_says, press_shortcut, run_for, sidebar_tags, small_window,
+    SmallLibrary, descendants, dialog_button, items_without_favourites, label_shown, pill_button,
+    pill_says, press_shortcut, run_for, sidebar_tags, small_window,
 };
 use crate::source::{ItemId, LibraryChange};
 
@@ -84,6 +85,46 @@ fn popover_open(root: &gtk::Widget) -> bool {
     descendants::<gtk::Popover>(root)
         .iter()
         .any(|popover| popover.is_visible())
+}
+
+/// The field a folder's name is edited in, in its row, if one is.
+fn name_field(root: &gtk::Widget) -> Option<gtk::Entry> {
+    descendants::<gtk::Entry>(sidebar_list(root).upcast_ref())
+        .into_iter()
+        .find(|entry| entry.has_css_class("sidebar-name"))
+}
+
+/// Types `name` in the field a new folder's name is edited in, which has
+/// the focus, the default name selected; then presses Enter.
+fn name_new_folder(root: &gtk::Widget, default: &str, name: &str) {
+    let field = name_field(root).expect("the folder's name, edited in its row");
+    assert_eq!(field.text(), default);
+    assert!(
+        field
+            .root()
+            .and_then(|root| root.focus())
+            .is_some_and(|focus| focus.is_ancestor(&field))
+    );
+    assert_eq!(
+        field.selection_bounds(),
+        Some((0, default.chars().count() as i32))
+    );
+    field.set_text(name);
+    field.emit_activate();
+    run_for(Duration::from_millis(100));
+    assert!(name_field(root).is_none());
+}
+
+/// Presses Esc in the field a folder's name is edited in.
+fn escape_name(root: &gtk::Widget) {
+    let field = name_field(root).expect("the folder's name, edited in its row");
+    let keys = controller::<gtk::EventControllerKey>(&field, |_| true).expect("its keys");
+    assert!(keys.emit_by_name::<bool>(
+        "key-pressed",
+        &[&gdk::Key::Escape, &0u32, &gdk::ModifierType::empty()]
+    ));
+    run_for(Duration::from_millis(100));
+    assert!(name_field(root).is_none());
 }
 
 /// The sidebar's albums and their folders, in order: a folder ends in
@@ -166,13 +207,23 @@ fn albums_go_in_a_folder_by_drag_and_drop_and_out_again() {
     assert!(!popover_open(&root));
     assert!(library.changes.borrow().is_empty());
 
-    // On another album: a new folder, once named, holds both.
+    // On another album: a new folder holds both at once, and is named in
+    // its row, without a popover.
     assert!(drag_row(&root, "Rome", "Alps"));
-    assert!(
-        library.changes.borrow().is_empty(),
-        "not before it is named"
+    assert!(!popover_open(&root));
+    let new = Some("New folder".to_owned());
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::PlaceAlbums(vec![
+            (alps, new.clone()),
+            (rome, new.clone())
+        ]))
     );
-    answer_popover(&root, "Trips");
+    assert_eq!(
+        sidebar_album_tree(&root),
+        ["New folder/", "  Alps", "  Rome", "Summers", "Zoo"]
+    );
+    name_new_folder(&root, "New folder", " Trips ");
     let trips = Some("Trips".to_owned());
     assert_eq!(
         library.changes.borrow().last(),
@@ -279,14 +330,20 @@ fn tags_go_in_a_folder_by_drag_and_drop_and_a_folder_left_empty_goes() {
     ];
     assert_eq!(sidebar_tags(&root), at_first);
 
-    // On another tag: a new folder, once named, holds both. It is a tag
-    // above them, on no picture.
+    // On another tag: a new folder holds both at once, and is named in its
+    // row. It is a tag above them, on no picture.
     assert!(drag_row(&root, "Rome", "Paris"));
-    assert!(
-        library.changes.borrow().is_empty(),
-        "not before it is named"
+    assert!(!popover_open(&root));
+    assert_eq!(
+        sidebar_tags(&root),
+        [
+            ("New folder".to_owned(), 0),
+            ("Paris".to_owned(), 14),
+            ("Rome".to_owned(), 14),
+            ("Other".to_owned(), 0),
+        ]
     );
-    answer_popover(&root, "Places");
+    name_new_folder(&root, "New folder", "Places");
     let in_places = [
         ("Other".to_owned(), 0),
         ("Places".to_owned(), 0),
@@ -307,18 +364,32 @@ fn tags_go_in_a_folder_by_drag_and_drop_and_a_folder_left_empty_goes() {
         .and_then(|image| image.icon_name());
     assert_eq!(folder_icon.as_deref(), Some("folder-symbolic"));
 
-    // Undone, the folder is gone; redone, it is back.
+    // Undone, the folder has the name it was made with, then is gone;
+    // redone, it is back, then named.
+    assert!(press_shortcut(&window, "<Control>z"));
+    run_for(Duration::from_millis(100));
+    assert_eq!(sidebar_tags(&root)[0], ("New folder".to_owned(), 0));
+    assert!(name_field(&root).is_none());
     assert!(press_shortcut(&window, "<Control>z"));
     run_for(Duration::from_millis(100));
     assert_eq!(sidebar_tags(&root), at_first);
     assert!(press_shortcut(&window, "<Shift><Control>z"));
+    assert!(press_shortcut(&window, "<Shift><Control>z"));
     run_for(Duration::from_millis(100));
     assert_eq!(sidebar_tags(&root), in_places);
+    assert!(name_field(&root).is_none());
 
-    // A name with a level in it is refused, as for any tag.
+    // A name with a level in it is refused, as for any tag: the folder
+    // keeps the name it was made with.
     assert!(drag_row(&root, "Rome", "Other"));
-    answer_popover(&root, "A|B");
-    assert!(!popover_open(&root));
+    name_new_folder(&root, "New folder", "A|B");
+    assert!(pill_says(
+        &root,
+        "A tag name cannot hold “|”, which other programs read as a level."
+    ));
+    assert_eq!(sidebar_tags(&root)[0], ("New folder".to_owned(), 0));
+    assert!(press_shortcut(&window, "<Control>z"));
+    run_for(Duration::from_millis(100));
     assert_eq!(sidebar_tags(&root), in_places);
 
     // On a folder: into it. A folder dropped on a tag under it stays.
@@ -390,6 +461,96 @@ fn tags_go_in_a_folder_by_drag_and_drop_and_a_folder_left_empty_goes() {
     run_for(Duration::from_millis(100));
     assert_eq!(sidebar_tags(&root).len(), 3);
     assert_eq!(library.tags.items(paris), tagged);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_new_folder_keeps_its_name_at_esc_and_the_name_typed_when_the_focus_leaves() {
+    let library = SmallLibrary::new(items_without_favourites(20));
+    let alps = library.albums.create("Alps".to_owned(), Vec::new());
+    let rome = library.albums.create("Rome".to_owned(), Vec::new());
+    let york = library.albums.create("York".to_owned(), Vec::new());
+    let zoo = library.albums.create("Zoo".to_owned(), Vec::new());
+    library.tags.create("Cars", None, &[]).expect("Cars");
+    library.tags.create("Boats", None, &[]).expect("Boats");
+    library
+        .tags
+        .create("new folder", None, &[])
+        .expect("new folder");
+    let library = Rc::new(library);
+    let (window, root) = small_window(Rc::clone(&library));
+
+    // Esc keeps the name the folder was made with, and goes nowhere.
+    assert!(drag_row(&root, "Rome", "Alps"));
+    name_field(&root).expect("the field").set_text("Trips");
+    escape_name(&root);
+    assert_eq!(
+        sidebar_album_tree(&root),
+        ["New folder/", "  Alps", "  Rome", "York", "Zoo"]
+    );
+    assert_eq!(library.changes.borrow().len(), 1);
+
+    // The next one takes another name. The focus leaving keeps the name
+    // typed: here the folder's albums go to the folder of that name.
+    assert!(drag_row(&root, "Zoo", "York"));
+    let second = Some("New folder 2".to_owned());
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::PlaceAlbums(vec![
+            (york, second.clone()),
+            (zoo, second)
+        ]))
+    );
+    let field = name_field(&root).expect("the field");
+    assert_eq!(field.text(), "New folder 2");
+    field.set_text("Far");
+    assert!(sidebar_row(&root, "Alps").grab_focus());
+    run_for(Duration::from_millis(100));
+    assert!(name_field(&root).is_none());
+    assert_eq!(
+        sidebar_album_tree(&root),
+        ["Far/", "  York", "  Zoo", "New folder/", "  Alps", "  Rome"]
+    );
+    // Two steps to undo: the name, then the folder.
+    assert!(press_shortcut(&window, "<Control>z"));
+    run_for(Duration::from_millis(100));
+    assert_eq!(
+        sidebar_album_tree(&root),
+        [
+            "New folder/",
+            "  Alps",
+            "  Rome",
+            "New folder 2/",
+            "  York",
+            "  Zoo"
+        ]
+    );
+    assert!(press_shortcut(&window, "<Control>z"));
+    run_for(Duration::from_millis(100));
+    assert_eq!(
+        sidebar_album_tree(&root),
+        ["New folder/", "  Alps", "  Rome", "York", "Zoo"]
+    );
+    // A name left empty is none: the folder keeps its own.
+    assert!(drag_row(&root, "Zoo", "York"));
+    name_new_folder(&root, "New folder 2", "  ");
+    assert_eq!(library.changes.borrow().len(), 6);
+    let _ = (alps, rome);
+
+    // A tag's folder takes a name no tag beside it has, whatever the case.
+    assert!(drag_row(&root, "Cars", "Boats"));
+    assert_eq!(
+        sidebar_tags(&root),
+        [
+            ("new folder".to_owned(), 0),
+            ("New folder 2".to_owned(), 0),
+            ("Boats".to_owned(), 14),
+            ("Cars".to_owned(), 14),
+        ]
+    );
+    escape_name(&root);
+    assert_eq!(sidebar_tags(&root)[1], ("New folder 2".to_owned(), 0));
     window.close();
     run_for(Duration::from_millis(50));
 }

@@ -120,7 +120,7 @@ use crate::{
     settings_window::{SettingsWindow, Tab},
     share::{Desktop, Share, Sharing},
     shortcuts::{self, Command, Scope},
-    sidebar::{Destination, DropPlace, Sidebar},
+    sidebar::{Destination, DropPlace, Folder, Sidebar},
     source::{
         Album, AlbumId, Colours, Crop, DeletedTag, Event, EventId, HeavyKind, ImportFrom, ItemId,
         LibraryChange, LibrarySource, LocalFuture, MediaKind, StoredEye, Tag, TagId, TimelineItem,
@@ -1467,36 +1467,43 @@ impl Navigation {
         let navigation = Rc::downgrade(self);
         albums::ask_name(
             &header_actions::anchor(&self.collection.rename),
-            &old.clone(),
+            &old,
             "Tag name",
             "Rename",
             move |name| {
-                let Some(navigation) = navigation.upgrade().filter(|_| name != old) else {
-                    return;
-                };
-                if refuse_typed_tag_name(&navigation.notifications, &name) {
-                    return;
+                if let Some(navigation) = navigation.upgrade() {
+                    navigation.rename_tag_to(tag, name);
                 }
-                let change = LibraryChange::RenameTag {
-                    tag,
-                    name: name.clone(),
-                };
-                let old = old.clone();
-                navigation.store(change, move |navigation, _| {
-                    // The sidebar and the title show it: no note.
-                    navigation.record(
-                        Entry {
-                            what: format!("renamed the tag “{old}” to “{name}”"),
-                            undo: Step::Change(LibraryChange::RenameTag { tag, name: old }),
-                            redo: Step::Change(LibraryChange::RenameTag { tag, name }),
-                            items: Vec::new(),
-                        },
-                        false,
-                    );
-                    navigation.tags_changed();
-                });
             },
         );
+    }
+
+    /// Gives `tag` the `name` typed, unless it is its own or one a tag
+    /// cannot take: one action to undo.
+    fn rename_tag_to(self: &Rc<Self>, tag: TagId, name: String) {
+        let Some(old) = self.tag_name(tag).filter(|old| *old != name) else {
+            return;
+        };
+        if refuse_typed_tag_name(&self.notifications, &name) {
+            return;
+        }
+        let change = LibraryChange::RenameTag {
+            tag,
+            name: name.clone(),
+        };
+        self.store(change, move |navigation, _| {
+            // The sidebar and the title show it: no note.
+            navigation.record(
+                Entry {
+                    what: format!("renamed the tag “{old}” to “{name}”"),
+                    undo: Step::Change(LibraryChange::RenameTag { tag, name: old }),
+                    redo: Step::Change(LibraryChange::RenameTag { tag, name }),
+                    items: Vec::new(),
+                },
+                false,
+            );
+            navigation.tags_changed();
+        });
     }
 
     /// Deletes `tag`, with the tags under it, once confirmed; their
@@ -1567,7 +1574,8 @@ impl Navigation {
 
     /// Moves `album` where its row was dropped: into the folder dropped
     /// on, or the folder of the album dropped on; with that album into a
-    /// new folder, once named, if it is in none; or out of its folder.
+    /// new folder, made at once and named in its row, if it is in none; or
+    /// out of its folder.
     fn move_album(self: &Rc<Self>, album: AlbumId, place: DropPlace) {
         let Some(name) = self.album_name(album) else {
             return;
@@ -1575,7 +1583,7 @@ impl Navigation {
         let onto = match place {
             DropPlace::Top => {
                 let what = format!("moved the album “{name}” out of its folder");
-                return self.place_albums(vec![(album, None)], what);
+                return self.place_albums(vec![(album, None)], what, None);
             }
             DropPlace::AlbumFolder(folder) => Err(folder),
             DropPlace::Row(Destination::Album(onto)) => match self.album(onto) {
@@ -1592,29 +1600,49 @@ impl Navigation {
             Ok(onto) => onto,
             Err(folder) => {
                 let what = format!("moved the album “{name}” into the folder “{folder}”");
-                return self.place_albums(vec![(album, Some(folder))], what);
+                return self.place_albums(vec![(album, Some(folder))], what, None);
             }
         };
-        let Some(anchor) = self.sidebar.row(Destination::Album(onto.id)) else {
-            return;
-        };
-        let navigation = Rc::downgrade(self);
-        albums::ask_name(&anchor, "", "Folder name", "Create", move |folder| {
-            if let Some(navigation) = navigation.upgrade() {
-                let what = format!(
-                    "put the albums “{}” and “{name}” in the folder “{folder}”",
-                    onto.name
-                );
-                let places = vec![(onto.id, Some(folder.clone())), (album, Some(folder))];
-                navigation.place_albums(places, what);
-            }
-        });
+        let folder = new_folder_name(
+            self.albums
+                .borrow()
+                .iter()
+                .filter_map(|known| known.folder.as_deref()),
+        );
+        let what = format!(
+            "put the albums “{}” and “{name}” in a new folder",
+            onto.name
+        );
+        let places = vec![
+            (onto.id, Some(folder.clone())),
+            (album, Some(folder.clone())),
+        ];
+        self.place_albums(places, what, Some(folder));
+    }
+
+    /// The albums' folder `folder` takes the `name` typed in its row: its
+    /// albums go in the folder of that name, one action to undo.
+    fn rename_album_folder(self: &Rc<Self>, folder: &str, name: String) {
+        let places = self
+            .albums
+            .borrow()
+            .iter()
+            .filter(|known| known.folder.as_deref() == Some(folder))
+            .map(|known| (known.id, Some(name.clone())))
+            .collect();
+        let what = format!("renamed the folder “{folder}” to “{name}”");
+        self.place_albums(places, what, None);
     }
 
     /// Puts each album in the folder beside it, or at the top, as one
     /// action to undo, `what` saying what it does. The sidebar shows it:
-    /// no note.
-    fn place_albums(self: &Rc<Self>, places: Vec<(AlbumId, Option<String>)>, what: String) {
+    /// no note. Then `new`, the folder just made, is named in its row.
+    fn place_albums(
+        self: &Rc<Self>,
+        places: Vec<(AlbumId, Option<String>)>,
+        what: String,
+        new: Option<String>,
+    ) {
         // Those that move, and where they are.
         let (places, before): (Vec<_>, Vec<_>) = places
             .into_iter()
@@ -1643,13 +1671,28 @@ impl Navigation {
                 },
                 false,
             );
-            glib::spawn_future_local(navigation.read_albums());
+            let (read, navigation) = (navigation.read_albums(), Rc::downgrade(navigation));
+            glib::spawn_future_local(async move {
+                read.await;
+                let (Some(navigation), Some(folder)) = (navigation.upgrade(), new) else {
+                    return;
+                };
+                let window = Rc::downgrade(&navigation);
+                navigation
+                    .sidebar
+                    .name_folder(&Folder::Albums(folder.clone()), move |name| {
+                        if let Some(navigation) = window.upgrade() {
+                            navigation.rename_album_folder(&folder, name);
+                        }
+                    });
+            });
         });
     }
 
     /// Moves `tag` where its row was dropped: under the tag dropped on, if
     /// that one is a folder (it has tags under it); with that tag into a
-    /// new folder beside it, once named, if it is not; or to the top.
+    /// new folder beside it, made at once and named in its row, if it is
+    /// not; or to the top.
     /// Dropped on a tag under itself, it stays.
     fn move_tag(self: &Rc<Self>, tag: TagId, place: DropPlace) {
         let Some(name) = self.tag_name(tag) else {
@@ -1663,7 +1706,7 @@ impl Navigation {
             DropPlace::Row(Destination::Tag(onto)) => onto,
             DropPlace::Row(_) | DropPlace::AlbumFolder(_) => return,
         };
-        let (onto_name, parent, is_folder) = {
+        let (onto_name, parent, folder) = {
             let tags = self.tags.borrow();
             let Some(known) = tags.iter().find(|known| known.id == onto) else {
                 return;
@@ -1681,32 +1724,27 @@ impl Navigation {
                     .and_then(|known| known.parent);
                 levels += 1;
             }
-            let is_folder = tags.iter().any(|known| known.parent == Some(onto));
-            (known.name.clone(), known.parent, is_folder)
+            // A tag with tags under it is a folder; any other gets a new
+            // one beside it.
+            let is_folder = tags.iter().any(|other| other.parent == Some(onto));
+            let folder = (!is_folder).then(|| {
+                let beside = tags.iter().filter(|other| other.parent == known.parent);
+                new_folder_name(beside.map(|other| other.name.as_str()))
+            });
+            (known.name.clone(), known.parent, folder)
         };
-        if is_folder {
+        let Some(folder) = folder else {
             let what = format!("moved the tag “{name}” into “{onto_name}”");
             return self.move_tags(vec![tag], Some(onto), None, what);
-        }
-        let Some(anchor) = self.sidebar.row(Destination::Tag(onto)) else {
-            return;
         };
-        let navigation = Rc::downgrade(self);
-        albums::ask_name(&anchor, "", "Folder name", "Create", move |folder| {
-            let Some(navigation) = navigation.upgrade() else {
-                return;
-            };
-            if refuse_typed_tag_name(&navigation.notifications, &folder) {
-                return;
-            }
-            let what = format!("put the tags “{onto_name}” and “{name}” in the folder “{folder}”");
-            navigation.move_tags(vec![onto, tag], parent, Some(folder), what);
-        });
+        let what = format!("put the tags “{onto_name}” and “{name}” in a new folder");
+        self.move_tags(vec![onto, tag], parent, Some(folder), what);
     }
 
     /// Moves `tags` under `parent`, or under a new tag named `folder` made
-    /// there, as one action to undo, `what` saying what it does. The
-    /// sidebar shows it: no note, unless a folder left empty went away.
+    /// there, which is then named in its row, as one action to undo,
+    /// `what` saying what it does. The sidebar shows it: no note, unless a
+    /// folder left empty went away.
     fn move_tags(
         self: &Rc<Self>,
         tags: Vec<TagId>,
@@ -1734,6 +1772,8 @@ impl Navigation {
                 moved.before.parents.len(),
                 started.elapsed().as_secs_f64() * 1000.0
             );
+            // The folder made, if one was asked for.
+            let new = moved.after.restored.first().map(|folder| folder.id);
             let gone: Vec<String> = moved
                 .before
                 .restored
@@ -1754,20 +1794,41 @@ impl Navigation {
                 },
                 !gone.is_empty(),
             );
-            navigation.tags_changed();
+            let (shown, navigation) = (navigation.show_tags_changed(), Rc::downgrade(&navigation));
+            glib::spawn_future_local(async move {
+                shown.await;
+                let (Some(navigation), Some(folder)) = (navigation.upgrade(), new) else {
+                    return;
+                };
+                let window = Rc::downgrade(&navigation);
+                navigation
+                    .sidebar
+                    .name_folder(&Folder::Tag(folder), move |name| {
+                        if let Some(navigation) = window.upgrade() {
+                            navigation.rename_tag_to(folder, name);
+                        }
+                    });
+            });
         });
     }
 
     /// Tags changed: the sidebar, the tag shown and the viewer's
     /// inspector follow.
     fn tags_changed(self: &Rc<Self>) {
-        glib::spawn_future_local(self.read_tags());
+        glib::spawn_future_local(self.show_tags_changed());
+    }
+
+    /// As [`Self::tags_changed`]; completes once the sidebar lists the
+    /// tags as they are.
+    fn show_tags_changed(self: &Rc<Self>) -> LocalFuture<()> {
+        let read = self.read_tags();
         if matches!(self.current.get(), Page::Tag(_) | Page::TagSuggestions(_))
             || self.shows_search()
         {
             self.refresh_collection();
         }
         self.viewer.tags_changed();
+        read
     }
 
     /// Reads the Trash again, for the sidebar and the Trash's page.
@@ -3597,6 +3658,20 @@ fn refuse_typed_tag_name(notifications: &Notifications, name: &str) -> bool {
     };
     notifications.show(why);
     true
+}
+
+/// The name a new folder takes until it is given one: "New folder", or
+/// the first of "New folder 2", "New folder 3"… that none of `taken`, the
+/// names beside it, is, whatever their case.
+fn new_folder_name<'a>(taken: impl Iterator<Item = &'a str>) -> String {
+    let taken: HashSet<String> = taken.map(str::to_lowercase).collect();
+    let mut name = "New folder".to_owned();
+    let mut number = 1;
+    while taken.contains(&name.to_lowercase()) {
+        number += 1;
+        name = format!("New folder {number}");
+    }
+    name
 }
 
 /// `what` as a sentence: "moved 2 photos to the Trash" becomes "Moved 2

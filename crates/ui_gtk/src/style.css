@@ -417,6 +417,14 @@ tile.imported .check-badge {
     color: white;
 }
 
+/* A folder's name while it is edited in its row (sidebar.rs): a field
+   that keeps the row as low as the others. */
+.sidebar-name {
+    min-height: 0;
+    padding: 0 4px;
+    margin: -2px 0 -2px -5px;
+}
+
 /* A device's eject button in the sidebar (sidebar.rs): a flat icon that
    keeps the row as low as the others. */
 .sidebar-eject {

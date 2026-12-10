@@ -23,7 +23,8 @@
 //! its section's heading to go back to the top. The window does the moves
 //! ([`Sidebar::connect_moved`]). An album folder is a row of its own, which
 //! leads nowhere; a tag folder is a tag with tags under it. Folders are
-//! always open, as the tag tree is.
+//! always open, as the tag tree is. A new folder is named in its row
+//! ([`Sidebar::name_folder`]): a field in place of its name.
 //! A secondary click on an album or a tag offers to delete it, as Delete
 //! does on the row with the focus ([`Sidebar::focused`]).
 
@@ -66,6 +67,15 @@ pub enum DropPlace {
     AlbumFolder(String),
     /// On its section's heading, or on "New album": the top.
     Top,
+}
+
+/// A folder of the sidebar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Folder {
+    /// The albums' folder of this name.
+    Albums(String),
+    /// A tag with tags under it.
+    Tag(TagId),
 }
 
 /// A row of the sidebar: a name, and a count once known.
@@ -219,8 +229,8 @@ pub struct Sidebar {
     /// One row per album, by name, above "New album": each folder's after
     /// the folder's own row.
     albums: Rc<RefCell<Vec<(AlbumId, gtk::ListBoxRow)>>>,
-    /// One row per album folder.
-    album_folders: RefCell<Vec<gtk::ListBoxRow>>,
+    /// One row per album folder, by name.
+    album_folders: RefCell<Vec<(String, gtk::ListBoxRow)>>,
     new_album: Row,
     /// One row per tag, as a tree, at the end.
     tags: Rc<RefCell<Vec<(TagId, gtk::ListBoxRow)>>>,
@@ -344,7 +354,7 @@ impl Sidebar {
         for (_, row) in self.albums.take() {
             self.remove(&row);
         }
-        for row in self.album_folders.take() {
+        for (_, row) in self.album_folders.take() {
             self.remove(&row);
         }
         let mut rows = Vec::with_capacity(albums.len());
@@ -359,7 +369,8 @@ impl Sidebar {
                     row.add_css_class("sidebar-folder");
                     row.set_activatable(false);
                     row.set_selectable(false);
-                    row.set_can_focus(false);
+                    // Not the row, but the field its name is edited in.
+                    row.set_focusable(false);
                     self.take_drops(
                         &row,
                         None,
@@ -367,7 +378,7 @@ impl Sidebar {
                         DropPlace::AlbumFolder(folder.clone()),
                     );
                     self.list.insert(&row, self.new_album.row.index());
-                    folders.push(row);
+                    folders.push((folder.clone(), row));
                 }
             }
             let icon = if album.query.is_some() {
@@ -394,8 +405,7 @@ impl Sidebar {
         self.album_folders.replace(folders);
     }
 
-    /// Takes `row` out of the list, without the menu it may hold or the
-    /// popover asking for a name over it.
+    /// Takes `row` out of the list, without the menu it may hold.
     fn remove(&self, row: &gtk::ListBoxRow) {
         let mut child = row.first_child();
         while let Some(current) = child {
@@ -645,15 +655,101 @@ impl Sidebar {
         self.album_or_tag()(&row)
     }
 
-    /// The row of `destination`, an album or a tag listed: what a popover
-    /// about it points at.
-    pub fn row(&self, destination: Destination) -> Option<gtk::Widget> {
-        match destination {
-            Destination::Album(album) => self.album_row(album),
-            Destination::Tag(tag) => self.tag_row(tag),
-            _ => None,
+    /// Edits the name of `folder` in its row: a field in place of the
+    /// name, with the focus, its text selected. Enter, or the focus going
+    /// elsewhere, gives `named` the name typed, trimmed, unless it is
+    /// empty or the folder's own; Esc gives it nothing.
+    pub fn name_folder(&self, folder: &Folder, named: impl Fn(String) + 'static) {
+        let row = match folder {
+            Folder::Albums(name) => self
+                .album_folders
+                .borrow()
+                .iter()
+                .find(|(known, _)| known == name)
+                .map(|(_, row)| row.clone()),
+            Folder::Tag(tag) => self.tag_row(*tag),
+        };
+        let Some(content) = row.and_then(|row| row.child()).and_downcast::<gtk::Box>() else {
+            return;
+        };
+        let Some(label) = content
+            .first_child()
+            .and_then(|icon| icon.next_sibling())
+            .and_downcast::<gtk::Label>()
+        else {
+            return;
+        };
+        let old = label.label().to_string();
+        let entry = gtk::Entry::new();
+        entry.add_css_class("sidebar-name");
+        entry.set_text(&old);
+        entry.set_hexpand(true);
+        entry.set_width_chars(1);
+        entry.update_property(&[gtk::accessible::Property::Label("Folder name")]);
+        label.set_visible(false);
+        content.insert_child_after(&entry, Some(&label));
+
+        // What had the focus takes it back from the field: taken out with
+        // it, the field would have GTK give it to the next row, which the
+        // list would then mark as where the window is.
+        let before = self
+            .list
+            .root()
+            .and_then(|root| root.focus())
+            .map(|widget| widget.downgrade());
+        // Once: taking the focus from the field is leaving it.
+        let done = Cell::new(false);
+        let finish = Rc::new(move |entry: &gtk::Entry, keep: bool| {
+            if done.replace(true) {
+                return;
+            }
+            let name = entry.text().trim().to_owned();
+            if let Some(root) = entry.root()
+                && root.focus().is_some_and(|focus| focus.is_ancestor(entry))
+            {
+                match before.as_ref().and_then(|widget| widget.upgrade()) {
+                    Some(widget) if widget.root().is_some() => {
+                        widget.grab_focus();
+                    }
+                    _ => root.set_focus(gtk::Widget::NONE),
+                }
+            }
+            label.set_visible(true);
+            content.remove(entry);
+            if keep && !name.is_empty() && name != old {
+                named(name);
+            }
+        });
+        let finished = Rc::clone(&finish);
+        entry.connect_activate(move |entry| finished(entry, true));
+        let keys = gtk::EventControllerKey::new();
+        let (finished, field) = (Rc::clone(&finish), entry.downgrade());
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key != gdk::Key::Escape {
+                return glib::Propagation::Proceed;
+            }
+            if let Some(field) = field.upgrade() {
+                finished(&field, false);
+            }
+            glib::Propagation::Stop
+        });
+        entry.add_controller(keys);
+        let focus = gtk::EventControllerFocus::new();
+        let (finished, field) = (Rc::clone(&finish), entry.downgrade());
+        focus.connect_leave(move |_| {
+            // Once GTK is done moving the focus: the field leaves its row.
+            let (finished, field) = (Rc::clone(&finished), field.clone());
+            glib::idle_add_local_once(move || {
+                if let Some(field) = field.upgrade() {
+                    finished(&field, true);
+                }
+            });
+        });
+        entry.add_controller(focus);
+        // A field that cannot take the focus would never lose it.
+        if !entry.grab_focus() {
+            finish(&entry, false);
         }
-        .map(Cast::upcast)
     }
 
     /// `ejected` is told the device whose eject button is clicked.

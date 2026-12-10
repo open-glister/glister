@@ -2165,6 +2165,26 @@
   hidden, the wheel zooms. New landmark `edit card: photo opened after`: 753 to 947 ms for
   a 50-megapixel JPEG, five moves, while the viewer shows it in 34 to 64 ms (release, AC,
   `balanced`, load average 3, a gate running: not idle).
+- 2026-12-10: sidebar folders are made at once and named in place (#141, `sidebar.rs`,
+  `main_window.rs`). An album dropped on an album, or a tag on a tag, makes the folder at
+  once, named "New folder" ("New folder 2"… when the name is taken beside it, whatever the
+  case), and its name is edited in its row (`Sidebar::name_folder`): a field in place of
+  the name, with the focus, the text selected. Enter or the focus going elsewhere keeps the
+  name typed, Esc or an empty name the one it has. Two steps to undo, the name then the
+  folder: each is a whole change of its own (the folder is stored before its name is
+  asked), where one step would have to hold its entry back until the field closes. An
+  album folder being a name its albums share, naming it puts them all under the new name
+  in one transaction (the existing `PlaceAlbums`, so Undo is exact even when the name is
+  another folder's, which then takes them); a tag folder is renamed as any tag, its
+  sidecars following. The field gives the focus back before it leaves its row: taken out
+  with it, GTK moved the focus to the next row, which the list marked as the page shown;
+  and it leaves once GTK is done moving the focus, not while it does. No popover is left
+  for folders; nothing renames an existing row in place (F2, double click): that needs
+  focusable folder rows and a way in, left to the rows' menu (#138). Looked at in the
+  window with real drags and keys. Not a hot path: the existing landmarks, `sidebar: 2
+  albums moved` in 1 to 11 ms.
+  Review (astra, one round): 1 finding, declined (two drops made while a long write is
+  still queued give both folders the same name; Undo takes it back).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
