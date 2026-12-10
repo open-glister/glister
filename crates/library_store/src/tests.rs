@@ -137,6 +137,16 @@ fn a_persons_page_opens_on_the_view_last_chosen() {
 }
 
 #[test]
+fn the_grid_is_bare_until_tags_or_places_are_turned_on() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    assert_eq!(store.grid_labels(), Ok((false, false)));
+    store.set_grid_labels(true, false).expect("stored");
+    assert_eq!(store.grid_labels(), Ok((true, false)));
+    store.set_grid_labels(true, true).expect("stored");
+    assert_eq!(store.grid_labels(), Ok((true, true)));
+}
+
+#[test]
 fn a_library_file_uses_wal_and_reopens() {
     let folder = std::env::temp_dir().join(format!("glister-store-{}", std::process::id()));
     let path = folder.join("nested").join("library.sqlite");

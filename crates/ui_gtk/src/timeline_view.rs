@@ -32,6 +32,13 @@
 //! A video plays in its tile while the pointer rests on it
 //! ([`HoverPreview`]), unless its original is missing or the view shows
 //! the Trash.
+//!
+//! The tiles show their pictures' tags and places only when the view's
+//! options ask for them ([`TimelineView::set_labels`]). The view then
+//! reads them for the tiles in view that lack them, all in one read
+//! ([`LibrarySource::labels`]), one read at a time, and keeps them while
+//! their tiles are in view; with the options off it reads and keeps
+//! nothing.
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -57,7 +64,8 @@ use crate::{
     share,
     shortcuts::{self, Command, Scope},
     source::{
-        ItemId, LibrarySource, LocalDateTime, LocalFuture, MediaKind, NoThumbnail, TimelineItem,
+        GridLabels, ItemId, ItemLabels, LibrarySource, LocalDateTime, LocalFuture, MediaKind,
+        NoThumbnail, TimelineItem,
     },
     thumbnails::{self, ThumbnailCache},
     tile::Tile,
@@ -141,6 +149,26 @@ struct Request {
     task: glib::JoinHandle<()>,
 }
 
+/// An item's labels as its tile shows them; `None` for none.
+#[derive(Default)]
+struct TileLabels {
+    place: Option<String>,
+    /// Its tags' names, in one line.
+    tags: Option<String>,
+}
+
+impl TileLabels {
+    /// Shows on `tile` those of the labels that `shown` asks for.
+    fn show(labels: Option<&Self>, shown: GridLabels, tile: &Tile) {
+        let place = labels.filter(|_| shown.places);
+        let tags = labels.filter(|_| shown.tags);
+        tile.set_labels(
+            place.and_then(|labels| labels.place.as_deref()),
+            tags.and_then(|labels| labels.tags.as_deref()),
+        );
+    }
+}
+
 /// A rubber band being dragged.
 #[derive(Clone, Copy)]
 struct Band {
@@ -204,6 +232,13 @@ struct State {
     /// it expected it. Their tiles say so, still while they are asked
     /// again.
     missing: HashMap<ItemId, PathBuf>,
+    /// Which labels the tiles show over their pictures.
+    labels: GridLabels,
+    /// The labels of the tiles in view, as read: an item without any has
+    /// an entry too. Empty while none is shown.
+    labelled: HashMap<ItemId, TileLabels>,
+    /// The read of labels under way.
+    labels_read: Option<glib::JoinHandle<()>>,
     /// Where the next layout puts the content's top, when new items
     /// replaced the ones the current layout was made for.
     pending_anchor: Option<Anchor>,
@@ -621,6 +656,9 @@ mod imp {
             for (_, request) in state.requests.drain() {
                 request.task.abort();
             }
+            if let Some(read) = state.labels_read.take() {
+                read.abort();
+            }
             drop(state);
             while let Some(child) = self.obj().first_child() {
                 child.unparent();
@@ -822,6 +860,44 @@ impl TimelineView {
             .origin
             .set(glister_profiler::ProfileScope::start());
         self.end_hover();
+        self.queue_allocate();
+    }
+
+    /// Shows the pictures' tags, their places, both or neither over the
+    /// tiles. A view of files not in the library shows none.
+    pub fn set_labels(&self, labels: GridLabels) {
+        let mut state = self.imp().state.borrow_mut();
+        let state = &mut *state;
+        if state.labels == labels {
+            return;
+        }
+        state.labels = labels;
+        if !labels.any() {
+            state.labelled.clear();
+            if let Some(read) = state.labels_read.take() {
+                read.abort();
+            }
+        }
+        for tile in state.tiles.values() {
+            let known = tile.id().and_then(|id| state.labelled.get(&id));
+            TileLabels::show(known, labels, tile);
+        }
+        self.queue_allocate();
+    }
+
+    /// Tags or places changed in the library: the tiles in view keep
+    /// their labels until they are read again, at once.
+    pub fn labels_changed(&self) {
+        let mut state = self.imp().state.borrow_mut();
+        if !state.labels.any() {
+            return;
+        }
+        state.labelled.clear();
+        // Its answer may be from before the change.
+        if let Some(read) = state.labels_read.take() {
+            read.abort();
+        }
+        drop(state);
         self.queue_allocate();
     }
 
@@ -1252,6 +1328,10 @@ impl TimelineView {
                             tile.set_child_visible(true);
                             tile.bind(item, style);
                             tile.set_missing(state.missing.contains_key(&item.id));
+                            if state.labels.any() {
+                                let labels = state.labelled.get(&item.id);
+                                TileLabels::show(labels, state.labels, &tile);
+                            }
                             tile
                         });
                         tile.set_selected(state.selection.contains(item.id));
@@ -1293,6 +1373,9 @@ impl TimelineView {
         }
         drop(cache);
         self.mark_screen_complete(state);
+        if state.labels.any() {
+            self.read_labels(state);
+        }
         // Cancel what is no longer wanted, then ask for what is new.
         state.requests.retain(|key, request| match wanted.get(key) {
             Some(&index) => {
@@ -1366,6 +1449,82 @@ impl TimelineView {
             tile.show_thumbnail(thumbnail.ok());
         }
         self.mark_screen_complete(&state);
+    }
+
+    /// Reads the labels of the tiles in view that have none yet, all in
+    /// one read. One read at a time: the tiles bound meanwhile are read
+    /// for once it answers.
+    fn read_labels(&self, state: &mut State) {
+        if state.labels_read.is_some() {
+            return;
+        }
+        let Some(source) = self.imp().source.borrow().clone() else {
+            return;
+        };
+        let ids: Vec<ItemId> = state
+            .tiles
+            .values()
+            .filter_map(Tile::id)
+            .filter(|id| !state.labelled.contains_key(id))
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let started = Instant::now();
+        let read = source.labels(ids.clone());
+        let view = self.downgrade();
+        state.labels_read = Some(glib::spawn_future_local(async move {
+            let labels = read.await;
+            if let Some(view) = view.upgrade() {
+                view.labels_arrived(&ids, labels, started);
+            }
+        }));
+    }
+
+    /// Keeps the labels read for the items `asked` and shows them on
+    /// their tiles; forgets those of the tiles no longer in view.
+    fn labels_arrived(
+        &self,
+        asked: &[ItemId],
+        labels: Result<Vec<ItemLabels>, String>,
+        started: Instant,
+    ) {
+        let mut state = self.imp().state.borrow_mut();
+        let state = &mut *state;
+        state.labels_read = None;
+        let labels = match labels {
+            Ok(labels) => labels,
+            // Asked again when the tiles are next placed.
+            Err(error) => {
+                eprintln!("glister: {error}");
+                return;
+            }
+        };
+        if !state.labels.any() {
+            return;
+        }
+        let in_view: HashSet<ItemId> = state.tiles.values().filter_map(Tile::id).collect();
+        state.labelled.retain(|id, _| in_view.contains(id));
+        let wanted = |id: &ItemId| in_view.contains(id);
+        for id in asked.iter().copied().filter(wanted) {
+            state.labelled.insert(id, TileLabels::default());
+        }
+        for labels in labels.into_iter().filter(|labels| wanted(&labels.id)) {
+            let tags = (!labels.tags.is_empty()).then(|| labels.tags.join(", "));
+            let place = labels.place;
+            state.labelled.insert(labels.id, TileLabels { place, tags });
+        }
+        for tile in state.tiles.values() {
+            if let Some(labels) = tile.id().and_then(|id| state.labelled.get(&id)) {
+                TileLabels::show(Some(labels), state.labels, tile);
+            }
+        }
+        glister_profiler::profile!(
+            "labels: {} items read in {:.2}ms",
+            asked.len(),
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        self.read_labels(state);
     }
 
     /// Under --profile, report once every tile on screen shows its

@@ -19,7 +19,7 @@ use crate::{
     StoreError, StoreResult,
     schema::{
         SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
-        SCHEMA_V7_SQL,
+        SCHEMA_V7_SQL, SCHEMA_V8_SQL,
     },
 };
 
@@ -75,6 +75,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V7_SQL,
         then: None,
     },
+    Migration {
+        version: 8,
+        description: "tags and places over the grid's thumbnails",
+        sql: SCHEMA_V8_SQL,
+        then: None,
+    },
 ];
 
 /// Migration 5, after its SQL: each photo's theme in `photo_themes`, 384
@@ -118,7 +124,7 @@ fn themes_in_bytes(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
     transaction.execute_batch("DROP TABLE photo_themes;")
 }
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 7;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 8;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -480,6 +486,18 @@ mod tests {
         assert_eq!(store.tag_suggestions_enabled(), Ok(false));
         store.set_tag_suggestions_enabled(true).expect("on");
         assert_eq!(store.tag_suggestions_enabled(), Ok(true));
+    }
+
+    #[test]
+    fn a_version_7_library_upgrades_with_a_bare_grid() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 7).expect("version 7");
+        let mut store = crate::LibraryStore::from_connection(connection, None).expect("upgrade");
+
+        assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
+        assert_eq!(store.grid_labels(), Ok((false, false)));
+        store.set_grid_labels(false, true).expect("places on");
+        assert_eq!(store.grid_labels(), Ok((false, true)));
     }
 
     #[test]

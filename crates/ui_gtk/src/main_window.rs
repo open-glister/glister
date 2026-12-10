@@ -122,9 +122,9 @@ use crate::{
     shortcuts::{self, Command, Scope},
     sidebar::{Destination, DropPlace, Folder, Sidebar},
     source::{
-        Album, AlbumId, Colours, Crop, DeletedTag, Event, EventId, HeavyKind, ImportFrom, ItemId,
-        LibraryChange, LibrarySource, LocalFuture, MediaKind, StoredEye, Tag, TagId, TimelineItem,
-        Turn, VideoEdit,
+        Album, AlbumId, Colours, Crop, DeletedTag, Event, EventId, GridLabels, HeavyKind,
+        ImportFrom, ItemId, LibraryChange, LibrarySource, LocalFuture, MediaKind, StoredEye, Tag,
+        TagId, TimelineItem, Turn, VideoEdit,
     },
     timeline_view::TimelineView,
     trash,
@@ -299,7 +299,8 @@ struct Navigation {
     /// The header's slot for the page's controls.
     view_controls: gtk::Box,
     timeline_controls: gtk::Box,
-    /// The thumbnail style switch, shown with a timeline.
+    /// The thumbnail style switch and the options after it, shown with a
+    /// timeline.
     style_switch: gtk::Box,
     sidebar: Rc<Sidebar>,
     people: Option<Rc<PeoplePages>>,
@@ -1825,8 +1826,8 @@ impl Navigation {
         });
     }
 
-    /// Tags changed: the sidebar, the tag shown and the viewer's
-    /// inspector follow.
+    /// Tags changed: the sidebar, the tag shown, the tags over the
+    /// pictures and the viewer's inspector follow.
     fn tags_changed(self: &Rc<Self>) {
         glib::spawn_future_local(self.show_tags_changed());
     }
@@ -1840,8 +1841,28 @@ impl Navigation {
         {
             self.refresh_collection();
         }
+        self.labels_changed();
         self.viewer.tags_changed();
         read
+    }
+
+    /// Tags or places changed: the timelines read again those they show
+    /// over their pictures.
+    fn labels_changed(&self) {
+        let person = self.people.as_ref().map(|people| &people.person.timeline);
+        for view in [Some(&self.photos), Some(&self.collection.timeline), person]
+            .into_iter()
+            .flatten()
+        {
+            view.labels_changed();
+        }
+    }
+
+    /// The place of `ids` changed: the places over the pictures and the
+    /// viewer follow.
+    fn places_changed(&self, ids: &[ItemId]) {
+        self.labels_changed();
+        self.viewer.places_changed(ids);
     }
 
     /// Reads the Trash again, for the sidebar and the Trash's page.
@@ -3148,7 +3169,7 @@ impl Navigation {
                                     navigation.notifications.show("Already at that place.");
                                     return;
                                 }
-                                navigation.viewer.places_changed(&ids);
+                                navigation.places_changed(&ids);
                                 let known: HashSet<ItemId> = ids.iter().copied().collect();
                                 let items: Vec<TimelineItem> = items
                                     .into_iter()
@@ -3290,7 +3311,7 @@ impl Navigation {
                 Step::Places(places) => {
                     let result = source.restore_places(places).await;
                     let navigation = navigation.upgrade()?;
-                    Some(result.map(|placed| navigation.viewer.places_changed(&placed)))
+                    Some(result.map(|placed| navigation.places_changed(&placed)))
                 }
                 Step::Orientations(photos) => {
                     let result = source.restore_orientations(photos).await;
@@ -4510,6 +4531,51 @@ pub fn build_with(
                 for view in &timelines {
                     view.set_style(style);
                 }
+            }
+        });
+    }
+    // Tags and places over the pictures: as last chosen once that is
+    // read, then as the header's two options say, which are remembered.
+    {
+        let (tags, places) = (header.show_tags.clone(), header.show_places.clone());
+        let (timelines, source) = (timelines.clone(), source.clone());
+        let notifications = notifications.clone();
+        glib::spawn_future_local(async move {
+            let stored = match source.grid_labels().await {
+                Ok(labels) => labels,
+                Err(error) => {
+                    notifications.show(&error);
+                    GridLabels::default()
+                }
+            };
+            tags.set_active(stored.tags);
+            places.set_active(stored.places);
+            for view in &timelines {
+                view.set_labels(stored);
+            }
+            let stored = Rc::new(Cell::new(stored));
+            for toggle in [&tags, &places] {
+                let (tags, places) = (tags.clone(), places.clone());
+                let (timelines, source) = (timelines.clone(), source.clone());
+                let (stored, notifications) = (Rc::clone(&stored), notifications.clone());
+                toggle.connect_toggled(move |_| {
+                    let labels = GridLabels {
+                        tags: tags.is_active(),
+                        places: places.is_active(),
+                    };
+                    for view in &timelines {
+                        view.set_labels(labels);
+                    }
+                    if stored.replace(labels) != labels {
+                        let write = source.set_grid_labels(labels);
+                        let notifications = notifications.clone();
+                        glib::spawn_future_local(async move {
+                            if let Err(error) = write.await {
+                                notifications.show(&error);
+                            }
+                        });
+                    }
+                });
             }
         });
     }

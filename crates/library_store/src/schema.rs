@@ -621,6 +621,16 @@ ALTER TABLE media_items ADD COLUMN sidecar_latitude REAL;
 ALTER TABLE media_items ADD COLUMN sidecar_longitude REAL;
 "#;
 
+/// Migration 8: tags and places over the grid's thumbnails, each on or
+/// off (#134).
+pub(crate) const SCHEMA_V8_SQL: &str = r#"
+-- 1 when the grid shows each picture's tags over its thumbnail, 0 (the
+-- default) for the picture alone; `grid_places`, the same for the name of
+-- the place it was taken in.
+ALTER TABLE preferences ADD COLUMN grid_tags INTEGER NOT NULL DEFAULT 0 CHECK (grid_tags IN (0, 1));
+ALTER TABLE preferences ADD COLUMN grid_places INTEGER NOT NULL DEFAULT 0 CHECK (grid_places IN (0, 1));
+"#;
+
 /// Migration 2: the edits made in Glister (`crate::photo_edits`).
 pub(crate) const SCHEMA_V2_SQL: &str = r#"
 -- A photo's edits made in Glister, in the form Shotwell stores its own

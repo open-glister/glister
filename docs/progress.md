@@ -2361,6 +2361,45 @@
   switch, and both show the tags. Review (gpt-6.2-sol, one round, both changes): many
   tags widened the card, fixed (they wrap at 40 characters); a card left open through an
   undo keeps the removed tag until hovered again, declined (as for any fact, and rare).
+- 2026-12-10: two view options show each picture's tags and its place over its
+  thumbnail (#134). Two toggles in the header's view controls, after
+  Square/Whole/Mosaic, off by default and remembered (migration 8: `grid_tags`,
+  `grid_places` in `preferences`); they apply to every grid (Photos, an album, a tag, a
+  person's photos). The labels are small dark pills at the bottom left of the picture,
+  the place (its town, as the card's first line says it) above the tags, each cut with
+  an ellipsis; the heart and a video's duration keep their room. Thumbnails under 80 px
+  wide show none (`tile::LABELS_MIN_WIDTH`): only the smallest size, where a pill would
+  hold three letters. `AGENTS.md` says the grid is bare by default and names the two
+  options.
+  No query per tile: once the rows are placed, the view asks for the labels of the tiles
+  in view that have none, in one read (`LibraryStore::item_labels`, one statement over
+  the ids), one read at a time; it keeps the labels of the tiles in view only. A tag
+  given or removed, and a place named, read them again while the tiles keep what they
+  show. With both options off nothing is read and no widget is made.
+  Measured: release, `--demo` (50,000 items), headless GNOME Shell on the GPU at
+  1920×1200 and 100 Hz, Mosaic, maximised, scrolled at about 1,250 px/s, 15 s a
+  session, sessions interleaved; power-saver on battery, load average 2–6 from other
+  jobs, so against the parent only. Median fps of each session: parent 88.0, 86.0, 90.0,
+  90.7, 85.4, 86.8; options off 85.2, 87.4, 85.7; tags 88.8, 87.9, 87.9; places 85.8,
+  86.0, 87.1; both 85.6, 83.5, 89.2, 84.8, 83.8, 86.9. The median worst frame of a second
+  is 23–24 ms in all of them. Off is within the noise of the parent; both options on cost
+  about 0.4 ms of layout and 0.5 ms of painting a frame (parent 0.49 and 1.8 ms, both
+  0.88 and 2.4 ms), two to three frames a second in this throttled state. To measure
+  again on AC in `balanced`. New landmark `labels: N items read`: about one read for
+  each new row while scrolling, 6 items and 2.0–2.6 ms at the median in the demo
+  (p95 4.8 ms), off the UI thread. `item_labels` on the real store, 600 items among
+  50,000 (`tests/scale.rs`, release): 0.43 ms.
+  The header is 80 px wider: with a selection the window's minimum width goes from about
+  1,050 to 1,130 px; two header tests were given the wider window.
+  Looked at with the approved pictures, light and dark, the three styles, 72 to 236 px.
+  Tests: `widget_tests/labels.rs` (one read for the screenful, the options as last
+  chosen, a new tag, the smallest size), the store's query, the preference, the upgrade
+  from version 7.
+  Review (gpt-6.2-astra, high, one round, for the migration): four findings, all
+  declined: a place named in the background after the labels were read shows once the
+  tile is bound again (#153); the wider header, a cost stated above; a toggle clicked
+  before the library has answered at start-up is put back to the stored choice; in
+  Whole, a selected panorama under 40 px high has its tags over the selection mark.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

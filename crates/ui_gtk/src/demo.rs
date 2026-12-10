@@ -28,13 +28,13 @@ use crate::source::{
     Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, Colours, Crop, DateChange,
     DatesChanged, DeletedTag, DuplicateGroup, DuplicateRemoval, EditsChanged, EmbeddedVideo, Event,
     EventId, EventsChanged, ExportProgress, ExportReport, ExportSettings, ExportSize,
-    FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, HeavyItem, ImportBatch,
-    ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource,
-    LocalDateTime, LocalFuture, MediaKind, OrganiseProgress, OrganiseReport, PhotoEditor,
-    PhotoRescaling, PlaceChoice, PlacesChanged, Position, RemovedDuplicates, Rotated,
-    SelectionPlaces, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits,
-    StoredEye, StoredOrientation, StoredPlace, Tag, TagId, TagsMoved, TimelineItem, Turn,
-    VideoEdit, VideoRescaling,
+    FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, GridLabels, HeavyItem,
+    ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, ItemLabels,
+    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, MediaKind, OrganiseProgress,
+    OrganiseReport, PhotoEditor, PhotoRescaling, PlaceChoice, PlacesChanged, Position,
+    RemovedDuplicates, Rotated, SelectionPlaces, ShotwellSearch, ShrinkProgress, ShrinkReport,
+    StoredDate, StoredEdits, StoredEye, StoredOrientation, StoredPlace, Tag, TagId, TagsMoved,
+    TimelineItem, Turn, VideoEdit, VideoRescaling,
 };
 
 mod memory_events;
@@ -500,6 +500,7 @@ pub struct DemoSource {
     events: std::cell::OnceCell<MemoryEvents>,
     /// Whether a person's page opens on their faces, for this run only.
     person_page_faces: Cell<bool>,
+    grid_labels: Cell<GridLabels>,
     /// How photos are shrunk, for this run only.
     photo_rescaling: Cell<PhotoRescaling>,
     /// How videos are re-encoded, for this run only.
@@ -787,6 +788,7 @@ impl DemoSource {
             background_usage: Cell::default(),
             events: std::cell::OnceCell::new(),
             person_page_faces: Cell::new(false),
+            grid_labels: Cell::default(),
             photo_rescaling: Cell::default(),
             video_rescaling: Cell::default(),
             albums: MemoryAlbums::default(),
@@ -831,6 +833,20 @@ fn demo_tags() -> MemoryTags {
     tags
 }
 
+/// What the grid shows over `item`'s thumbnail: the place its details
+/// name, by its own name alone, and its `tags`. `None` with neither.
+pub(crate) fn labels_for(item: &TimelineItem, tags: &MemoryTags) -> Option<ItemLabels> {
+    let place = details_for(item)
+        .place_name
+        .and_then(|name| name.split(',').next().map(str::to_owned));
+    let tags = tags.names(item.id);
+    (place.is_some() || !tags.is_empty()).then_some(ItemLabels {
+        id: item.id,
+        place,
+        tags,
+    })
+}
+
 impl Default for DemoSource {
     fn default() -> Self {
         Self::new()
@@ -863,6 +879,14 @@ impl LibrarySource for DemoSource {
             ..details_for(item)
         });
         Box::pin(std::future::ready(details))
+    }
+
+    fn labels(&self, ids: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemLabels>, String>> {
+        let labels = ids
+            .iter()
+            .filter_map(|id| labels_for(self.item(*id)?, &self.tags))
+            .collect();
+        Box::pin(std::future::ready(Ok(labels)))
     }
 
     /// A painting: the demo's items have no file, so none is missing.
@@ -1012,6 +1036,15 @@ impl LibrarySource for DemoSource {
 
     fn set_person_page_faces(&self, on: bool) -> LocalFuture<Result<(), String>> {
         self.person_page_faces.set(on);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn grid_labels(&self) -> LocalFuture<Result<GridLabels, String>> {
+        Box::pin(std::future::ready(Ok(self.grid_labels.get())))
+    }
+
+    fn set_grid_labels(&self, labels: GridLabels) -> LocalFuture<Result<(), String>> {
+        self.grid_labels.set(labels);
         Box::pin(std::future::ready(Ok(())))
     }
 

@@ -112,6 +112,9 @@ fn the_queries_hold_at_fifty_thousand_items() {
     let (tags, tag_summaries) = best_of(5, || store.tags().expect("tags"));
     let (detail, item) = best_of(5, || store.item(ids[12_345]).expect("item"));
     let (trash, trash_entries) = best_of(5, || store.trash().expect("trash"));
+    // A screenful of the grid at its smallest thumbnails.
+    let screenful = &ids[20_000..20_600];
+    let (labels, labelled) = best_of(5, || store.item_labels(screenful).expect("labels"));
     // 2026-12-04 12:00 on the wall clock.
     let today = LocalDateTime::from_seconds(1_796_385_600);
     let (on_this_day, found) = best_of(5, || store.on_this_day(today).expect("on this day"));
@@ -125,12 +128,16 @@ fn the_queries_hold_at_fifty_thousand_items() {
     println!(
         "{} items: insert {insert:?}, timeline {timeline:?}, months {months:?} \
          ({} months), events {events:?} ({} events), tags {tags:?}, item {detail:?}, \
-         trash {trash:?}, expiry {expiry:?}, on this day {on_this_day:?} ({} items)",
+         trash {trash:?}, expiry {expiry:?}, on this day {on_this_day:?} ({} items), \
+         labels of {} items {labels:?}",
         items.len(),
         month_counts.len(),
         event_summaries.len(),
         found.len(),
+        screenful.len(),
     );
+    // Every item carries one tag.
+    assert_eq!(labelled.len(), screenful.len());
     let trashed = items
         .iter()
         .filter(|item| item.trashed_at_unix.is_some())

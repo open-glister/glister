@@ -16,6 +16,9 @@
 //! The other way round, [`LibraryStore::find_places`] finds the index's
 //! places by name, with their positions, for an item's place set by hand
 //! (`crate::locations`).
+//!
+//! [`LibraryStore::item_labels`] reads what the grid shows over a
+//! screenful of thumbnails when asked to: each item's place and its tags.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -26,7 +29,18 @@ use glister_domain::{GeoPoint, MediaItemId};
 use glister_places::Places;
 use rusqlite::{OptionalExtension, params};
 
-use crate::{LibraryStore, StoreResult, search::fold};
+use crate::{LibraryStore, StoreResult, codec::id_from_db, items::id_array, search::fold};
+
+/// What the grid shows over an item's thumbnail when asked to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemLabels {
+    pub id: MediaItemId,
+    /// The place it was taken in, by its own name alone ("Paris"), if it
+    /// has been named and a place is near enough.
+    pub place: Option<String>,
+    /// The names of the tags it carries, by name.
+    pub tags: Vec<String>,
+}
 
 /// The key of an item that no place is near enough to.
 const NO_PLACE: i64 = 0;
@@ -184,6 +198,35 @@ impl LibraryStore {
             .optional()?;
         Ok(names.map(|[name, region, country]| label([&name, &region, &country])))
     }
+
+    /// The place and the tags of `items`, by item, in one query sized for
+    /// a screenful of the grid. An item with neither is left out.
+    pub fn item_labels(&self, items: &[MediaItemId]) -> StoreResult<Vec<ItemLabels>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT m.id, p.name, t.name FROM media_items AS m \
+             LEFT JOIN places AS p ON p.id = m.place_id \
+             LEFT JOIN item_tags AS it ON it.item_id = m.id \
+             LEFT JOIN tags AS t ON t.id = it.tag_id \
+             WHERE m.id IN rarray(?1) AND (p.id IS NOT NULL OR t.id IS NOT NULL) \
+             ORDER BY m.id, t.name COLLATE NOCASE, t.id",
+        )?;
+        let mut rows = statement.query([id_array(items)])?;
+        let mut labels: Vec<ItemLabels> = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id = id_from_db(row, 0, MediaItemId::new)?;
+            if labels.last().is_none_or(|last| last.id != id) {
+                labels.push(ItemLabels {
+                    id,
+                    place: row.get(1)?,
+                    tags: Vec::new(),
+                });
+            }
+            if let (Some(item), Some(tag)) = (labels.last_mut(), row.get(2)?) {
+                item.tags.push(tag);
+            }
+        }
+        Ok(labels)
+    }
 }
 
 #[cfg(test)]
@@ -287,6 +330,44 @@ pub(crate) mod tests {
         assert_eq!(label_of(&store, ids[2]), None, "no location");
         assert_eq!(label_of(&store, ids[3]), None, "nothing near");
         assert_eq!(label_of(&store, ids[4]).as_deref(), Some("Singapore"));
+    }
+
+    #[test]
+    fn a_screenful_of_items_reads_its_places_and_tags_at_once() {
+        let mut store = LibraryStore::open_in_memory().expect("store");
+        let ids = store
+            .insert_items(&[
+                located("a.jpg", Some((48.86, 2.35))),
+                located("b.jpg", None),
+                located("c.jpg", None),
+                // Mid-Atlantic: no place within reach.
+                located("d.jpg", Some((30.0, -40.0))),
+                located("e.jpg", Some((45.76, 4.84))),
+            ])
+            .expect("insert");
+        store.set_places(places(), "index-1").expect("places");
+        store.name_places(10).expect("named");
+        let tag = |name: &str| glister_domain::Tag {
+            name: name.to_owned(),
+            parent: None,
+        };
+        store.create_tag(&tag("sea"), &ids[..2]).expect("tag");
+        store.create_tag(&tag("Boats"), &ids[..1]).expect("tag");
+
+        let labels = |id, place: Option<&str>, tags: &[&str]| ItemLabels {
+            id,
+            place: place.map(str::to_owned),
+            tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+        };
+        // Asked in any order; the last is not asked for.
+        assert_eq!(
+            store.item_labels(&[ids[3], ids[2], ids[1], ids[0]]),
+            Ok(vec![
+                labels(ids[0], Some("Paris"), &["Boats", "sea"]),
+                labels(ids[1], None, &["sea"]),
+            ])
+        );
+        assert_eq!(store.item_labels(&[]), Ok(Vec::new()));
     }
 
     #[test]

@@ -6,6 +6,12 @@
 //!
 //! A video playing while the pointer rests on it ([`crate::hover_preview`])
 //! is drawn in place of the thumbnail, in the same place.
+//!
+//! Over the picture: a video's duration, the check of a selected or
+//! imported item, a favourite's heart and, only when the view's options
+//! ask for them ([`Tile::set_labels`]), the picture's place and its tags
+//! as two chips stacked from the bottom left corner. A grid that never
+//! showed them holds no widget for them.
 
 use std::cell::{Cell, OnceCell, RefCell};
 
@@ -24,6 +30,17 @@ const BADGE_INSET: i32 = 4;
 /// The check badge's distance from the picture's corner, clear of the
 /// selection outline.
 const CHECK_INSET: i32 = 7;
+
+/// The space between two chips, and between a chip and the duration under
+/// it.
+const CHIP_GAP: i32 = 2;
+
+/// The narrowest picture that shows chips. Narrower, a chip holds three
+/// letters and hides much of the picture: thumbnails of the smallest
+/// size, 72 pixels, show none (laid out, they stay under 80 pixels in a
+/// grid of ten columns or more), nor do the narrow upright pictures of a
+/// mosaic of small thumbnails.
+pub const LABELS_MIN_WIDTH: f32 = 80.0;
 
 /// The share of the text colour that a tile without its thumbnail yet is
 /// filled with.
@@ -52,6 +69,10 @@ mod imp {
         pub(super) heart: OnceCell<gtk::Image>,
         /// The icon in the middle while the original is missing.
         pub(super) missing: OnceCell<gtk::Image>,
+        /// The chips naming the picture's place and its tags, each made
+        /// when first shown.
+        pub(super) place: OnceCell<gtk::Label>,
+        pub(super) tags: OnceCell<gtk::Label>,
         /// The video drawn in place of the thumbnail, and the handler that
         /// redraws the tile at each of its frames.
         pub(super) video: RefCell<Option<(gdk::Paintable, glib::SignalHandlerId)>>,
@@ -107,6 +128,9 @@ mod imp {
             if let Some(missing) = self.missing.get() {
                 missing.unparent();
             }
+            for chip in [self.place.get(), self.tags.get()].into_iter().flatten() {
+                chip.unparent();
+            }
         }
     }
 
@@ -142,6 +166,7 @@ mod imp {
                     (picture.y + picture.height).round() as i32 - BADGE_INSET - natural.height();
                 allocate_at(heart, x, y, natural.width(), natural.height());
             }
+            self.allocate_chips(&picture);
             // In the middle of the tile, which shows it whatever the style.
             if let Some(missing) = self.missing.get().filter(|missing| missing.is_visible()) {
                 let (_, natural) = missing.preferred_size();
@@ -199,6 +224,54 @@ mod imp {
             if let Some(missing) = self.missing.get() {
                 tile.snapshot_child(missing, snapshot);
             }
+            for chip in [self.place.get(), self.tags.get()].into_iter().flatten() {
+                tile.snapshot_child(chip, snapshot);
+            }
+        }
+    }
+
+    impl Tile {
+        /// Places the chips shown over `picture`, from its bottom left
+        /// corner up: the tags, then the place. A video's duration stays
+        /// under them; a heart on their row keeps its room. None on a
+        /// picture too narrow or too low.
+        fn allocate_chips(&self, picture: &Rect) {
+            let chips = [self.tags.get(), self.place.get()];
+            let mut chips = chips
+                .into_iter()
+                .flatten()
+                .filter(|chip| chip.is_visible())
+                .peekable();
+            if chips.peek().is_none() {
+                return;
+            }
+            let duration = self.badge.get().filter(|badge| badge.is_visible());
+            let heart = self.heart.get().filter(|heart| heart.is_visible());
+            let left = picture.x.round() as i32 + BADGE_INSET;
+            let room = picture.width.round() as i32 - 2 * BADGE_INSET;
+            let top = picture.y.round() as i32 + BADGE_INSET;
+            let mut bottom = (picture.y + picture.height).round() as i32 - BADGE_INSET;
+            // The room the heart takes on the row it shares with a chip.
+            let mut beside = 0;
+            match (duration, heart) {
+                (Some(duration), _) => bottom -= duration.preferred_size().1.height() + CHIP_GAP,
+                (None, Some(heart)) => beside = heart.preferred_size().1.width() + BADGE_INSET,
+                (None, None) => {}
+            }
+            for chip in chips {
+                let (minimum, natural) = chip.preferred_size();
+                let width = natural.width().min(room - beside);
+                let fits = picture.width >= LABELS_MIN_WIDTH
+                    && width >= minimum.width()
+                    && bottom - natural.height() >= top;
+                chip.set_child_visible(fits);
+                if fits {
+                    let y = bottom - natural.height();
+                    allocate_at(chip, left, y, width, natural.height());
+                    bottom = y - CHIP_GAP;
+                    beside = 0;
+                }
+            }
         }
     }
 
@@ -252,7 +325,54 @@ impl Tile {
         }
         self.set_favourite(item.favourite);
         self.set_missing(false);
+        self.set_labels(None, None);
         self.queue_draw();
+    }
+
+    /// Shows the picture's place and its tags over it, each as a chip, or
+    /// not: `None` for none.
+    pub fn set_labels(&self, place: Option<&str>, tags: Option<&str>) {
+        let imp = self.imp();
+        for (chip, class, text) in [
+            (&imp.place, "place-chip", place),
+            (&imp.tags, "tags-chip", tags),
+        ] {
+            let chip = match (chip.get(), text) {
+                (Some(chip), _) => chip,
+                (None, None) => continue,
+                // Made when first shown.
+                (None, Some(_)) => chip.get_or_init(|| {
+                    let chip = gtk::Label::new(None);
+                    chip.add_css_class("grid-chip");
+                    chip.add_css_class(class);
+                    chip.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    chip.set_visible(false);
+                    chip.set_parent(self);
+                    chip
+                }),
+            };
+            if let Some(text) = text
+                && chip.label() != text
+            {
+                chip.set_label(text);
+                self.queue_allocate();
+            }
+            if chip.is_visible() != text.is_some() {
+                chip.set_visible(text.is_some());
+                self.queue_allocate();
+            }
+        }
+    }
+
+    /// The place and the tags shown over the picture, if they are and
+    /// they fit.
+    pub fn labels(&self) -> (Option<String>, Option<String>) {
+        let shown = |chip: &OnceCell<gtk::Label>| {
+            chip.get()
+                .filter(|chip| chip.is_visible() && chip.is_child_visible())
+                .map(|chip| chip.label().to_string())
+        };
+        (shown(&self.imp().place), shown(&self.imp().tags))
     }
 
     /// Shows a heart in the picture's corner while it is a favourite.

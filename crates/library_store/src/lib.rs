@@ -70,6 +70,7 @@ pub use organisation::{EVENT_GAP_SECONDS, EventPlacement, EventSummary, EventsCh
 pub use orientations::{OrientationChanged, OrientationState};
 pub use people::{FaceDetails, FaceInPhoto, GroupSummary, PersonSummary};
 pub use photo_edits::{EditedPhoto, EditsChanged, EditsState};
+pub use places::ItemLabels;
 pub use replace::{NewFile, PlacedFile, ReplacedFile, Replacement};
 pub use search::fold;
 pub use sidecars::{KeywordsDue, KeywordsWritten, SidecarDue, SidecarKeywords, SidecarValues};
@@ -428,6 +429,24 @@ impl LibraryStore {
     pub fn set_person_page_faces(&mut self, on: bool) -> StoreResult<()> {
         self.connection
             .execute("UPDATE preferences SET person_page_faces = ?1", [on])?;
+        Ok(())
+    }
+
+    /// Whether the grid shows each picture's tags, and its place, over its
+    /// thumbnail: tags first. Both off in a new library.
+    pub fn grid_labels(&self) -> StoreResult<(bool, bool)> {
+        Ok(self.connection.query_row(
+            "SELECT grid_tags, grid_places FROM preferences",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
+    pub fn set_grid_labels(&mut self, tags: bool, places: bool) -> StoreResult<()> {
+        self.connection.execute(
+            "UPDATE preferences SET grid_tags = ?1, grid_places = ?2",
+            [tags, places],
+        )?;
         Ok(())
     }
 }

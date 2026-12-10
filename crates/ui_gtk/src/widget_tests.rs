@@ -34,13 +34,13 @@ use crate::{
         DuplicateGroup, DuplicateRemoval, EditsChanged, EmbeddedVideo, Event, EventId,
         EventsChanged, ExportFailure, ExportMetadata, ExportProgress, ExportReport, ExportSettings,
         ExportSize, FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep,
-        FoundFiles, FractionRect, HeavyItem, ImportBatch, ImportFrom, ImportReport, ImportStep,
-        ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
-        OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling, PlaceChoice, PlacesChanged,
-        Position, RemovedDuplicates, Rotated, ScannedFile, SelectionPlaces, ShotwellLibrary,
-        ShotwellSearch, ShownEye, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredEye,
-        StoredOrientation, StoredPlace, Tag, TagId, TagsMoved, TimelineItem, Turn, VideoEdit,
-        VideoRescaling,
+        FoundFiles, FractionRect, GridLabels, HeavyItem, ImportBatch, ImportFrom, ImportReport,
+        ImportStep, ItemDetails, ItemId, ItemLabels, LibraryChange, LibrarySource, LocalDateTime,
+        LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling,
+        PlaceChoice, PlacesChanged, Position, RemovedDuplicates, Rotated, ScannedFile,
+        SelectionPlaces, ShotwellLibrary, ShotwellSearch, ShownEye, ShrinkProgress, ShrinkReport,
+        StoredDate, StoredEdits, StoredEye, StoredOrientation, StoredPlace, Tag, TagId, TagsMoved,
+        TimelineItem, Turn, VideoEdit, VideoRescaling,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -57,6 +57,7 @@ mod header;
 mod heavy;
 mod hidden;
 mod hover_preview;
+mod labels;
 mod missing;
 mod on_this_day;
 mod people_changes;
@@ -115,6 +116,9 @@ struct SmallLibrary {
     play_videos_on_hover: Cell<bool>,
     background_usage: Cell<crate::source::BackgroundUsage>,
     person_page_faces: Cell<bool>,
+    grid_labels: Cell<GridLabels>,
+    /// The items each call of `labels` asked for.
+    labels_asked: RefCell<Vec<Vec<ItemId>>>,
     shotwell: Option<ShotwellLibrary>,
     shotwell_items: Vec<TimelineItem>,
     /// Each timeline after the first, as it changes.
@@ -251,6 +255,8 @@ impl SmallLibrary {
             play_videos_on_hover: Cell::new(true),
             background_usage: Cell::default(),
             person_page_faces: Cell::new(false),
+            grid_labels: Cell::default(),
+            labels_asked: RefCell::default(),
             shotwell: None,
             shotwell_items: Vec::new(),
             reloads: async_channel::unbounded(),
@@ -604,6 +610,16 @@ impl LibrarySource for SmallLibrary {
         })
     }
 
+    fn labels(&self, ids: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemLabels>, String>> {
+        let labels = ids
+            .iter()
+            .filter_map(|id| self.items.iter().find(|item| item.id == *id))
+            .filter_map(|item| crate::demo::labels_for(item, &self.tags))
+            .collect();
+        self.labels_asked.borrow_mut().push(ids);
+        ready(Ok(labels))
+    }
+
     fn thumbnail(&self, id: ItemId, _edge: u32) -> LocalFuture<Result<gdk::Texture, NoThumbnail>> {
         self.thumbnails_asked.set(self.thumbnails_asked.get() + 1);
         if let Some(texture) = self.thumbnails.borrow().get(&id) {
@@ -756,6 +772,15 @@ impl LibrarySource for SmallLibrary {
 
     fn set_person_page_faces(&self, on: bool) -> LocalFuture<Result<(), String>> {
         self.person_page_faces.set(on);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn grid_labels(&self) -> LocalFuture<Result<GridLabels, String>> {
+        Box::pin(std::future::ready(Ok(self.grid_labels.get())))
+    }
+
+    fn set_grid_labels(&self, labels: GridLabels) -> LocalFuture<Result<(), String>> {
+        self.grid_labels.set(labels);
         Box::pin(std::future::ready(Ok(())))
     }
 
@@ -3778,7 +3803,7 @@ fn the_card_shows_only_over_a_selected_picture() {
     let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(20, 7))));
     // Wide enough that the selection's actions do not widen the window,
     // which would move the pictures from under the pointer.
-    window.set_default_size(1100, 700);
+    window.set_default_size(1180, 700);
     run_for(Duration::from_millis(200));
     let view = shown_timeline(&root);
     let card = descendants::<gtk::Popover>(view.upcast_ref())
@@ -3816,7 +3841,7 @@ fn the_card_and_the_inspector_name_the_place_when_there_is_one() {
 
     let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(20, 7))));
     // As wide as the selection's actions need: see above.
-    window.set_default_size(1100, 700);
+    window.set_default_size(1180, 700);
     run_for(Duration::from_millis(200));
     let view = shown_timeline(&root);
     let items = view.items();
@@ -7449,6 +7474,9 @@ fn esc_in_the_search_field_empties_it_then_goes_back_as_elsewhere() {
     let all: Vec<ItemId> = library.items.iter().map(|item| item.id).collect();
     library.tags.create("Cars", None, &all[..3]).expect("Cars");
     let (window, root) = small_window(Rc::clone(&library));
+    // Wide enough for the field to open in the header.
+    window.set_default_size(1100, 700);
+    run_for(Duration::from_millis(300));
     // A page with somewhere to go back to: a tag's suggestions.
     choose_in_sidebar(&root, "Cars");
     header_button(&root, "Find suggestions")
@@ -7582,8 +7610,9 @@ fn a_narrow_header_opens_the_search_field_under_its_button_or_shows_nothing() {
     let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
     let (window, root) = small_window(Rc::clone(&library));
     // Wide enough for the selection's actions beside the header's
-    // controls, the rotate and crop buttons included.
-    window.set_default_size(1100, 700);
+    // controls, the rotate and crop buttons and the two options of the
+    // thumbnails included.
+    window.set_default_size(1180, 700);
     run_for(Duration::from_millis(300));
     let view = shown_timeline(&root);
     let (slot, button) = search_slot(&root);
@@ -7608,7 +7637,7 @@ fn a_narrow_header_opens_the_search_field_under_its_button_or_shows_nothing() {
         "the selection does not widen the window"
     );
 
-    // At 1,100 px, the closed field shows only its button.
+    // At 1,180 px, the closed field shows only its button.
     let field = search_field(&root);
     assert!(!field.is_drawable() && button.is_drawable());
     // At the narrowest, the selection's actions leave too little: nothing
@@ -7616,7 +7645,7 @@ fn a_narrow_header_opens_the_search_field_under_its_button_or_shows_nothing() {
     window.set_default_size(960, 700);
     run_for(Duration::from_millis(300));
     assert!(!field.is_drawable() && !button.is_drawable());
-    window.set_default_size(1100, 700);
+    window.set_default_size(1180, 700);
     run_for(Duration::from_millis(300));
     assert!(!field.is_drawable() && button.is_drawable());
 
@@ -7647,7 +7676,7 @@ fn a_narrow_header_opens_the_search_field_under_its_button_or_shows_nothing() {
     assert!(press_escape_in(&field));
 
     // Wide enough, it opens in place, beside its button.
-    window.set_default_size(1240, 700);
+    window.set_default_size(1320, 700);
     run_for(Duration::from_millis(300));
     assert!(press_shortcut(&window, "<Control>f"));
     run_for(Duration::from_millis(300));

@@ -39,13 +39,14 @@ use glister_ui_gtk::source::{
     Album, AlbumId, Colours, Crop, DateChange, DatesChanged, DeletedTag, DuplicateGroup,
     DuplicateRemoval, EditsChanged, EmbeddedVideo, Event, EventId, EventPlacement, EventsChanged,
     ExportFailure, ExportMetadata, ExportProgress, ExportReport, ExportSettings, ExportSize,
-    FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, HeavyItem,
-    ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource,
-    LocalDateTime, LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport, PhotoEditor,
-    PhotoRescaling, PlaceChoice, PlacesChanged, Position, Relinked, RemovedDuplicates, Rotated,
-    ScannedFile, SelectionPlaces, ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport,
-    StoredDate, StoredEdits, StoredEye, StoredOrientation, StoredPlace, Tag, TagId, TagPlacement,
-    TagsMoved, TimelineItem, Turn, VideoEdit, VideoRescaling,
+    FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles,
+    GridLabels, HeavyItem, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, ItemLabels,
+    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail, OrganiseProgress,
+    OrganiseReport, PhotoEditor, PhotoRescaling, PlaceChoice, PlacesChanged, Position, Relinked,
+    RemovedDuplicates, Rotated, ScannedFile, SelectionPlaces, ShotwellLibrary, ShotwellSearch,
+    ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredEye, StoredOrientation,
+    StoredPlace, Tag, TagId, TagPlacement, TagsMoved, TimelineItem, Turn, VideoEdit,
+    VideoRescaling,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -1523,6 +1524,31 @@ impl LibrarySource for StoreSource {
         Box::pin(async move { details.recv().await.ok().flatten() })
     }
 
+    fn labels(&self, ids: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemLabels>, String>> {
+        let read = self.library.run(move |opened| {
+            let ids: Vec<MediaItemId> = ids
+                .iter()
+                .filter_map(|id| MediaItemId::new(i64::try_from(id.0).ok()?))
+                .collect();
+            opened.store.item_labels(&ids)
+        });
+        Box::pin(async move {
+            let labels = read
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot read the pictures' tags and places: {error}"))?;
+            Ok(labels
+                .into_iter()
+                .map(|labels| ItemLabels {
+                    id: ItemId(labels.id.get() as u64),
+                    place: labels.place,
+                    tags: labels.tags,
+                })
+                .collect())
+        })
+    }
+
     fn thumbnail(&self, id: ItemId, edge: u32) -> LocalFuture<Result<gdk::Texture, NoThumbnail>> {
         let files = self.files.borrow();
         let Some(file) = files.get(&id) else {
@@ -1866,6 +1892,30 @@ impl LibrarySource for StoreSource {
         let write = self
             .library
             .run(move |opened| opened.store.set_person_page_faces(on));
+        Box::pin(async move {
+            write
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot store the setting: {error}"))
+        })
+    }
+
+    fn grid_labels(&self) -> LocalFuture<Result<GridLabels, String>> {
+        let read = self.library.run(|opened| opened.store.grid_labels());
+        Box::pin(async move {
+            read.recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map(|(tags, places)| GridLabels { tags, places })
+                .map_err(|error| format!("Cannot read the settings: {error}"))
+        })
+    }
+
+    fn set_grid_labels(&self, labels: GridLabels) -> LocalFuture<Result<(), String>> {
+        let write = self
+            .library
+            .run(move |opened| opened.store.set_grid_labels(labels.tags, labels.places));
         Box::pin(async move {
             write
                 .recv()

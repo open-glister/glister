@@ -2,7 +2,8 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! What the user interface needs from a library: the timeline rows, the
-//! facts the hover card shows, thumbnails, full pictures, events, albums,
+//! facts the hover card shows, the labels the grid shows over a screenful
+//! of thumbnails, thumbnails, full pictures, events, albums,
 //! tags, the Trash, search, and the user's changes to favourites, hidden
 //! items, events, albums, tags and the Trash. The application implements
 //! [`LibrarySource`] over the library store, the thumbnail cache and the
@@ -743,6 +744,32 @@ pub struct TimelineItem {
     pub replaced: bool,
 }
 
+/// What the grid shows over an item's thumbnail when the user asks for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemLabels {
+    pub id: ItemId,
+    /// The place it was taken in, by its own name alone ("Paris"), once
+    /// the library has named it.
+    pub place: Option<String>,
+    /// The names of its tags, by name.
+    pub tags: Vec<String>,
+}
+
+/// Which labels the grid shows over its thumbnails: none unless the user
+/// turns them on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GridLabels {
+    pub tags: bool,
+    pub places: bool,
+}
+
+impl GridLabels {
+    /// Whether any label shows.
+    pub fn any(self) -> bool {
+        self.tags || self.places
+    }
+}
+
 /// Why an item has no thumbnail.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoThumbnail {
@@ -1157,6 +1184,11 @@ pub trait LibrarySource {
     /// The hover card's facts about `id`, or `None` if it is gone.
     fn details(&self, id: ItemId) -> LocalFuture<Option<ItemDetails>>;
 
+    /// The place and the tags of `ids`, the items of a screenful of the
+    /// grid, read at once: never one item at a time. An item with neither
+    /// is left out.
+    fn labels(&self, ids: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemLabels>, String>>;
+
     /// A thumbnail of `id` whose longer edge is about `edge` device
     /// pixels, or why none can be made. Dropping the future cancels the
     /// request: an implementation should skip the work for a request
@@ -1254,6 +1286,11 @@ pub trait LibrarySource {
     fn person_page_faces(&self) -> LocalFuture<Result<bool, String>>;
 
     fn set_person_page_faces(&self, on: bool) -> LocalFuture<Result<(), String>>;
+
+    /// Which labels the grid shows over its thumbnails, as last chosen.
+    fn grid_labels(&self) -> LocalFuture<Result<GridLabels, String>>;
+
+    fn set_grid_labels(&self, labels: GridLabels) -> LocalFuture<Result<(), String>>;
 
     /// Whether there is a Shotwell library on this computer, and what it
     /// holds.

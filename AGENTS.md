@@ -71,8 +71,11 @@ code and plan disagree, raise it instead of silently picking one.
   background.
 - Grid: size slider plus Square, Whole and Mosaic thumbnail styles. An info card
   (with an arrow pointing at the thumbnail) shows the capture date and key
-  facts, only when the pointer lingers on a selected picture; anything else
-  pollutes the grid. Show capture-mode badges only when the file proves them.
+  facts, only when the pointer lingers on a selected picture. By default the
+  grid shows nothing else over its pictures: anything else pollutes it. Two
+  view options, off by default and remembered, are the user's choice: each
+  picture's tags and its place over its thumbnail (#134). Show capture-mode
+  badges only when the file proves them.
 - Dense, keyboard-friendly, predictable behaviour.
 - Hover card arrow: GTK places the popover's arrow; `GlassPopover` draws card and arrow as one
   frosted shape, because GTK's own arrow node cannot be frosted.
