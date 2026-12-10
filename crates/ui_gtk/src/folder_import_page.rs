@@ -12,8 +12,8 @@
 //! folder, each file the library then holds turns green. Its actions sit
 //! in the header's centre ([`FolderImportPage::header_items`]). How far
 //! the reading and the copying are, with Cancel, then what the import
-//! did, its numbers first, and errors go to the notifications, in every
-//! view.
+//! did, its numbers first, with "Show Imported", and errors go to the
+//! notifications, in every view.
 //!
 //! Files dropped on an album or a tag of the sidebar are imported the same
 //! way, then added to it or given it ([`Then`]), with those the library
@@ -111,7 +111,6 @@ pub struct FolderImportPage {
     delete: gtk::CheckButton,
     /// "Import All (…)", or "Import Selected (…)" once some are.
     import: gtk::Button,
-    show_imported: gtk::Button,
     /// "Check All Files": reads the device again with the files older than
     /// how far it was imported.
     check_all: gtk::Button,
@@ -434,7 +433,6 @@ impl FolderImportPage {
         ));
         // A little apart from the button it changes.
         delete.set_margin_start(6);
-        let show_imported = gtk::Button::with_label("Show Imported");
         let check_all = gtk::Button::with_label("Check All Files");
         check_all.set_tooltip_text(Some(
             "Also compare the files older than the last import from this device, which are \
@@ -456,7 +454,6 @@ impl FolderImportPage {
             job: RefCell::default(),
             delete,
             import,
-            show_imported,
             check_all,
             state: Cell::new(State::Idle),
             device: RefCell::default(),
@@ -499,31 +496,22 @@ impl FolderImportPage {
                 }
             }
         });
-        let weak = Rc::downgrade(&page);
-        page.show_imported.connect_clicked(move |_| {
-            if let Some(page) = weak.upgrade()
-                && let Some(imported) = page.imported.borrow().as_ref()
-            {
-                imported();
-            }
-        });
         page
     }
 
     /// The header's actions on this page: once the folder is read, Check
     /// All Files for a device that left files unread, the import, then
-    /// Delete after import, for a device; then Show Imported. Hidden ones
-    /// take no place.
+    /// Delete after import, for a device. Hidden ones take no place.
     pub fn header_items(&self) -> Vec<HeaderItem> {
         vec![
             HeaderItem::Button(self.check_all.clone()),
             HeaderItem::Button(self.import.clone()),
             HeaderItem::Pinned(self.delete.clone().upcast()),
-            HeaderItem::Button(self.show_imported.clone()),
         ]
     }
 
-    /// `imported` is told when the user asks to see what was imported.
+    /// `imported` is told when the user asks to see what was imported,
+    /// with "Show Imported" after what an import did.
     pub fn connect_show_imported(&self, imported: impl Fn() + 'static) {
         self.imported.replace(Some(Box::new(imported)));
     }
@@ -575,7 +563,6 @@ impl FolderImportPage {
         if !self.busy() {
             self.job.replace(None);
         }
-        self.show_imported.set_visible(false);
         self.details
             .set_visible(ready && !self.details.label().is_empty());
         // Photos first: the new ones alone, else the text.
@@ -806,7 +793,6 @@ impl FolderImportPage {
                     // Green alone says what the library now holds.
                     page.files.clear_selection();
                     page.show_state(State::Done);
-                    page.show_imported.set_visible(report.imported > 0);
                     let device = page.device.borrow().is_some();
                     let shown = report_of(&report, device);
                     match then {
@@ -815,7 +801,18 @@ impl FolderImportPage {
                             items.extend(report.items);
                             (then.run)(items, Some(shown));
                         }
-                        None => page.notifications.show_result(&shown, None),
+                        None => {
+                            let weak = Rc::downgrade(&page);
+                            let show: Box<dyn Fn()> = Box::new(move || {
+                                if let Some(page) = weak.upgrade()
+                                    && let Some(imported) = page.imported.borrow().as_ref()
+                                {
+                                    imported();
+                                }
+                            });
+                            let action = (report.imported > 0).then_some(("Show Imported", show));
+                            page.notifications.show_result(&shown, action);
+                        }
                     }
                 }
                 Err(error) => {

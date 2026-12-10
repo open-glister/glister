@@ -4277,11 +4277,12 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
         !folder_row_shown(),
         "the folder's row goes once it is imported"
     );
-    pill_button(&root, "Close").expect("Close").emit_clicked();
-    assert!(pill(&root).is_none());
-    header_button(&root, "Show Imported")
+    assert!(pill_button(&root, "Close").is_some());
+    assert!(header_button(&root, "Show Imported").is_none());
+    pill_button(&root, "Show Imported")
         .expect("Show Imported")
         .emit_clicked();
+    assert!(pill(&root).is_none());
     run_for(Duration::from_millis(100));
     assert_eq!(header_title(&root), "Recently imported");
     window.close();

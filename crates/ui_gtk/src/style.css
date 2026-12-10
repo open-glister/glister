@@ -52,7 +52,8 @@ scrubber {
 .small-dialog button,
 .edit-card button,
 .mode-bar button,
-.video-trim button {
+.video-trim button,
+.notification button {
     background-image: none;
     background-color: alpha(@theme_fg_color, 0.08);
     border: none;
@@ -67,7 +68,8 @@ scrubber {
 .small-dialog button.flat,
 .edit-card button.flat,
 .mode-bar button.flat,
-.video-trim button.flat {
+.video-trim button.flat,
+.notification button.flat {
     background-color: transparent;
 }
 
@@ -75,7 +77,8 @@ scrubber {
 .small-dialog button:hover,
 .edit-card button:hover,
 .mode-bar button:hover,
-.video-trim button:hover {
+.video-trim button:hover,
+.notification button:hover {
     background-color: alpha(@theme_fg_color, 0.14);
 }
 
@@ -87,7 +90,8 @@ scrubber {
 .edit-card button:checked,
 .mode-bar button:active,
 .mode-bar button:checked,
-.video-trim button:active {
+.video-trim button:active,
+.notification button:active {
     background-color: alpha(@theme_fg_color, 0.18);
 }
 
@@ -96,7 +100,8 @@ scrubber {
 .small-dialog button.suggested-action,
 .edit-card button.suggested-action,
 .mode-bar button.suggested-action,
-.video-trim button.suggested-action {
+.video-trim button.suggested-action,
+.notification button.suggested-action {
     background-color: alpha(@glister_accent_bg_color, 0.82);
     color: @glister_accent_fg_color;
 }
@@ -105,13 +110,15 @@ scrubber {
 .small-dialog button.suggested-action:hover,
 .edit-card button.suggested-action:hover,
 .mode-bar button.suggested-action:hover,
-.video-trim button.suggested-action:hover {
+.video-trim button.suggested-action:hover,
+.notification button.suggested-action:hover {
     background-color: @glister_accent_bg_color;
 }
 
 /* Dimmed while it cannot be used: the accent alone would say it can. */
 .glass-header button.suggested-action:disabled,
-.video-trim button.suggested-action:disabled {
+.video-trim button.suggested-action:disabled,
+.notification button.suggested-action:disabled {
     opacity: 0.5;
 }
 
@@ -556,8 +563,36 @@ popover.hover-card-popover > arrow {
     box-shadow: 0 6px 20px alpha(black, 0.22);
 }
 
-.notification > stack {
-    margin: 10px 18px;
+/* A face of the pill: its text keeps 18px from the pill's sides and 10px
+   from its top and bottom, the tick before it and the buttons after it
+   12px from it. */
+.notification-face {
+    margin: 5px 5px 5px 18px;
+}
+
+.notification-face label {
+    margin: 5px 13px 5px 0;
+}
+
+.notification-face > image {
+    margin-right: 12px;
+}
+
+/* Its buttons fill its end, 6px from the pill's top, end and bottom (5px
+   and the pill's border): the corners follow the pill's, 12px less 6px. */
+.notification button {
+    min-height: 0;
+    padding: 0 12px;
+    border-radius: 6px;
+}
+
+.notification button.image-button {
+    min-width: 0;
+    padding: 0 7px;
+}
+
+.notification button + button {
+    margin-left: 4px;
 }
 
 /* How far the job shown is: the accent, over the pill's full height,

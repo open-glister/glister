@@ -4101,6 +4101,8 @@ pub fn build_with(
     let weak = Rc::downgrade(&navigation);
     folder_import.connect_show_imported(move || {
         if let Some(navigation) = weak.upgrade() {
+            // The pill offers it over the viewer too.
+            navigation.viewer.close();
             navigation.go_top(Page::RecentlyImported);
         }
     });

@@ -219,7 +219,9 @@ fn files_dropped_on_an_album_or_a_tag_are_imported_once_and_added_to_it() {
     run_until(Duration::from_secs(30), "the report", || {
         label_starting(&root, "1 photo or video imported, 1 already in the library").is_some()
     });
-    let report = label_starting(&root, "1 photo or video imported").expect("the report");
+    // By its whole start: the first report still fades behind it.
+    let report = label_starting(&root, "1 photo or video imported, 1 already in the library")
+        .expect("the report");
     assert!(
         report.contains("Tagged 2 photos and videos with “Cars”."),
         "{report}"

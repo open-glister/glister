@@ -3,7 +3,8 @@
 
 //! The one place the interface tells the user what happens: a frosted
 //! pill at the bottom of the window, shown only while it has something to
-//! say, as wide as what it says.
+//! say, as wide as what it says: its size eases from one thing said to the
+//! next.
 //!
 //! It says one thing at a time:
 //!
@@ -22,6 +23,23 @@
 //!
 //! A note or a result takes the pill over from a job, which comes back
 //! once it is gone.
+//!
+//! Its button (Cancel, Undo, what a result offers) is in the accent, and
+//! fills the pill's end at one distance from its top, its end and its
+//! bottom, with corners that follow the pill's. Close, beside it or alone,
+//! is plain.
+//!
+//! The pill has two faces in a stack that eases its size: each thing it
+//! says is put on the face behind, which then comes to the front. A job's
+//! progress alone changes the face in front as it is. Nothing runs between
+//! two changes: the stack only ticks during its transition.
+//!
+//! The text asks for its own width, up to [`MAX_WIDTH_CHARS`] where it
+//! wraps, and for nothing less ([`Text`]). Left to itself, a wrapping
+//! label trades width for height: it would take any width from one word's
+//! up, depending on the height it is offered, in its face as in the
+//! window. And the stack, easing from a narrower face, would measure it
+//! for a width it cannot have, which GTK warns about.
 
 use std::{
     cell::{Cell, RefCell},
@@ -40,12 +58,10 @@ const SHOWN_FOR: Duration = Duration::from_secs(4);
 /// reach.
 const RESULT_SHOWN_FOR: Duration = Duration::from_secs(10);
 
-/// How long the pill takes to pass from a job to a note or back.
+/// How long the pill takes to pass from one thing it says to the next.
 const TRANSITION: Duration = Duration::from_millis(200);
 
-/// How wide a note's text gets before it wraps, in pixels and in
-/// characters.
-const MAX_WIDTH: i32 = 440;
+/// How wide the pill's text gets before it wraps, in characters.
 const MAX_WIDTH_CHARS: i32 = 60;
 
 /// The pill's corner radius, as its CSS draws it.
@@ -100,6 +116,153 @@ struct Running {
     stopping: bool,
 }
 
+mod text_imp {
+    use gtk::{glib, prelude::*, subclass::prelude::*};
+
+    #[derive(Default)]
+    pub struct Text;
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for Text {
+        const NAME: &'static str = "GlisterNotificationText";
+        type Type = super::Text;
+        type ParentType = gtk::Widget;
+    }
+
+    impl ObjectImpl for Text {
+        fn dispose(&self) {
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for Text {
+        fn request_mode(&self) -> gtk::SizeRequestMode {
+            gtk::SizeRequestMode::ConstantSize
+        }
+
+        fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
+            let Some(child) = self.obj().first_child() else {
+                return (0, 0, -1, -1);
+            };
+            let (_, width, _, _) = child.measure(gtk::Orientation::Horizontal, -1);
+            if orientation == gtk::Orientation::Horizontal {
+                (width, width, -1, -1)
+            } else {
+                let (minimum, natural, _, _) = child.measure(gtk::Orientation::Vertical, width);
+                (minimum, natural, -1, -1)
+            }
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            if let Some(child) = self.obj().first_child() {
+                child.allocate(width, height, baseline, None);
+            }
+        }
+    }
+}
+
+glib::wrapper! {
+    /// Holds a wrapping label at the size of its text: it asks for the
+    /// label's natural width, the height the label has at that width, and
+    /// nothing less, whatever size it is asked about.
+    pub struct Text(ObjectSubclass<text_imp::Text>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl Text {
+    fn new(label: &gtk::Label) -> Self {
+        let text: Self = glib::Object::new();
+        label.set_parent(&text);
+        text
+    }
+}
+
+/// What a face of the pill says.
+struct Said<'a> {
+    text: &'a str,
+    /// After a tick: what a job did.
+    tick: bool,
+    /// Its button's label, if it has one.
+    action: Option<&'a str>,
+    /// Whether that button can be clicked: not while a job stops.
+    sensitive: bool,
+    /// Whether Close shows: it stays until closed.
+    close: bool,
+}
+
+/// One of the pill's two faces.
+struct Slot {
+    widget: gtk::Box,
+    tick: gtk::Image,
+    label: gtk::Label,
+    /// "Cancel", "Undo", or what a result offers.
+    action: gtk::Button,
+    close: gtk::Button,
+}
+
+impl Slot {
+    fn new() -> Self {
+        let tick = gtk::Image::from_icon_name("object-select-symbolic");
+        tick.add_css_class("notification-tick");
+        tick.set_valign(gtk::Align::Center);
+        let label = gtk::Label::new(None);
+        // A job's numbers keep their width as they count.
+        label.add_css_class("numeric");
+        label.set_wrap(true);
+        label.set_xalign(0.0);
+        label.set_max_width_chars(MAX_WIDTH_CHARS);
+        let action = gtk::Button::new();
+        action.add_css_class("suggested-action");
+        let close = gtk::Button::from_icon_name("window-close-symbolic");
+        close.add_css_class("flat");
+        close.set_tooltip_text(Some("Close"));
+        // At the pill's end, whatever width the stack gives the face
+        // while it eases to another.
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        buttons.set_hexpand(true);
+        buttons.set_halign(gtk::Align::End);
+        buttons.append(&action);
+        buttons.append(&close);
+        // Its CSS spaces what it holds.
+        let widget = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        widget.add_css_class("notification-face");
+        widget.append(&tick);
+        widget.append(&Text::new(&label));
+        widget.append(&buttons);
+        Self {
+            widget,
+            tick,
+            label,
+            action,
+            close,
+        }
+    }
+
+    fn show(&self, said: &Said) {
+        if self.label.label() != said.text {
+            self.label.set_label(said.text);
+        }
+        self.tick.set_visible(said.tick);
+        self.action.set_visible(said.action.is_some());
+        if let Some(label) = said.action {
+            self.action.set_label(label);
+        }
+        self.action.set_sensitive(said.sensitive);
+        self.close.set_visible(said.close);
+    }
+}
+
+/// Whose words the face in front shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Speaker {
+    Note,
+    /// The job of this id.
+    Job(u32),
+}
+
 /// The note shown.
 struct Shown {
     /// What its button does, if it has one.
@@ -136,19 +299,15 @@ struct Pill {
     /// [`Self::fraction`] of its width.
     fill: gtk::DrawingArea,
     fraction: Rc<Cell<f64>>,
-    /// The job, or the note in its place.
+    /// Its two faces: the one in front, and the one the next thing said
+    /// is put on.
     pages: gtk::Stack,
-    note: gtk::Box,
-    tick: gtk::Image,
-    label: gtk::Label,
-    /// "Undo", or what a result offers.
-    action: gtk::Button,
-    close: gtk::Button,
+    slots: [Slot; 2],
+    front: Cell<usize>,
+    /// Whose words the face in front shows, while the pill shows.
+    speaker: Cell<Option<Speaker>>,
     /// The note shown, if any.
     shown: RefCell<Option<Shown>>,
-    job: gtk::Box,
-    job_label: gtk::Label,
-    job_cancel: gtk::Button,
     /// The jobs under way; the one started last shows.
     jobs: RefCell<Vec<Running>>,
     /// Jobs started so far: the id of the last one.
@@ -163,42 +322,18 @@ impl Default for Notifications {
 
 impl Notifications {
     pub fn new() -> Self {
-        let tick = gtk::Image::from_icon_name("object-select-symbolic");
-        tick.add_css_class("notification-tick");
-        tick.set_valign(gtk::Align::Center);
-        let label = gtk::Label::new(None);
-        label.set_wrap(true);
-        label.set_xalign(0.0);
-        label.set_max_width_chars(MAX_WIDTH_CHARS);
-        let action = gtk::Button::new();
-        action.set_valign(gtk::Align::Center);
-        let close = gtk::Button::from_icon_name("window-close-symbolic");
-        close.add_css_class("flat");
-        close.add_css_class("circular");
-        close.set_valign(gtk::Align::Center);
-        close.set_tooltip_text(Some("Close"));
-        let note = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        note.append(&tick);
-        note.append(&label);
-        note.append(&action);
-        note.append(&close);
-
-        let job_label = gtk::Label::new(None);
-        job_label.add_css_class("numeric");
-        let job_cancel = gtk::Button::with_label("Cancel");
-        job_cancel.set_valign(gtk::Align::Center);
-        let job = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        job.append(&job_label);
-        job.append(&job_cancel);
-
+        let slots = [Slot::new(), Slot::new()];
         let pages = gtk::Stack::new();
         pages.set_transition_type(gtk::StackTransitionType::Crossfade);
         pages.set_transition_duration(TRANSITION.as_millis() as u32);
-        // As large as the page shown.
+        // As large as the face in front, easing from the size of the one
+        // it replaces.
         pages.set_hhomogeneous(false);
         pages.set_vhomogeneous(false);
-        pages.add_child(&job);
-        pages.add_child(&note);
+        pages.set_interpolate_size(true);
+        for slot in &slots {
+            pages.add_child(&slot.widget);
+        }
 
         // Under the text, from edge to edge of the pill.
         let fill = gtk::DrawingArea::builder()
@@ -245,52 +380,33 @@ impl Notifications {
             fill,
             fraction,
             pages,
-            note,
-            tick,
-            label,
-            action,
-            close,
+            slots,
+            front: Cell::new(0),
+            speaker: Cell::default(),
             shown: RefCell::default(),
-            job,
-            job_label,
-            job_cancel,
             jobs: RefCell::default(),
             started: Cell::default(),
         });
-        // Weakly: the pill owns its buttons.
-        let weak = Rc::downgrade(&pill);
-        pill.action.connect_clicked(move |_| {
-            let Some(pill) = weak.upgrade() else {
-                return;
-            };
-            let action = pill.hide_note().and_then(|shown| shown.action);
-            if let Some(action) = action {
-                action();
-            }
-        });
-        let weak = Rc::downgrade(&pill);
-        pill.close.connect_clicked(move |_| {
-            if let Some(pill) = weak.upgrade() {
-                pill.hide_note();
-            }
-        });
-        let weak = Rc::downgrade(&pill);
-        pill.job_cancel.connect_clicked(move |_| {
-            let Some(pill) = weak.upgrade() else {
-                return;
-            };
-            let cancel = {
-                let mut jobs = pill.jobs.borrow_mut();
-                shown_job(&jobs).and_then(|shown| {
-                    jobs[shown].stopping = true;
-                    jobs[shown].cancel.clone()
-                })
-            };
-            pill.show_current();
-            if let Some(cancel) = cancel {
-                cancel();
-            }
-        });
+        for (index, slot) in pill.slots.iter().enumerate() {
+            // Weakly: the pill owns its buttons. The face behind fades
+            // away for a moment still: its buttons do nothing.
+            let weak = Rc::downgrade(&pill);
+            slot.action.connect_clicked(move |_| {
+                if let Some(pill) = weak.upgrade()
+                    && pill.front.get() == index
+                {
+                    pill.act();
+                }
+            });
+            let weak = Rc::downgrade(&pill);
+            slot.close.connect_clicked(move |_| {
+                if let Some(pill) = weak.upgrade()
+                    && pill.front.get() == index
+                {
+                    pill.hide_note();
+                }
+            });
+        }
         Self { widget, pill }
     }
 
@@ -390,21 +506,14 @@ impl Notifications {
 impl Pill {
     fn show_note(pill: &Rc<Self>, note: Note) {
         glister_profiler::profile!("notification shown");
-        pill.label.set_label(note.message);
-        // At least as wide as its text, up to where it wraps: a wrapping
-        // label left to choose takes any width from one word's up,
-        // depending on the height it is offered.
-        let (width, _) = pill
-            .label
-            .create_pango_layout(Some(note.message))
-            .pixel_size();
-        pill.label.set_size_request(width.min(MAX_WIDTH), -1);
-        pill.tick.set_visible(note.tick);
-        pill.action.set_visible(note.action.is_some());
-        if let Some((label, _)) = &note.action {
-            pill.action.set_label(label);
-        }
-        pill.close.set_visible(note.shown_for.is_none());
+        pill.turn_to(&Said {
+            text: note.message,
+            tick: note.tick,
+            action: note.action.as_ref().map(|(label, _)| *label),
+            sensitive: true,
+            close: note.shown_for.is_none(),
+        });
+        pill.speaker.set(Some(Speaker::Note));
         let hide = note.shown_for.map(|shown_for| {
             let weak = Rc::downgrade(pill);
             glib::timeout_add_local_once(shown_for, move || {
@@ -438,31 +547,83 @@ impl Pill {
         shown
     }
 
+    /// The face in front.
+    fn front(&self) -> &Slot {
+        &self.slots[self.front.get()]
+    }
+
+    /// Puts `said` on the face behind and brings it to the front: the
+    /// stack eases to its size while the pill shows, and takes it at once
+    /// while it is hidden.
+    fn turn_to(&self, said: &Said) {
+        let back = 1 - self.front.get();
+        self.slots[back].show(said);
+        self.front.set(back);
+        self.pages.set_visible_child(&self.slots[back].widget);
+    }
+
+    /// What the button of the face in front does: the note's action, else
+    /// it cancels the job shown.
+    fn act(&self) {
+        if self.shown.borrow().is_some() {
+            let action = self.hide_note().and_then(|shown| shown.action);
+            if let Some(action) = action {
+                action();
+            }
+            return;
+        }
+        let cancel = {
+            let mut jobs = self.jobs.borrow_mut();
+            shown_job(&jobs).and_then(|shown| {
+                jobs[shown].stopping = true;
+                jobs[shown].cancel.clone()
+            })
+        };
+        self.show_current();
+        if let Some(cancel) = cancel {
+            cancel();
+        }
+    }
+
     /// Shows what the pill says now: the note, else a job, else nothing.
     fn show_current(&self) {
         let noted = self.shown.borrow().is_some();
         let jobs = self.jobs.borrow();
         let job = shown_job(&jobs).map(|shown| &jobs[shown]);
         if let Some(job) = job {
-            self.job_label.set_label(if job.stopping {
-                "Stopping…"
-            } else {
-                &job.text
-            });
-            self.job_cancel.set_visible(job.cancel.is_some());
-            self.job_cancel.set_sensitive(!job.stopping);
             self.fraction.set(job.fraction);
             self.fill
                 .update_property(&[gtk::accessible::Property::ValueNow(job.fraction)]);
             self.fill.queue_draw();
         }
-        self.fill.set_visible(job.is_some() && !noted);
-        if noted {
-            self.pages.set_visible_child(&self.note);
-        } else if job.is_some() {
-            self.pages.set_visible_child(&self.job);
+        // The note is on its face already ([`Self::show_note`]).
+        if let (false, Some(job)) = (noted, job) {
+            let said = Said {
+                text: if job.stopping {
+                    "Stopping…"
+                } else {
+                    &job.text
+                },
+                tick: false,
+                action: job.cancel.is_some().then_some("Cancel"),
+                sensitive: !job.stopping,
+                close: false,
+            };
+            // Its progress changes the face as it is; another job, or one
+            // back after a note, comes on the other.
+            if self.speaker.get() == Some(Speaker::Job(job.id)) {
+                self.front().show(&said);
+            } else {
+                self.turn_to(&said);
+                self.speaker.set(Some(Speaker::Job(job.id)));
+            }
         }
-        self.widget.set_visible(noted || job.is_some());
+        self.fill.set_visible(job.is_some() && !noted);
+        let shows = noted || job.is_some();
+        if !shows {
+            self.speaker.set(None);
+        }
+        self.widget.set_visible(shows);
     }
 }
 
@@ -504,7 +665,128 @@ impl Drop for Job {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
+
+    /// How many warnings GLib logged so far, counted from the first call
+    /// on: they are still printed.
+    fn warnings() -> usize {
+        static WARNINGS: AtomicUsize = AtomicUsize::new(0);
+        static COUNTED: std::sync::Once = std::sync::Once::new();
+        COUNTED.call_once(|| {
+            glib::log_set_writer_func(|level, fields| {
+                if matches!(level, glib::LogLevel::Warning | glib::LogLevel::Critical) {
+                    WARNINGS.fetch_add(1, Ordering::Relaxed);
+                }
+                glib::log_writer_default(level, fields)
+            });
+        });
+        WARNINGS.load(Ordering::Relaxed)
+    }
+
+    /// Runs the main loop until `done` holds, or panics after five seconds.
+    fn run_until(what: &str, done: impl Fn() -> bool) {
+        let context = glib::MainContext::default();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "waiting for {what}");
+            context.iteration(false);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[gtk::test]
+    fn the_pill_eases_to_what_it_says_and_shows_it_whole_without_a_warning() {
+        // As the application styles it, whichever test ran before.
+        crate::style::install();
+        let before = warnings();
+        let notifications = Notifications::new();
+        let (widget, pill) = (&notifications.widget, &notifications.pill);
+        // As the window holds it: over its content, at its natural size.
+        let frame = gtk::Overlay::new();
+        frame.add_overlay(widget);
+        let window = gtk::Window::new();
+        window.set_default_size(900, 600);
+        window.set_child(Some(&frame));
+        window.present();
+
+        // The first thing said shows at once: there is no size to ease from.
+        notifications.show("Saved.");
+        assert!(!pill.pages.is_transition_running());
+        run_until("the note", || widget.width() > 0);
+        let (short_width, short_height) = (widget.width(), widget.height());
+        // Its text shows whole, wrapped no narrower than it asks to be.
+        let whole = |slot: &Slot| {
+            let (_, natural, _, _) = slot.label.measure(gtk::Orientation::Horizontal, -1);
+            let (text_width, text_height) = slot.label.layout().pixel_size();
+            // Its margins are its parent's to hold.
+            let held = slot.label.parent().expect("its holder").width();
+            held >= natural
+                && slot.label.width() >= text_width
+                && slot.label.height() >= text_height
+        };
+        assert!(whole(pill.front()));
+        assert_eq!(pill.front().label.layout().line_count(), 1);
+
+        // A long result with its notes, a button and Close: the pill eases
+        // to it, and shows every line.
+        let report = Report {
+            done: 1214,
+            caption: "photos and videos imported".to_owned(),
+            stats: vec![(3, "already in the library"), (2, "repeated in the folder")],
+            summary: "Copied in 12.3 s.".into(),
+            notes: "1 could not be read: Input/output error (os error 5).\n\
+                    1 file Glister does not import, left out.\n\
+                    Cancelled: the other files were not copied."
+                .into(),
+        };
+        notifications.show_result(&report, Some(("Show Imported", Box::new(|| {}))));
+        assert!(pill.pages.is_transition_running());
+        run_until("the result", || !pill.pages.is_transition_running());
+        run_until("its size", || widget.width() > short_width);
+        let face = pill.front();
+        assert!(whole(face), "the result shows whole");
+        assert!(face.label.layout().line_count() >= 5);
+        assert!(widget.height() > short_height);
+        // The buttons stand at the pill's end, as far from its top and
+        // bottom as from its end.
+        let close = face.close.compute_bounds(widget).expect("Close");
+        let action = face.action.compute_bounds(widget).expect("the action");
+        let (width, height) = (widget.width() as f32, widget.height() as f32);
+        let inset = width - (close.x() + close.width());
+        assert!(inset > 0.0);
+        assert!(action.x() + action.width() <= close.x());
+        for button in [&action, &close] {
+            assert_eq!(button.y(), inset);
+            assert_eq!(height - (button.y() + button.height()), inset);
+        }
+
+        // A job comes on the other face, and its progress changes it there.
+        pill.hide_note();
+        assert!(!widget.is_visible());
+        let job = notifications.start_job("Copying…", Some(Box::new(|| {})));
+        assert!(
+            !pill.pages.is_transition_running(),
+            "hidden, it had no size"
+        );
+        run_until("the job", || widget.width() > 0);
+        job.progress(0.5, "Copying 607 of 1,214 (2.1 GB of 4.3 GB)");
+        assert!(!pill.pages.is_transition_running());
+        run_until("its progress", || whole(pill.front()));
+        assert_eq!(pill.front().label.layout().line_count(), 1);
+
+        // Back to a short note: it eases again, to the size it had.
+        notifications.show("Saved.");
+        assert!(pill.pages.is_transition_running());
+        run_until("the note again", || !pill.pages.is_transition_running());
+        run_until("its size", || widget.width() == short_width);
+        assert_eq!(widget.height(), short_height);
+        assert!(whole(pill.front()));
+
+        assert_eq!(warnings(), before, "GTK warned while the pill changed");
+        window.close();
+    }
 
     #[test]
     fn a_report_reads_as_a_sentence_its_numbers_first() {
@@ -535,46 +817,58 @@ mod tests {
         // A job that cannot be cancelled, then one that can: the last shows.
         let scan = notifications.start_job("Looking for faces", None);
         assert!(widget.is_visible() && pill.fill.is_visible());
-        assert!(!pill.job_cancel.is_visible());
+        assert!(!pill.front().action.is_visible());
         let cancelled = Rc::new(Cell::new(false));
         let cancel = Rc::clone(&cancelled);
         let export =
             notifications.start_job("Exporting…", Some(Box::new(move || cancel.set(true))));
         export.progress(0.5, "Exporting 1 of 2");
         scan.progress(0.25, "Looking for faces: 1 of 4");
-        assert_eq!(pill.job_label.label(), "Exporting 1 of 2");
+        assert_eq!(pill.front().label.label(), "Exporting 1 of 2");
         assert_eq!(pill.fraction.get(), 0.5);
-        assert!(pill.job_cancel.is_visible());
+        assert!(pill.front().action.is_visible());
+        assert_eq!(pill.front().action.label().as_deref(), Some("Cancel"));
+        assert!(pill.front().action.has_css_class("suggested-action"));
+
+        // Its progress changes the face in front; anything else comes on
+        // the other face.
+        let job_face = pill.front.get();
+        export.progress(0.6, "Exporting 1 of 2");
+        assert_eq!(pill.front.get(), job_face);
 
         // A note takes the pill over, without the fill, then gives it back.
         notifications.show("Rotated 1 photo.");
+        assert_ne!(pill.front.get(), job_face);
         assert_eq!(
             pill.pages.visible_child().as_ref(),
-            Some(pill.note.upcast_ref())
+            Some(pill.front().widget.upcast_ref())
         );
-        assert!(!pill.fill.is_visible() && !pill.tick.is_visible());
+        assert_eq!(pill.front().label.label(), "Rotated 1 photo.");
+        assert!(!pill.fill.is_visible() && !pill.front().tick.is_visible());
+        assert!(!pill.front().action.is_visible());
+        // The face behind fades away: its Cancel no longer cancels.
+        pill.slots[job_face].action.emit_clicked();
+        assert!(!cancelled.get() && notifications.widget.is_visible());
         pill.hide_note();
-        assert_eq!(
-            pill.pages.visible_child().as_ref(),
-            Some(pill.job.upcast_ref())
-        );
+        assert_eq!(pill.front().label.label(), "Exporting 1 of 2");
         assert!(pill.fill.is_visible());
 
         // Cancel says it stops; the progress no longer says otherwise.
-        pill.job_cancel.emit_clicked();
+        pill.front().action.emit_clicked();
         assert!(cancelled.get());
         export.progress(1.0, "Exporting 2 of 2");
-        assert_eq!(pill.job_label.label(), "Stopping…");
-        assert!(!pill.job_cancel.is_sensitive());
+        assert_eq!(pill.front().label.label(), "Stopping…");
+        assert!(!pill.front().action.is_sensitive());
 
         // A job that cannot be cancelled, started later, does not hide it.
         let import = notifications.start_job("Importing…", None);
-        assert_eq!(pill.job_label.label(), "Stopping…");
+        assert_eq!(pill.front().label.label(), "Stopping…");
         drop(import);
 
         // Once it ends, the job under it shows again.
         drop(export);
-        assert_eq!(pill.job_label.label(), "Looking for faces: 1 of 4");
+        assert_eq!(pill.front().label.label(), "Looking for faces: 1 of 4");
+        assert!(!pill.front().action.is_visible());
         assert_eq!(pill.fraction.get(), 0.25);
         drop(scan);
         assert!(!widget.is_visible());
@@ -595,10 +889,12 @@ mod tests {
             &report,
             Some(("Show in Files", Box::new(move || show.set(true)))),
         );
-        assert!(pill.tick.is_visible() && pill.action.is_visible());
-        assert!(!pill.close.is_visible(), "it goes away by itself");
-        assert_eq!(pill.label.label(), "1 photo exported.");
-        pill.action.emit_clicked();
+        let face = pill.front();
+        assert!(face.tick.is_visible() && face.action.is_visible());
+        assert!(face.action.is_sensitive());
+        assert!(!face.close.is_visible(), "it goes away by itself");
+        assert_eq!(face.label.label(), "1 photo exported.");
+        face.action.emit_clicked();
         assert!(shown.get() && !notifications.widget.is_visible());
 
         // Nothing done, and why: no tick, and it stays until closed.
@@ -608,14 +904,17 @@ mod tests {
             ..Report::default()
         };
         notifications.show_result(&failed, None);
-        assert!(!pill.tick.is_visible() && !pill.action.is_visible());
+        assert!(!pill.front().tick.is_visible() && !pill.front().action.is_visible());
+        // Close is the plain button; the accent is the action's.
+        assert!(pill.front().close.has_css_class("flat"));
+        assert!(!pill.front().close.has_css_class("suggested-action"));
         assert!(
             pill.shown
                 .borrow()
                 .as_ref()
                 .is_some_and(|shown| shown.hide.is_none())
         );
-        pill.close.emit_clicked();
+        pill.front().close.emit_clicked();
         assert!(!notifications.widget.is_visible());
 
         // An undoable note goes when another action takes Undo's place.

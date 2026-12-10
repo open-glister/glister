@@ -2129,6 +2129,22 @@
   position another program half corrected in the sidecar loses its other half at Undo; a
   video exported at its own size goes as the file is, without the place set by hand; a
   search by place keeps an item moved elsewhere until it runs again.
+- 2026-12-10: the status pill's buttons and width (#139, `notifications.rs`, `style.css`,
+  `folder_import_page.rs`). Its buttons are flat: the action (Cancel, Undo, Show in Files)
+  filled with the accent as the application's suggested buttons, Close plain; 6 px from the
+  pill's top, right and bottom edges, their radius the pill's less that margin. The pill
+  eases from one text's width to the next's (a `gtk::Stack` of two faces interpolating its
+  size, as Sustain); each face's label sits in a constant-size widget (`Text`), without
+  which GTK measures the incoming face at the outgoing width and warns. "Show Imported"
+  left the import page's header for the pill, as the result's action; a drop onto an album
+  or a tag keeps Undo there instead. Nothing runs at rest: no timer, tick or draw function
+  was added, the stack ticks only during its 200 ms transition, and a job's progress
+  rewrites the face shown in place. Scrolling the 50k grid under the pill, release, AC,
+  `balanced`, load average 1.5 to 4 (not idle), three runs each: 86.5 to 91.3 fps median
+  before, 86.6 to 93.4 after; paint 1.2 to 1.4 ms before, 1.1 to 1.3 after.
+  Reviewed by gpt-6.2-sol, on the workstation, with #140: 2 fixed ("Show Imported" clicked
+  over the viewer left it open over the imported pictures: it closes; the pill's test
+  held only before any test that installs the stylesheet: it installs it).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
