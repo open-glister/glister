@@ -60,7 +60,7 @@ pub struct Report {
     /// How many the job did: the first number.
     pub done: u32,
     /// What that number counts: "photos exported".
-    pub caption: &'static str,
+    pub caption: String,
     /// Its other numbers, with what they count; those not zero.
     pub stats: Vec<(u32, &'static str)>,
     /// A line on the job: "Copied in 12.3 s."
@@ -510,7 +510,7 @@ mod tests {
     fn a_report_reads_as_a_sentence_its_numbers_first() {
         let report = Report {
             done: 1214,
-            caption: "photos imported",
+            caption: "photos imported".to_owned(),
             stats: vec![(3, "already in the library")],
             summary: "Copied in 12.3 s.".into(),
             notes: "a.jpg: unreadable".into(),
@@ -520,7 +520,7 @@ mod tests {
             "1,214 photos imported, 3 already in the library. Copied in 12.3 s.\na.jpg: unreadable"
         );
         let nothing = Report {
-            caption: "photos exported",
+            caption: "photos exported".to_owned(),
             ..Report::default()
         };
         assert_eq!(nothing.text(), "0 photos exported.");
@@ -588,7 +588,7 @@ mod tests {
         let show = Rc::clone(&shown);
         let report = Report {
             done: 1,
-            caption: "photo exported",
+            caption: "photo exported".to_owned(),
             ..Report::default()
         };
         notifications.show_result(
@@ -603,7 +603,7 @@ mod tests {
 
         // Nothing done, and why: no tick, and it stays until closed.
         let failed = Report {
-            caption: "photos exported",
+            caption: "photos exported".to_owned(),
             notes: "The folder cannot be written.".into(),
             ..Report::default()
         };

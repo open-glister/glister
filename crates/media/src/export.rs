@@ -41,6 +41,8 @@
 //!
 //! Each optional field is written only when known. Without metadata
 //! (`None`), the copy holds the encoder's JFIF header and the pixels only.
+//!
+//! Videos are copied by [`video`].
 
 use std::io::Cursor;
 use std::path::Path;
@@ -51,6 +53,12 @@ use jpeg_encoder::{ColorType, Encoder};
 use crate::metadata::xmp::{NS_DC, NS_LIGHTROOM};
 use crate::metadata::{CaptureTime, GpsPosition};
 use crate::thumbnail::{Fit, Thumbnail, ThumbnailError, decode_original};
+
+pub mod video;
+
+/// The start of the name of a copy being written in the folder it goes
+/// to. A crash can leave one, hidden, there.
+pub const TEMPORARY_PREFIX: &str = ".glister-export-";
 
 /// The JPEG quality copies get unless the user chooses another.
 pub const DEFAULT_QUALITY: u8 = 90;

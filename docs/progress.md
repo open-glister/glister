@@ -1957,6 +1957,37 @@
   strip, first frame after" 254-413 ms, "viewer: trim strip filled in" 810-1381 ms.
   Reviewed by gpt-6.2-sol: 2 fixed (where the two handles met, the end one could not be taken
   again; a press on a handle moved it before any drag).
+- 2026-12-10: Export is a frosted panel, exports videos and says the sizes first (#128,
+  `export_dialog.rs`). The panel is a pane of the window's glass frame, in its middle, as a
+  window of its own cannot be frosted: no title, the button says "Export 12 Photos and 3
+  Videos". Esc, Cancel and a click beside it close it; while it shows the window's other
+  shortcuts wait and the rest of the window cannot take the focus. Videos
+  (`media/export/video.rs`, with `ffmpeg` as for heavy videos): "Original" copies the
+  streams; 2160p, 1080p, 720p or 480p, those under the tallest video chosen, scale into
+  H.264 (x264 medium, CRF 23) in MP4 with the sound copied, upright. A video the heavy
+  videos' allowlist refuses (HDR, 10-bit, interlaced) or whose sound MP4 cannot hold goes as
+  it is, and the report counts it. Metadata as for photos, from Settings: with everything a
+  copy as it is is the file byte for byte; without the location only the creation time, the
+  make and the model are given again, and only picture and sound are kept (a data track may
+  locate each frame); with nothing, no tag at all. Tests read the copies back with ffprobe
+  and search their bytes for the coordinates. Cancel kills ffmpeg and removes the unfinished
+  copy. One bar shows the originals' size (one query, `LibrarySource::export_sizes`, before
+  the panel shows) and in it about what the copies will take, following the choices. The
+  pill's progress moves within a video; the result reads "12 photos and 3 videos exported".
+  The note "Edits made in Shotwell are not applied yet" is gone: they are, since #29.
+  Measured (release, Xvfb; AC, balanced, load average 1.3-2.3 with another session's gate
+  running): "export: panel opened" 0.4-1.2 ms after the shortcut for 2 and for 76 items,
+  the sizes' query included. The JPEG estimate was set on the 76 demo photos exported at
+  2048 pixels, quality 90: 51.4 MB written, 0.25 byte a pixel (the first guess, 0.35, said
+  73.1 MB); the other qualities are in the usual proportions, not measured. One minute of
+  1080p H.264 made 720p by the same ffmpeg arguments: 8.4 s; copied as it is: 0.2 s. The
+  two synthetic videos of the scratch library are 10-bit: they went as they are, counted in
+  the report, so the pill moving within a video was seen in tests only.
+  Review (astra, one round): fixed, a `.qt` video failed to copy without its location, as
+  `ffmpeg` cannot name a container from that extension. Opened #137: a place an AVCHD
+  camcorder writes inside the H.264 stream survives a copy made as it is. Declined: a
+  smaller copy loses QuickTime's own keys and the subtitles (a copy, and said in the
+  module); a disk filling during a video fails each video left instead of stopping.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

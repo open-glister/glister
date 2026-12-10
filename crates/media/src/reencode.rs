@@ -120,7 +120,7 @@ const POLL: Duration = Duration::from_millis(50);
 pub(crate) const LOCAL_FILES: [&str; 2] = ["-protocol_whitelist", "file"];
 
 /// The audio codecs MP4 holds as they are, by ffmpeg's names.
-const MP4_AUDIO: [&str; 7] = ["aac", "mp3", "ac3", "eac3", "opus", "flac", "alac"];
+pub(crate) const MP4_AUDIO: [&str; 7] = ["aac", "mp3", "ac3", "eac3", "opus", "flac", "alac"];
 /// The audio codecs QuickTime holds as they are, by ffmpeg's names.
 const MOV_AUDIO: [&str; 18] = [
     "aac",
@@ -546,7 +546,7 @@ impl<'a> Run<'a> {
 
 /// The share of `total` seconds an ffmpeg progress line reached, if it
 /// says.
-fn reached(line: &str, total: Option<f64>) -> Option<f64> {
+pub(crate) fn reached(line: &str, total: Option<f64>) -> Option<f64> {
     let micros: f64 = line.strip_prefix("out_time_us=")?.parse().ok()?;
     let total = total.filter(|total| *total > 0.0)?;
     Some((micros / 1e6 / total).clamp(0.0, 1.0))

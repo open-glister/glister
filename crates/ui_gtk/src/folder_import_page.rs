@@ -355,7 +355,7 @@ fn step_text(step: FolderScanStep) -> String {
 fn report_of(report: &FolderReport, device: bool) -> Report {
     Report {
         done: report.imported,
-        caption: imported_caption(report.imported),
+        caption: imported_caption(report.imported).to_owned(),
         stats: report_stats(report, device),
         summary: elapsed_text(report),
         notes: report_notes(report),

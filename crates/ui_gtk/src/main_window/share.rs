@@ -22,7 +22,7 @@ use gtk::{gdk, gio, glib, prelude::*};
 use super::Navigation;
 use crate::{
     albums::items_text,
-    export_dialog::{progress_text, report_details},
+    export_dialog::{progress_text, report_notes},
     import_page::counted,
     selection_actions::Action,
     share::{self, Share},
@@ -296,6 +296,7 @@ impl Navigation {
                 photos,
                 ExportSettings {
                     long_edge: None,
+                    video_height: None,
                     quality: share::COPY_QUALITY,
                     metadata,
                     folder: folder.clone(),
@@ -320,7 +321,7 @@ impl Navigation {
                     if let Some(also) = also {
                         note = format!("{note} {also}");
                     }
-                    let details = report_details(&report);
+                    let details = report_notes(&report);
                     if !details.is_empty() {
                         note = format!("{note} {}", details.replace('\n', " "));
                     }
@@ -332,7 +333,7 @@ impl Navigation {
                 }
                 Ok(report) => {
                     discard(folder);
-                    fail(&navigation, report_details(&report))
+                    fail(&navigation, report_notes(&report))
                 }
                 Err(error) => {
                     discard(folder);

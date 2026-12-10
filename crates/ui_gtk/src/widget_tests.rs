@@ -33,9 +33,9 @@ use crate::{
         Album, AlbumId, Colours, Crop, CropFrame, DateChange, DatesChanged, DeletedTag,
         DuplicateGroup, DuplicateRemoval, EditsChanged, EmbeddedVideo, Event, EventId,
         EventsChanged, ExportFailure, ExportMetadata, ExportProgress, ExportReport, ExportSettings,
-        FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles,
-        FractionRect, HeavyItem, ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails,
-        ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
+        ExportSize, FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep,
+        FoundFiles, FractionRect, HeavyItem, ImportBatch, ImportFrom, ImportReport, ImportStep,
+        ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
         OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling, RemovedDuplicates, Rotated,
         ScannedFile, ShotwellLibrary, ShotwellSearch, ShownEye, ShrinkProgress, ShrinkReport,
         StoredDate, StoredEdits, StoredEye, StoredOrientation, Tag, TagId, TimelineItem, Turn,
@@ -1108,6 +1108,32 @@ impl LibrarySource for SmallLibrary {
         })
     }
 
+    fn export_sizes(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ExportSize>, String>> {
+        // Each photo 12 megapixels in 6 MB, each video 1080p in 100 MB.
+        ready(Ok(self
+            .items
+            .iter()
+            .filter(|item| items.contains(&item.id))
+            .map(|item| {
+                if item.kind == crate::source::MediaKind::Photo {
+                    ExportSize {
+                        video: false,
+                        bytes: 6_000_000,
+                        width: 4000,
+                        height: 3000,
+                    }
+                } else {
+                    ExportSize {
+                        video: true,
+                        bytes: 100_000_000,
+                        width: 1920,
+                        height: 1080,
+                    }
+                }
+            })
+            .collect()))
+    }
+
     fn export(
         &self,
         items: Vec<ItemId>,
@@ -1116,6 +1142,11 @@ impl LibrarySource for SmallLibrary {
         cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<ExportReport, String>> {
         let total = items.len() as u32;
+        let videos = self
+            .items
+            .iter()
+            .filter(|item| items.contains(&item.id) && item.kind != crate::source::MediaKind::Photo)
+            .count() as u32;
         // A small new file for each photo, only into a folder of the
         // test's own: never over a file, never in the user's.
         let copies: Vec<PathBuf> = items
@@ -1140,15 +1171,17 @@ impl LibrarySource for SmallLibrary {
             progress(ExportProgress {
                 done: total / 2,
                 total,
+                part: 0.0,
             });
             if let Some(gate) = gate {
                 let _ = gate.recv().await;
             }
             let cancelled = cancel.load(Ordering::Relaxed);
             Ok(ExportReport {
-                exported: if cancelled { total / 2 } else { total },
+                photos: if cancelled { total / 2 } else { total } - videos,
+                videos,
                 copies,
-                videos: 0,
+                not_reduced: 0,
                 failed: vec![ExportFailure {
                     count: 1,
                     reason: "could not be read".to_owned(),
@@ -5888,18 +5921,24 @@ fn an_undone_move_to_the_trash_comes_back_to_recently_imported() {
     run_for(Duration::from_millis(50));
 }
 
-/// The "Export…" dialog shown over `parent`.
-fn export_dialog(parent: &gtk::ApplicationWindow) -> Option<gtk::Window> {
-    gtk::Window::list_toplevels()
+/// The "Export…" panel, while `window` shows it.
+fn export_dialog(window: &gtk::ApplicationWindow) -> Option<gtk::Widget> {
+    descendants::<gtk::Box>(window.upcast_ref())
         .into_iter()
-        .filter_map(|window| window.downcast::<gtk::Window>().ok())
-        .find(|window| {
-            window.is_visible()
-                && window
-                    .title()
-                    .is_some_and(|title| title.starts_with("Export"))
-                && window.transient_for().as_ref() == Some(parent.upcast_ref())
-        })
+        .find(|card| card.has_css_class("export-panel") && card.is_visible())
+        .map(Cast::upcast)
+}
+
+/// What the panel's bar says of the copies, and how full it is.
+fn export_bar(dialog: &gtk::Widget) -> (String, f64) {
+    let bar = descendants::<gtk::ProgressBar>(dialog)
+        .into_iter()
+        .next()
+        .expect("the bar");
+    (
+        label_starting(dialog, "Copies about").expect("the copies' size"),
+        bar.fraction(),
+    )
 }
 
 /// Turns the setting titled `title` on or off in `window`'s Settings,
@@ -5920,7 +5959,7 @@ fn switch_setting(window: &gtk::ApplicationWindow, title: &str, on: bool) {
     run_for(Duration::from_millis(50));
 }
 
-/// The export dialog's widgets the tests set and read.
+/// The export panel's widgets the tests set and read, for photos.
 struct ExportForm {
     sizes: gtk::DropDown,
     custom_edge: gtk::SpinButton,
@@ -5928,10 +5967,26 @@ struct ExportForm {
     folder: gtk::Button,
 }
 
-fn export_form(dialog: &gtk::Window) -> ExportForm {
-    let root = dialog.upcast_ref::<gtk::Widget>();
+/// What a list of the panel offers.
+fn offered(list: &gtk::DropDown) -> Vec<String> {
+    let model = list.model().expect("a model");
+    (0..model.n_items())
+        .filter_map(|position| model.item(position).and_downcast::<gtk::StringObject>())
+        .map(|entry| entry.string().to_string())
+        .collect()
+}
+
+/// The panel's list whose first entry is `first`: "Original size" for
+/// the photos' sizes, "Original" for the videos'.
+fn export_list(dialog: &gtk::Widget, first: &str) -> Option<gtk::DropDown> {
+    descendants::<gtk::DropDown>(dialog)
+        .into_iter()
+        .find(|list| offered(list).first().map(String::as_str) == Some(first))
+}
+
+fn export_form(root: &gtk::Widget) -> ExportForm {
     ExportForm {
-        sizes: descendants(root).into_iter().next().expect("the sizes"),
+        sizes: export_list(root, "Original size").expect("the sizes"),
         custom_edge: descendants(root).into_iter().next().expect("the edge"),
         quality: descendants(root).into_iter().next().expect("the quality"),
         folder: descendants::<gtk::Button>(root)
@@ -5969,17 +6024,29 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
     // It opens with the private defaults, and the folder is Pictures.
     assert!(press_shortcut(&window, "<Shift><Control>e"));
     let dialog = export_dialog(&window).expect("the dialog");
-    assert_eq!(dialog.title().as_deref(), Some("Export 2 Photos"));
+    // No title: the button says what it will do. No row for videos.
+    assert!(button_labelled(&dialog, "Export 2 Photos").is_some());
+    assert!(
+        descendants::<gtk::Label>(&dialog)
+            .iter()
+            .all(|label| !label.has_css_class("dialog-title"))
+    );
+    assert!(export_list(&dialog, "Original").is_none());
     let form = export_form(&dialog);
     assert_eq!(form.sizes.selected(), 1, "2048 pixels");
     assert!(!form.custom_edge.is_visible());
     assert_eq!(form.quality.value(), 90.0);
+    // The bar: the originals' size, and about the copies' in it.
+    assert!(label_shown(&dialog, "Originals 12.0\u{a0}MB"));
+    let (copies, fraction) = export_bar(&dialog);
+    assert_eq!(copies, "Copies about 1.6\u{a0}MB");
+    assert!((fraction - 2.0 * 2048.0 * 1536.0 * 0.25 / 12e6).abs() < 1e-6);
     // What the copies keep is set in Settings: the dialog says it.
     assert!(label_shown(
-        dialog.upcast_ref(),
-        crate::export_dialog::metadata_text(ExportMetadata::WithoutLocation)
+        &dialog,
+        crate::export_dialog::metadata_text(ExportMetadata::WithoutLocation, false)
     ));
-    assert!(descendants::<gtk::CheckButton>(dialog.upcast_ref()).is_empty());
+    assert!(descendants::<gtk::CheckButton>(&dialog).is_empty());
     let pictures = crate::export_dialog::Choices::default().folder();
     assert_eq!(
         form.folder.tooltip_text().as_deref(),
@@ -5991,7 +6058,11 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
     assert!(form.custom_edge.is_visible());
     form.custom_edge.set_value(1000.0);
     form.quality.set_value(80.0);
-    click_button(dialog.upcast_ref(), "Export");
+    // The bar follows: 1000 × 750 pixels a photo, at quality 80.
+    let (copies, fraction) = export_bar(&dialog);
+    assert_eq!(copies, "Copies about 235.0\u{a0}kB");
+    assert!((fraction - 2.0 * 750_000.0 * (0.11 + 0.14 / 3.0) / 12e6).abs() < 1e-6);
+    click_button(&dialog, "Export 2 Photos");
     assert!(export_dialog(&window).is_none(), "Export closes the dialog");
     assert_eq!(
         *library.exports.borrow(),
@@ -5999,6 +6070,7 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
             chosen,
             ExportSettings {
                 long_edge: Some(1000),
+                video_height: None,
                 quality: 80,
                 metadata: ExportMetadata::WithoutLocation,
                 folder: pictures.clone(),
@@ -6017,8 +6089,8 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
     // One export at a time.
     assert!(press_shortcut(&window, "<Shift><Control>e"));
     click_button(
-        export_dialog(&window).expect("the dialog").upcast_ref(),
-        "Export",
+        &export_dialog(&window).expect("the dialog"),
+        "Export 2 Photos",
     );
     assert!(label_shown(
         &root,
@@ -6039,7 +6111,7 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
         &format!(
             "1 photo exported. Copied to {name} in 0.8 s.\n\
              1 could not be read: Input/output error (os error 5).\n\
-             Cancelled: the other photos were not exported."
+             Cancelled: the rest was not exported."
         )
     ));
     pill_button(&root, "Close").expect("Close").emit_clicked();
@@ -6057,10 +6129,10 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
     assert_eq!(form.custom_edge.value(), 1000.0);
     assert_eq!(form.quality.value(), 80.0);
     assert!(label_shown(
-        dialog.upcast_ref(),
-        crate::export_dialog::metadata_text(ExportMetadata::Everything)
+        &dialog,
+        crate::export_dialog::metadata_text(ExportMetadata::Everything, false)
     ));
-    click_button(dialog.upcast_ref(), "Cancel");
+    click_button(&dialog, "Cancel");
     assert!(export_dialog(&window).is_none());
     assert_eq!(library.exports.borrow().len(), 1);
     window.close();
@@ -6068,7 +6140,7 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
 }
 
 #[gtk::test]
-fn the_viewer_exports_its_picture_and_videos_alone_cannot_be() {
+fn the_viewer_exports_its_picture_and_videos_are_exported_too() {
     let items = generate_items(20, 7);
     let library = Rc::new(SmallLibrary::new(items.clone()));
     let (window, root) = small_window(Rc::clone(&library));
@@ -6082,10 +6154,15 @@ fn the_viewer_exports_its_picture_and_videos_alone_cannot_be() {
     // Ctrl+Shift+E opens the dialog there too; Esc closes it.
     assert!(press_shortcut(&window, "<Shift><Control>e"));
     let dialog = export_dialog(&window).expect("the dialog");
-    assert_eq!(dialog.title().as_deref(), Some("Export Photo"));
-    dialog.activate_action("window.close", None).expect("Esc");
+    assert!(button_labelled(&dialog, "Export 1 Photo").is_some());
+    // While it shows, the window's other shortcuts wait: the picture is
+    // not trashed under it.
+    assert!(!press_shortcut(&window, "Delete"));
+    assert_eq!(sidebar_count(&root, "Trash"), "");
+    activate_escape(window.upcast_ref());
     run_for(Duration::from_millis(50));
     assert!(export_dialog(&window).is_none());
+    assert!(viewer_shown(&root), "Esc closed the panel alone");
 
     // Its Share menu's "Export to a folder…" exports the picture without
     // any metadata, as Settings say; then, Settings keeping it all, with
@@ -6103,7 +6180,7 @@ fn the_viewer_exports_its_picture_and_videos_alone_cannot_be() {
     };
     switch_setting(&window, "Remove all metadata from exported copies", true);
     let dialog = export_from_menu();
-    click_button(dialog.upcast_ref(), "Export");
+    click_button(&dialog, "Export 1 Photo");
     let exports = library.exports.borrow().clone();
     assert_eq!(exports.len(), 1);
     assert_eq!(exports[0].0, [photo]);
@@ -6112,7 +6189,7 @@ fn the_viewer_exports_its_picture_and_videos_alone_cannot_be() {
     switch_setting(&window, "Remove all metadata from exported copies", false);
     switch_setting(&window, "Remove location", false);
     let dialog = export_from_menu();
-    click_button(dialog.upcast_ref(), "Export");
+    click_button(&dialog, "Export 1 Photo");
     assert_eq!(
         library.exports.borrow()[1].1.metadata,
         ExportMetadata::Everything
@@ -6120,7 +6197,8 @@ fn the_viewer_exports_its_picture_and_videos_alone_cannot_be() {
     press_escape(&window);
     assert!(!viewer_shown(&root));
 
-    // A video alone: nothing to export, and the dialog says why.
+    // A video alone: its size only, "Original" first and chosen, then
+    // the standard heights under its 1080.
     let view = shown_timeline(&root);
     let video = view
         .items()
@@ -6130,24 +6208,54 @@ fn the_viewer_exports_its_picture_and_videos_alone_cannot_be() {
     click(&view, video, NONE);
     assert!(press_shortcut(&window, "<Shift><Control>e"));
     let dialog = export_dialog(&window).expect("the dialog");
-    let note = label_starting(dialog.upcast_ref(), "JPEG copies").expect("the note");
-    assert!(
-        note.ends_with("1 video left out: Glister exports photos only."),
-        "{note}"
+    assert!(export_list(&dialog, "Original size").is_none());
+    assert!(descendants::<gtk::Scale>(&dialog).is_empty());
+    let heights = export_list(&dialog, "Original").expect("the videos' sizes");
+    assert_eq!(offered(&heights), ["Original", "720p", "480p"]);
+    assert_eq!(heights.selected(), 0);
+    assert!(label_shown(
+        &dialog,
+        crate::export_dialog::metadata_text(ExportMetadata::Everything, true)
+    ));
+    assert!(label_shown(&dialog, "Originals 100.0\u{a0}MB"));
+    assert_eq!(
+        export_bar(&dialog),
+        ("Copies about 100.0\u{a0}MB".to_owned(), 1.0)
     );
-    assert!(
-        !button_labelled(dialog.upcast_ref(), "Export")
-            .expect("Export")
-            .is_sensitive()
-    );
-    click_button(dialog.upcast_ref(), "Cancel");
-    assert_eq!(library.exports.borrow().len(), 2);
+    heights.set_selected(1);
+    let (copies, fraction) = export_bar(&dialog);
+    assert_eq!(copies, "Copies about 44.4\u{a0}MB");
+    assert!((fraction - 4.0 / 9.0).abs() < 1e-6);
+    click_button(&dialog, "Export 1 Video");
+    run_for(Duration::from_millis(400));
+    {
+        let exports = library.exports.borrow();
+        assert_eq!(exports.len(), 3);
+        assert_eq!(exports[2].0, [view.items()[video].id]);
+        assert_eq!(exports[2].1.video_height, Some(720));
+    }
+    assert!(label_starting(&root, "1 video exported.").is_some());
+
+    // With a photo: both kinds' rows, the height kept from before, and
+    // one bar for both.
+    click(&view, photos(&view)[0] as usize, CTRL);
+    assert!(press_shortcut(&window, "<Shift><Control>e"));
+    let dialog = export_dialog(&window).expect("the dialog");
+    assert!(button_labelled(&dialog, "Export 1 Photo and 1 Video").is_some());
+    assert!(label_shown(&dialog, "Photo size"));
+    let heights = export_list(&dialog, "Original").expect("the videos' sizes");
+    assert_eq!(heights.selected(), 1, "720p, as last chosen");
+    assert!(label_shown(&dialog, "Originals 106.0\u{a0}MB"));
+    assert_eq!(export_bar(&dialog).0, "Copies about 45.2\u{a0}MB");
+    click_button(&dialog, "Cancel");
+    assert!(export_dialog(&window).is_none());
+    assert_eq!(library.exports.borrow().len(), 3);
     window.close();
     run_for(Duration::from_millis(50));
 }
 
 #[gtk::test]
-fn a_closed_export_dialog_is_freed() {
+fn a_closed_export_panels_form_is_freed() {
     let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
     let (window, root) = small_window(Rc::clone(&library));
     let view = shown_timeline(&root);
@@ -6157,15 +6265,16 @@ fn a_closed_export_dialog_is_freed() {
         assert!(press_shortcut(&window, "<Shift><Control>e"));
         let dialog = export_dialog(&window).expect("the dialog");
         let form = export_form(&dialog);
-        let (dialog_ref, sizes_ref) = (dialog.downgrade(), form.sizes.downgrade());
+        let button = button_labelled(&dialog, "Cancel").expect("Cancel");
+        let (button_ref, sizes_ref) = (button.downgrade(), form.sizes.downgrade());
         if export {
-            click_button(dialog.upcast_ref(), "Export");
+            click_button(&dialog, "Export 1 Photo");
         } else {
-            click_button(dialog.upcast_ref(), "Cancel");
+            click_button(&dialog, "Cancel");
         }
-        drop((dialog, form));
+        drop((dialog, form, button));
         run_for(Duration::from_millis(100));
-        assert!(dialog_ref.upgrade().is_none(), "export: {export}");
+        assert!(button_ref.upgrade().is_none(), "export: {export}");
         assert!(sizes_ref.upgrade().is_none(), "export: {export}");
     }
     assert_eq!(library.exports.borrow().len(), 1);

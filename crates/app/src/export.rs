@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Exporting photos: resized JPEG copies, for sharing, written into a
-//! folder the user chose. The originals and their sidecars are only read.
+//! Exporting photos and videos: copies for sharing, written into a folder
+//! the user chose. The originals and their sidecars are only read.
 //!
-//! Each copy is rendered again from its original (see
+//! A photo's copy is a JPEG, rendered again from its original (see
 //! [`glister_media::export`]): oriented, in sRGB, fitted to the long edge
 //! chosen, never upscaled, at the JPEG quality chosen, with the edits made
 //! in Shotwell rendered over it (#29).
@@ -17,11 +17,20 @@
 //! new library): their names in `dc:subject` and their paths in
 //! `lr:hierarchicalSubject`, as in sidecars.
 //!
+//! A video's copy is made by [`glister_media::export::video`]: its streams
+//! copied as they are, or, when a smaller size is chosen and the video is
+//! larger, scaled into H.264 in MP4. Its metadata is the file's own, not
+//! the library's: all of it, the creation time and the camera without the
+//! location, or none, as [`MetadataChoice`] says. A video that cannot be
+//! made smaller safely is copied as it is, and the report counts it.
+//!
 //! [`export`] writes each copy to a temporary file in the folder, syncs
-//! it, then renames it to the original's name with `.jpg`, or the first
-//! free `name-1.jpg`, `name-2.jpg`…: it never replaces a file. Videos are
-//! skipped. Cancelling stops after the current photo, and a full disk
-//! stops the export; the copies made stay. Logs hold counts only.
+//! it, then renames it to the original's name, with `.jpg` for a photo
+//! and `.mp4` for a smaller video, or the first free `name-1.jpg`,
+//! `name-2.jpg`…: it never replaces a file. Cancelling stops after the
+//! current photo, or at once within a video, whose unfinished copy is
+//! removed; a full disk stops the export; the copies made stay. Logs
+//! hold counts only.
 
 use std::{
     ffi::OsString,
@@ -38,7 +47,10 @@ use glister_domain::{MediaItem, MediaItemId, MediaKind};
 use glister_library_store::SidecarKeywords;
 use glister_media::{
     Edited,
-    export::{CopyMetadata, decode_copy, encode_copy},
+    export::{
+        CopyMetadata, TEMPORARY_PREFIX, decode_copy, encode_copy,
+        video::{self, copy_video},
+    },
     fit_long_edge,
     metadata::{CaptureTime, GpsPosition},
 };
@@ -54,14 +66,10 @@ use crate::{
 #[cfg(test)]
 mod tests;
 
-/// The start of the name of a copy being written. A crash can leave one,
-/// hidden, in the folder.
-const TEMPORARY_PREFIX: &str = ".glister-export-";
-
 /// Kept free on the folder's disk beyond what the copies take.
 pub const FREE_SPACE_MARGIN: u64 = 64 << 20;
 
-/// What exported copies keep of the photos' metadata.
+/// What exported copies keep of the originals' metadata.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MetadataChoice {
     /// The capture date and time with its offset, the camera, lens and
@@ -70,16 +78,19 @@ pub enum MetadataChoice {
     /// The same without the location.
     #[default]
     RemoveLocation,
-    /// Nothing: no EXIF and no XMP.
+    /// Nothing: no EXIF and no XMP, no tag in a video.
     RemoveAll,
 }
 
 /// How to export.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
-    /// The copies' long edge at most, in pixels; `None` keeps the
+    /// The photos' copies' long edge at most, in pixels; `None` keeps the
     /// original's size.
     pub long_edge: Option<u32>,
+    /// The videos' copies' short side at most, in pixels (1080 for
+    /// 1080p); `None` keeps the original's size.
+    pub video_short_side: Option<u32>,
     /// JPEG quality, 1 to 100.
     pub quality: u8,
     pub metadata: MetadataChoice,
@@ -99,14 +110,16 @@ pub struct Original {
     pub tags: SidecarKeywords,
 }
 
-/// How far an export is: `done` of `total` photos.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// How far an export is: `done` of `total` items, and `part` of the next
+/// one, from 0 to 1, which a video says as it goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Progress {
     pub done: usize,
     pub total: usize,
+    pub part: f64,
 }
 
-/// Why one photo was not exported.
+/// Why one item was not exported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Failure {
     /// Its original could not be read or decoded.
@@ -115,26 +128,32 @@ pub enum Failure {
     Encode,
     /// Its copy could not be written into the folder.
     Write,
+    /// A video `ffmpeg` could not copy.
+    Video,
 }
 
 /// What an export did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
-    pub exported: usize,
-    /// The copies written, in the order of their photos.
-    pub copies: Vec<PathBuf>,
-    /// Videos left out: Glister exports photos only.
+    /// The photos exported.
+    pub photos: usize,
+    /// The videos exported.
     pub videos: usize,
-    /// Each photo that failed: why, and the error.
+    /// The copies written, in the order of their originals.
+    pub copies: Vec<PathBuf>,
+    /// Videos among them copied as they are though a smaller size was
+    /// chosen and they are larger: they could not be made smaller safely.
+    pub not_reduced: usize,
+    /// Each item that failed: why, and the error.
     pub failed: Vec<(Failure, String)>,
-    /// Whether the user cancelled it before its last photo.
+    /// Whether the user cancelled it before its last item.
     pub cancelled: bool,
-    /// Why it stopped before its last photo: a full disk.
+    /// Why it stopped before its last item: a full disk.
     pub stopped: Option<String>,
 }
 
 impl Report {
-    /// How many photos failed for `failure`.
+    /// How many items failed for `failure`.
     pub fn failed(&self, failure: Failure) -> usize {
         self.failed
             .iter()
@@ -223,9 +242,10 @@ pub fn originals(library: &Library, ids: Vec<MediaItemId>) -> Result<Vec<Origina
     }
 }
 
-/// Exports copies of the photos among `originals` into the folder
-/// `settings` names, writing through `storage`. `progress` is told how far
-/// it is; once `cancel` is set, it stops after the current photo.
+/// Exports copies of `originals` into the folder `settings` names,
+/// writing the photos through `storage`. `progress` is told how far it
+/// is; once `cancel` is set, it stops after the current photo, or within
+/// the current video.
 pub fn export(
     originals: &[Original],
     settings: &Settings,
@@ -237,13 +257,9 @@ pub fn export(
     if !folder.is_dir() {
         return Err(ExportError::FolderMissing(folder.clone()));
     }
-    let photos: Vec<&Original> = originals
+    let needed = originals
         .iter()
-        .filter(|original| original.item.kind == MediaKind::Photo)
-        .collect();
-    let needed = photos
-        .iter()
-        .map(|photo| estimated_size(photo, settings))
+        .map(|original| estimated_size(original, settings))
         .sum::<u64>();
     let available = storage
         .available(folder)
@@ -252,28 +268,42 @@ pub fn export(
         return Err(ExportError::NotEnoughSpace { needed, available });
     }
 
-    let mut report = Report {
-        videos: originals.len() - photos.len(),
-        ..Report::default()
-    };
+    let mut report = Report::default();
     let mut done = Progress {
         done: 0,
-        total: photos.len(),
+        total: originals.len(),
+        part: 0.0,
     };
     progress(done);
     let cancellable = gio::Cancellable::new();
-    for photo in photos {
+    for original in originals {
         if cancel.load(Ordering::Relaxed) {
             report.cancelled = true;
             break;
         }
-        match export_one(photo, settings, storage, &cancellable) {
-            Ok(copy) => {
-                report.exported += 1;
+        let exported = match original.item.kind {
+            MediaKind::Photo => {
+                export_one(original, settings, storage, &cancellable).map(|copy| (copy, true))
+            }
+            MediaKind::Video => export_video(original, settings, cancel, &|part| {
+                progress(Progress { part, ..done });
+            }),
+        };
+        match exported {
+            Ok((copy, as_asked)) => {
+                match original.item.kind {
+                    MediaKind::Photo => report.photos += 1,
+                    MediaKind::Video => report.videos += 1,
+                }
+                report.not_reduced += usize::from(!as_asked);
                 report.copies.push(copy);
             }
-            Err(PhotoError::Failed(failure, error)) => report.failed.push((failure, error)),
-            Err(PhotoError::DiskFull(error)) => {
+            Err(ItemError::Failed(failure, error)) => report.failed.push((failure, error)),
+            Err(ItemError::Cancelled) => {
+                report.cancelled = true;
+                break;
+            }
+            Err(ItemError::DiskFull(error)) => {
                 report.stopped = Some(format!("The folder's disk is full: {error}."));
                 break;
             }
@@ -281,7 +311,7 @@ pub fn export(
         done.done += 1;
         progress(done);
     }
-    if report.exported > 0
+    if !report.copies.is_empty()
         && let Err(error) = storage.sync_folder(folder)
     {
         eprintln!("glister: export: cannot sync the folder: {error}");
@@ -290,12 +320,13 @@ pub fn export(
     Ok(report)
 }
 
-/// What the copy of `photo` may take on the disk: one byte per pixel up
-/// to quality 94 and three from 95 up, more than photos take at those
-/// qualities; the file's own size when its pixel size is unknown.
+/// What the copy of `photo` may take on the disk, at most. A photo: one
+/// byte per pixel up to quality 94 and three from 95 up, more than photos
+/// take at those qualities; the file's own size when its pixel size is
+/// unknown. A video: its file's size, which a smaller copy stays under.
 fn estimated_size(photo: &Original, settings: &Settings) -> u64 {
     let item = &photo.item;
-    let Some(size) = item.pixel_size else {
+    let Some(size) = item.pixel_size.filter(|_| item.kind == MediaKind::Photo) else {
         return item.file_size;
     };
     let (width, height) = match &photo.edited {
@@ -310,11 +341,25 @@ fn estimated_size(photo: &Original, settings: &Settings) -> u64 {
     u64::from(width) * u64::from(height) * bytes_per_pixel
 }
 
-/// Why one photo was not exported.
-enum PhotoError {
+/// Why one item was not exported.
+enum ItemError {
     Failed(Failure, String),
     /// The disk, or the user's quota, is full: the export stops.
     DiskFull(String),
+    /// The user cancelled it within a video.
+    Cancelled,
+}
+
+impl ItemError {
+    /// A copy that could not be written into the folder.
+    fn write(error: io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
+                Self::DiskFull(error.to_string())
+            }
+            _ => Self::Failed(Failure::Write, error.to_string()),
+        }
+    }
 }
 
 /// Renders, encodes and writes the copy of `photo`; where it went.
@@ -323,22 +368,47 @@ fn export_one(
     settings: &Settings,
     storage: &dyn Storage,
     cancellable: &gio::Cancellable,
-) -> Result<PathBuf, PhotoError> {
+) -> Result<PathBuf, ItemError> {
     let image = match &photo.edited {
         Some(edited) => edited.decode_copy(&photo.path, cancellable, settings.long_edge),
         None => decode_copy(&photo.path, cancellable, settings.long_edge),
     }
-    .map_err(|error| PhotoError::Failed(Failure::Read, error.to_string()))?;
+    .map_err(|error| ItemError::Failed(Failure::Read, error.to_string()))?;
     let metadata = copy_metadata(photo, settings.metadata);
     let bytes = encode_copy(&image, settings.quality, metadata.as_ref())
-        .map_err(|error| PhotoError::Failed(Failure::Encode, error.to_string()))?;
+        .map_err(|error| ItemError::Failed(Failure::Encode, error.to_string()))?;
     let name = copy_name(&photo.path);
-    write_copy(&settings.folder, &name, &bytes, storage).map_err(|error| match error.kind() {
-        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
-            PhotoError::DiskFull(error.to_string())
-        }
-        _ => PhotoError::Failed(Failure::Write, error.to_string()),
+    write_copy(&settings.folder, &name, &bytes, storage).map_err(ItemError::write)
+}
+
+/// Copies `video` into the folder, as it is or smaller; where the copy
+/// went, and whether it is as small as asked: `false` for a video copied
+/// as it is because it could not be made smaller safely.
+fn export_video(
+    video: &Original,
+    settings: &Settings,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(f64),
+) -> Result<(PathBuf, bool), ItemError> {
+    let made = copy_video(&video::Request {
+        source: &video.path,
+        short_side: settings.video_short_side,
+        metadata: match settings.metadata {
+            MetadataChoice::KeepLocation => video::Metadata::Everything,
+            MetadataChoice::RemoveLocation => video::Metadata::WithoutLocation,
+            MetadataChoice::RemoveAll => video::Metadata::Nothing,
+        },
+        folder: &settings.folder,
+        cancel,
+        progress,
     })
+    .map_err(|error| match error {
+        video::CopyError::Cancelled => ItemError::Cancelled,
+        video::CopyError::Failed(why) => ItemError::Failed(Failure::Video, why),
+    })?;
+    let name = video_name(&video.path, &made.extension);
+    let copy = keep(made.file, &settings.folder, &name).map_err(ItemError::write)?;
+    Ok((copy, made.not_reduced.is_none()))
 }
 
 /// What a copy of `photo` states about itself under `choice`: built from
@@ -405,16 +475,33 @@ fn copy_name(original: &Path) -> OsString {
     name
 }
 
-/// Writes `bytes` to a temporary file in `folder`, syncs it, then renames
-/// it to the first free name from `name`: `name`, `name-1`…, which it
-/// returns. It never replaces a file; a failure leaves nothing behind.
+/// The name of a video's copy in a container of `extension`: the
+/// original's, as it is when the container is its own.
+fn video_name(original: &Path, extension: &str) -> OsString {
+    let own = original
+        .extension()
+        .is_some_and(|own| own.to_string_lossy().eq_ignore_ascii_case(extension));
+    if let Some(name) = original.file_name().filter(|_| own) {
+        return name.to_owned();
+    }
+    let mut name = original
+        .file_stem()
+        .map_or_else(|| OsString::from("video"), ToOwned::to_owned);
+    if !extension.is_empty() {
+        name.push(".");
+        name.push(extension);
+    }
+    name
+}
+
+/// Writes `bytes` to a temporary file in `folder`, syncs it, then gives
+/// it its name ([`keep`]). A failure leaves nothing behind.
 fn write_copy(
     folder: &Path,
     name: &OsString,
     bytes: &[u8],
     storage: &dyn Storage,
 ) -> io::Result<PathBuf> {
-    const MAX_NAMES: u32 = 10_000;
     // 0666 less the umask, as for any file a program makes: the copy is
     // for sharing.
     let (mut file, temporary) = tempfile::Builder::new()
@@ -424,7 +511,14 @@ fn write_copy(
         .into_parts();
     storage.write(&mut file, bytes)?;
     file.sync_all()?;
-    let mut temporary = temporary;
+    keep(temporary, folder, name)
+}
+
+/// Renames `temporary`, a copy written in `folder`, to the first free
+/// name from `name`: `name`, `name-1`…, which it returns. It never
+/// replaces a file; when no name is free, the copy is removed.
+fn keep(mut temporary: tempfile::TempPath, folder: &Path, name: &OsString) -> io::Result<PathBuf> {
+    const MAX_NAMES: u32 = 10_000;
     for number in 0..MAX_NAMES {
         let path = folder.join(candidate_name(name, number));
         match temporary.persist_noclobber(&path) {
@@ -443,19 +537,24 @@ fn write_copy(
 
 /// Logs what an export did, in counts only: never a file's name.
 fn log(report: &Report) {
-    let failures =
-        [Failure::Read, Failure::Encode, Failure::Write].map(|failure| report.failed(failure));
+    let failures = [
+        Failure::Read,
+        Failure::Encode,
+        Failure::Write,
+        Failure::Video,
+    ]
+    .map(|failure| report.failed(failure));
     if failures.iter().any(|count| *count > 0) {
         eprintln!(
-            "glister: export: {} photos could not be read, {} could not be encoded, {} could \
-             not be written",
-            failures[0], failures[1], failures[2]
+            "glister: export: {} photos could not be read, {} could not be encoded, {} copies \
+             could not be written, {} videos could not be copied",
+            failures[0], failures[1], failures[2], failures[3]
         );
     }
     if report.stopped.is_some() {
         eprintln!(
             "glister: export stopped after {} copies: the disk is full",
-            report.exported
+            report.copies.len()
         );
     }
 }

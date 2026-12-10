@@ -27,13 +27,13 @@ use gtk::{gdk, glib, prelude::*};
 use crate::source::{
     Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, Colours, Crop, DateChange,
     DatesChanged, DeletedTag, DuplicateGroup, DuplicateRemoval, EditsChanged, EmbeddedVideo, Event,
-    EventId, EventsChanged, ExportProgress, ExportReport, ExportSettings, FolderProgress,
-    FolderReport, FolderScan, FolderScanStep, FoundFiles, HeavyItem, ImportBatch, ImportFrom,
-    ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime,
-    LocalFuture, MediaKind, OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling,
-    RemovedDuplicates, Rotated, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate,
-    StoredEdits, StoredEye, StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoEdit,
-    VideoRescaling,
+    EventId, EventsChanged, ExportProgress, ExportReport, ExportSettings, ExportSize,
+    FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, HeavyItem, ImportBatch,
+    ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource,
+    LocalDateTime, LocalFuture, MediaKind, OrganiseProgress, OrganiseReport, PhotoEditor,
+    PhotoRescaling, RemovedDuplicates, Rotated, ShotwellSearch, ShrinkProgress, ShrinkReport,
+    StoredDate, StoredEdits, StoredEye, StoredOrientation, Tag, TagId, TimelineItem, Turn,
+    VideoEdit, VideoRescaling,
 };
 
 mod memory_events;
@@ -1161,6 +1161,12 @@ impl LibrarySource for DemoSource {
     ) -> LocalFuture<Result<FolderReport, String>> {
         Box::pin(std::future::ready(Err(
             "The demo library imports nothing.".to_owned()
+        )))
+    }
+
+    fn export_sizes(&self, _items: Vec<ItemId>) -> LocalFuture<Result<Vec<ExportSize>, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library has no files.".to_owned()
         )))
     }
 

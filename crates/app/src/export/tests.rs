@@ -263,9 +263,27 @@ impl Fixture {
         }
     }
 
+    /// What the library holds of the video at `name` in the originals'
+    /// folder.
+    fn video(&self, name: &str) -> Original {
+        let path = self.originals.join(name);
+        Original {
+            item: MediaItem {
+                kind: MediaKind::Video,
+                mime_type: "video/mp4".to_owned(),
+                file_size: fs::metadata(&path).map_or(0, |file| file.len()),
+                ..library_item(name, 320, 240, Orientation::Normal)
+            },
+            path,
+            edited: None,
+            tags: SidecarKeywords::default(),
+        }
+    }
+
     fn settings(&self, long_edge: Option<u32>, metadata: MetadataChoice) -> Settings {
         Settings {
             long_edge,
+            video_short_side: None,
             quality: 90,
             metadata,
             folder: self.copies.clone(),
@@ -357,7 +375,7 @@ fn copies_take_the_size_chosen_but_never_grow() {
             std::slice::from_ref(&original),
             &fixture.settings(long_edge, MetadataChoice::RemoveLocation),
         );
-        assert_eq!(report.exported, 1);
+        assert_eq!(report.photos, 1);
         let copy = fixture.copy("IMG_1.jpg");
         fs::remove_file(fixture.copies.join("IMG_1.jpg")).expect("remove");
         size_of(&copy)
@@ -391,7 +409,7 @@ fn a_copy_is_upright_with_orientation_one() {
         &fixture.settings(Some(100), MetadataChoice::KeepLocation),
     );
 
-    assert_eq!(report.exported, 1);
+    assert_eq!(report.photos, 1);
     let copy = fixture.copies.join("turned.jpg");
     let read = read_photo_metadata(&copy).expect("read");
     assert_eq!((read.width, read.height), (50, 100));
@@ -440,7 +458,7 @@ fn a_copy_shows_the_photos_edits() {
         &fixture.settings(Some(100), MetadataChoice::KeepLocation),
     );
 
-    assert_eq!(report.exported, 1);
+    assert_eq!(report.photos, 1);
     let copy = fixture.copies.join("edited.jpg");
     let pixels = decode_photo(&copy, &gio::Cancellable::new()).expect("decode");
     assert_eq!((pixels.width, pixels.height), (100, 100));
@@ -591,7 +609,7 @@ fn a_name_taken_gets_the_next_free_one_and_is_never_replaced() {
         &fixture.settings(None, MetadataChoice::RemoveLocation),
     );
 
-    assert_eq!(report.exported, 3);
+    assert_eq!(report.photos, 3);
     assert_eq!(
         names(&fixture.copies),
         [
@@ -654,7 +672,7 @@ fn cancelling_stops_after_the_current_photo_and_keeps_the_copies() {
     .expect("export");
 
     assert!(report.cancelled);
-    assert_eq!(report.exported, 1);
+    assert_eq!(report.photos, 1);
     assert_eq!(
         names(&fixture.copies),
         ["IMG_1.jpg"],
@@ -663,8 +681,16 @@ fn cancelling_stops_after_the_current_photo_and_keeps_the_copies() {
     assert_eq!(
         seen.into_inner(),
         [
-            Progress { done: 0, total: 3 },
-            Progress { done: 1, total: 3 }
+            Progress {
+                done: 0,
+                total: 3,
+                part: 0.0
+            },
+            Progress {
+                done: 1,
+                total: 3,
+                part: 0.0
+            }
         ]
     );
 }
@@ -720,7 +746,7 @@ fn free_space_is_checked_before_anything_is_written() {
     assert!(names(&fixture.copies).is_empty());
     let room = Small(FREE_SPACE_MARGIN + 300 * 200);
     let report = export(&[original], &settings, &room, &cancel, &|_| {}).expect("export");
-    assert_eq!(report.exported, 1);
+    assert_eq!(report.photos, 1);
 }
 
 #[test]
@@ -733,15 +759,9 @@ fn failures_are_reported_and_leave_nothing_behind() {
         edited: None,
         tags: SidecarKeywords::default(),
     };
-    let video = Original {
-        path: fixture.originals.join("clip.mp4"),
-        item: MediaItem {
-            kind: MediaKind::Video,
-            ..library_item("clip.mp4", 64, 48, Orientation::Normal)
-        },
-        edited: None,
-        tags: SidecarKeywords::default(),
-    };
+    // Not a video, whatever its name says.
+    fs::write(fixture.originals.join("clip.mp4"), b"not a video").expect("write");
+    let video = fixture.video("clip.mp4");
     let settings = fixture.settings(None, MetadataChoice::RemoveLocation);
     let cancel = AtomicBool::new(false);
     let originals = [missing, video, good];
@@ -755,8 +775,8 @@ fn failures_are_reported_and_leave_nothing_behind() {
     )
     .expect("export");
 
-    assert_eq!(report.exported, 0);
-    assert_eq!(report.videos, 1);
+    assert_eq!((report.photos, report.videos), (0, 0));
+    assert_eq!(report.failed(Failure::Video), 1);
     assert_eq!(report.failed(Failure::Read), 1);
     assert_eq!(report.failed(Failure::Write), 1);
     assert_eq!(report.stopped, None);
@@ -951,4 +971,138 @@ fn a_copy_lists_its_tags_unless_all_metadata_is_removed() {
     for word in ["xmp", "subject", "Paris"] {
         assert!(!contains(header(&bare), word), "{word} in the copy");
     }
+}
+
+#[test]
+fn videos_are_copied_among_the_photos_and_never_replace_a_file() {
+    let fixture = Fixture::new();
+    for name in ["VID_1.MP4", "VID_2.mp4"] {
+        synthetic::video_clip(&fixture.originals.join(name), &synthetic::Clip::default())
+            .expect("clip");
+    }
+    let originals = [
+        fixture.video("VID_1.MP4"),
+        fixture.original("IMG_1.jpg", 64, 48),
+        fixture.video("VID_2.mp4"),
+    ];
+    let before = tree(&fixture.originals);
+    // A file of the first video's name is there already.
+    fs::write(fixture.copies.join("VID_1.MP4"), b"mine").expect("write");
+    let seen = std::cell::RefCell::new(Vec::new());
+
+    // As they are, with everything: the files themselves.
+    let report = export(
+        &originals,
+        &fixture.settings(None, MetadataChoice::KeepLocation),
+        &Disk,
+        &AtomicBool::new(false),
+        &|progress| seen.borrow_mut().push(progress),
+    )
+    .expect("export");
+
+    assert_eq!((report.photos, report.videos), (1, 2));
+    assert_eq!(report.not_reduced, 0);
+    assert!(report.failed.is_empty());
+    assert_eq!(
+        report.copies,
+        ["VID_1-1.MP4", "IMG_1.jpg", "VID_2.mp4"].map(|name| fixture.copies.join(name))
+    );
+    assert_eq!(
+        names(&fixture.copies),
+        ["IMG_1.jpg", "VID_1-1.MP4", "VID_1.MP4", "VID_2.mp4"],
+        "no temporary file left"
+    );
+    assert_eq!(fixture.copy("VID_1.MP4"), b"mine");
+    assert_eq!(
+        fixture.copy("VID_1-1.MP4"),
+        fs::read(fixture.originals.join("VID_1.MP4")).expect("original")
+    );
+    // Each item counts, and a video says how far it is.
+    let seen = seen.into_inner();
+    assert_eq!(
+        seen.first().map(|first| (first.done, first.total)),
+        Some((0, 3))
+    );
+    assert_eq!(
+        seen.last().map(|last| (last.done, last.total)),
+        Some((3, 3))
+    );
+    assert!(seen.iter().any(|step| step.done == 0 && step.part >= 1.0));
+    assert!(seen.windows(2).all(|pair| {
+        (pair[0].done as f64 + pair[0].part) <= (pair[1].done as f64 + pair[1].part)
+    }));
+
+    // Smaller, without location: H.264 in MP4, the originals' container,
+    // under their names, next to the copies made before.
+    let report = run(
+        &originals,
+        &Settings {
+            video_short_side: Some(120),
+            ..fixture.settings(None, MetadataChoice::RemoveLocation)
+        },
+    );
+    assert_eq!((report.photos, report.videos), (1, 2));
+    assert_eq!(report.not_reduced, 0);
+    assert_eq!(
+        report.copies,
+        ["VID_1-2.MP4", "IMG_1-1.jpg", "VID_2-1.mp4"].map(|name| fixture.copies.join(name))
+    );
+    let smaller = fs::metadata(&report.copies[0]).expect("copy").len();
+    assert!(
+        smaller
+            < fs::metadata(fixture.originals.join("VID_1.MP4"))
+                .expect("original")
+                .len()
+    );
+    assert_eq!(
+        tree(&fixture.originals),
+        before,
+        "the originals are only read"
+    );
+}
+
+#[test]
+fn cancelling_within_a_video_removes_its_unfinished_copy() {
+    let fixture = Fixture::new();
+    synthetic::video_clip(
+        &fixture.originals.join("VID_1.mp4"),
+        &synthetic::Clip::default(),
+    )
+    .expect("clip");
+    let originals = [
+        fixture.original("IMG_1.jpg", 64, 48),
+        fixture.video("VID_1.mp4"),
+        fixture.original("IMG_2.jpg", 64, 48),
+    ];
+    let cancel = AtomicBool::new(false);
+
+    let report = export(
+        &originals,
+        &Settings {
+            video_short_side: Some(120),
+            ..fixture.settings(None, MetadataChoice::RemoveLocation)
+        },
+        &Disk,
+        &cancel,
+        &|progress| {
+            // Once the video starts.
+            if progress.done == 1 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        },
+    )
+    .expect("export");
+
+    assert!(report.cancelled);
+    assert_eq!((report.photos, report.videos), (1, 0));
+    assert_eq!(names(&fixture.copies), ["IMG_1.jpg"]);
+}
+
+#[test]
+fn a_videos_copy_is_named_after_it_in_the_container_made() {
+    let name = |original: &str, extension: &str| video_name(Path::new(original), extension);
+    assert_eq!(name("/a/VID_1.MOV", "mov"), "VID_1.MOV");
+    assert_eq!(name("/a/VID_1.MOV", "mp4"), "VID_1.mp4");
+    assert_eq!(name("/a/clip.2024.mkv", "mp4"), "clip.2024.mp4");
+    assert_eq!(name("/a/clip", ""), "clip");
 }

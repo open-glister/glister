@@ -58,6 +58,7 @@ fn main() {
     let originals: Vec<_> = photos.iter().cycle().take(count).cloned().collect();
     let settings = Settings {
         long_edge: Some(edge),
+        video_short_side: None,
         quality: glister_media::export::DEFAULT_QUALITY,
         metadata: MetadataChoice::RemoveLocation,
         folder: folder.clone(),
@@ -73,11 +74,11 @@ fn main() {
     println!(
         "export: {} copies of {} photos at {edge} px, {} failed, {:.1} MB in {seconds:.2} s: \
          {:.1} copies/s, {:.0} ms a copy",
-        report.exported,
+        report.photos,
         photos.len(),
         report.failed.len(),
         bytes as f64 / 1e6,
-        report.exported as f64 / seconds,
-        seconds * 1000.0 / report.exported.max(1) as f64
+        report.photos as f64 / seconds,
+        seconds * 1000.0 / report.photos.max(1) as f64
     );
 }

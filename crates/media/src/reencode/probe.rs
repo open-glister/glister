@@ -203,7 +203,7 @@ fn unquote(value: &str) -> String {
 /// The packets of one stream: how many, when the first starts and the
 /// last ends, and, when asked, a digest of every payload in order.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Packets {
+pub(crate) struct Packets {
     pub count: u64,
     /// In the stream's time base.
     pub start: Option<i64>,
@@ -214,7 +214,7 @@ pub(super) struct Packets {
 
 /// Reads the packets of `stream` in `path`, with each payload's SHA-256
 /// if `hashed`.
-pub(super) fn packets(path: &Path, stream: u32, hashed: bool, run: &Run) -> Result<Packets, Kept> {
+pub(crate) fn packets(path: &Path, stream: u32, hashed: bool, run: &Run) -> Result<Packets, Kept> {
     let mut command = Command::new("ffprobe");
     command
         .args(["-v", "error", "-select_streams"])

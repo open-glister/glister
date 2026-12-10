@@ -36,13 +36,13 @@ use glister_shotwell_import::{ImportOptions, import_shotwell, survey_shotwell};
 use glister_ui_gtk::source::{
     Album, AlbumId, Colours, Crop, DateChange, DatesChanged, DeletedTag, DuplicateGroup,
     DuplicateRemoval, EditsChanged, EmbeddedVideo, Event, EventId, EventPlacement, EventsChanged,
-    ExportFailure, ExportMetadata, ExportProgress, ExportReport, ExportSettings, FolderFailure,
-    FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, HeavyItem, ImportFrom,
-    ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime,
-    LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling,
-    Relinked, RemovedDuplicates, Rotated, ScannedFile, ShotwellLibrary, ShotwellSearch,
-    ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredEye, StoredOrientation, Tag,
-    TagId, TimelineItem, Turn, VideoEdit, VideoRescaling,
+    ExportFailure, ExportMetadata, ExportProgress, ExportReport, ExportSettings, ExportSize,
+    FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, HeavyItem,
+    ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource,
+    LocalDateTime, LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport, PhotoEditor,
+    PhotoRescaling, Relinked, RemovedDuplicates, Rotated, ScannedFile, ShotwellLibrary,
+    ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredEye,
+    StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoEdit, VideoRescaling,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -692,6 +692,7 @@ fn export_report(report: &export::Report, elapsed: Duration) -> ExportReport {
             export::Failure::Write,
             "could not be written into the folder",
         ),
+        (export::Failure::Video, "could not be copied as videos"),
     ];
     let failed = reasons
         .into_iter()
@@ -710,9 +711,10 @@ fn export_report(report: &export::Report, elapsed: Duration) -> ExportReport {
         })
         .collect();
     ExportReport {
-        exported: count(report.exported),
-        copies: report.copies.clone(),
+        photos: count(report.photos),
         videos: count(report.videos),
+        copies: report.copies.clone(),
+        not_reduced: count(report.not_reduced),
         failed,
         cancelled: report.cancelled,
         stopped: report.stopped.clone(),
@@ -2525,6 +2527,33 @@ impl LibrarySource for StoreSource {
         })
     }
 
+    fn export_sizes(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ExportSize>, String>> {
+        let started = Instant::now();
+        let ids = media_items(&items);
+        let read = self.library.run(move |opened| opened.store.items(&ids));
+        Box::pin(async move {
+            let items = read
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot read the sizes: {error}"))?;
+            glister_profiler::profile!(
+                "export: sizes of {} items read in {:.1}ms",
+                items.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            Ok(items
+                .into_iter()
+                .map(|(_, item)| ExportSize {
+                    video: item.kind == MediaKind::Video,
+                    bytes: item.file_size,
+                    width: item.pixel_size.map_or(0, |size| size.width()),
+                    height: item.pixel_size.map_or(0, |size| size.height()),
+                })
+                .collect())
+        })
+    }
+
     fn export(
         &self,
         items: Vec<ItemId>,
@@ -2537,6 +2566,7 @@ impl LibrarySource for StoreSource {
         let ids = media_items(&items);
         let settings = export::Settings {
             long_edge: settings.long_edge,
+            video_short_side: settings.video_height,
             quality: settings.quality,
             metadata: match settings.metadata {
                 ExportMetadata::Everything => export::MetadataChoice::KeepLocation,
@@ -2559,6 +2589,7 @@ impl LibrarySource for StoreSource {
                     let _ = steps.force_send(ExportProgress {
                         done: count(done.done),
                         total: count(done.total),
+                        part: done.part,
                     });
                 },
             )
@@ -2575,7 +2606,7 @@ impl LibrarySource for StoreSource {
             let elapsed = started.elapsed();
             glister_profiler::profile!(
                 "export: {} copies made in {:.1}ms",
-                report.exported,
+                report.copies.len(),
                 elapsed.as_secs_f64() * 1000.0
             );
             Ok(export_report(&report, elapsed))

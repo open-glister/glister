@@ -13,7 +13,9 @@
 //! viewer's faces mode, out of the viewer, then to the previous page. On a
 //! page reached from the sidebar, there is nowhere to go back to. Popovers
 //! and dialogs take Esc first, to close themselves; then a selection takes
-//! it, to clear itself.
+//! it, to clear itself. "Export…" ([`crate::export_dialog`]) is a frosted
+//! panel over all of it: while it shows, Esc closes it and the window's
+//! other shortcuts wait.
 //!
 //! The timeline shown (Photos, Favourites, an album, or a person's photos)
 //! has the window's selection actions ([`SelectionActions`]): in the header
@@ -98,7 +100,7 @@ use crate::{
     device_source::{Device, DeviceId, DeviceSource},
     duplicates_page::DuplicatesPage,
     events_page::{EventsPage, event_title},
-    export_dialog,
+    export_dialog::{self, ExportPanel},
     folder_import_page::{self, FolderImportPage},
     format, frame_profile,
     glass::{GlassFrame, Pane},
@@ -365,7 +367,8 @@ struct Navigation {
     /// How "Change date…" opens: as last used.
     date_mode: Rc<Cell<date_dialog::Mode>>,
     /// The size, quality and folder "Export…" last used.
-    export_choices: Rc<RefCell<export_dialog::Choices>>,
+    /// "Export…", over everything else in the window.
+    export_panel: Rc<ExportPanel>,
     /// Whether exports, e-mail and "Open with…" leave without the
     /// location, as Settings say; on until read.
     remove_location: Cell<bool>,
@@ -2403,6 +2406,11 @@ impl Navigation {
     /// The picture's shortcuts act on the picture the viewer shows, else
     /// on the selection.
     fn shortcut(self: &Rc<Self>, command: Command) -> bool {
+        // "Export…" shows over the pictures: Esc closes it, and no other
+        // shortcut acts on what lies under it.
+        if self.export_panel.is_open() {
+            return command == Command::Back && self.export_panel.close();
+        }
         let viewing = self.viewer.is_open();
         let viewed = self.viewer.current().filter(|_| viewing);
         let window = self.stack.root().and_downcast::<gtk::Window>();
@@ -2630,11 +2638,13 @@ impl Navigation {
         }
     }
 
-    /// Opens "Export…" for `items`, in timeline order.
+    /// Opens "Export…" for `items`, in timeline order, once the library
+    /// said their sizes.
     fn export(self: &Rc<Self>, items: Vec<TimelineItem>) {
-        let Some(window) = self.stack.root().and_downcast::<gtk::Window>() else {
-            return;
-        };
+        let started = Instant::now();
+        let sizes = self
+            .source
+            .export_sizes(items.iter().map(|item| item.id).collect());
         // Read from the library, not the values Settings were told: at
         // startup the library may not have answered Settings yet.
         let location = self.source.remove_location();
@@ -2647,7 +2657,12 @@ impl Navigation {
             let all_metadata = all_metadata
                 .await
                 .unwrap_or_else(|_| navigation.remove_all_metadata.get());
-            glister_profiler::profile!("export: dialog opened for {} items", items.len());
+            let sizes = sizes.await.ok();
+            glister_profiler::profile!(
+                "export: panel opened for {} items in {:.1}ms",
+                items.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
             // Weakly: the notifications keep it.
             let weak = Rc::downgrade(&navigation);
             let show_in_files = Rc::new(move |copy: PathBuf| {
@@ -2655,12 +2670,9 @@ impl Navigation {
                     navigation.show_file_in_folder(copy);
                 }
             });
-            export_dialog::open(
-                &window,
-                Rc::clone(&navigation.source),
-                &navigation.notifications,
-                items,
-                Rc::clone(&navigation.export_choices),
+            navigation.export_panel.open(
+                &items,
+                sizes,
                 export_dialog::metadata(location, all_metadata),
                 show_in_files,
             );
@@ -3335,6 +3347,15 @@ pub fn build_with(
             corner_radius: NOTE_RADIUS,
         },
     );
+    // "Export…", over everything else.
+    let export_panel = ExportPanel::new(source.clone(), &notifications);
+    frame.add_pane(&export_panel.scrim, Pane::Clear);
+    frame.add_pane(
+        &export_panel.card,
+        Pane::Frosted {
+            corner_radius: export_dialog::PANEL_RADIUS,
+        },
+    );
     window.set_child(Some(&frame));
 
     // The timeline's items, which the other pages take theirs from.
@@ -3416,7 +3437,7 @@ pub fn build_with(
         source: source.clone(),
         notifications: notifications.clone(),
         date_mode: Rc::default(),
-        export_choices: Rc::default(),
+        export_panel: Rc::clone(&export_panel),
         remove_location: Cell::new(true),
         remove_all_metadata: Cell::new(false),
         print_choices: Rc::default(),

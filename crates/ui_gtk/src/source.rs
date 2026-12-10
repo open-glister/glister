@@ -920,7 +920,7 @@ pub struct OrganiseReport {
     pub stopped: bool,
 }
 
-/// What exported copies keep of the photos' metadata.
+/// What exported copies keep of the originals' metadata.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ExportMetadata {
     /// The capture date and time, the camera and exposure, the title, the
@@ -936,9 +936,13 @@ pub enum ExportMetadata {
 /// How to export copies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportSettings {
-    /// The copies' long edge at most, in pixels; `None` keeps the
+    /// The photos' copies' long edge at most, in pixels; `None` keeps the
     /// original's size. Never larger than the original.
     pub long_edge: Option<u32>,
+    /// The videos' copies' height at most, as videos are named (1080 for
+    /// 1080p: the short side), in pixels; `None` keeps the original's
+    /// size. Never larger than the original.
+    pub video_height: Option<u32>,
     /// JPEG quality, 1 to 100.
     pub quality: u8,
     pub metadata: ExportMetadata,
@@ -946,14 +950,28 @@ pub struct ExportSettings {
     pub folder: PathBuf,
 }
 
-/// How far an export is: `done` of `total` photos.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// How far an export is: `done` of `total` items, and `part` of the next
+/// one, from 0 to 1, which a video says as it goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ExportProgress {
     pub done: u32,
     pub total: u32,
+    pub part: f64,
 }
 
-/// Photos an export could not copy, for one reason.
+/// What "Export…" needs of an item to say how large it is and its copy
+/// may be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExportSize {
+    pub video: bool,
+    /// Its file's size, in bytes.
+    pub bytes: u64,
+    /// Its picture's size as stored, in pixels; 0 when unknown.
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Items an export could not copy, for one reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportFailure {
     pub count: u32,
@@ -966,16 +984,20 @@ pub struct ExportFailure {
 /// What an export did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExportReport {
-    pub exported: u32,
-    /// The copies written, in the order of their photos.
-    pub copies: Vec<PathBuf>,
-    /// Videos left out: only photos are exported.
+    /// The photos exported.
+    pub photos: u32,
+    /// The videos exported.
     pub videos: u32,
-    /// The photos not exported, by reason.
+    /// The copies written, in the order of their originals.
+    pub copies: Vec<PathBuf>,
+    /// Videos among them copied as they are though a smaller size was
+    /// chosen and they are larger: they could not be made smaller safely.
+    pub not_reduced: u32,
+    /// The items not exported, by reason.
     pub failed: Vec<ExportFailure>,
-    /// Whether the user stopped it before its last photo.
+    /// Whether the user stopped it before its last item.
     pub cancelled: bool,
-    /// Why it stopped before its last photo: a full disk.
+    /// Why it stopped before its last item: a full disk.
     pub stopped: Option<String>,
     pub elapsed: Duration,
 }
@@ -1318,11 +1340,15 @@ pub trait LibrarySource {
         cancel: Arc<AtomicBool>,
     ) -> LocalFuture<Result<FolderReport, String>>;
 
-    /// Exports copies of the photos among `items`, in their order, as
-    /// `settings` says; videos are left out. `progress` is told how far it
-    /// is. Once `cancel` is set, it stops after the current photo and
-    /// keeps the copies made. The originals, their sidecars and the
-    /// library stay as they are.
+    /// The size of each of `items` the library holds, in no particular
+    /// order, read in one query.
+    fn export_sizes(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ExportSize>, String>>;
+
+    /// Exports copies of `items`, photos and videos, in their order, as
+    /// `settings` says. `progress` is told how far it is. Once `cancel`
+    /// is set, it stops after the current photo, or within the current
+    /// video, and keeps the copies made. The originals, their sidecars
+    /// and the library stay as they are.
     fn export(
         &self,
         items: Vec<ItemId>,

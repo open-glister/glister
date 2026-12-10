@@ -237,6 +237,7 @@ scrubber {
 
 .glass-header scale trough,
 .edit-card scale trough,
+.export-panel scale trough,
 .mode-bar scale trough {
     background-image: none;
     background-color: alpha(@theme_fg_color, 0.16);
@@ -246,6 +247,7 @@ scrubber {
 
 .glass-header scale highlight,
 .edit-card scale highlight,
+.export-panel scale highlight,
 .mode-bar scale highlight {
     background-image: none;
     background-color: alpha(@glister_accent_bg_color, 0.82);
@@ -258,6 +260,7 @@ scrubber {
    the thin trough. */
 .glass-header scale slider,
 .edit-card scale slider,
+.export-panel scale slider,
 .mode-bar scale slider {
     min-width: 10px;
     min-height: 22px;
@@ -271,6 +274,7 @@ scrubber {
 
 .glass-header scale slider:hover,
 .edit-card scale slider:hover,
+.export-panel scale slider:hover,
 .mode-bar scale slider:hover {
     background-color: shade(@glister_accent_bg_color, 1.10);
 }
@@ -957,4 +961,36 @@ button.face-box.ignored {
 .dialog-title {
     font-weight: bold;
     font-size: 1.15em;
+}
+
+/* "Export…" (export_dialog.rs): a frosted card in the middle of the
+   window. The radius matches the panel's pane in main_window.rs. The
+   shadow lifts it off the pictures, in both themes. */
+.export-panel {
+    padding: 24px;
+    border-radius: 16px;
+    background-color: @glister_veil;
+    border: 1px solid alpha(@theme_fg_color, 0.10);
+    box-shadow: 0 8px 32px alpha(black, 0.25);
+}
+
+/* Its bar: the originals' size, and in it the copies', each written in
+   it, in the text colour over a fill light enough to read it on. */
+progressbar.export-size > trough,
+progressbar.export-size > trough > progress {
+    min-height: 30px;
+    border: none;
+    border-radius: 8px;
+    box-shadow: none;
+    background-image: none;
+}
+
+progressbar.export-size > trough {
+    background-color: alpha(@theme_fg_color, 0.10);
+}
+
+/* The theme's -1px margin overlaps a trough border this trough lacks. */
+progressbar.export-size > trough > progress {
+    margin: 0;
+    background-color: alpha(@glister_accent_bg_color, 0.45);
 }

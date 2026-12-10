@@ -12,7 +12,8 @@
 //!   photos (JPEG in process, the rest in glycin's sandbox) and video
 //!   poster frames (GStreamer), backed by the on-disk [`ThumbnailCache`].
 //! - [`export`]: exported copies, decoded as thumbnails are and encoded as
-//!   JPEG with only the metadata given.
+//!   JPEG with only the metadata given; videos copied as they are or
+//!   smaller with `ffmpeg`.
 //! - [`picture_signature`]: what Duplicates compares to find copies of a
 //!   picture, resized or recompressed.
 //! - [`reencode`]: heavy videos re-encoded as HEVC or AV1 with `ffmpeg`,
