@@ -554,17 +554,23 @@ impl Sidebar {
     pub fn among_albums_and_tags(&self, widget: &impl IsA<gtk::Widget>, x: f64, y: f64) -> bool {
         let point = gtk::graphene::Point::new(x as f32, y as f32);
         let under_header = self.list.margin_top() as f32;
-        let in_sidebar = widget
+        let below_header = widget
             .compute_point(&self.widget, &point)
-            .is_some_and(|point| {
-                point.y() >= under_header
-                    && self.widget.contains(point.x().into(), point.y().into())
-            });
-        in_sidebar
-            && self.widget.is_mapped()
+            .is_some_and(|point| point.y() >= under_header);
+        below_header
+            && self.holds(widget, x, y)
             && widget
                 .compute_point(&self.albums_heading, &point)
                 .is_some_and(|point| point.y() >= 0.0)
+    }
+
+    /// Whether the point (`x`, `y`) of `widget` is in the sidebar, shown.
+    pub fn holds(&self, widget: &impl IsA<gtk::Widget>, x: f64, y: f64) -> bool {
+        let point = gtk::graphene::Point::new(x as f32, y as f32);
+        self.widget.is_mapped()
+            && widget
+                .compute_point(&self.widget, &point)
+                .is_some_and(|point| self.widget.contains(point.x().into(), point.y().into()))
     }
 
     /// What tells the album or the tag a row is the row of, if it is one

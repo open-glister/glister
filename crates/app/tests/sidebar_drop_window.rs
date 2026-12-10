@@ -5,7 +5,8 @@
 //! them, over the library store: imported as any files dropped, then added
 //! to the album or given the tag with those the library held already,
 //! which are not imported twice. The files dropped are left as they were.
-//! The same on an album and on a tag that sit in a folder.
+//! The same on an album and on a tag that sit in a folder, and for files
+//! dropped on the photos of a tag that is shown.
 
 use std::{
     path::Path,
@@ -115,15 +116,7 @@ fn contents(folder: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
 /// Drops `files`, from another application, on the sidebar's row named
 /// `name`.
 fn drop_on_sidebar_row(root: &gtk::Widget, name: &str, files: &[&Path]) {
-    let row = descendants::<gtk::ListBoxRow>(root)
-        .into_iter()
-        .find(|row| {
-            descendants::<gtk::Label>(row.upcast_ref())
-                .iter()
-                .any(|label| label.label() == name)
-        })
-        .expect("the row");
-    let target = row
+    let target = sidebar_row(root, name)
         .observe_controllers()
         .iter::<glib::Object>()
         .flatten()
@@ -134,6 +127,35 @@ fn drop_on_sidebar_row(root: &gtk::Widget, name: &str, files: &[&Path]) {
     assert!(
         target.emit_by_name::<bool>("drop", &[&glib::BoxedValue(files.to_value()), &10.0, &10.0])
     );
+}
+
+/// The sidebar's row named `name`.
+fn sidebar_row(root: &gtk::Widget, name: &str) -> gtk::ListBoxRow {
+    descendants::<gtk::ListBoxRow>(root)
+        .into_iter()
+        .find(|row| {
+            descendants::<gtk::Label>(row.upcast_ref())
+                .iter()
+                .any(|label| label.label() == name)
+        })
+        .expect("the row")
+}
+
+/// Drops `files`, from another application, on the window: over the
+/// page shown, away from the sidebar.
+fn drop_on_window(window: &gtk::ApplicationWindow, files: &[&Path]) {
+    let target = window
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .find_map(|controller| controller.downcast::<gtk::DropTarget>().ok())
+        .expect("the window's drop target");
+    let files: Vec<_> = files.iter().map(gtk::gio::File::for_path).collect();
+    let files = gdk::FileList::from_array(&files);
+    assert!(target.emit_by_name::<bool>(
+        "drop",
+        &[&glib::BoxedValue(files.to_value()), &700.0, &400.0]
+    ));
 }
 
 /// The button that imports the one new photo, if shown.
@@ -164,6 +186,8 @@ fn files_dropped_on_an_album_or_a_tag_are_imported_once_and_added_to_it() {
     let (fourth, fifth) = (downloads.join("fourth.jpg"), downloads.join("fifth.jpg"));
     write_photo(&fourth, 200);
     write_photo(&fifth, 220);
+    let sixth = downloads.join("sixth.jpg");
+    write_photo(&sixth, 240);
     let before = contents(&downloads);
 
     let database = dir.path().join("library.db");
@@ -324,13 +348,30 @@ fn files_dropped_on_an_album_or_a_tag_are_imported_once_and_added_to_it() {
         },
     );
 
+    // One more, dropped on the photos of the tag while it is shown: it is
+    // imported for that tag.
+    sidebar_row(&root, "Nature").activate();
+    run_until(Duration::from_secs(10), "the tag shown", || {
+        title(&root) == "Nature"
+    });
+    drop_on_window(&window, &[&sixth]);
+    run_until(Duration::from_secs(10), "the sixth photo read", || {
+        title(&root) == "For the tag “Nature” (1 photo or video)" && import_one(&root).is_some()
+    });
+    import_one(&root).expect("Import All").emit_clicked();
+    run_until(Duration::from_secs(30), "the sixth photo tagged", || {
+        context
+            .block_on(source.tag_items(nature))
+            .is_ok_and(|tagged| tagged.len() == 2)
+    });
+
     // Nothing was imported twice, and the files dropped are as they were.
     // (The tag is written to a sidecar next to each copy.)
     let copies = contents(&pictures)
         .into_iter()
         .filter(|(path, _)| path.extension().is_some_and(|extension| extension == "jpg"))
         .count();
-    assert_eq!(copies, 5);
+    assert_eq!(copies, 6);
     assert_eq!(contents(&downloads), before);
     window.close();
 }

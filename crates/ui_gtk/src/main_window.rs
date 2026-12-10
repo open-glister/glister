@@ -3402,6 +3402,19 @@ impl Navigation {
         }
     }
 
+    /// What [`Self::then_add`] gives for the album or the tag shown: files
+    /// dropped on its photos, or pasted among them, are meant for it. A
+    /// smart album takes nothing by hand.
+    fn then_add_here(self: &Rc<Self>) -> Option<Then> {
+        match self.current.get() {
+            Page::Album(album) if self.album_query(album).is_none() => {
+                self.then_add(Destination::Album(album))
+            }
+            Page::Tag(tag) => self.then_add(Destination::Tag(tag)),
+            _ => None,
+        }
+    }
+
     /// Offers to import the files another application copied, as
     /// [`Self::import_file_list`] does: whether the clipboard holds any.
     /// What Glister copied itself is a library original or a copy of one,
@@ -3415,6 +3428,8 @@ impl Navigation {
         {
             return false;
         }
+        // For the page shown now, not the one shown once the files are read.
+        let then = self.then_add_here();
         let navigation = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let files = clipboard
@@ -3424,7 +3439,7 @@ impl Navigation {
                 return;
             };
             match files.map(|files| files.get::<gdk::FileList>()) {
-                Ok(Ok(files)) => navigation.import_file_list(&files, None),
+                Ok(Ok(files)) => navigation.import_file_list(&files, then),
                 _ => navigation
                     .notifications
                     .show("Cannot read the files copied."),
@@ -3435,7 +3450,8 @@ impl Navigation {
 
     /// Offers to import `files`, dropped on the window or pasted: the
     /// import page lists them, and imports nothing until asked. Dropped
-    /// on an album or a tag of the sidebar, they are `then` added to it.
+    /// on an album or a tag of the sidebar, or while one is shown, they
+    /// are `then` added to it.
     fn import_file_list(self: &Rc<Self>, files: &gdk::FileList, then: Option<Then>) {
         let files: Vec<PathBuf> = files
             .files()
@@ -4345,7 +4361,8 @@ pub fn build_with(
             navigation.viewer_closing();
         }
     });
-    // Files dropped from another application are offered for import. A
+    // Files dropped from another application are offered for import, for
+    // the album or the tag shown when one is. A
     // drag that started in Glister holds library originals or copies of
     // them, and the viewer covers the import page: both are refused. So
     // are files held among the sidebar's albums and tags but over none of
@@ -4374,10 +4391,18 @@ pub fn build_with(
                 .is_some_and(|navigation| !navigation.viewer.is_open())
     });
     let weak = Rc::downgrade(&navigation);
+    let (over, rows) = (window.downgrade(), Rc::downgrade(&sidebar));
     files.connect_drop(move |_, files, x, y| {
         match (weak.upgrade(), files.get::<gdk::FileList>()) {
             (Some(navigation), Ok(files)) if !action_at(x, y).is_empty() => {
-                navigation.import_file_list(&files, None);
+                glister_profiler::profile!("window: files dropped");
+                // Over the sidebar they are not on the page's photos.
+                let in_sidebar = match (over.upgrade(), rows.upgrade()) {
+                    (Some(window), Some(sidebar)) => sidebar.holds(&window, x, y),
+                    _ => false,
+                };
+                let then = navigation.then_add_here().filter(|_| !in_sidebar);
+                navigation.import_file_list(&files, then);
                 true
             }
             _ => false,

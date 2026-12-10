@@ -2318,6 +2318,18 @@
   bar, a part of a few pixels. Test:
   `the_parts_size_is_in_its_part_or_just_after_a_narrow_one`. No landmark: no new path.
   Review (gpt-6.2-sol, the same round): nothing found.
+- 2026-12-10: files dropped on the photos of an album or a tag are imported for it (#131).
+  What the maintainer reported from the start was this, not a drop on the sidebar's row:
+  the tag open, the files dropped on its photos, imported without the tag. The window's
+  drop, and a paste, now ask for the album or the tag of the page shown
+  (`then_add_here`), exactly as a drop on its row does: the import page says "For the tag
+  …", and the report says what was tagged. Any other page imports plainly, as before.
+  Test: `sidebar_drop_window.rs`, a sixth photo dropped on the window with a tag shown.
+  Landmark "window: files dropped".
+  Review (gpt-6.2-sol, one round), four findings, all fixed: a paste read the page after
+  the clipboard answered, not when asked; a smart album was offered though it takes
+  nothing by hand; the tag's suggestions page counted as the tag; a drop over the sidebar
+  outside the albums and tags (the Photos row) took the tag shown.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
