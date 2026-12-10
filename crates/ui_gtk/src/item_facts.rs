@@ -5,8 +5,7 @@
 //! show them: the capture date in large type, the time and how long ago,
 //! the capture-mode badges, the camera and its exposure, the place (its
 //! name over its coordinates, and a dot on a map of the world), the tags
-//! (in the inspector only: the hover card stays short), and the picture's
-//! size.
+//! and the picture's size. Both show the same.
 
 use gtk::prelude::*;
 
@@ -70,14 +69,11 @@ pub struct ItemFacts {
     map: WorldMap,
     tags_row: gtk::Box,
     tags: gtk::Label,
-    /// Whether the tags show.
-    with_tags: bool,
     footer: gtk::Label,
 }
 
 impl ItemFacts {
-    /// The facts, with the item's tags when `with_tags`.
-    pub fn new(with_tags: bool) -> Self {
+    pub fn new() -> Self {
         let date = gtk::Label::new(None);
         date.add_css_class("card-date");
         date.set_xalign(0.0);
@@ -114,6 +110,8 @@ impl ItemFacts {
         // Every tag shows, on as many lines as they need.
         tags.set_ellipsize(gtk::pango::EllipsizeMode::None);
         tags.set_wrap(true);
+        // Many tags make more lines, not a wider card.
+        tags.set_max_width_chars(40);
         tags_row.set_visible(false);
         let footer = gtk::Label::new(None);
         let footer_row = icon_row("image-x-generic-symbolic", &footer);
@@ -150,7 +148,6 @@ impl ItemFacts {
             map,
             tags_row,
             tags,
-            with_tags,
             footer,
         }
     }
@@ -211,8 +208,7 @@ impl ItemFacts {
         self.place.set_label(&place.join("\n"));
         self.map.set_visible(details.position.is_some());
         self.map.set_position(details.position);
-        self.tags_row
-            .set_visible(self.with_tags && !details.tags.is_empty());
+        self.tags_row.set_visible(!details.tags.is_empty());
         self.tags.set_label(&details.tags.join(", "));
         let footer: Vec<String> = details
             .pixel_size

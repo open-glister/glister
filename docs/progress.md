@@ -2352,6 +2352,15 @@
   Review (gpt-6.2-sol, one round): two findings, both declined: in a window about 300 px
   high, the inspector's last rows and a hover card that fits neither above nor below its
   thumbnail run past the edge, as any taller card would.
+- 2026-12-10: the Shrink settings say less (maintainer's request). Photos and Videos: the
+  warning is "The originals go to the Trash." and nothing more; the introductions and the
+  lines under the format, the quality and the resolution are cut to one short sentence
+  each. Texts only.
+- 2026-12-10: the hover card and the viewer's inspector show the same facts (maintainer's
+  report). The card left the tags out to stay short: `ItemFacts` no longer takes that
+  switch, and both show the tags. Review (gpt-6.2-sol, one round, both changes): many
+  tags widened the card, fixed (they wrap at 40 characters); a card left open through an
+  undo keeps the removed tag until hovered again, declined (as for any fact, and rare).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

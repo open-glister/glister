@@ -451,7 +451,7 @@ impl Viewer {
         strip.set_margin_bottom(14);
         strip.set_visible(false);
 
-        let facts = ItemFacts::new(true);
+        let facts = ItemFacts::new();
         let inspector = gtk::Box::new(gtk::Orientation::Vertical, 0);
         inspector.add_css_class("viewer-inspector");
         inspector.append(&facts.widget);
