@@ -10,10 +10,6 @@
 //! and the desktop's window buttons. It is also the handle that
 //! moves the window.
 //!
-//! Two of a timeline's controls are options, off until the user turns
-//! them on, and remembered: the pictures' tags and their places, shown
-//! over the thumbnails.
-//!
 //! The view's controls and actions are as tall as the toggle groups; only
 //! the elements at the left and the menu and window buttons keep their own
 //! size. When the window narrows, the view's controls stay in sight: the
@@ -54,13 +50,8 @@ pub struct Header {
     /// The style and size of timeline thumbnails; the size alone sizes
     /// the faces of a grid of faces.
     pub timeline_controls: gtk::Box,
-    /// The style switch and the two options after it, shown with a
-    /// timeline.
+    /// The style switch, shown with a timeline.
     pub style_switch: gtk::Box,
-    /// Shows the pictures' tags over their thumbnails.
-    pub show_tags: gtk::ToggleButton,
-    /// Shows the pictures' places over their thumbnails.
-    pub show_places: gtk::ToggleButton,
     /// Searches the library (Ctrl+F); its results show as a page.
     pub search: SearchField,
     /// Spins while changes wait to be stored.
@@ -287,26 +278,8 @@ impl Header {
         size.append(&tile_size);
         size.append(&larger);
 
-        let option = |icon: &str, tooltip: &str| {
-            let toggle = gtk::ToggleButton::new();
-            toggle.set_icon_name(icon);
-            set_icon_label(&toggle, tooltip);
-            toggle.add_css_class("flat");
-            toggle.set_valign(gtk::Align::Center);
-            toggle
-        };
-        // The icons the info card gives a picture's tags and its place.
-        let show_tags = option("user-bookmarks-symbolic", "Show tags on the pictures");
-        let show_places = option("mark-location-symbolic", "Show places on the pictures");
-        let options = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        options.append(&show_tags);
-        options.append(&show_places);
-        let style_switch = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        style_switch.append(&switch);
-        style_switch.append(&options);
-
         let timeline_controls = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        timeline_controls.append(&style_switch);
+        timeline_controls.append(&switch);
         timeline_controls.append(&size);
         let actions = HeaderActions::default();
         let view_controls = view_controls();
@@ -321,7 +294,12 @@ impl Header {
         pending.set_tooltip_text(Some("Storing changes"));
         pending.set_visible(false);
 
-        let menu_model = gtk::gio::Menu::new();
+        // What the pictures show over their thumbnails, each with its
+        // check mark, then the rest.
+        let shown = gtk::gio::Menu::new();
+        shown.append(Some("Show Geolocation"), Some("win.show-places"));
+        shown.append(Some("Show Tags"), Some("win.show-tags"));
+        let entries = gtk::gio::Menu::new();
         for (label, action, command) in [
             (
                 "Import from Folder…",
@@ -341,8 +319,11 @@ impl Header {
             if let Some(accel) = command.and_then(shortcuts::accel) {
                 item.set_attribute_value("accel", Some(&accel.to_variant()));
             }
-            menu_model.append_item(&item);
+            entries.append_item(&item);
         }
+        let menu_model = gtk::gio::Menu::new();
+        menu_model.append_section(None, &shown);
+        menu_model.append_section(None, &entries);
         let menu = gtk::MenuButton::new();
         menu.set_icon_name("open-menu-symbolic");
         set_icon_label(&menu, "Main menu");
@@ -373,9 +354,7 @@ impl Header {
             actions,
             view_controls,
             timeline_controls,
-            style_switch,
-            show_tags,
-            show_places,
+            style_switch: switch,
             search,
             pending,
             styles,

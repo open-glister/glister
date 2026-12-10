@@ -2408,6 +2408,19 @@
   gate, drawn by that same widget (section 7 reconciles the research with #133 and
   #145). The maintainer read the mockups and finds the direction sensible; the eight
   questions at the end of the research stay open on the issue.
+- 2026-12-10: the tags and places over the pictures are asked for in the main menu, and
+  are plain text (#134, maintainer's correction the same day). The two toggles left the
+  header, which is as narrow as before (the test windows are back at 1,100 px): the main
+  menu opens with "Show Geolocation" and "Show Tags", each with its check mark (window
+  actions `show-places` and `show-tags`), remembered as before. Over a picture the place
+  and the tags are white: each its icon (the marker, the tag) before bold text, with a
+  shadow and no ground, as the heart and a video's duration are, stacked from the bottom
+  right corner, the lower one ending beside the heart. Looked at on a scratch copy of the
+  preview library, light. Review (gpt-6.2-sol, one round): two tests still looked for the
+  toggles or read the menu without its sections, fixed. Seen on the way:
+  `the_viewer_sets_the_date_and_time_of_its_picture` fails on the laptop in power-saver
+  (the viewer's header hides after its second before the test reads its title), on the
+  parent commit too; it passes in the gate.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

@@ -20,8 +20,8 @@ use crate::{
     timeline_view::TimelineView,
 };
 
-const SHOW_TAGS: &str = "Show tags on the pictures";
-const SHOW_PLACES: &str = "Show places on the pictures";
+const SHOW_TAGS: &str = "win.show-tags";
+const SHOW_PLACES: &str = "win.show-places";
 
 /// The place and the tags each tile in view shows over its picture.
 fn labels_shown(view: &TimelineView) -> Vec<(ItemId, Option<String>, Option<String>)> {
@@ -44,9 +44,7 @@ fn place_of(item: &TimelineItem) -> Option<String> {
 }
 
 fn toggle(root: &gtk::Widget, option: &str) {
-    button_labelled(root, option)
-        .expect("the option")
-        .emit_clicked();
+    root.activate_action(option, None).expect("the option");
     run_for(Duration::from_millis(50));
 }
 
@@ -162,10 +160,11 @@ fn the_options_open_as_last_chosen_and_the_tags_follow_a_new_tag() {
     let (window, root) = small_window(Rc::clone(&library));
     let view = shown_timeline(&root);
     let active = |option: &str| {
-        button_labelled(&root, option)
-            .and_downcast::<gtk::ToggleButton>()
+        window
+            .lookup_action(option.trim_start_matches("win."))
+            .and_then(|action| action.state())
+            .and_then(|state| state.get::<bool>())
             .expect("the option")
-            .is_active()
     };
     assert!(active(SHOW_TAGS) && !active(SHOW_PLACES));
     assert!(

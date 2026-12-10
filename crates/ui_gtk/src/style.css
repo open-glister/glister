@@ -473,26 +473,18 @@ tile.imported .check-badge {
 }
 
 /* A picture's place and its tags over its thumbnail (tile.rs), when the
-   view's options ask for them: white on a dark pill, read over any
-   picture in both themes, each after the icon the info card gives it. */
+   main menu asks for them: a white icon and white text with a shadow and
+   no ground, as the heart and the duration are. */
 .grid-chip {
-    padding: 1px 7px 1px 21px;
-    border-radius: 99px;
-    background-color: alpha(black, 0.58);
-    background-repeat: no-repeat;
-    background-position: 6px center;
-    background-size: 11px 11px;
     color: white;
     font-size: 0.78em;
-    font-weight: 600;
+    font-weight: bold;
+    text-shadow: 0 0 3px alpha(black, 0.9);
 }
 
-.place-chip {
-    background-image: -gtk-icontheme("mark-location-symbolic");
-}
-
-.tags-chip {
-    background-image: -gtk-icontheme("user-bookmarks-symbolic");
+.grid-chip image {
+    -gtk-icon-size: 11px;
+    -gtk-icon-shadow: 0 0 3px alpha(black, 0.9);
 }
 
 /* A tile whose original is missing (tile.rs): an icon on the tile's own

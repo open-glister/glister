@@ -3803,7 +3803,7 @@ fn the_card_shows_only_over_a_selected_picture() {
     let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(20, 7))));
     // Wide enough that the selection's actions do not widen the window,
     // which would move the pictures from under the pointer.
-    window.set_default_size(1180, 700);
+    window.set_default_size(1100, 700);
     run_for(Duration::from_millis(200));
     let view = shown_timeline(&root);
     let card = descendants::<gtk::Popover>(view.upcast_ref())
@@ -3841,7 +3841,7 @@ fn the_card_and_the_inspector_name_the_place_when_there_is_one() {
 
     let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(20, 7))));
     // As wide as the selection's actions need: see above.
-    window.set_default_size(1180, 700);
+    window.set_default_size(1100, 700);
     run_for(Duration::from_millis(200));
     let view = shown_timeline(&root);
     let items = view.items();
@@ -4248,7 +4248,7 @@ fn the_menu_opens_the_import_which_esc_leaves() {
     window.close();
 }
 
-/// The labels of the main menu's entries.
+/// The labels of the main menu's entries, section after section.
 fn main_menu(root: &gtk::Widget) -> Vec<String> {
     let menu = descendants::<gtk::MenuButton>(root)
         .into_iter()
@@ -4256,9 +4256,15 @@ fn main_menu(root: &gtk::Widget) -> Vec<String> {
         .and_then(|button| button.menu_model())
         .expect("the main menu");
     (0..menu.n_items())
-        .filter_map(|index| {
-            menu.item_attribute_value(index, "label", Some(glib::VariantTy::STRING))
-                .and_then(|label| label.get::<String>())
+        .filter_map(|section| menu.item_link(section, gtk::gio::MENU_LINK_SECTION))
+        .flat_map(|section| {
+            (0..section.n_items())
+                .filter_map(|index| {
+                    section
+                        .item_attribute_value(index, "label", Some(glib::VariantTy::STRING))
+                        .and_then(|label| label.get::<String>())
+                })
+                .collect::<Vec<_>>()
         })
         .collect()
 }
@@ -4306,6 +4312,8 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
     assert_eq!(
         main_menu(&root),
         [
+            "Show Geolocation",
+            "Show Tags",
             "Import from Folder…",
             "Import from Shotwell…",
             "Settings",
@@ -7474,9 +7482,6 @@ fn esc_in_the_search_field_empties_it_then_goes_back_as_elsewhere() {
     let all: Vec<ItemId> = library.items.iter().map(|item| item.id).collect();
     library.tags.create("Cars", None, &all[..3]).expect("Cars");
     let (window, root) = small_window(Rc::clone(&library));
-    // Wide enough for the field to open in the header.
-    window.set_default_size(1100, 700);
-    run_for(Duration::from_millis(300));
     // A page with somewhere to go back to: a tag's suggestions.
     choose_in_sidebar(&root, "Cars");
     header_button(&root, "Find suggestions")
@@ -7610,9 +7615,8 @@ fn a_narrow_header_opens_the_search_field_under_its_button_or_shows_nothing() {
     let library = Rc::new(SmallLibrary::new(items_without_favourites(20)));
     let (window, root) = small_window(Rc::clone(&library));
     // Wide enough for the selection's actions beside the header's
-    // controls, the rotate and crop buttons and the two options of the
-    // thumbnails included.
-    window.set_default_size(1180, 700);
+    // controls, the rotate and crop buttons included.
+    window.set_default_size(1100, 700);
     run_for(Duration::from_millis(300));
     let view = shown_timeline(&root);
     let (slot, button) = search_slot(&root);
@@ -7637,7 +7641,7 @@ fn a_narrow_header_opens_the_search_field_under_its_button_or_shows_nothing() {
         "the selection does not widen the window"
     );
 
-    // At 1,180 px, the closed field shows only its button.
+    // At 1,100 px, the closed field shows only its button.
     let field = search_field(&root);
     assert!(!field.is_drawable() && button.is_drawable());
     // At the narrowest, the selection's actions leave too little: nothing
@@ -7645,7 +7649,7 @@ fn a_narrow_header_opens_the_search_field_under_its_button_or_shows_nothing() {
     window.set_default_size(960, 700);
     run_for(Duration::from_millis(300));
     assert!(!field.is_drawable() && !button.is_drawable());
-    window.set_default_size(1180, 700);
+    window.set_default_size(1100, 700);
     run_for(Duration::from_millis(300));
     assert!(!field.is_drawable() && button.is_drawable());
 
@@ -7676,7 +7680,7 @@ fn a_narrow_header_opens_the_search_field_under_its_button_or_shows_nothing() {
     assert!(press_escape_in(&field));
 
     // Wide enough, it opens in place, beside its button.
-    window.set_default_size(1320, 700);
+    window.set_default_size(1240, 700);
     run_for(Duration::from_millis(300));
     assert!(press_shortcut(&window, "<Control>f"));
     run_for(Duration::from_millis(300));

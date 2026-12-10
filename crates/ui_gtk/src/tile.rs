@@ -8,10 +8,11 @@
 //! is drawn in place of the thumbnail, in the same place.
 //!
 //! Over the picture: a video's duration, the check of a selected or
-//! imported item, a favourite's heart and, only when the view's options
-//! ask for them ([`Tile::set_labels`]), the picture's place and its tags
-//! as two chips stacked from the bottom left corner. A grid that never
-//! showed them holds no widget for them.
+//! imported item, a favourite's heart and, only when the main menu's
+//! options ask for them ([`Tile::set_labels`]), the picture's place and its
+//! tags, each an icon and its text, stacked from the bottom right corner,
+//! beside the heart. A grid that never showed them holds no widget for
+//! them.
 
 use std::cell::{Cell, OnceCell, RefCell};
 
@@ -69,10 +70,10 @@ mod imp {
         pub(super) heart: OnceCell<gtk::Image>,
         /// The icon in the middle while the original is missing.
         pub(super) missing: OnceCell<gtk::Image>,
-        /// The chips naming the picture's place and its tags, each made
-        /// when first shown.
-        pub(super) place: OnceCell<gtk::Label>,
-        pub(super) tags: OnceCell<gtk::Label>,
+        /// The chips naming the picture's place and its tags, each an
+        /// icon before its text, made when first shown.
+        pub(super) place: OnceCell<gtk::Box>,
+        pub(super) tags: OnceCell<gtk::Box>,
         /// The video drawn in place of the thumbnail, and the handler that
         /// redraws the tile at each of its frames.
         pub(super) video: RefCell<Option<(gdk::Paintable, glib::SignalHandlerId)>>,
@@ -231,10 +232,10 @@ mod imp {
     }
 
     impl Tile {
-        /// Places the chips shown over `picture`, from its bottom left
-        /// corner up: the tags, then the place. A video's duration stays
-        /// under them; a heart on their row keeps its room. None on a
-        /// picture too narrow or too low.
+        /// Places the chips shown over `picture`, from its bottom right
+        /// corner up: the tags, then the place. The first ends beside the
+        /// heart when there is one; a video's duration stays under them.
+        /// None on a picture too narrow or too low.
         fn allocate_chips(&self, picture: &Rect) {
             let chips = [self.tags.get(), self.place.get()];
             let mut chips = chips
@@ -267,7 +268,8 @@ mod imp {
                 chip.set_child_visible(fits);
                 if fits {
                     let y = bottom - natural.height();
-                    allocate_at(chip, left, y, width, natural.height());
+                    let x = left + room - beside - width;
+                    allocate_at(chip, x, y, width, natural.height());
                     bottom = y - CHIP_GAP;
                     beside = 0;
                 }
@@ -284,6 +286,11 @@ mod imp {
             Some(gsk::Transform::new().translate(&graphene::Point::new(x as f32, y as f32))),
         );
     }
+}
+
+/// The text of a chip, after its icon.
+fn chip_name(chip: &gtk::Box) -> Option<gtk::Label> {
+    chip.last_child().and_downcast()
 }
 
 glib::wrapper! {
@@ -333,28 +340,31 @@ impl Tile {
     /// not: `None` for none.
     pub fn set_labels(&self, place: Option<&str>, tags: Option<&str>) {
         let imp = self.imp();
-        for (chip, class, text) in [
-            (&imp.place, "place-chip", place),
-            (&imp.tags, "tags-chip", tags),
+        // The icons the info card gives a place and tags.
+        for (chip, icon, text) in [
+            (&imp.place, "mark-location-symbolic", place),
+            (&imp.tags, "user-bookmarks-symbolic", tags),
         ] {
             let chip = match (chip.get(), text) {
                 (Some(chip), _) => chip,
                 (None, None) => continue,
                 // Made when first shown.
                 (None, Some(_)) => chip.get_or_init(|| {
-                    let chip = gtk::Label::new(None);
+                    let chip = gtk::Box::new(gtk::Orientation::Horizontal, 3);
                     chip.add_css_class("grid-chip");
-                    chip.add_css_class(class);
-                    chip.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    chip.append(&gtk::Image::from_icon_name(icon));
+                    let name = gtk::Label::new(None);
+                    name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    chip.append(&name);
                     chip.set_visible(false);
                     chip.set_parent(self);
                     chip
                 }),
             };
-            if let Some(text) = text
-                && chip.label() != text
+            if let (Some(text), Some(name)) = (text, chip_name(chip))
+                && name.label() != text
             {
-                chip.set_label(text);
+                name.set_label(text);
                 self.queue_allocate();
             }
             if chip.is_visible() != text.is_some() {
@@ -367,10 +377,11 @@ impl Tile {
     /// The place and the tags shown over the picture, if they are and
     /// they fit.
     pub fn labels(&self) -> (Option<String>, Option<String>) {
-        let shown = |chip: &OnceCell<gtk::Label>| {
+        let shown = |chip: &OnceCell<gtk::Box>| {
             chip.get()
                 .filter(|chip| chip.is_visible() && chip.is_child_visible())
-                .map(|chip| chip.label().to_string())
+                .and_then(chip_name)
+                .map(|name| name.label().to_string())
         };
         (shown(&self.imp().place), shown(&self.imp().tags))
     }

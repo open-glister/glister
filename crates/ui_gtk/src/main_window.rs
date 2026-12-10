@@ -4535,9 +4535,14 @@ pub fn build_with(
         });
     }
     // Tags and places over the pictures: as last chosen once that is
-    // read, then as the header's two options say, which are remembered.
+    // read, then as the main menu's two entries say, which are remembered.
     {
-        let (tags, places) = (header.show_tags.clone(), header.show_places.clone());
+        let option = |name: &str| {
+            let action = gio::SimpleAction::new_stateful(name, None, &false.to_variant());
+            window.add_action(&action);
+            action
+        };
+        let (tags, places) = (option("show-tags"), option("show-places"));
         let (timelines, source) = (timelines.clone(), source.clone());
         let notifications = notifications.clone();
         glib::spawn_future_local(async move {
@@ -4548,20 +4553,24 @@ pub fn build_with(
                     GridLabels::default()
                 }
             };
-            tags.set_active(stored.tags);
-            places.set_active(stored.places);
+            tags.set_state(&stored.tags.to_variant());
+            places.set_state(&stored.places.to_variant());
             for view in &timelines {
                 view.set_labels(stored);
             }
             let stored = Rc::new(Cell::new(stored));
-            for toggle in [&tags, &places] {
+            let on = |action: &gio::SimpleAction| {
+                action.state().and_then(|state| state.get::<bool>()) == Some(true)
+            };
+            for option in [&tags, &places] {
                 let (tags, places) = (tags.clone(), places.clone());
                 let (timelines, source) = (timelines.clone(), source.clone());
                 let (stored, notifications) = (Rc::clone(&stored), notifications.clone());
-                toggle.connect_toggled(move |_| {
+                option.connect_activate(move |option, _| {
+                    option.set_state(&(!on(option)).to_variant());
                     let labels = GridLabels {
-                        tags: tags.is_active(),
-                        places: places.is_active(),
+                        tags: on(&tags),
+                        places: on(&places),
                     };
                     for view in &timelines {
                         view.set_labels(labels);
