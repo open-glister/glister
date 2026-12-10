@@ -8,7 +8,7 @@
 //!   organised (`library_settings`); how many processors background work
 //!   uses (`background_settings`).
 //! - **Browsing**: whether videos play on hover; the viewer's blurred
-//!   fill.
+//!   fill; how much of the world the map of a picture's place shows.
 //! - **Export**: whether shared copies leave without their location,
 //!   whether exported copies carry no metadata, and whether they list
 //!   tags.
@@ -23,7 +23,10 @@
 //! closed: its settings tell the main window their values as soon as they
 //! are read.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gtk::{gio, glib, prelude::*};
 
@@ -35,7 +38,7 @@ use crate::{
     people_pages::{PeopleContext, scan_text},
     people_source::ScanStatus,
     rescaling_settings::{RescalingCard, rescaling_card},
-    source::{LibrarySource, LocalFuture},
+    source::{LibrarySource, LocalFuture, PlaceMap},
     video_rescaling_settings::video_rescaling_card,
 };
 
@@ -440,6 +443,80 @@ fn viewer_card(
     )
 }
 
+/// What Settings calls the choices of [`PlaceMap::ALL`], in that order.
+const PLACE_MAPS: [&str; 4] = [
+    "The whole world",
+    "3,000 km across",
+    "2,000 km across",
+    "1,000 km across",
+];
+
+/// The places card: how much of the world the map among a picture's
+/// facts shows, in a list; `shown` is told the choice once read, and each
+/// time it changes. A choice shows at once, and the list goes back to
+/// the one before if it cannot be stored.
+fn place_map_card(
+    source: &Rc<dyn LibrarySource>,
+    notifications: &Notifications,
+    shown: impl Fn(PlaceMap) + 'static,
+) -> gtk::Box {
+    const TITLE: &str = "Map of a picture's place";
+    let position = |map: PlaceMap| {
+        PlaceMap::ALL
+            .iter()
+            .position(|choice| *choice == map)
+            .unwrap_or(0) as u32
+    };
+    let label = gtk::Label::new(Some(TITLE));
+    label.add_css_class("settings-title");
+    label.set_xalign(0.0);
+    label.set_hexpand(true);
+    let choices = gtk::DropDown::from_strings(&PLACE_MAPS);
+    choices.set_valign(gtk::Align::Center);
+    choices.update_property(&[gtk::accessible::Property::Label(TITLE)]);
+    choices.set_sensitive(false);
+    let card = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    card.append(&label);
+    card.append(&choices);
+
+    let read = source.place_map();
+    let (source, notifications) = (Rc::clone(source), notifications.clone());
+    glib::spawn_future_local(async move {
+        // Unread, the whole world, as in a new library.
+        let map = read.await.unwrap_or_default();
+        choices.set_selected(position(map));
+        choices.set_sensitive(true);
+        shown(map);
+        let (stored, shown) = (Rc::new(Cell::new(map)), Rc::new(shown));
+        choices.connect_selected_notify(move |choices| {
+            let Some(&map) = PlaceMap::ALL.get(choices.selected() as usize) else {
+                return;
+            };
+            if map == stored.get() {
+                return;
+            }
+            glister_profiler::profile!("settings: map of a place {map:?}");
+            let previous = stored.replace(map);
+            shown(map);
+            let write = source.set_place_map(map);
+            let (choices, stored) = (choices.downgrade(), Rc::clone(&stored));
+            let (shown, notifications) = (Rc::clone(&shown), notifications.clone());
+            glib::spawn_future_local(async move {
+                if let Err(error) = write.await {
+                    notifications.show(&error);
+                    // Back to what the library holds.
+                    stored.set(previous);
+                    shown(previous);
+                    if let Some(choices) = choices.upgrade() {
+                        choices.set_selected(position(previous));
+                    }
+                }
+            });
+        });
+    });
+    card
+}
+
 /// The location card: whether exported copies, and those sent by e-mail
 /// or opened in another application, leave without their location;
 /// `changed` is told its value once read, and each time it changes.
@@ -542,7 +619,9 @@ impl SettingsWindow {
     /// whether shared copies leave without their location, and
     /// `all_metadata` whether exported copies carry no metadata, once read
     /// and on each change; `suggestions` whether tag suggestions are on,
-    /// likewise. Without `people`, Recognition has no People card.
+    /// likewise; `place_map` how much of the world the map of a picture's
+    /// place shows, likewise. Without `people`, Recognition has no People
+    /// card.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         parent: &gtk::Window,
@@ -556,6 +635,7 @@ impl SettingsWindow {
         location: impl Fn(bool) + 'static,
         all_metadata: impl Fn(bool) + 'static,
         suggestions: impl Fn(bool) + 'static,
+        place_map: impl Fn(PlaceMap) + 'static,
     ) -> Rc<Self> {
         // Each told once, from its tab: shared so that the loop over the
         // tabs can hand them over.
@@ -566,6 +646,8 @@ impl SettingsWindow {
             shared(all_metadata),
             shared(suggestions),
         );
+        // Told from the one tab that has its card.
+        let mut place_map = Some(place_map);
         let (row, switch) = switch_row("Recognise people");
         let status = gtk::Label::new(None);
         status.add_css_class("scan-status");
@@ -618,6 +700,12 @@ impl SettingsWindow {
                         "Viewer",
                         &[viewer_card(&source, notifications, forward(&blurred)).upcast_ref()],
                     ));
+                    if let Some(place_map) = place_map.take() {
+                        content.append(&section(
+                            "Places",
+                            &[place_map_card(&source, notifications, place_map).upcast_ref()],
+                        ));
+                    }
                 }
                 Tab::Export => {
                     content.append(&section(

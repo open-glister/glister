@@ -42,11 +42,11 @@ use glister_ui_gtk::source::{
     FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles,
     GridLabels, HeavyItem, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, ItemLabels,
     LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail, OrganiseProgress,
-    OrganiseReport, PhotoEditor, PhotoRescaling, PlaceChoice, PlacesChanged, Position, Relinked,
-    RemovedDuplicates, Rotated, ScannedFile, SelectionPlaces, ShotwellLibrary, ShotwellSearch,
-    ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredEye, StoredOrientation,
-    StoredPlace, Tag, TagId, TagPlacement, TagsMoved, TimelineItem, Turn, VideoEdit,
-    VideoRescaling,
+    OrganiseReport, PhotoEditor, PhotoRescaling, PlaceChoice, PlaceMap, PlacesChanged, Position,
+    Relinked, RemovedDuplicates, Rotated, ScannedFile, SelectionPlaces, ShotwellLibrary,
+    ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredEye,
+    StoredOrientation, StoredPlace, Tag, TagId, TagPlacement, TagsMoved, TimelineItem, Turn,
+    VideoEdit, VideoRescaling,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -1916,6 +1916,31 @@ impl LibrarySource for StoreSource {
         let write = self
             .library
             .run(move |opened| opened.store.set_grid_labels(labels.tags, labels.places));
+        Box::pin(async move {
+            write
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot store the setting: {error}"))
+        })
+    }
+
+    fn place_map(&self) -> LocalFuture<Result<PlaceMap, String>> {
+        let read = self.library.run(|opened| opened.store.place_map_width_km());
+        Box::pin(async move {
+            read.recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                // The library holds no width the map does not offer.
+                .map(|width| PlaceMap::with_width_km(width).unwrap_or_default())
+                .map_err(|error| format!("Cannot read the settings: {error}"))
+        })
+    }
+
+    fn set_place_map(&self, map: PlaceMap) -> LocalFuture<Result<(), String>> {
+        let write = self
+            .library
+            .run(move |opened| opened.store.set_place_map_width_km(map.width_km()));
         Box::pin(async move {
             write
                 .recv()

@@ -16,7 +16,7 @@ use gtk::{gdk, glib, prelude::*};
 use crate::{
     glass::GlassPopover,
     item_facts::ItemFacts,
-    source::{ItemDetails, ItemId, LibrarySource, TimelineItem},
+    source::{ItemDetails, ItemId, LibrarySource, PlaceMap, TimelineItem},
 };
 
 /// How long the pointer rests on a thumbnail before its card appears.
@@ -91,6 +91,11 @@ impl HoverCard {
             }
         });
         self.request.replace(Some(request));
+    }
+
+    /// How much of the world the map of a picture's place shows.
+    pub fn set_place_map(&self, shown: PlaceMap) {
+        self.facts.set_place_map(shown);
     }
 
     /// The item whose card is shown or about to be.

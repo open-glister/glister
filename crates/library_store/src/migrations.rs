@@ -19,7 +19,7 @@ use crate::{
     StoreError, StoreResult,
     schema::{
         SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
-        SCHEMA_V7_SQL, SCHEMA_V8_SQL,
+        SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL,
     },
 };
 
@@ -81,6 +81,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V8_SQL,
         then: None,
     },
+    Migration {
+        version: 9,
+        description: "a closer map of a picture's place",
+        sql: SCHEMA_V9_SQL,
+        then: None,
+    },
 ];
 
 /// Migration 5, after its SQL: each photo's theme in `photo_themes`, 384
@@ -124,7 +130,7 @@ fn themes_in_bytes(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
     transaction.execute_batch("DROP TABLE photo_themes;")
 }
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 8;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 9;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -498,6 +504,22 @@ mod tests {
         assert_eq!(store.grid_labels(), Ok((false, false)));
         store.set_grid_labels(false, true).expect("places on");
         assert_eq!(store.grid_labels(), Ok((false, true)));
+    }
+
+    #[test]
+    fn a_version_8_library_upgrades_with_a_map_of_the_whole_world() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 8).expect("version 8");
+        connection
+            .execute("UPDATE preferences SET grid_places = 1", [])
+            .expect("a choice made before");
+        let mut store = crate::LibraryStore::from_connection(connection, None).expect("upgrade");
+
+        assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
+        assert_eq!(store.grid_labels(), Ok((false, true)));
+        assert_eq!(store.place_map_width_km(), Ok(None));
+        store.set_place_map_width_km(Some(2000)).expect("closer");
+        assert_eq!(store.place_map_width_km(), Ok(Some(2000)));
     }
 
     #[test]

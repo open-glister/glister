@@ -31,7 +31,7 @@ use crate::source::{
     FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, GridLabels, HeavyItem,
     ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, ItemLabels,
     LibraryChange, LibrarySource, LocalDateTime, LocalFuture, MediaKind, OrganiseProgress,
-    OrganiseReport, PhotoEditor, PhotoRescaling, PlaceChoice, PlacesChanged, Position,
+    OrganiseReport, PhotoEditor, PhotoRescaling, PlaceChoice, PlaceMap, PlacesChanged, Position,
     RemovedDuplicates, Rotated, SelectionPlaces, ShotwellSearch, ShrinkProgress, ShrinkReport,
     StoredDate, StoredEdits, StoredEye, StoredOrientation, StoredPlace, Tag, TagId, TagsMoved,
     TimelineItem, Turn, VideoEdit, VideoRescaling,
@@ -501,6 +501,7 @@ pub struct DemoSource {
     /// Whether a person's page opens on their faces, for this run only.
     person_page_faces: Cell<bool>,
     grid_labels: Cell<GridLabels>,
+    place_map: Cell<PlaceMap>,
     /// How photos are shrunk, for this run only.
     photo_rescaling: Cell<PhotoRescaling>,
     /// How videos are re-encoded, for this run only.
@@ -789,6 +790,7 @@ impl DemoSource {
             events: std::cell::OnceCell::new(),
             person_page_faces: Cell::new(false),
             grid_labels: Cell::default(),
+            place_map: Cell::default(),
             photo_rescaling: Cell::default(),
             video_rescaling: Cell::default(),
             albums: MemoryAlbums::default(),
@@ -1045,6 +1047,15 @@ impl LibrarySource for DemoSource {
 
     fn set_grid_labels(&self, labels: GridLabels) -> LocalFuture<Result<(), String>> {
         self.grid_labels.set(labels);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn place_map(&self) -> LocalFuture<Result<PlaceMap, String>> {
+        Box::pin(std::future::ready(Ok(self.place_map.get())))
+    }
+
+    fn set_place_map(&self, map: PlaceMap) -> LocalFuture<Result<(), String>> {
+        self.place_map.set(map);
         Box::pin(std::future::ready(Ok(())))
     }
 

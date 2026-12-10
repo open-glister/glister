@@ -171,8 +171,8 @@ land in the text's colour, faint, and a dot in the accent colour. No tiles, no n
 
 The outline is Natural Earth's 1:110m land (`ne_110m_land`, release 5.1.2), which is in
 the public domain: 127 polygons, 5,015 points once each ring's closing point is dropped.
-`cargo xtask fetch-outline` downloads the pinned file into `places/`, checks its SHA-256
-and writes `crates/places/data/land-110m.bin`, 20,318 bytes (layout in
+`cargo xtask fetch-outline` downloads the pinned files into `places/`, checks their
+SHA-256 and writes `crates/places/data/land-110m.bin`, 20,318 bytes (layout in
 `crates/places/src/outline.rs`: 16-bit longitudes and latitudes, a step of about 600 m).
 Unlike the place index, that file is committed and built into the executable, so there
 is no file to find or read while the application runs, and the command only serves to
@@ -194,6 +194,48 @@ Two parts, so that a larger map (#145) can use them without the facts' card:
   size of map scales (`land`, `ground`, `map_point`), and the small widget that draws
   it with its dot (`WorldMap`). The path is made once, by the first map drawn (about
   0.5 ms), and filled as vectors: it is as sharp at any scale factor.
+
+### A closer view
+
+Issue #154. For someone whose pictures were all taken in one part of the world, the
+whole world says little. Settings → Browsing, "Map of a picture's place", offers "The
+whole world" (the default) and three closer views with the place in their middle:
+"3,000 km across", "2,000 km across" and "1,000 km across". The map keeps its shape,
+about twice as wide as high, so the widest shows 1,500 km to the west and to the east of
+the place and 730 km to its north and to its south. The choice is kept in the library
+(`preferences.place_map_width_km`, 0 for the world) and the card and the inspector
+follow it at once.
+
+At these scales the 1:110m outline is a handful of straight lines, so the closer views
+draw Natural Earth's 1:50m land (`ne_50m_land`, same
+release): 1,422 rings, 59,247 points, 239,834 bytes as `crates/places/data/land-50m.bin`,
+made by the same command and built in the same way (`Outline::detailed`). Land only:
+borders, rivers and towns are #145's.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `ne_50m_land.geojson` | 1,636,166 B | `e874b27a51d146452be360cafb3cc50c86001074a67d534113e6534682f9826b` |
+
+How it is drawn (`world_map.rs`, `land_around` and `reach`):
+
+- Not in Equal Earth, which slants and flattens a small part of the world away from the
+  equator and the Greenwich meridian. A closer view draws longitudes and latitudes
+  straight: a degree of latitude is 111 km everywhere, and a degree of longitude as long
+  as it is at the place. Distances are true at the place and along its meridian; at the
+  top and bottom of the widest view, widths are about 15 % off at the latitude of Paris
+  and 20 % at Oslo's, less in the closer ones.
+- Only what the view can show is kept: of the points that follow one another beyond the
+  same edge of the view, the first and the last. The line between them stays beyond that
+  edge, so the land in view is unchanged, and the path holds a few hundred to a few
+  thousand points instead of 59,247. It is made once for a place, when its map is first
+  drawn.
+- Past 180° the land goes on: the outline is drawn again a turn of the world away when
+  the view looks past it (Fiji shows Samoa). Past a pole there is only ground. Nearer a
+  pole than 80° the land is drawn as wide as at 80°, where a degree of longitude would
+  otherwise stretch without end: at a pole the view is a band of the land around it, not
+  a true picture.
+- A place far inland in the closest view is a dot on plain land, and one far at sea a dot
+  on plain ground: true, and the reason the choice is the user's.
 
 ## Licence and attribution
 

@@ -99,7 +99,7 @@ use crate::{
     slideshow::{self, Controls, Slideshow},
     source::{
         Colours, Crop, ItemId, LibrarySource, LocalDateTime, LocalFuture, MediaKind, NoThumbnail,
-        PhotoEditor, StoredEye, TimelineItem, Turn,
+        PhotoEditor, PlaceMap, StoredEye, TimelineItem, Turn,
     },
     thumbnails::{self, ThumbnailCache},
     tile::Tile,
@@ -2021,6 +2021,12 @@ impl Viewer {
                 self.motion.hide();
             }
         }
+    }
+
+    /// How much of the world the inspector's map of a picture's place
+    /// shows.
+    pub fn set_place_map(&self, shown: PlaceMap) {
+        self.facts.set_place_map(shown);
     }
 
     /// Whether pictures are surrounded by their blurred fill, or by the

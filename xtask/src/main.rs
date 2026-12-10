@@ -14,8 +14,8 @@
 //!   the public-domain face test photos into `test-images/faces/`.
 //! - `fetch-places` — download the pinned GeoNames files into `places/` and
 //!   build the place index `places/places.bin`.
-//! - `fetch-outline` — download the pinned Natural Earth land file into
-//!   `places/` and write the world outline built into `glister-places`.
+//! - `fetch-outline` — download the pinned Natural Earth land files into
+//!   `places/` and write the outlines built into `glister-places`.
 //! - `crate-notices FILE` — write the licences and notices of the Rust
 //!   crates built into the executables, for the package.
 
@@ -48,8 +48,8 @@ Commands:
                  (test-images/faces/), checking their SHA-256
   fetch-places   Download the GeoNames files (places/), checking their
                  SHA-256, and build the place index places/places.bin
-  fetch-outline  Download the Natural Earth land file (places/), checking
-                 its SHA-256, and write the world outline that
+  fetch-outline  Download the Natural Earth land files (places/), checking
+                 their SHA-256, and write the outlines that
                  glister-places is built with (already in the repository)
   crate-notices FILE
                  Write the licences and notices of the Rust crates built

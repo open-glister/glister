@@ -4,14 +4,14 @@
 //! The facts about one item, as the hover card and the viewer's inspector
 //! show them: the capture date in large type, the time and how long ago,
 //! the capture-mode badges, the camera and its exposure, the place (its
-//! name over its coordinates, and a dot on a map of the world), the tags
-//! and the picture's size. Both show the same.
+//! name over its coordinates, and a dot on a map of the world or of the
+//! land around it), the tags and the picture's size. Both show the same.
 
 use gtk::prelude::*;
 
 use crate::{
     days, format,
-    source::{BadgeKind, ItemDetails, MediaKind, TimelineItem},
+    source::{BadgeKind, ItemDetails, MediaKind, PlaceMap, TimelineItem},
     world_map::WorldMap,
 };
 
@@ -150,6 +150,11 @@ impl ItemFacts {
             tags,
             footer,
         }
+    }
+
+    /// How much of the world the map of the place shows.
+    pub fn set_place_map(&self, shown: PlaceMap) {
+        self.map.set_shown(shown);
     }
 
     /// Shows the facts of `item`.

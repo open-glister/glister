@@ -37,7 +37,7 @@ use crate::{
         FoundFiles, FractionRect, GridLabels, HeavyItem, ImportBatch, ImportFrom, ImportReport,
         ImportStep, ItemDetails, ItemId, ItemLabels, LibraryChange, LibrarySource, LocalDateTime,
         LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling,
-        PlaceChoice, PlacesChanged, Position, RemovedDuplicates, Rotated, ScannedFile,
+        PlaceChoice, PlaceMap, PlacesChanged, Position, RemovedDuplicates, Rotated, ScannedFile,
         SelectionPlaces, ShotwellLibrary, ShotwellSearch, ShownEye, ShrinkProgress, ShrinkReport,
         StoredDate, StoredEdits, StoredEye, StoredOrientation, StoredPlace, Tag, TagId, TagsMoved,
         TimelineItem, Turn, VideoEdit, VideoRescaling,
@@ -117,6 +117,7 @@ struct SmallLibrary {
     background_usage: Cell<crate::source::BackgroundUsage>,
     person_page_faces: Cell<bool>,
     grid_labels: Cell<GridLabels>,
+    place_map: Cell<PlaceMap>,
     /// The items each call of `labels` asked for.
     labels_asked: RefCell<Vec<Vec<ItemId>>>,
     shotwell: Option<ShotwellLibrary>,
@@ -256,6 +257,7 @@ impl SmallLibrary {
             background_usage: Cell::default(),
             person_page_faces: Cell::new(false),
             grid_labels: Cell::default(),
+            place_map: Cell::default(),
             labels_asked: RefCell::default(),
             shotwell: None,
             shotwell_items: Vec::new(),
@@ -781,6 +783,15 @@ impl LibrarySource for SmallLibrary {
 
     fn set_grid_labels(&self, labels: GridLabels) -> LocalFuture<Result<(), String>> {
         self.grid_labels.set(labels);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn place_map(&self) -> LocalFuture<Result<PlaceMap, String>> {
+        Box::pin(std::future::ready(Ok(self.place_map.get())))
+    }
+
+    fn set_place_map(&self, map: PlaceMap) -> LocalFuture<Result<(), String>> {
+        self.place_map.set(map);
         Box::pin(std::future::ready(Ok(())))
     }
 
@@ -2930,6 +2941,69 @@ fn the_blurred_fill_is_a_setting_on_by_default_even_without_people() {
     run_for(Duration::from_millis(50));
 }
 
+/// The list of Settings → Browsing that chooses the map of a place.
+fn place_map_choices(settings: &gtk::Widget) -> gtk::DropDown {
+    descendants::<gtk::DropDown>(settings)
+        .into_iter()
+        .find(|choices| {
+            choices.is_drawable()
+                && choices
+                    .parent()
+                    .is_some_and(|row| label_shown(&row, "Map of a picture's place"))
+        })
+        .expect("the list")
+}
+
+#[gtk::test]
+fn the_map_of_a_place_is_a_setting_the_whole_world_by_default() {
+    crate::style::install();
+    let app = test_application();
+    let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
+    let window = crate::main_window::build(&app, library.clone(), None, None, None);
+    window.present();
+    run_for(Duration::from_millis(200));
+    let choices = place_map_choices(&open_settings(&window, Tab::Browsing));
+    assert!(choices.is_sensitive());
+    assert_eq!(choices.selected(), 0);
+    let names: Vec<String> = (0..4)
+        .filter_map(|index| {
+            choices
+                .model()?
+                .item(index)?
+                .downcast::<gtk::StringObject>()
+                .ok()
+        })
+        .map(|name| name.string().to_string())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "The whole world",
+            "3,000 km across",
+            "2,000 km across",
+            "1,000 km across"
+        ]
+    );
+
+    choices.set_selected(3);
+    run_for(Duration::from_millis(100));
+    assert_eq!(library.place_map.get(), PlaceMap::Across1000, "stored");
+    window.close();
+    run_for(Duration::from_millis(50));
+
+    // The next window opens on the choice.
+    let window = crate::main_window::build(&app, library.clone(), None, None, None);
+    window.present();
+    run_for(Duration::from_millis(200));
+    let choices = place_map_choices(&open_settings(&window, Tab::Browsing));
+    assert_eq!(choices.selected(), 3);
+    choices.set_selected(0);
+    run_for(Duration::from_millis(100));
+    assert_eq!(library.place_map.get(), PlaceMap::World);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
 #[gtk::test]
 fn tags_in_exported_copies_are_a_setting_off_by_default() {
     crate::style::install();
@@ -3911,6 +3985,79 @@ fn the_card_and_the_inspector_name_the_place_when_there_is_one() {
     run_for(Duration::from_millis(100));
     assert!(!place_named(&root));
     assert!(map_shown(&root).is_none());
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_closer_map_has_the_place_in_its_middle_in_the_card_and_the_inspector() {
+    use crate::world_map::{WorldMap, map_point};
+
+    // A closer view was chosen before.
+    let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
+    library.place_map.set(PlaceMap::Across2000);
+    let (window, root) = small_window(library.clone());
+    window.set_default_size(1100, 700);
+    run_for(Duration::from_millis(200));
+    let view = shown_timeline(&root);
+    let items = view.items();
+    let (placed, position) = photos(&view)
+        .into_iter()
+        .find_map(|index| Some((index, details_for(&items[index as usize]).position?)))
+        .expect("a photo with a position");
+    // Where the map under `root` has its dot, as fractions of its width
+    // and height.
+    let dot = |root: &gtk::Widget| {
+        let map = descendants::<WorldMap>(root)
+            .into_iter()
+            .find(|map| map.is_drawable())
+            .expect("the map");
+        let (x, y) = map.dot_centre().expect("the dot");
+        (x / map.width() as f32, y / map.height() as f32)
+    };
+    let in_the_middle = |(x, y): (f32, f32)| (x - 0.5).abs() < 1e-4 && (y - 0.5).abs() < 1e-4;
+
+    // The hover card.
+    let card = descendants::<gtk::Popover>(view.upcast_ref())
+        .into_iter()
+        .find(|popover| popover.has_css_class("hover-card-popover"))
+        .expect("the hover card");
+    let motion = controller::<gtk::EventControllerMotion>(&view, |_| true);
+    let (x, y) = tile_centre(&view, placed as usize);
+    click(&view, placed as usize, NONE);
+    motion.emit_by_name::<()>("motion", &[&f64::from(x), &f64::from(y)]);
+    run_for(Duration::from_millis(500));
+    assert!(card.is_visible());
+    assert!(in_the_middle(dot(card.upcast_ref())));
+
+    // The viewer's inspector.
+    view.emit_by_name::<()>("item-activated", &[&placed]);
+    run_for(Duration::from_millis(100));
+    descendants::<gtk::ToggleButton>(&root)
+        .into_iter()
+        .find(|button| button.tooltip_text().as_deref() == Some("Information"))
+        .expect("the info toggle")
+        .set_active(true);
+    run_for(Duration::from_millis(100));
+    assert!(in_the_middle(dot(&root)));
+
+    // Settings says so, and the inspector follows another choice at once:
+    // the world, with the dot where the place is in it.
+    let choices = place_map_choices(&open_settings(&window, Tab::Browsing));
+    assert_eq!(choices.selected(), 2);
+    choices.set_selected(0);
+    run_for(Duration::from_millis(100));
+    assert_eq!(library.place_map.get(), PlaceMap::World);
+    let (x, y) = dot(&root);
+    let (world_x, world_y) = map_point(position.latitude, position.longitude);
+    assert!(!in_the_middle((x, y)));
+    assert!((x - world_x).abs() < 1e-3, "{x} for {world_x}");
+    // The map is as high as the world, to a pixel.
+    assert!((y - world_y * crate::world_map::ASPECT as f32).abs() < 0.01);
+    choices.set_selected(1);
+    run_for(Duration::from_millis(100));
+    assert_eq!(library.place_map.get(), PlaceMap::Across3000);
+    assert!(in_the_middle(dot(&root)));
     window.close();
     run_for(Duration::from_millis(50));
 }

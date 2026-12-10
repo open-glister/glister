@@ -147,6 +147,20 @@ fn the_grid_is_bare_until_tags_or_places_are_turned_on() {
 }
 
 #[test]
+fn the_map_of_a_place_shows_the_world_until_a_closer_view_is_chosen() {
+    let mut store = LibraryStore::open_in_memory().expect("store");
+    assert_eq!(store.place_map_width_km(), Ok(None));
+    for width in [Some(1000), Some(2000), Some(3000), None] {
+        store.set_place_map_width_km(width).expect("stored");
+        assert_eq!(store.place_map_width_km(), Ok(width));
+    }
+    // A width the map does not offer is refused, and the choice kept.
+    store.set_place_map_width_km(Some(3000)).expect("stored");
+    assert!(store.set_place_map_width_km(Some(1500)).is_err());
+    assert_eq!(store.place_map_width_km(), Ok(Some(3000)));
+}
+
+#[test]
 fn a_library_file_uses_wal_and_reopens() {
     let folder = std::env::temp_dir().join(format!("glister-store-{}", std::process::id()));
     let path = folder.join("nested").join("library.sqlite");

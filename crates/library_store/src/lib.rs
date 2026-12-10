@@ -449,6 +449,27 @@ impl LibraryStore {
         )?;
         Ok(())
     }
+
+    /// How many kilometres across the map among a picture's facts shows,
+    /// around the place: 1,000, 2,000 or 3,000. `None`, as in a new
+    /// library, for the whole world.
+    pub fn place_map_width_km(&self) -> StoreResult<Option<u32>> {
+        let radius: u32 =
+            self.connection
+                .query_row("SELECT place_map_width_km FROM preferences", [], |row| {
+                    row.get(0)
+                })?;
+        Ok((radius != 0).then_some(radius))
+    }
+
+    /// Fails on a width the map does not offer.
+    pub fn set_place_map_width_km(&mut self, width_km: Option<u32>) -> StoreResult<()> {
+        self.connection.execute(
+            "UPDATE preferences SET place_map_width_km = ?1",
+            [width_km.unwrap_or(0)],
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

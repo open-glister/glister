@@ -65,7 +65,7 @@ use crate::{
     shortcuts::{self, Command, Scope},
     source::{
         GridLabels, ItemId, ItemLabels, LibrarySource, LocalDateTime, LocalFuture, MediaKind,
-        NoThumbnail, TimelineItem,
+        NoThumbnail, PlaceMap, TimelineItem,
     },
     thumbnails::{self, ThumbnailCache},
     tile::Tile,
@@ -861,6 +861,14 @@ impl TimelineView {
             .set(glister_profiler::ProfileScope::start());
         self.end_hover();
         self.queue_allocate();
+    }
+
+    /// How much of the world the hover card's map of a picture's place
+    /// shows.
+    pub fn set_place_map(&self, shown: PlaceMap) {
+        if let Some(card) = self.imp().hover_card.get() {
+            card.set_place_map(shown);
+        }
     }
 
     /// Shows the pictures' tags, their places, both or neither over the

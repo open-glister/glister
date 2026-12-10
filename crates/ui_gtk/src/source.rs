@@ -771,6 +771,46 @@ impl GridLabels {
     }
 }
 
+/// How much of the world the map of a picture's place shows: all of it
+/// unless the user asks for a closer view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlaceMap {
+    #[default]
+    World,
+    /// The place in the middle of a map 3,000 km across: what lies within
+    /// 1,500 km to its west and to its east, and half as far to its north
+    /// and to its south.
+    Across3000,
+    Across2000,
+    Across1000,
+}
+
+impl PlaceMap {
+    /// Every choice, the widest first.
+    pub const ALL: [Self; 4] = [
+        Self::World,
+        Self::Across3000,
+        Self::Across2000,
+        Self::Across1000,
+    ];
+
+    /// How many kilometres across the map shows; `None` for the whole
+    /// world.
+    pub fn width_km(self) -> Option<u32> {
+        match self {
+            Self::World => None,
+            Self::Across3000 => Some(3000),
+            Self::Across2000 => Some(2000),
+            Self::Across1000 => Some(1000),
+        }
+    }
+
+    /// The choice that shows `width_km` across, the whole world for none.
+    pub fn with_width_km(width_km: Option<u32>) -> Option<Self> {
+        Self::ALL.into_iter().find(|map| map.width_km() == width_km)
+    }
+}
+
 /// Why an item has no thumbnail.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoThumbnail {
@@ -1292,6 +1332,11 @@ pub trait LibrarySource {
     fn grid_labels(&self) -> LocalFuture<Result<GridLabels, String>>;
 
     fn set_grid_labels(&self, labels: GridLabels) -> LocalFuture<Result<(), String>>;
+
+    /// How much of the world the map of a picture's place shows.
+    fn place_map(&self) -> LocalFuture<Result<PlaceMap, String>>;
+
+    fn set_place_map(&self, map: PlaceMap) -> LocalFuture<Result<(), String>>;
 
     /// Whether there is a Shotwell library on this computer, and what it
     /// holds.

@@ -2421,6 +2421,42 @@
   `the_viewer_sets_the_date_and_time_of_its_picture` fails on the laptop in power-saver
   (the viewer's header hides after its second before the test reads its title), on the
   parent commit too; it passes in the gate.
+- 2026-12-10: the map among a picture's facts can show the land around the place rather
+  than the whole world (#154, maintainer's request; `docs/places.md`, "A closer view").
+  Settings → Browsing → Places, "Map of a picture's place": "The whole world" (the
+  default), "3,000 km across", "2,000 km across" or "1,000 km across", kept in the library
+  (migration 9: `place_map_width_km` in `preferences`); the hover cards and the viewer's
+  inspector follow at once. The maintainer spoke of a radius of 500 to 1,500 km: the
+  choices are those, named by the width shown, because the map is half as high as wide
+  and "within 1,500 km" would be false to the north and south. A closer view has the
+  place in its middle, in a rounded rectangle, with longitudes and latitudes straight
+  and true to scale at the place (Equal Earth slants a small part of the world).
+  The 1:110m outline is too coarse for it, so Natural Earth's 1:50m land is built in
+  too: 239,834 bytes (`crates/places/data/land-50m.bin`), made by `cargo xtask
+  fetch-outline` from the pinned, checksummed file, which now reads its one
+  MultiPolygon. Land only; borders, rivers and towns are #145's.
+  Edges: past 180° the land goes on (Fiji shows Vanua Levu and Vanuatu); past a pole
+  there is only ground (the South Pole is land above, ground below); nearer a pole than
+  80° the land is drawn as wide as at 80°. A place far inland in the closest view is a
+  dot on plain land (Prague at 1,000 km), until #145 draws borders.
+  Measured under Xvfb, `--demo`, power-saver on AC, load average 3.8–8.8 from other
+  jobs, parent commit against this one, six runs of seven cards each, interleaved: the
+  first card shown 491–611 ms after the pointer came to rest before and 482–528 ms
+  after, the others 355–360 ms before and 355–361 ms after (the delay is 350 ms); with a
+  closer view, 374–523 ms and 355–363 ms. New landmark `world map: N points around the
+  place laid out`: once for each place shown, in the card's first frame, 0.41–0.75 ms
+  (1.13 once) for 45 to 1,647 points of the outline's 59,247, nearly all of it reading
+  the outline through; filling them takes 0.1–0.9 ms at 2×, against 1.3 ms for the
+  world's (cairo, same conditions). Looked at enlarged, light and dark, at each choice,
+  in Brittany, Prague, Tokyo, Fiji, the North Cape, Svalbard and both poles.
+  Tests: `a_closer_map_has_the_place_in_its_middle_in_the_card_and_the_inspector`,
+  `the_map_of_a_place_is_a_setting_the_whole_world_by_default`, the land around Paris,
+  across 180° and at the poles (`world_map.rs`), the detailed outline, the preference,
+  the upgrade from version 8.
+  Review (gpt-6.2-astra, high, one round, for the migration): one finding, declined: two
+  choices made in a row while the library is busy, the first failing to be stored and
+  the second stored, leave the list and the maps on the choice before both until the
+  next start; the processors' slider has the same limit, and it takes a failed write.
 
 - 2026-12-10: Auto crops a scanned print to its picture, without border, and levels it
   (#121, `crates/edits/src/framing.rs`, `crop_mode.rs`, `shortcuts.rs`). The print's rule of

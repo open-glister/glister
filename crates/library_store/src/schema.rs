@@ -631,6 +631,13 @@ ALTER TABLE preferences ADD COLUMN grid_tags INTEGER NOT NULL DEFAULT 0 CHECK (g
 ALTER TABLE preferences ADD COLUMN grid_places INTEGER NOT NULL DEFAULT 0 CHECK (grid_places IN (0, 1));
 "#;
 
+/// Migration 9: how much of the world the map of a picture's place shows.
+pub(crate) const SCHEMA_V9_SQL: &str = r#"
+-- How many kilometres across the map among a picture's facts shows,
+-- around the place: 0 (the default) for the whole world.
+ALTER TABLE preferences ADD COLUMN place_map_width_km INTEGER NOT NULL DEFAULT 0 CHECK (place_map_width_km IN (0, 1000, 2000, 3000));
+"#;
+
 /// Migration 2: the edits made in Glister (`crate::photo_edits`).
 pub(crate) const SCHEMA_V2_SQL: &str = r#"
 -- A photo's edits made in Glister, in the form Shotwell stores its own

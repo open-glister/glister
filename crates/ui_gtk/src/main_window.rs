@@ -123,8 +123,8 @@ use crate::{
     sidebar::{Destination, DropPlace, Folder, Sidebar},
     source::{
         Album, AlbumId, Colours, Crop, DeletedTag, Event, EventId, GridLabels, HeavyKind,
-        ImportFrom, ItemId, LibraryChange, LibrarySource, LocalFuture, MediaKind, StoredEye, Tag,
-        TagId, TimelineItem, Turn, VideoEdit,
+        ImportFrom, ItemId, LibraryChange, LibrarySource, LocalFuture, MediaKind, PlaceMap,
+        StoredEye, Tag, TagId, TimelineItem, Turn, VideoEdit,
     },
     timeline_view::TimelineView,
     trash,
@@ -1856,6 +1856,19 @@ impl Navigation {
         {
             view.labels_changed();
         }
+    }
+
+    /// The hover cards and the viewer's inspector show so much of the
+    /// world on the map of a picture's place.
+    fn set_place_map(&self, shown: PlaceMap) {
+        let person = self.people.as_ref().map(|people| &people.person.timeline);
+        for view in [Some(&self.photos), Some(&self.collection.timeline), person]
+            .into_iter()
+            .flatten()
+        {
+            view.set_place_map(shown);
+        }
+        self.viewer.set_place_map(shown);
     }
 
     /// The place of `ids` changed: the places over the pictures and the
@@ -4160,6 +4173,14 @@ pub fn build_with(
                     if let Page::Tag(tag) | Page::TagSuggestions(tag) = navigation.current.get() {
                         navigation.show(Page::Tag(tag));
                     }
+                }
+            }
+        },
+        {
+            let weak = Rc::downgrade(&navigation);
+            move |shown| {
+                if let Some(navigation) = weak.upgrade() {
+                    navigation.set_place_map(shown);
                 }
             }
         },

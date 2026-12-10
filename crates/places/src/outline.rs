@@ -4,10 +4,12 @@
 //! Outlines of the world's land, to draw a map from, and the projection
 //! that lays them flat ([`equal_earth`]).
 //!
-//! The data is Natural Earth's 1:110m land (public domain), which `cargo
-//! xtask fetch-outline` turns into `data/land-110m.bin` ([`encode`]). That
-//! file is committed and built into the library: [`Outline::world`] reads
-//! no file. Source and licence: `docs/places.md`.
+//! The data is Natural Earth's land (public domain) at two scales: 1:110m
+//! for a map of the whole world and 1:50m for a map of a part of it.
+//! `cargo xtask fetch-outline` turns them into `data/land-110m.bin` and
+//! `data/land-50m.bin` ([`encode`]). Those files are committed and built
+//! into the library: [`Outline::world`] and [`Outline::detailed`] read no
+//! file. Source and licence: `docs/places.md`.
 //!
 //! An outline is a list of closed rings. A ring inside another is a hole
 //! in it (the Caspian Sea), so they are filled with the even-odd rule.
@@ -21,6 +23,9 @@ use std::sync::OnceLock;
 
 /// Natural Earth 1:110m land, as [`encode`] wrote it.
 const WORLD: &[u8] = include_bytes!("../data/land-110m.bin");
+
+/// Natural Earth 1:50m land, as [`encode`] wrote it.
+const DETAILED: &[u8] = include_bytes!("../data/land-50m.bin");
 
 /// A point of an outline, in decimal degrees (WGS 84).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,6 +46,14 @@ impl Outline {
         static WORLD_OUTLINE: OnceLock<Outline> = OnceLock::new();
         WORLD_OUTLINE
             .get_or_init(|| Self::decode(WORLD).expect("the built-in outline is well formed"))
+    }
+
+    /// The world's land, at a scale for a map a thousand kilometres wide
+    /// or more: twelve times the points of [`Outline::world`].
+    pub fn detailed() -> &'static Self {
+        static DETAILED_OUTLINE: OnceLock<Outline> = OnceLock::new();
+        DETAILED_OUTLINE
+            .get_or_init(|| Self::decode(DETAILED).expect("the built-in outline is well formed"))
     }
 
     /// Reads what [`encode`] wrote; `None` when `bytes` is not that.
@@ -190,24 +203,30 @@ mod tests {
 
     #[test]
     fn the_world_has_land_where_there_is_some() {
-        let world = Outline::world();
-        let on_land = |latitude, longitude| {
-            world
-                .rings()
-                .filter(|ring| holds(ring, latitude, longitude))
-                .count()
-                % 2
-                == 1
-        };
-        // Central France, Kansas, the Australian outback, Antarctica.
-        assert!(on_land(46.5, 2.5));
-        assert!(on_land(38.5, -98.0));
-        assert!(on_land(-25.0, 134.0));
-        assert!(on_land(-85.0, 0.0));
-        // The mid-Atlantic, the mid-Pacific, and the Caspian Sea: a hole.
-        assert!(!on_land(30.0, -40.0));
-        assert!(!on_land(0.0, -150.0));
-        assert!(!on_land(42.0, 51.0));
+        let detailed = Outline::detailed();
+        for world in [Outline::world(), detailed] {
+            let on_land = |latitude, longitude| {
+                world
+                    .rings()
+                    .filter(|ring| holds(ring, latitude, longitude))
+                    .count()
+                    % 2
+                    == 1
+            };
+            // Central France, Kansas, the Australian outback, Antarctica.
+            assert!(on_land(46.5, 2.5));
+            assert!(on_land(38.5, -98.0));
+            assert!(on_land(-25.0, 134.0));
+            assert!(on_land(-85.0, 0.0));
+            // The mid-Atlantic, the mid-Pacific, and the Caspian Sea: a
+            // hole.
+            assert!(!on_land(30.0, -40.0));
+            assert!(!on_land(0.0, -150.0));
+            assert!(!on_land(42.0, 51.0));
+        }
+        // Only the detailed outline tells Majorca from the sea around it.
+        let majorca = |outline: &Outline| outline.rings().any(|ring| holds(ring, 39.6, 2.9));
+        assert!(majorca(detailed) && !majorca(Outline::world()));
     }
 
     #[test]
