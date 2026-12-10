@@ -36,14 +36,8 @@ const CAPS: [&str; 5] = ["Keep the size", "720p", "1080p", "1440p", "4K"];
 /// What a codec does, under its toggles.
 fn codec_text(codec: VideoCodec) -> &'static str {
     match codec {
-        VideoCodec::Hevc => {
-            "HEVC (H.265) plays on phones, computers and televisions of the last ten years. \
-             It is made on the graphics card when it can, quickly."
-        }
-        VideoCodec::Av1 => {
-            "AV1 makes smaller files than HEVC at the same quality, on the processor, more \
-             slowly; older devices cannot play it."
-        }
+        VideoCodec::Hevc => "HEVC (H.265) plays almost everywhere, and is quick to make.",
+        VideoCodec::Av1 => "AV1 is smaller, slower to make, and older devices cannot play it.",
     }
 }
 
@@ -84,14 +78,12 @@ pub(crate) fn video_rescaling_card(
     title.add_css_class("settings-title");
     title.set_xalign(0.0);
     let intro = gtk::Label::new(Some(
-        "How “Shrink…” in Heavy videos re-encodes large videos. Nothing is re-encoded \
-         until you select videos there and ask. The sound is always kept as it is.",
+        "What “Shrink…” in Heavy videos does to the videos you select. The sound is kept \
+         as it is.",
     ));
     let explanation = gtk::Label::new(Some(codec_text(VideoCodec::default())));
-    let quality_explanation = gtk::Label::new(Some(
-        "Even the lowest quality keeps the picture close to the original; each step up \
-         makes files about a tenth larger.",
-    ));
+    let quality_explanation =
+        gtk::Label::new(Some("Each step up makes files about a tenth larger."));
     for label in [&intro, &explanation, &quality_explanation] {
         label.add_css_class("card-subtitle");
         label.set_xalign(0.0);
@@ -134,10 +126,7 @@ pub(crate) fn video_rescaling_card(
     let cap_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     cap_row.append(&gtk::Label::new(Some("Resolution")));
     cap_row.append(&caps);
-    let cap_explanation = gtk::Label::new(Some(
-        "Larger videos are scaled down to it by their short side, keeping their shape; \
-         smaller ones keep their size.",
-    ));
+    let cap_explanation = gtk::Label::new(Some("Larger videos are scaled down to it."));
     cap_explanation.add_css_class("card-subtitle");
     cap_explanation.set_xalign(0.0);
     cap_explanation.set_wrap(true);
@@ -146,8 +135,7 @@ pub(crate) fn video_rescaling_card(
     card.append(&title);
     card.append(&intro);
     card.append(&crate::settings_window::warning(
-        "Re-encoding moves the originals to the Trash: they can be restored from \
-         there for 30 days, then they are deleted for good.",
+        "The originals go to the Trash.",
     ));
     card.append(&codecs);
     card.append(&explanation);

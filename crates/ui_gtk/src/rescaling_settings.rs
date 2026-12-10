@@ -36,18 +36,13 @@ const ENCODINGS: [(PhotoEncoding, &str); 3] = [
 /// What a mode does, under its toggles.
 fn mode_text(encoding: PhotoEncoding) -> &'static str {
     match encoding {
-        PhotoEncoding::Jpeg => {
-            "Photos larger than the long edge are downscaled to it, and saved as JPEG at \
-             quality 90: every application opens them."
-        }
+        PhotoEncoding::Jpeg => "JPEG at quality 90, downscaled to the long edge. Opens everywhere.",
         PhotoEncoding::JpegXl => {
-            "Photos larger than the long edge are downscaled to it, and saved as JPEG XL at \
-             a visually lossless quality: smaller than JPEG, though some applications \
+            "JPEG XL, downscaled to the long edge. Smaller than JPEG; some applications \
              cannot open it yet."
         }
         PhotoEncoding::JpegXlLossless => {
-            "Uncompressed scans are saved as JPEG XL lossless, every pixel kept, at full \
-             size. Nothing is downscaled."
+            "For uncompressed scans: JPEG XL lossless at full size, every pixel kept."
         }
     }
 }
@@ -91,8 +86,7 @@ pub(crate) fn rescaling_card(
     title.add_css_class("settings-title");
     title.set_xalign(0.0);
     let intro = gtk::Label::new(Some(
-        "How “Shrink…” in Heavy pictures makes large photos smaller. Nothing is \
-         shrunk until you select photos there and ask.",
+        "What “Shrink…” in Heavy pictures does to the photos you select.",
     ));
     let explanation = gtk::Label::new(Some(mode_text(PhotoEncoding::default())));
     for label in [&intro, &explanation] {
@@ -138,8 +132,7 @@ pub(crate) fn rescaling_card(
     card.append(&title);
     card.append(&intro);
     card.append(&crate::settings_window::warning(
-        "Shrinking moves the originals to the Trash: they can be restored from \
-         there for 30 days, then they are deleted for good.",
+        "The originals go to the Trash.",
     ));
     card.append(&modes);
     card.append(&explanation);
