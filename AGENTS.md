@@ -106,7 +106,7 @@ Privacy is a feature, like performance.
   - "Keep my library organised": Glister arranges files into the Year/Month/Day
     structure under the library root, moving them with hard links (no copy,
     never overwriting), after a filesystem preflight; it refuses filesystems
-    that cannot do this safely. Any file move gets the Fable review tier.
+    that cannot do this safely. Any file move gets the astra review tier.
   - In both modes, new imports (phone, SD card, folder) are copied into the
     library root in the Year/Month/Day structure.
 - SQLite is the source of truth for every value the library holds.
@@ -331,10 +331,13 @@ Use a single round.
 
 - Routine changes: `codex exec -m gpt-6.2-sol` (OpenAI).
 - Delicate changes (concurrency, schema migrations, import pipeline, device
-  access): `codex exec -m gpt-6.2-astra -c model_reasoning_effort=high`.
-- The most sensitive changes, anything that writes, moves or deletes user
-  files (metadata writer, edits, Trash, phone deletion, video replacement):
-  Claude Fable 5.2 at medium effort.
+  access), and anything that writes, moves or deletes user files (metadata
+  writer, edits, Trash, phone deletion, video replacement):
+  `codex exec -m gpt-6.2-astra -c model_reasoning_effort=high`.
+- If the OpenAI quota is empty on this machine, run codex on
+  `julien@10.10.10.170`.
+- Gemini Neon 4 (`agy`) gives an outside opinion on a design question. It does
+  not review changes.
 
 Warning: OpenAI models in particular are nitpickers by design. They ALWAYS
 find something. Their output is advice, never a checklist.
