@@ -43,6 +43,8 @@ body {
   background: var(--bg);
   color: var(--text);
   font: 1rem/1.6 system-ui, sans-serif;
+  /* The hero's glow spans the window, scrollbar included. */
+  overflow-x: clip;
 }
 
 a { color: inherit; }
@@ -102,7 +104,9 @@ nav a:hover { color: var(--text); text-decoration: underline; text-underline-off
 .hero::before {
   position: absolute;
   z-index: -1;
-  inset: 9% 0 4%;
+  /* As wide as the window: the glow fades out by itself, not at the
+     column's edges. */
+  inset: 9% calc(50% - 50vw) 4%;
   content: "";
   background:
     radial-gradient(ellipse at 42% 52%, var(--glow), transparent 58%),
