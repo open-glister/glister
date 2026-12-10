@@ -2306,6 +2306,18 @@
   alone, with its button, with its button and Close, a note, Undo, a job with Cancel.
   Test: `the_tick_follows_the_pills_end_and_a_button_centres_its_label`.
   Review (gpt-6.2-sol, the same round): nothing found.
+- 2026-12-10: the size bar's new size stays readable when its part is narrow
+  (`window_card.rs` `SizeTexts`). The expected size was always written at the bar's start:
+  over a part narrower than it, it ran past the part's end ("26.8 MB" of 213.1 MB in
+  "Shrink…"). It is now written in the part when the part holds it with its 10 px insets,
+  else just after the part, in the same text colour. The bar asks for the width that
+  leaves it room there before the size at the bar's end, so neither is ever cut: the
+  narrowest card grows by the width of the new size and 20 px, which no card of today
+  reaches (their buttons and options are wider). Follows the text direction, as the bar's
+  fill does. Looked at enlarged, light and dark: a wide part, a narrow one, the narrowest
+  bar, a part of a few pixels. Test:
+  `the_parts_size_is_in_its_part_or_just_after_a_narrow_one`. No landmark: no new path.
+  Review (gpt-6.2-sol, the same round): nothing found.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
