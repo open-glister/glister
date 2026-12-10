@@ -2089,6 +2089,46 @@
   a move under a tag with nothing under it and no item removes that tag (the sidebar never
   moves a tag under one without tags under it: it makes a folder), and two moves of one
   album queued before the sidebar is read again undo to the wrong folder.
+- 2026-12-10: "Set place…" gives a town's position to pictures and videos without one (#132,
+  `ui_gtk/src/place_dialog.rs`, `library_store/src/locations.rs`, `places/src/names.rs`,
+  `metadata_writer/src/sidecar.rs`; `docs/places.md` has the detail). Made like "Change
+  date…": one dialog on the selection or the picture viewed (Ctrl+Shift+P, and the menu,
+  under "Change date…"), one change, one Undo that gives each item back what it held, "no
+  place" included. Type the first letters of a town, choose it ("Town, Region, Country"),
+  Enter. A selection of both kinds changes only the items without a place, the dialog says
+  so, and the places of the others are offered first ("Same place as a selected picture"),
+  which is the issue's "same place as this photo". No header button: at 1000 px the
+  selection's actions already fold into the header's menu.
+  Search by name: `Places::named`, a prefix of the folded name (no case, no accents, a
+  hyphen as a space), the index file unchanged; the folded names are sorted in memory at
+  the first search. The file holds no population: namesakes come in the alphabetical order
+  of their countries, the towns the library already uses first.
+  The sidecar did not state positions at all: it now writes one set by hand as
+  `exif:GPSLatitude` and `exif:GPSLongitude`, under the title's rule, with
+  `sidecar_latitude` and `sidecar_longitude` (migration 7) recording what was written, and a
+  library built again from the files reads it back. A library upgraded writes, at its next
+  start, the position of the items already located by hand (a Shotwell import's) whose
+  sidecar Glister keeps. Export keeps or removes these positions as any other (tested).
+  Measured, release build, AC, `balanced`, load average 1.4–3.5: on the full index (69,987
+  places) the first search, which sorts, 25 ms; then "s" (7,817 towns) 0.28 ms median, "sa"
+  0.08 ms, "saint" 7 µs (`places_timing`). In the application, from the key to the answer
+  in the window, library thread and the library's own places included: 33 ms for the first
+  letter, then 0.1–1.5 ms; setting one item's place 1.2 ms. Landmarks:
+  `places: N found for L letters in T ms`, `places: N items placed`, `N items put back`.
+  Seen in the release build under Xvfb on the two synthetic videos, light and dark: the
+  menu, the dialog empty, typed, the place set, "same place", Undo. There, one row of
+  pixels of the towns no longer listed stays under the list until the next full redraw
+  (gone with `GSK_DEBUG=full-redraw`: GTK's damage tracking, not the list's content); not
+  seen on a real display yet.
+  Reviewed by gpt-6.2-astra (high), on the workstation, this machine's quota being empty: 1
+  fixed (Enter pressed before the towns of the name just typed were found set the place
+  still listed from the letters before: nothing is selected until the answer comes).
+  Declined: an item indexed before this version whose only position is in another
+  program's sidecar is still without a place, and setting one replaces that position, as a
+  date set by hand does (reading every file again at the upgrade is out of proportion); a
+  position another program half corrected in the sidecar loses its other half at Undo; a
+  video exported at its own size goes as the file is, without the place set by hand; a
+  search by place keeps an item moved elsewhere until it runs again.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

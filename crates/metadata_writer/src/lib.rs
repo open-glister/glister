@@ -18,7 +18,7 @@ mod xmp_text;
 
 pub use sidecar::{
     Keywords, PhotoEdits, Refusal, SidecarError, Values, Written, sidecar_path, write_keywords,
-    write_values, xmp_date,
+    write_values, xmp_coordinates, xmp_date,
 };
 pub use xmp_text::Unsupported;
 

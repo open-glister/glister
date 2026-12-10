@@ -1000,3 +1000,14 @@ progressbar.export-size > trough > progress {
     margin: 0;
     background-color: alpha(@glister_accent_bg_color, 0.45);
 }
+
+/* The towns of "Set place…": the dialog's own surface shows through, and
+   only the town selected is filled. */
+.place-list {
+    background: none;
+}
+
+.place-list row {
+    padding: 6px 8px;
+    border-radius: 6px;
+}

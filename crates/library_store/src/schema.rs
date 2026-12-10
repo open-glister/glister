@@ -612,6 +612,15 @@ pub(crate) const SCHEMA_V6_SQL: &str = r#"
 ALTER TABLE albums ADD COLUMN folder TEXT CHECK (folder <> '');
 "#;
 
+/// Migration 7: a place set by hand goes to the sidecar (#132,
+/// `crate::locations`, `crate::sidecars`).
+pub(crate) const SCHEMA_V7_SQL: &str = r#"
+-- The position the item's sidecar was last written with; both NULL when
+-- Glister wrote none there.
+ALTER TABLE media_items ADD COLUMN sidecar_latitude REAL;
+ALTER TABLE media_items ADD COLUMN sidecar_longitude REAL;
+"#;
+
 /// Migration 2: the edits made in Glister (`crate::photo_edits`).
 pub(crate) const SCHEMA_V2_SQL: &str = r#"
 -- A photo's edits made in Glister, in the form Shotwell stores its own

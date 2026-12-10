@@ -12,10 +12,17 @@
 //! brought places in. Whatever changes its location clears its key (a
 //! trigger), to be named again; another index clears every key
 //! ([`LibraryStore::set_places`]).
+//!
+//! The other way round, [`LibraryStore::find_places`] finds the index's
+//! places by name, with their positions, for an item's place set by hand
+//! (`crate::locations`).
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
-use glister_domain::MediaItemId;
+use glister_domain::{GeoPoint, MediaItemId};
 use glister_places::Places;
 use rusqlite::{OptionalExtension, params};
 
@@ -27,7 +34,7 @@ const NO_PLACE: i64 = 0;
 /// A place's names as the user reads them: "Paris, Île-de-France,
 /// France", without a part that is unknown or repeats the one before it
 /// ("Singapore, Singapore").
-fn label(names: [&str; 3]) -> String {
+pub(crate) fn label(names: [&str; 3]) -> String {
     let mut parts: Vec<&str> = Vec::with_capacity(3);
     for part in names.into_iter().filter(|part| !part.is_empty()) {
         if parts.last() != Some(&part) {
@@ -120,6 +127,46 @@ impl LibraryStore {
         }
         transaction.commit()?;
         Ok(unnamed.len())
+    }
+
+    /// Up to `limit` places of the index whose name starts with `text`,
+    /// whatever its case and accents, each as "Place, Region, Country"
+    /// with its position: those the library's items are already named
+    /// after first, then by name, country and region
+    /// (`glister_places::Places::named`). `None` without an index
+    /// ([`Self::set_places`]).
+    pub fn find_places(
+        &self,
+        text: &str,
+        limit: usize,
+    ) -> StoreResult<Option<Vec<(String, GeoPoint)>>> {
+        let Some(places) = &self.places else {
+            return Ok(None);
+        };
+        // Each as its three names on three lines.
+        let used: HashSet<String> = self
+            .connection
+            .prepare_cached("SELECT name || char(10) || region || char(10) || country FROM places")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let (mut found, mut others) = (Vec::new(), Vec::new());
+        let mut key = String::new();
+        for place in places.named(text) {
+            let names = [place.name, place.region.unwrap_or_default(), place.country];
+            let Some(position) = GeoPoint::new(place.latitude, place.longitude) else {
+                continue;
+            };
+            key.clear();
+            key.push_str(&names.join("\n"));
+            if used.contains(&key) {
+                found.push((label(names), position));
+            } else if others.len() < limit {
+                others.push((label(names), position));
+            }
+        }
+        found.extend(others);
+        found.truncate(limit);
+        Ok(Some(found))
     }
 
     /// The place of `item`, as "Place, Region, Country", if it has been
@@ -240,6 +287,70 @@ pub(crate) mod tests {
         assert_eq!(label_of(&store, ids[2]), None, "no location");
         assert_eq!(label_of(&store, ids[3]), None, "nothing near");
         assert_eq!(label_of(&store, ids[4]).as_deref(), Some("Singapore"));
+    }
+
+    #[test]
+    fn places_are_found_by_name_those_the_library_uses_first() {
+        let mut store = LibraryStore::open_in_memory().expect("store");
+        assert_eq!(store.find_places("par", 10), Ok(None), "no index");
+        let entry = |latitude, longitude, name: &str, region: &str, country: &str| Entry {
+            latitude,
+            longitude,
+            name: name.to_owned(),
+            region: Some(region.to_owned()),
+            country: country.to_owned(),
+        };
+        let index = Places::from_bytes(&build_index(&[
+            entry(43.2, -80.38, "Paris", "Ontario", "Canada"),
+            entry(48.8566, 2.3522, "Paris", "Île-de-France", "France"),
+            entry(33.66, -95.55, "Paris", "Texas", "United States"),
+            entry(44.63, 5.1, "Parisot", "Occitanie", "France"),
+        ]))
+        .expect("a built index parses");
+        store
+            .set_places(Arc::new(index), "index-1")
+            .expect("places");
+        let labels = |store: &LibraryStore, text: &str, limit: usize| -> Vec<String> {
+            store
+                .find_places(text, limit)
+                .expect("search")
+                .expect("an index")
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect()
+        };
+
+        // By name, then country.
+        assert_eq!(
+            labels(&store, "pari", 10),
+            [
+                "Paris, Ontario, Canada",
+                "Paris, Île-de-France, France",
+                "Paris, Texas, United States",
+                "Parisot, Occitanie, France",
+            ]
+        );
+        assert_eq!(labels(&store, "", 10), [] as [&str; 0]);
+
+        // A place an item is named after comes first, even past the limit.
+        store
+            .insert_items(&[located("a.jpg", Some((33.66, -95.55)))])
+            .expect("insert");
+        store.name_places(10).expect("named");
+        assert_eq!(
+            labels(&store, "PARÍ", 2),
+            ["Paris, Texas, United States", "Paris, Ontario, Canada"]
+        );
+        let found = store.find_places("paris, t", 10).expect("search");
+        assert_eq!(found, Some(Vec::new()), "the name alone is matched");
+        let (_, position) = store
+            .find_places("parisot", 1)
+            .expect("search")
+            .expect("an index")
+            .remove(0);
+        assert!(
+            (position.latitude - 44.63).abs() < 1e-5 && (position.longitude - 5.1).abs() < 1e-5
+        );
     }
 
     #[test]

@@ -6,8 +6,8 @@
 //! selected) and the pictures' context menu. The menu's sections: open
 //! and show the pictures (open, open with, show in the folder or in the
 //! library, play a slideshow, select); file them (favourites, albums,
-//! tags, the event's cover or a new event); change them (the date, a
-//! photo's file, the thumbnails, shrinking heavy ones); send them out
+//! tags, the event's cover or a new event); change them (the date, the
+//! place, a photo's file, the thumbnails, shrinking heavy ones); send them out
 //! (copy the originals, export copies, send by email, print, set as
 //! wallpaper: [`crate::share`]); put them away (hide or show again, move
 //! to the Trash or, in the Trash, restore or delete for good, remove from
@@ -49,6 +49,8 @@ pub enum Action {
     Faces,
     Slideshow,
     ChangeDate,
+    /// Where the items were taken, set by hand.
+    SetPlace,
     ReplaceWith,
     Print,
     Share(Share),
@@ -130,7 +132,7 @@ pub struct Selected {
 
 impl Action {
     /// Every action, in the menu's order; the header keeps it.
-    pub const ALL: [Action; 31] = [
+    pub const ALL: [Action; 32] = [
         Action::Open,
         Action::Share(Share::OpenWith),
         Action::ShowInFolder,
@@ -148,6 +150,7 @@ impl Action {
         Action::SetEventCover,
         Action::MoveToNewEvent,
         Action::ChangeDate,
+        Action::SetPlace,
         Action::ReplaceWith,
         Action::RebuildThumbnails,
         Action::Shrink,
@@ -172,6 +175,7 @@ impl Action {
             Action::Faces => "faces",
             Action::Slideshow => "slideshow",
             Action::ChangeDate => "change-date",
+            Action::SetPlace => "set-place",
             Action::ReplaceWith => "replace-with",
             Action::Print => "print",
             Action::Share(share) => share.name(),
@@ -204,6 +208,7 @@ impl Action {
             Action::Faces => "Faces in this photo…",
             Action::Slideshow => "Slideshow",
             Action::ChangeDate => "Change date…",
+            Action::SetPlace => "Set place…",
             Action::ReplaceWith => "Replace with…",
             Action::Print => "Print…",
             Action::Share(share) => share.label(),
@@ -259,6 +264,7 @@ impl Action {
             | Action::SetEventCover
             | Action::MoveToNewEvent => 1,
             Action::ChangeDate
+            | Action::SetPlace
             | Action::ReplaceWith
             | Action::RebuildThumbnails
             | Action::Shrink => 2,
@@ -362,7 +368,8 @@ impl Action {
             // header offer it.
             Action::Slideshow | Action::SelectAll => InHeader::No,
             // The header stays uncrowded: the menu offers them.
-            Action::Hide
+            Action::SetPlace
+            | Action::Hide
             | Action::Unhide
             | Action::ShowInFolder
             | Action::ShowInLibrary
@@ -383,6 +390,7 @@ impl Action {
         let command = match self {
             Action::Slideshow => Command::Slideshow,
             Action::ChangeDate => Command::ChangeDate,
+            Action::SetPlace => Command::SetPlace,
             Action::Print => Command::Print,
             Action::Share(share) => return share.accel(),
             Action::AddFavourite | Action::RemoveFavourite => Command::Favourite,
@@ -424,7 +432,7 @@ impl Action {
                         .is_some_and(|item| item.kind == MediaKind::Photo)
             }
             Action::Slideshow => selected.total > 0 && !selected.trash,
-            Action::ChangeDate => organised,
+            Action::ChangeDate | Action::SetPlace => organised,
             Action::Print => organised && selected.photos > 0 && selected.originals_missing == 0,
             // A photo's file, there to be replaced.
             Action::ReplaceWith => {
@@ -801,6 +809,7 @@ mod tests {
                 AddToAlbum,
                 AddTag,
                 ChangeDate,
+                SetPlace,
                 ReplaceWith,
                 RebuildThumbnails,
                 copy,
@@ -826,6 +835,7 @@ mod tests {
                 AddToAlbum,
                 AddTag,
                 ChangeDate,
+                SetPlace,
                 ReplaceWith,
                 RebuildThumbnails,
                 copy,
@@ -850,6 +860,7 @@ mod tests {
                 AddToAlbum,
                 AddTag,
                 ChangeDate,
+                SetPlace,
                 RebuildThumbnails,
                 copy,
                 export,
@@ -868,6 +879,7 @@ mod tests {
                 AddToAlbum,
                 AddTag,
                 ChangeDate,
+                SetPlace,
                 RebuildThumbnails,
                 copy,
                 export,
@@ -886,6 +898,7 @@ mod tests {
                 AddToAlbum,
                 AddTag,
                 ChangeDate,
+                SetPlace,
                 RebuildThumbnails,
                 copy,
                 export,

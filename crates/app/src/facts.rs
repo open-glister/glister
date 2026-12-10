@@ -105,6 +105,10 @@ pub fn read_file_and_sidecar(
             .as_ref()
             .filter(|_| kind == MediaKind::Photo)
             .and_then(|sidecar| sidecar.edits.clone()),
+        sidecar_location: sidecar
+            .as_ref()
+            .and_then(|sidecar| sidecar.position)
+            .and_then(|(latitude, longitude)| GeoPoint::new(latitude, longitude)),
         // A description that only copies the file's EXIF ImageDescription,
         // as darktable's does, is the camera's text, such as "OLYMPUS
         // DIGITAL CAMERA", not the owner's comment.
@@ -150,6 +154,7 @@ fn photo_facts(path: &Path, name: &OsStr, metadata: &PhotoMetadata) -> FileFacts
         sidecar_comment: None,
         sidecar_orientation: None,
         sidecar_edits: None,
+        sidecar_location: None,
         capture: Some(CaptureFacts {
             camera_make: metadata.camera_make.clone(),
             camera_model: metadata.camera_model.clone(),

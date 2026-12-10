@@ -239,6 +239,16 @@ impl Xmp {
         Orientation::from_exif(value)
     }
 
+    /// The position an XMP sidecar states, as latitude and longitude in
+    /// decimal degrees: `exif:GPSLatitude` and `exif:GPSLongitude`, where
+    /// Glister writes a place set by hand. Both, or none.
+    pub(crate) fn sidecar_position(&self) -> Option<(f64, f64)> {
+        let latitude = parse_gps_coordinate(self.property(NS_EXIF, "GPSLatitude")?, 'N', 'S')?;
+        let longitude = parse_gps_coordinate(self.property(NS_EXIF, "GPSLongitude")?, 'E', 'W')?;
+        ((-90.0..=90.0).contains(&latitude) && (-180.0..=180.0).contains(&longitude))
+            .then_some((latitude, longitude))
+    }
+
     /// The title an XMP sidecar states: `dc:title`, the one Glister writes
     /// there, as written: on several lines, or with surrounding white
     /// space, if so. A blank one is none.
@@ -360,6 +370,37 @@ fn container_item(node: roxmltree::Node<'_, '_>) -> ContainerItem {
         }
     }
     item
+}
+
+/// An XMP `GPSCoordinate` in decimal degrees: `48,51.5022N` (degrees and
+/// decimal minutes) or `48,51,30N` (degrees, minutes and seconds), ending
+/// with `positive` or `negative`, the hemisphere.
+fn parse_gps_coordinate(text: &str, positive: char, negative: char) -> Option<f64> {
+    let text = text.trim();
+    let hemisphere = text.chars().next_back()?;
+    let sign = if hemisphere == positive {
+        1.0
+    } else if hemisphere == negative {
+        -1.0
+    } else {
+        return None;
+    };
+    let numbers: Vec<f64> = text[..text.len() - hemisphere.len_utf8()]
+        .split(',')
+        .map(|number| {
+            let value: f64 = number.trim().parse().ok()?;
+            (value.is_finite() && value >= 0.0).then_some(value)
+        })
+        .collect::<Option<_>>()?;
+    let (degrees, minutes, seconds) = match numbers[..] {
+        [degrees, minutes] => (degrees, minutes, 0.0),
+        [degrees, minutes, seconds] => (degrees, minutes, seconds),
+        _ => return None,
+    };
+    if minutes >= 60.0 || seconds >= 60.0 {
+        return None;
+    }
+    Some(sign * (degrees + minutes / 60.0 + seconds / 3600.0))
 }
 
 /// ISO 8601 as XMP uses it: `YYYY-MM-DDThh:mm[:ss[.s+]][Z|±hh:mm]`.

@@ -7,7 +7,7 @@
 //! (Lightroom's name) would describe both.
 //!
 //! Glister writes standard properties there, and never the picture
-//! itself: the capture time, title, comment and orientation
+//! itself: the capture time, place, title, comment and orientation
 //! ([`write_values`]) and the keywords ([`write_keywords`]). A photo's
 //! edits are the one exception: no standard property states them
 //! exactly, so they go under Glister's own namespace ([`PhotoEdits`]),
@@ -54,16 +54,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use glister_domain::{CaptureTime, Orientation, PixelSize, RelativePath};
+use glister_domain::{CaptureTime, GeoPoint, Orientation, PixelSize, RelativePath};
 use glister_edits::Edits;
 use jiff::{SignedDuration, civil};
 use tempfile::TempPath;
 
 use crate::xmp_text::{
     self, BLACK_POINT, CONTRAST, CROP, CROP_ANGLE, CROP_BOTTOM, CROP_LEFT, CROP_RIGHT, CROP_TOP,
-    DATE_CREATED, DATE_TIME_ORIGINAL, DESCRIPTION, EXPOSURE, HAS_CROP, HIERARCHICAL_SUBJECT,
-    HIGHLIGHTS, MAX_DOCUMENT_BYTES, ORIENTATION, Property, RED_EYES, SATURATION, SHADOWS,
-    STRAIGHTEN, SUBJECT, TEMPERATURE, TINT, TITLE, Unsupported, WHITE_POINT,
+    DATE_CREATED, DATE_TIME_ORIGINAL, DESCRIPTION, EXPOSURE, GPS_LATITUDE, GPS_LONGITUDE, HAS_CROP,
+    HIERARCHICAL_SUBJECT, HIGHLIGHTS, MAX_DOCUMENT_BYTES, ORIENTATION, Property, RED_EYES,
+    SATURATION, SHADOWS, STRAIGHTEN, SUBJECT, TEMPERATURE, TINT, TITLE, Unsupported, WHITE_POINT,
 };
 
 /// The sidecar of the file at `file`: the same path with `.xmp` added.
@@ -176,6 +176,9 @@ pub struct Values {
     /// agree. Each holds the wall-clock time, with its UTC offset when
     /// known.
     pub captured: Option<CaptureTime>,
+    /// Where it was taken, when set by hand, as `exif:GPSLatitude` and
+    /// `exif:GPSLongitude` ([`xmp_coordinates`]).
+    pub location: Option<GeoPoint>,
     /// The title, as `dc:title` in the default language.
     pub title: Option<String>,
     /// The comment, as `dc:description` in the default language: the
@@ -334,6 +337,8 @@ pub fn write_values(
             .transpose()
     };
     let (wanted_date, written_date) = (date(wanted.captured)?, date(written.captured)?);
+    let (wanted_latitude, wanted_longitude) = wanted.location.map(xmp_coordinates).unzip();
+    let (written_latitude, written_longitude) = written.location.map(xmp_coordinates).unzip();
     let turned = |orientation: Option<Orientation>| orientation.map(|it| it.exif().to_string());
     let (wanted_turn, written_turn) = (turned(wanted.orientation), turned(written.orientation));
     let (wanted_edits, written_edits) = (
@@ -347,6 +352,8 @@ pub fn write_values(
             written_date.clone(),
         ),
         (DATE_CREATED, wanted_date, written_date),
+        (GPS_LATITUDE, wanted_latitude, written_latitude),
+        (GPS_LONGITUDE, wanted_longitude, written_longitude),
         (ORIENTATION, wanted_turn, written_turn),
     ];
     for property in EDIT_PROPERTIES {
@@ -553,6 +560,28 @@ pub fn xmp_date(time: CaptureTime) -> Option<String> {
         ));
     }
     Some(date)
+}
+
+/// The XMP latitude and longitude of a position, each as degrees and
+/// decimal minutes followed by its hemisphere: `48,51.396000N` and
+/// `2,21.132000E`. A millionth of a minute is 2 mm.
+pub fn xmp_coordinates(location: GeoPoint) -> (String, String) {
+    let coordinate = |degrees: f64, positive: char, negative: char| {
+        // Whole millionths of a minute, so that 59.9999996 minutes carry
+        // into the degrees instead of reading "60.000000".
+        let millionths = (degrees.abs() * 60e6).round() as u64;
+        format!(
+            "{},{}.{:06}{}",
+            millionths / 60_000_000,
+            millionths % 60_000_000 / 1_000_000,
+            millionths % 1_000_000,
+            if degrees < 0.0 { negative } else { positive }
+        )
+    };
+    (
+        coordinate(location.latitude, 'N', 'S'),
+        coordinate(location.longitude, 'E', 'W'),
+    )
 }
 
 /// The canonical folder holding `file` and the name of its sidecar there.

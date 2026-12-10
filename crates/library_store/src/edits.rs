@@ -14,9 +14,9 @@
 //!
 //! An edited value is never replaced by reading the file. It is written to
 //! the file's XMP sidecar (see [`crate::sidecars`]); the original is never
-//! written. A capture time, title or comment read from that sidecar, where
-//! it differs from the file's, is the user's too ([`sidecar_time`]): so a
-//! library whose database was lost gets them back.
+//! written. A capture time, position, title or comment read from that
+//! sidecar, where it differs from the file's, is the user's too
+//! ([`sidecar_time`]): so a library whose database was lost gets them back.
 //!
 //! A value the other program read from a tag Glister does not read (EXIF
 //! IFD0 `DateTime`, IPTC captions) also counts as a correction: it is kept
@@ -221,6 +221,26 @@ pub(crate) fn sidecar_comment(
         sidecar.filter(|comment| !comment.trim().is_empty()),
         written,
         same_comment,
+    )
+}
+
+/// The position an item takes from its file's XMP sidecar
+/// (`exif:GPSLatitude`, `exif:GPSLongitude`), by the rule of
+/// [`sidecar_time`]: one that differs from the file's own and from what
+/// Glister last `written` there is a place the user set by hand, in
+/// Glister before its database was lost or in another program.
+pub(crate) fn sidecar_location(
+    edited: EditedFacts,
+    file: Option<GeoPoint>,
+    sidecar: Option<GeoPoint>,
+    written: Option<GeoPoint>,
+) -> Option<GeoPoint> {
+    from_sidecar(
+        edited.contains(EditedFacts::LOCATION),
+        file.as_ref(),
+        sidecar,
+        written.as_ref(),
+        |a, b| same_place(*a, *b),
     )
 }
 

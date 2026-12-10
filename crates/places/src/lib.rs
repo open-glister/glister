@@ -2,7 +2,8 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! Offline reverse geocoding: the populated place nearest to a GPS position,
-//! with its first-level region and its country.
+//! with its first-level region and its country; and the other way round,
+//! the places of a name with their positions ([`Places::named`]).
 //!
 //! The data is GeoNames `cities5000` (CC BY 4.0), which `cargo xtask
 //! fetch-places` turns into one compact binary index ([`build_index`]);
@@ -16,12 +17,14 @@
 //! the poles need no special case.
 
 mod index;
+mod names;
 mod tree;
 
 pub use index::{Entry, build_index};
 
 use std::io;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use index::{NO_REGION, Record, Strings};
 
@@ -52,12 +55,25 @@ pub struct Place<'a> {
     pub distance_km: f64,
 }
 
+/// A place found by its name.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Named<'a> {
+    pub name: &'a str,
+    pub region: Option<&'a str>,
+    pub country: &'a str,
+    /// Its position in decimal degrees (WGS 84), to about a metre.
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
 /// The loaded place index.
 #[derive(Debug)]
 pub struct Places {
     /// In k-d tree order (`tree`).
     records: Vec<Record>,
     strings: Strings,
+    /// The places by name (`names`), made by the first search by name.
+    names: OnceLock<Vec<(Box<str>, u32)>>,
 }
 
 impl Places {
@@ -70,7 +86,11 @@ impl Places {
     /// [`io::ErrorKind::InvalidData`] error.
     pub fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
         let (records, strings) = index::parse(bytes)?;
-        Ok(Self { records, strings })
+        Ok(Self {
+            records,
+            strings,
+            names: OnceLock::new(),
+        })
     }
 
     /// The number of places in the index.
@@ -98,6 +118,40 @@ impl Places {
             region: (record.region != NO_REGION).then(|| self.strings.get(record.region)),
             country: self.strings.get(record.country),
             distance_km: km_for_chord(f64::from(squared_chord).sqrt()),
+        })
+    }
+
+    /// The places whose name starts with `text`, whatever its case and
+    /// accents, a hyphen being a space: alphabetical, so the name typed in
+    /// full comes first, and places of one name by country then region.
+    /// Two places a reader could not tell apart (one name, region and
+    /// country) are given once. Nothing for a blank `text`.
+    ///
+    /// The first call sorts the names (a few tens of milliseconds); each
+    /// call then is a binary search.
+    pub fn named(&self, text: &str) -> impl Iterator<Item = Named<'_>> {
+        let folded = names::fold(text.trim_start());
+        let found: Vec<u32> = if folded.is_empty() {
+            Vec::new()
+        } else {
+            let names = self
+                .names
+                .get_or_init(|| names::sorted(&self.records, &self.strings));
+            names::starting_with(names, &folded).collect()
+        };
+        let mut previous = None;
+        found.into_iter().filter_map(move |index| {
+            let record = &self.records[index as usize];
+            let [x, y, z] = record.point.map(f64::from);
+            let named = Named {
+                name: self.strings.get(record.name),
+                region: (record.region != NO_REGION).then(|| self.strings.get(record.region)),
+                country: self.strings.get(record.country),
+                latitude: z.clamp(-1.0, 1.0).asin().to_degrees(),
+                longitude: y.atan2(x).to_degrees(),
+            };
+            let names = (named.name, named.region, named.country);
+            (previous.replace(names) != Some(names)).then_some(named)
         })
     }
 }
@@ -279,6 +333,69 @@ mod tests {
                 .fold(f32::INFINITY, f32::min);
             assert_eq!(found, scanned);
         }
+    }
+
+    #[test]
+    fn finds_places_by_the_start_of_their_name() {
+        let entry = |latitude, longitude, name: &str, region: Option<&str>, country: &str| Entry {
+            latitude,
+            longitude,
+            name: name.to_owned(),
+            region: region.map(str::to_owned),
+            country: country.to_owned(),
+        };
+        let places = Places::from_bytes(&build_index(&[
+            entry(33.66, -95.55, "Paris", Some("Texas"), "United States"),
+            entry(45.75, 4.85, "Lyon", Some("Rhône"), "France"),
+            entry(48.8566, 2.3522, "Paris", Some("Île-de-France"), "France"),
+            entry(36.3, -88.32, "Paris", Some("Tennessee"), "United States"),
+            entry(45.43, 4.39, "Saint-Étienne", Some("Loire"), "France"),
+            entry(-37.9, 144.66, "Parisot", None, "Nowhere"),
+            // Twice the same names: one is enough.
+            entry(48.9, 2.4, "Paris", Some("Île-de-France"), "France"),
+        ]))
+        .expect("parses");
+        let found = |text: &str| -> Vec<(&str, Option<&str>, &str)> {
+            places
+                .named(text)
+                .map(|place| (place.name, place.region, place.country))
+                .collect()
+        };
+
+        // The name in full first, by country then region.
+        assert_eq!(
+            found("par"),
+            [
+                ("Paris", Some("Île-de-France"), "France"),
+                ("Paris", Some("Tennessee"), "United States"),
+                ("Paris", Some("Texas"), "United States"),
+                ("Parisot", None, "Nowhere"),
+            ]
+        );
+        // Whatever the case, the accents and the hyphens.
+        let etienne = [("Saint-Étienne", Some("Loire"), "France")];
+        assert_eq!(found("saint et"), etienne);
+        assert_eq!(found("  SAINT-É"), etienne);
+        assert_eq!(found("etienne"), []);
+        assert_eq!(found(""), []);
+        assert_eq!(found("  "), []);
+
+        // With its position, to about a metre.
+        let lyon = places.named("lyon").next().expect("Lyon");
+        assert!((lyon.latitude - 45.75).abs() < 1e-5, "{lyon:?}");
+        assert!((lyon.longitude - 4.85).abs() < 1e-5, "{lyon:?}");
+        // West of Greenwich and south of the equator.
+        let texas = places.named("paris").nth(2).expect("Texas");
+        assert!((texas.longitude + 95.55).abs() < 1e-5, "{texas:?}");
+        let south = places.named("pariso").next().expect("Parisot");
+        assert!((south.latitude + 37.9).abs() < 1e-5, "{south:?}");
+        // The place found is the place nearest to its own position.
+        assert_eq!(
+            places
+                .nearest(lyon.latitude, lyon.longitude)
+                .map(|place| place.name),
+            Some("Lyon")
+        );
     }
 
     #[test]

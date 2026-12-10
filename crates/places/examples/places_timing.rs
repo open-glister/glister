@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Times loading the place index and looking places up.
+//! Times loading the place index, looking places up and finding them by
+//! name.
 //!
 //! `cargo xtask fetch-places`, then
 //! `cargo run --release -p glister-places --example places_timing [-- INDEX]`
 //! (default `places/places.bin`). Budgets: load under 50 ms, a lookup well
-//! under 1 ms. Loads are warm: the file is in the page cache after the first.
+//! under 1 ms, a search by name well under a frame. Loads are warm: the file
+//! is in the page cache after the first.
 
 use std::hint::black_box;
 use std::path::PathBuf;
@@ -18,6 +20,8 @@ use glister_places::Places;
 const LOADS: usize = 50;
 /// Lookups per set: the reference library's 52,000 items.
 const LOOKUPS: usize = 52_000;
+/// Searches by name per text typed.
+const SEARCHES: usize = 200;
 
 fn main() -> ExitCode {
     let path = std::env::args_os().nth(1).map_or_else(
@@ -79,6 +83,23 @@ fn main() -> ExitCode {
             found as f64 * 100.0 / LOOKUPS as f64
         );
         report("  lookup", &mut times);
+    }
+
+    // By name: the first search sorts the names, then each is a binary
+    // search. Every match is read, as the library does to put the places
+    // it already uses first.
+    let start = Instant::now();
+    black_box(places.named("a").count());
+    println!("first search by name: {:?}", start.elapsed());
+    for typed in ["s", "sa", "saint", "saint-étienne", "p", "par", "paris"] {
+        let mut times = Vec::with_capacity(SEARCHES);
+        let mut found = 0;
+        for _ in 0..SEARCHES {
+            let start = Instant::now();
+            found = black_box(places.named(typed).count());
+            times.push(start.elapsed());
+        }
+        report(&format!("  {typed:?}, {found} places"), &mut times);
     }
     ExitCode::SUCCESS
 }

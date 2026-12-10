@@ -21,12 +21,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use glister_domain::{CaptureTime, MediaItemId, MediaKind, QuarterTurn, RelativePath, UtcOffset};
+use glister_domain::{
+    CaptureTime, GeoPoint, MediaItemId, MediaKind, QuarterTurn, RelativePath, UtcOffset,
+};
 use glister_face_scanner::Scanner;
 use glister_library_store::DeletedTag as StoreDeletedTag;
 use glister_library_store::{
-    CaptureTimeChange, CaptureTimeState, EditedFacts, EditsState, LibraryStore, OrientationChanged,
-    OrientationState, StoreResult, TimelineEntry,
+    CaptureTimeChange, CaptureTimeState, EditedFacts, EditsState, LibraryStore, LocationChanged,
+    LocationState, OrientationChanged, OrientationState, StoreResult, TimelineEntry,
 };
 use glister_media::{
     Edited, PaddedThumbnail, PoolConfig, Thumbnail, ThumbnailCache, ThumbnailError, ThumbnailPool,
@@ -40,10 +42,10 @@ use glister_ui_gtk::source::{
     FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, HeavyItem,
     ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource,
     LocalDateTime, LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport, PhotoEditor,
-    PhotoRescaling, Relinked, RemovedDuplicates, Rotated, ScannedFile, ShotwellLibrary,
-    ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredEye,
-    StoredOrientation, Tag, TagId, TagPlacement, TagsMoved, TimelineItem, Turn, VideoEdit,
-    VideoRescaling,
+    PhotoRescaling, PlaceChoice, PlacesChanged, Position, Relinked, RemovedDuplicates, Rotated,
+    ScannedFile, SelectionPlaces, ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport,
+    StoredDate, StoredEdits, StoredEye, StoredOrientation, StoredPlace, Tag, TagId, TagPlacement,
+    TagsMoved, TimelineItem, Turn, VideoEdit, VideoRescaling,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -71,6 +73,9 @@ use crate::{
 /// How long the timeline waits after a change before it is read again, so
 /// that a run of changes (the indexer's batches) costs one reload.
 const RELOAD_DELAY: Duration = Duration::from_secs(1);
+
+/// How many places "Set place…" lists for a name typed.
+const PLACES_FOUND: usize = 20;
 
 /// When the timeline is read again after a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -924,6 +929,42 @@ fn stored_date(state: CaptureTimeState) -> StoredDate {
         }),
         marks: state.edited.bits(),
     }
+}
+
+/// A place to choose, as the interface holds it.
+fn place_choice((label, location): (String, GeoPoint)) -> PlaceChoice {
+    PlaceChoice {
+        label,
+        position: Position {
+            latitude: location.latitude,
+            longitude: location.longitude,
+        },
+    }
+}
+
+/// `state` as the interface holds it.
+fn stored_place(state: LocationState) -> StoredPlace {
+    StoredPlace {
+        id: item_id(state.id),
+        position: state.location.map(|location| Position {
+            latitude: location.latitude,
+            longitude: location.longitude,
+        }),
+        marks: state.edited.bits(),
+    }
+}
+
+/// `place` as the store holds it; `None` for an item it never gave.
+fn location_state(place: StoredPlace) -> Option<LocationState> {
+    let location = match place.position {
+        Some(position) => Some(GeoPoint::new(position.latitude, position.longitude)?),
+        None => None,
+    };
+    Some(LocationState {
+        id: MediaItemId::new(i64::try_from(place.id.0).ok()?)?,
+        location,
+        edited: EditedFacts::from_bits(place.marks),
+    })
 }
 
 /// `date` as the store holds it; `None` for an item it never gave.
@@ -1962,6 +2003,123 @@ impl LibrarySource for StoreSource {
                 .into_iter()
                 .map(|(id, time)| (item_id(id), LocalDateTime(time.seconds())))
                 .collect())
+        })
+    }
+
+    fn selection_places(&self, ids: Vec<ItemId>) -> LocalFuture<Result<SelectionPlaces, String>> {
+        let ids = media_items(&ids);
+        let read = self.library.run(move |opened| opened.store.locations(&ids));
+        Box::pin(async move {
+            let locations = read
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot read the places: {error}"))?;
+            Ok(SelectionPlaces {
+                unlocated: locations.unlocated.into_iter().map(item_id).collect(),
+                located: locations.located,
+                places: locations.places.into_iter().map(place_choice).collect(),
+            })
+        })
+    }
+
+    fn find_places(&self, text: String) -> LocalFuture<Result<Vec<PlaceChoice>, String>> {
+        let started = Instant::now();
+        let letters = text.chars().count();
+        let search = self
+            .library
+            .run(move |opened| opened.store.find_places(&text, PLACES_FOUND));
+        Box::pin(async move {
+            let found = search
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error| format!("Cannot search the places: {error}"))?
+                .ok_or_else(|| "Place names are not installed.".to_owned())?;
+            // Counts only: no line names a place.
+            glister_profiler::profile!(
+                "places: {} found for {letters} letters in {:.2}ms",
+                found.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            Ok(found.into_iter().map(place_choice).collect())
+        })
+    }
+
+    fn set_place(
+        &self,
+        ids: Vec<ItemId>,
+        position: Position,
+    ) -> LocalFuture<Result<PlacesChanged, String>> {
+        let Some(location) = GeoPoint::new(position.latitude, position.longitude) else {
+            return Box::pin(std::future::ready(Err(
+                "Cannot set the place: not a position.".to_owned(),
+            )));
+        };
+        let ids = media_items(&ids);
+        let started = Instant::now();
+        let write = self.library.run(move |opened| {
+            let changed = opened.store.set_locations(&ids, location)?;
+            places::name_now(&mut opened.store)?;
+            Ok(changed)
+        });
+        let (library, sidecars) = (self.library.clone(), self.sidecars.clone());
+        Box::pin(async move {
+            let mut changes: Vec<LocationChanged> = write
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error: glister_library_store::StoreError| {
+                    format!("Cannot set the place: {error}")
+                })?;
+            // An item already there, set by hand, did not change: there
+            // is nothing to show or undo for it.
+            changes.retain(|change| change.before() != change.after());
+            glister_profiler::profile!(
+                "places: {} items placed in {:.1}ms",
+                changes.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            // Committed: the sidecars follow, on their own thread.
+            sidecars.request(&library);
+            Ok(PlacesChanged {
+                before: changes
+                    .iter()
+                    .map(|change| stored_place(change.before()))
+                    .collect(),
+                after: changes
+                    .iter()
+                    .map(|change| stored_place(change.after()))
+                    .collect(),
+            })
+        })
+    }
+
+    fn restore_places(&self, places: Vec<StoredPlace>) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        let states: Vec<LocationState> = places.into_iter().filter_map(location_state).collect();
+        let started = Instant::now();
+        let write = self.library.run(move |opened| {
+            let restored = opened.store.restore_locations(&states)?;
+            places::name_now(&mut opened.store)?;
+            Ok(restored)
+        });
+        let (library, sidecars) = (self.library.clone(), self.sidecars.clone());
+        Box::pin(async move {
+            let restored: Vec<MediaItemId> = write
+                .recv()
+                .await
+                .map_err(|_| "The library is not open.".to_owned())?
+                .map_err(|error: glister_library_store::StoreError| {
+                    format!("Cannot put the places back: {error}")
+                })?;
+            glister_profiler::profile!(
+                "places: {} items put back in {:.1}ms",
+                restored.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            // Committed: the sidecars follow, written again or emptied.
+            sidecars.request(&library);
+            Ok(restored.into_iter().map(item_id).collect())
         })
     }
 
@@ -3858,6 +4016,138 @@ mod tests {
                     std::fs::read(dir.path().join("a.jpg")).expect("picture"),
                     bytes
                 );
+            })
+            .expect("thread default context");
+    }
+
+    #[test]
+    fn a_place_set_by_hand_is_named_at_once_and_goes_to_the_sidecar_and_back() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let database = dir.path().join("library.db");
+        {
+            let mut store = glister_library_store::LibraryStore::open(&database).expect("store");
+            store.set_library_root(dir.path()).expect("root");
+            store
+                .insert_items(&[photo("a.jpg", 1_331_553_600), photo("b.jpg", 1_331_467_200)])
+                .expect("items");
+        }
+        let picture = dir.path().join("a.jpg");
+        std::fs::write(&picture, b"picture").expect("picture");
+        let index = dir.path().join("places.bin");
+        let town =
+            |latitude, longitude, name: &str, region: &str, country: &str| glister_places::Entry {
+                latitude,
+                longitude,
+                name: name.to_owned(),
+                region: Some(region.to_owned()),
+                country: country.to_owned(),
+            };
+        std::fs::write(
+            &index,
+            glister_places::build_index(&[
+                town(48.8566, 2.3522, "Paris", "Île-de-France", "France"),
+                town(33.66, -95.55, "Paris", "Texas", "United States"),
+                town(45.764, 4.8357, "Lyon", "Auvergne-Rhône-Alpes", "France"),
+            ]),
+        )
+        .expect("index");
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let source = StoreSource::open(
+                    database,
+                    ThumbnailCache::new(dir.path().join("cache")),
+                    Vec::new(),
+                );
+                let timeline = context.block_on(source.timeline()).expect("timeline");
+                let (a, b) = (timeline[0].id, timeline[1].id);
+                // Without the index, there is nothing to choose from.
+                assert_eq!(
+                    context.block_on(source.find_places("par".to_owned())),
+                    Err("Place names are not installed.".to_owned())
+                );
+                source.use_places(index);
+                // The index is read on a thread of its own.
+                let waiting = Instant::now();
+                let mut found = context.block_on(source.find_places("par".to_owned()));
+                while found.is_err() && waiting.elapsed() < Duration::from_secs(10) {
+                    std::thread::sleep(Duration::from_millis(10));
+                    found = context.block_on(source.find_places("par".to_owned()));
+                }
+                let found = found.expect("found");
+                let labels: Vec<&str> = found.iter().map(|place| place.label.as_str()).collect();
+                assert_eq!(
+                    labels,
+                    [
+                        "Paris, Île-de-France, France",
+                        "Paris, Texas, United States"
+                    ]
+                );
+                let places = context
+                    .block_on(source.selection_places(vec![a, b]))
+                    .expect("read");
+                assert_eq!(places.unlocated, [a, b]);
+                assert_eq!((places.located, places.places.len()), (0, 0));
+
+                let paris = found[0].position;
+                let changed = context
+                    .block_on(source.set_place(vec![a], paris))
+                    .expect("set");
+                assert_eq!(changed.before.len(), 1);
+                assert_eq!(
+                    (changed.before[0].id, changed.before[0].position),
+                    (a, None)
+                );
+                assert_eq!(changed.after[0].position, Some(paris));
+                // Named within the change: whoever looks next sees it.
+                let details = context.block_on(source.details(a)).expect("details");
+                assert_eq!(
+                    details.place_name.as_deref(),
+                    Some("Paris, Île-de-France, France")
+                );
+                let places = context
+                    .block_on(source.selection_places(vec![a, b]))
+                    .expect("read");
+                assert_eq!(places.unlocated, [b]);
+                assert_eq!(places.places, [found[0].clone()]);
+                // The library uses it now: it comes first whatever its name.
+                let again = context
+                    .block_on(source.set_place(vec![a], paris))
+                    .expect("set");
+                assert!(again.before.is_empty() && again.after.is_empty());
+
+                // The sidecar follows, written on its own thread, and
+                // states the position as the library reads it back.
+                let sidecar = dir.path().join("a.jpg.xmp");
+                let stated = || {
+                    glister_media::metadata::read_sidecar(&sidecar)
+                        .and_then(|sidecar| sidecar.position)
+                };
+                let waiting = Instant::now();
+                while stated().is_none() && waiting.elapsed() < Duration::from_secs(10) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let (latitude, longitude) = stated().expect("written");
+                assert!((latitude - paris.latitude).abs() < 1e-7, "{latitude}");
+                assert!((longitude - paris.longitude).abs() < 1e-7, "{longitude}");
+                let text = std::fs::read_to_string(&sidecar).expect("sidecar");
+                assert!(text.contains("exif:GPSLatitude=\"48,51."), "{text}");
+                assert!(text.contains("exif:GPSLongitude=\"2,21."), "{text}");
+
+                // Undone, the item has no place again, and its sidecar
+                // states none.
+                let restored = context
+                    .block_on(source.restore_places(changed.before))
+                    .expect("restored");
+                assert_eq!(restored, [a]);
+                let details = context.block_on(source.details(a)).expect("details");
+                assert_eq!((details.place, details.place_name), (None, None));
+                let waiting = Instant::now();
+                while stated().is_some() && waiting.elapsed() < Duration::from_secs(10) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert_eq!(stated(), None);
+                assert_eq!(std::fs::read(&picture).expect("picture"), b"picture");
             })
             .expect("thread default context");
     }

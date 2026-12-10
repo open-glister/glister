@@ -128,6 +128,41 @@ Random positions are the worst case for the chosen design, as search reads every
 place; a real library's cluster around far fewer. Naming the 47,000 located items took
 296–304 ms in all, the slowest batch of 500 16–17 ms.
 
+## Setting a place by hand
+
+Issue #132. "Set place…" (Ctrl+Shift+P, and the selection's menu after "Change date…")
+gives a town's position to pictures and videos that state none: old scans, cameras
+without GPS. One dialog on the selection or on the picture viewed: type the first letters
+of a town, choose it in the list ("Town, Region, Country"), Enter. When the selection
+holds items with a place and items without, only those without change, the dialog says
+so, and the places of the others are offered first ("Same place as a selected picture",
+five at most). When every item has a place already, the one chosen replaces theirs. One
+change, one Undo, which gives each item back what it held, "no place" included.
+
+- `Places::named` finds the places whose name starts with the letters typed, compared
+  folded (no case, no accents, a hyphen as a space). The index file is unchanged: the
+  folded names are sorted in memory at the first search, then each search is a binary
+  search. The file holds no population, so towns of one name come in the alphabetical
+  order of their countries, then regions: "Paris, Canada" before "Paris, France". The
+  towns the library already uses come first, which is what a household's library needs
+  most of the time. Twenty are listed.
+- The position set is the town's own, as the index holds it (an `f32` point of the unit
+  sphere: right to about a metre). The item is marked as located by hand
+  (`EditedFacts::LOCATION`), so a file read again does not take the position back, and it
+  is named within the same library job: the inspector shows the town at once.
+- The sidecar states it as `exif:GPSLatitude` and `exif:GPSLongitude` (the XMP form,
+  `48,51.396000N`), beside the date and the title, under the same rule: only a position
+  set by hand, never one the file states itself. `sidecar_latitude` and
+  `sidecar_longitude` (migration 7) record what was written. A library built again from
+  the files reads the position back from the sidecar. The original is never written.
+- Export treats it as any position: kept with "Keep location", absent otherwise.
+
+Measured with the `places_timing` example on Juniperus (release, balanced, on AC, load
+average 1.4–2.3), the full index of 69,987 places: the first search, which sorts, 25 ms;
+then "s" (7,817 towns) 0.28 ms median, "sa" 0.08 ms, "saint" 7 µs, "paris" under 1 µs.
+The search runs on the library thread, never the window's. `--profile` gives
+`places: N found for L letters in T ms` and `places: N items placed`, no name.
+
 ## Licence and attribution
 
 GeoNames data is licensed under the Creative Commons Attribution 4.0 License
@@ -155,6 +190,8 @@ is installed with the Debian package (`data/NOTICE`).
 - Place names are GeoNames' (mostly local), region and country names are in English; no
   translation.
 - Beyond 100 km nothing is named, not even the country.
+- Towns of one name are not ranked by size when searched by name: the index holds no
+  population.
 - `glister --demo` shows made-up places on its cards; its search does not match them.
 
 ## Packaging

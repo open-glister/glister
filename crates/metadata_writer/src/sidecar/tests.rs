@@ -3,7 +3,7 @@
 
 use std::os::unix::fs::symlink;
 
-use glister_domain::{LocalDateTime, UtcOffset};
+use glister_domain::{GeoPoint, LocalDateTime, UtcOffset};
 
 use super::*;
 use crate::fixtures::{DARKTABLE, DIGIKAM, LIGHTROOM};
@@ -360,6 +360,109 @@ fn dates_take_the_xmp_form() {
         Some("9999-12-31T23:59:59")
     );
     assert_eq!(xmp_date(local(253_402_300_800)), None);
+}
+
+#[test]
+fn positions_take_the_xmp_form() {
+    let at =
+        |latitude, longitude| xmp_coordinates(GeoPoint::new(latitude, longitude).expect("place"));
+    assert_eq!(
+        at(48.8566, 2.3522),
+        ("48,51.396000N".to_owned(), "2,21.132000E".to_owned())
+    );
+    assert_eq!(
+        at(-33.87, -151.21),
+        ("33,52.200000S".to_owned(), "151,12.600000W".to_owned())
+    );
+    assert_eq!(
+        at(0.0, 180.0),
+        ("0,0.000000N".to_owned(), "180,0.000000E".to_owned())
+    );
+    // Minutes that round to sixty carry into the degrees.
+    assert_eq!(at(47.999_999_999, 0.0).0, "48,0.000000N");
+}
+
+#[test]
+fn a_place_is_written_moved_and_taken_back_out() {
+    let library = Library::new();
+    let at = |latitude, longitude| Values {
+        location: GeoPoint::new(latitude, longitude),
+        ..Values::default()
+    };
+    let (paris, lyon) = (at(48.8566, 2.3522), at(45.75, 4.85));
+    assert_eq!(
+        library
+            .write_values(&paris, &Values::default())
+            .expect("written"),
+        Written::Created
+    );
+    let text = read(&library.sidecar());
+    assert!(
+        text.contains("exif:GPSLatitude=\"48,51.396000N\""),
+        "{text}"
+    );
+    assert!(
+        text.contains("exif:GPSLongitude=\"2,21.132000E\""),
+        "{text}"
+    );
+    assert_eq!(
+        library.write_values(&paris, &paris).expect("written"),
+        Written::Unchanged
+    );
+
+    assert_eq!(
+        library.write_values(&lyon, &paris).expect("written"),
+        Written::Updated
+    );
+    let text = read(&library.sidecar());
+    assert!(
+        text.contains("exif:GPSLatitude=\"45,45.000000N\""),
+        "{text}"
+    );
+    assert!(!text.contains("48,51.396000N"), "{text}");
+
+    // Undone: the sidecar held nothing else, and goes.
+    assert_eq!(
+        library
+            .write_values(&Values::default(), &lyon)
+            .expect("removed"),
+        Written::Deleted
+    );
+    assert!(!library.sidecar().exists());
+    library.assert_untouched();
+}
+
+#[test]
+fn a_place_joins_another_programs_sidecar_and_leaves_it_as_it_was() {
+    for fixture in [DARKTABLE, DIGIKAM] {
+        let library = Library::new();
+        fs::write(library.sidecar(), fixture).expect("sidecar");
+        let paris = Values {
+            location: GeoPoint::new(48.8566, 2.3522),
+            ..Values::default()
+        };
+        assert_eq!(
+            library
+                .write_values(&paris, &Values::default())
+                .expect("written"),
+            Written::Updated
+        );
+        assert!(read(&library.sidecar()).contains("48,51.396000N"));
+
+        assert_eq!(
+            library
+                .write_values(&Values::default(), &paris)
+                .expect("removed"),
+            Written::Updated
+        );
+        // A namespace declaration added for the place may stay; nothing
+        // the other program wrote is lost.
+        let removed = read(&library.sidecar());
+        assert!(!removed.contains("GPSLatitude") && !removed.contains("GPSLongitude"));
+        assert!(removed.contains("darktable:operation=\"exposure\"") || fixture == DIGIKAM);
+        assert!(removed.contains("<rdf:li>Places/Beach</rdf:li>") || fixture == DARKTABLE);
+        library.assert_untouched();
+    }
 }
 
 #[test]

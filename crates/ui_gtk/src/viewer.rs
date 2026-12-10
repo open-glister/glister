@@ -1816,6 +1816,18 @@ impl Viewer {
         }
     }
 
+    /// The places of `changed` changed: the inspector shows the new one of
+    /// the item shown.
+    pub fn places_changed(self: &Rc<Self>, changed: &[ItemId]) {
+        let shown = {
+            let state = self.state.borrow();
+            state.items.get(state.index).map(|item| item.id)
+        };
+        if shown.is_some_and(|shown| changed.contains(&shown)) {
+            self.show_details();
+        }
+    }
+
     /// The header's title: when `item` was captured.
     fn show_title(&self, item: &TimelineItem) {
         let captured = item.captured_at.civil();

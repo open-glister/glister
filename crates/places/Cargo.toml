@@ -12,6 +12,7 @@ name = "glister_places"
 path = "src/lib.rs"
 
 [dependencies]
+unicode-normalization = "0.1.25"
 
 [lints]
 workspace = true

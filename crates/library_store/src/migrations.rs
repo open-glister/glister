@@ -19,6 +19,7 @@ use crate::{
     StoreError, StoreResult,
     schema::{
         SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
+        SCHEMA_V7_SQL,
     },
 };
 
@@ -68,6 +69,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V6_SQL,
         then: None,
     },
+    Migration {
+        version: 7,
+        description: "a place set by hand goes to the sidecar",
+        sql: SCHEMA_V7_SQL,
+        then: None,
+    },
 ];
 
 /// Migration 5, after its SQL: each photo's theme in `photo_themes`, 384
@@ -111,7 +118,7 @@ fn themes_in_bytes(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
     transaction.execute_batch("DROP TABLE photo_themes;")
 }
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 6;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 7;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -503,6 +510,35 @@ mod tests {
                 .place_albums(&[(albums[1].id, Some(String::new()))])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_version_6_library_upgrades_with_no_place_written_to_a_sidecar() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 6).expect("version 6");
+        // A located item whose date the user changed: its sidecar mirrors
+        // its edited values, of which its position, the file's, is none.
+        connection
+            .execute_batch(
+                "INSERT INTO media_items (kind, relative_path, file_size, mime_type, \
+                    imported_at_unix, orientation, latitude, longitude, edited, sidecar_mirror, \
+                    captured_local, sidecar_captured_local) \
+                 VALUES (0, CAST('a.jpg' AS BLOB), 1, 'image/jpeg', 0, 1, 48.86, 2.35, 1, 1, 5, \
+                         5);",
+            )
+            .expect("an item");
+        let mut store = crate::LibraryStore::from_connection(connection, None).expect("upgrade");
+
+        assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
+        assert_eq!(store.sidecars_due(), Ok(Vec::new()));
+        // Set by hand from then on, it is due.
+        let id = glister_domain::MediaItemId::new(1).expect("id");
+        let place = glister_domain::GeoPoint::new(45.76, 4.84).expect("place");
+        store.set_locations(&[id], place).expect("set");
+        let due = store.sidecars_due().expect("due");
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].wanted.location, Some(place));
+        assert_eq!(due[0].written.location, None);
     }
 
     #[test]

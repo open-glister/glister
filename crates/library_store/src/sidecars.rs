@@ -16,9 +16,10 @@
 //! An edited capture time is always mirrored, and so is the orientation of
 //! a photo rotated in Glister (`tiff:Orientation`). The other values are
 //! mirrored once the user changed the item in Glister: its date, its
-//! orientation or its tags (`media_items.sidecar_mirror`, set by those changes and never
-//! cleared). Its sidecar then holds its edited title (`dc:title`) and
-//! comment (`dc:description`) too, and the keywords of all its tags. An
+//! place, its orientation or its tags (`media_items.sidecar_mirror`, set by
+//! those changes and never cleared). Its sidecar then holds its edited
+//! position (`exif:GPSLatitude`, `exif:GPSLongitude`), title (`dc:title`)
+//! and comment (`dc:description`) too, and the keywords of all its tags. An
 //! item the user did not change gets nothing more: no sidecar is written
 //! for the many values an import brought.
 //!
@@ -34,13 +35,13 @@
 //! holds the one Glister wrote is due too: that value comes back out of
 //! the sidecar.
 
-use glister_domain::{CaptureTime, MediaItemId, Orientation, PixelSize, RelativePath};
+use glister_domain::{CaptureTime, GeoPoint, MediaItemId, Orientation, PixelSize, RelativePath};
 use rusqlite::{Connection, params};
 
 use crate::{
     EditedFacts, LibraryStore, StoreResult,
     codec::{
-        captured_from_db, id_from_db, optional_orientation_from_db, path_from_db,
+        captured_from_db, id_from_db, location_from_db, optional_orientation_from_db, path_from_db,
         pixel_size_from_db,
     },
     items::id_array,
@@ -58,6 +59,8 @@ pub struct SidecarValues {
     /// The edits of a photo edited in Glister, as their text; `None`
     /// once reverted or undone.
     pub transformations: Option<String>,
+    /// Where it was taken, when set by hand.
+    pub location: Option<GeoPoint>,
 }
 
 /// An item whose sidecar does not hold what the library says yet.
@@ -139,15 +142,23 @@ impl LibraryStore {
                      CASE WHEN id IN (SELECT file_id FROM replaced_files) \
                           THEN g.sidecar_transformations \
                           ELSE NULLIF(g.transformations, '') END AS wanted_transformations, \
+                     CASE WHEN sidecar_mirror = 1 AND edited & ?5 <> 0 THEN latitude \
+                          WHEN file_facts_read = 0 THEN sidecar_latitude END AS wanted_latitude, \
+                     CASE WHEN sidecar_mirror = 1 AND edited & ?5 <> 0 THEN longitude \
+                          WHEN file_facts_read = 0 THEN sidecar_longitude END \
+                         AS wanted_longitude, \
                      sidecar_captured_local, sidecar_captured_utc_offset, \
                      sidecar_title, sidecar_comment, sidecar_orientation, \
-                     g.sidecar_transformations, width, height \
+                     g.sidecar_transformations, sidecar_latitude, sidecar_longitude, \
+                     width, height \
                  FROM media_items LEFT JOIN photo_edits g ON g.item_id = id) \
              SELECT id, relative_path, wanted_local, wanted_offset, wanted_title, \
                     wanted_comment, wanted_orientation, wanted_transformations, \
+                    wanted_latitude, wanted_longitude, \
                     sidecar_captured_local, sidecar_captured_utc_offset, \
                     sidecar_title, sidecar_comment, sidecar_orientation, \
-                    sidecar_transformations, width, height \
+                    sidecar_transformations, sidecar_latitude, sidecar_longitude, \
+                    width, height \
              FROM mirror \
              WHERE wanted_local IS NOT sidecar_captured_local \
                 OR wanted_offset IS NOT sidecar_captured_utc_offset \
@@ -155,6 +166,8 @@ impl LibraryStore {
                 OR wanted_comment IS NOT sidecar_comment \
                 OR wanted_orientation IS NOT sidecar_orientation \
                 OR wanted_transformations IS NOT sidecar_transformations \
+                OR wanted_latitude IS NOT sidecar_latitude \
+                OR wanted_longitude IS NOT sidecar_longitude \
              ORDER BY id",
         )?;
         let due = statement
@@ -164,6 +177,7 @@ impl LibraryStore {
                     EditedFacts::TITLE.bits(),
                     EditedFacts::COMMENT.bits(),
                     EditedFacts::ORIENTATION.bits(),
+                    EditedFacts::LOCATION.bits(),
                 ],
                 |row| {
                     let values = |first: usize| -> rusqlite::Result<SidecarValues> {
@@ -173,14 +187,15 @@ impl LibraryStore {
                             comment: row.get(first + 3)?,
                             orientation: optional_orientation_from_db(row, first + 4)?,
                             transformations: row.get(first + 5)?,
+                            location: location_from_db(row, first + 6)?,
                         })
                     };
                     Ok(SidecarDue {
                         id: id_from_db(row, 0, MediaItemId::new)?,
                         path: path_from_db(row, 1)?,
-                        pixel_size: pixel_size_from_db(row, 14)?,
+                        pixel_size: pixel_size_from_db(row, 18)?,
                         wanted: values(2)?,
-                        written: values(8)?,
+                        written: values(10)?,
                     })
                 },
             )?
@@ -197,7 +212,8 @@ impl LibraryStore {
             let mut record = transaction.prepare_cached(
                 "UPDATE media_items \
                  SET sidecar_captured_local = ?2, sidecar_captured_utc_offset = ?3, \
-                     sidecar_title = ?4, sidecar_comment = ?5, sidecar_orientation = ?6 \
+                     sidecar_title = ?4, sidecar_comment = ?5, sidecar_orientation = ?6, \
+                     sidecar_latitude = ?7, sidecar_longitude = ?8 \
                  WHERE id = ?1",
             )?;
             let mut record_edits = transaction.prepare_cached(
@@ -215,6 +231,8 @@ impl LibraryStore {
                     values.title,
                     values.comment,
                     values.orientation.map(Orientation::exif),
+                    values.location.map(|location| location.latitude),
+                    values.location.map(|location| location.longitude),
                 ])?;
             }
         }

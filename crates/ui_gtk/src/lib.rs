@@ -43,6 +43,7 @@ mod notifications;
 mod people_pages;
 pub mod people_source;
 mod picture_view;
+mod place_dialog;
 mod print;
 mod red_eye_mode;
 mod rescaling_settings;

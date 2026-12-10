@@ -177,11 +177,22 @@ pub enum QuarterTurn {
     CounterClockwise,
 }
 
-/// A WGS 84 position in decimal degrees.
+/// A WGS 84 position in decimal degrees. Both are finite
+/// ([`GeoPoint::new`]), so a position always equals itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GeoPoint {
     pub latitude: f64,
     pub longitude: f64,
+}
+
+impl Eq for GeoPoint {}
+
+impl std::hash::Hash for GeoPoint {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // Adding zero makes -0.0 hash as the 0.0 it equals.
+        (self.latitude + 0.0).to_bits().hash(state);
+        (self.longitude + 0.0).to_bits().hash(state);
+    }
 }
 
 impl GeoPoint {

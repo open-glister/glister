@@ -536,6 +536,50 @@ fn a_sidecar_states_the_orientation_a_photo_is_shown_in() {
 }
 
 #[test]
+fn a_sidecar_states_the_position_set_by_hand() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut count = 0;
+    let mut position = |latitude: &str, longitude: &str| {
+        count += 1;
+        let text = format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about="" xmlns:exif="{NS_EXIF}" exif:GPSLatitude="{latitude}" exif:GPSLongitude="{longitude}"/></rdf:RDF></x:xmpmeta>"#,
+            NS_EXIF = xmp::NS_EXIF,
+        );
+        read_sidecar(&write_fixture(
+            &dir,
+            &format!("{count}.jpg.xmp"),
+            text.as_bytes(),
+        ))
+        .expect("sidecar")
+        .position
+    };
+    let close = |position: Option<(f64, f64)>, latitude: f64, longitude: f64| {
+        position.is_some_and(|(a, b)| (a - latitude).abs() < 1e-9 && (b - longitude).abs() < 1e-9)
+    };
+    // Degrees and decimal minutes, as Glister writes them.
+    assert!(close(
+        position("48,51.396000N", "2,21.132000E"),
+        48.8566,
+        2.3522
+    ));
+    assert!(close(
+        position("33,52.200000S", "151,12.600000W"),
+        -33.87,
+        -151.21
+    ));
+    // Degrees, minutes and seconds.
+    assert!(close(position("48,51,36N", "2,21,0E"), 48.86, 2.35));
+    // Neither without the other, nor what is not a coordinate.
+    assert_eq!(position("48,51.396000N", ""), None);
+    assert_eq!(position("48.8566", "2.3522"), None);
+    assert_eq!(position("48,61.0N", "2,21.0E"), None);
+    assert_eq!(position("91,0.0N", "2,21.0E"), None);
+    assert_eq!(position("48,51.0E", "2,21.0E"), None);
+    assert_eq!(position("-48,51.0N", "2,21.0E"), None);
+}
+
+#[test]
 fn a_sidecar_states_its_title_and_description_as_written() {
     let dir = tempfile::tempdir().expect("temp dir");
     let title = "<b> & \"quoted\" 'too' \u{1F305}\nsecond line\r\nthird ";
@@ -564,6 +608,7 @@ fn a_sidecar_states_its_title_and_description_as_written() {
             description: Some("Beach".to_owned()),
             orientation: None,
             edits: None,
+            position: None,
         })
     );
 

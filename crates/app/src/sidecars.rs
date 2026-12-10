@@ -272,6 +272,7 @@ fn write_item_keywords(
 fn values(values: &SidecarValues, pixel_size: Option<PixelSize>) -> Values {
     Values {
         captured: values.captured,
+        location: values.location,
         title: values.title.clone(),
         description: values.comment.clone(),
         orientation: values.orientation,

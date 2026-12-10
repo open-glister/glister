@@ -2,7 +2,8 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! Place names (`docs/places.md`): the place index, read once, and the
-//! `Namer`, which names the located items' places in the background.
+//! `Namer`, which names the located items' places in the background. A
+//! place set by hand is named at once (`name_now`).
 //!
 //! The index is a file, `/usr/share/glister/places.bin` beside the face
 //! models unless `--places` names another. Without it, places are simply
@@ -18,6 +19,7 @@ use std::{
     time::Instant,
 };
 
+use glister_library_store::{LibraryStore, StoreResult};
 use glister_places::Places;
 use sha2::{Digest, Sha256};
 
@@ -89,6 +91,15 @@ pub(crate) fn name_unnamed(library: &Library, stop: &AtomicBool) -> usize {
         );
     }
     named
+}
+
+/// Names every located item not named yet on the library's own thread,
+/// within the job that just set some items' place by hand: whoever asked
+/// reads their places next. The same naming, batch by batch; anything the
+/// [`Namer`] had left to name is named with them.
+pub(crate) fn name_now(store: &mut LibraryStore) -> StoreResult<()> {
+    while store.name_places(BATCH)? == BATCH {}
+    Ok(())
 }
 
 /// Names the located items' places on a thread of its own: once the index

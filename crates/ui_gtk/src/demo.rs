@@ -31,9 +31,10 @@ use crate::source::{
     FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, HeavyItem, ImportBatch,
     ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource,
     LocalDateTime, LocalFuture, MediaKind, OrganiseProgress, OrganiseReport, PhotoEditor,
-    PhotoRescaling, RemovedDuplicates, Rotated, ShotwellSearch, ShrinkProgress, ShrinkReport,
-    StoredDate, StoredEdits, StoredEye, StoredOrientation, Tag, TagId, TagsMoved, TimelineItem,
-    Turn, VideoEdit, VideoRescaling,
+    PhotoRescaling, PlaceChoice, PlacesChanged, Position, RemovedDuplicates, Rotated,
+    SelectionPlaces, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits,
+    StoredEye, StoredOrientation, StoredPlace, Tag, TagId, TagsMoved, TimelineItem, Turn,
+    VideoEdit, VideoRescaling,
 };
 
 mod memory_events;
@@ -1033,6 +1034,38 @@ impl LibrarySource for DemoSource {
     ) -> LocalFuture<Result<Vec<(ItemId, LocalDateTime)>, String>> {
         Box::pin(std::future::ready(Err(
             "The demo library's dates cannot change.".to_owned(),
+        )))
+    }
+
+    fn selection_places(&self, ids: Vec<ItemId>) -> LocalFuture<Result<SelectionPlaces, String>> {
+        Box::pin(std::future::ready(Ok(SelectionPlaces {
+            unlocated: ids,
+            ..SelectionPlaces::default()
+        })))
+    }
+
+    fn find_places(&self, _text: String) -> LocalFuture<Result<Vec<PlaceChoice>, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library has no place names.".to_owned(),
+        )))
+    }
+
+    fn set_place(
+        &self,
+        _ids: Vec<ItemId>,
+        _position: Position,
+    ) -> LocalFuture<Result<PlacesChanged, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library's places cannot change.".to_owned(),
+        )))
+    }
+
+    fn restore_places(
+        &self,
+        _places: Vec<StoredPlace>,
+    ) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        Box::pin(std::future::ready(Err(
+            "The demo library's places cannot change.".to_owned(),
         )))
     }
 

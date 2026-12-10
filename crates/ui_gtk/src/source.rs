@@ -459,6 +459,57 @@ pub struct DatesChanged {
     pub after: Vec<StoredDate>,
 }
 
+/// A WGS 84 position in decimal degrees, both numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Position {
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+/// Neither is ever NaN: a position equals itself.
+impl Eq for Position {}
+
+/// A place the items of a selection can be given: "Town, Region,
+/// Country", and where it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaceChoice {
+    pub label: String,
+    pub position: Position,
+}
+
+/// Where the items of a selection were taken, as "Set place…" needs it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SelectionPlaces {
+    /// The items without a position.
+    pub unlocated: Vec<ItemId>,
+    /// How many of the others there are.
+    pub located: usize,
+    /// The places those were taken in, each with the position of one of
+    /// them: the place most were taken in first.
+    pub places: Vec<PlaceChoice>,
+}
+
+/// An item's position exactly as the library stores it: what undoing or
+/// redoing a change of place puts back. The interface reads only `id`; it
+/// hands the rest back to the library untouched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoredPlace {
+    pub id: ItemId,
+    /// `None`: the item has no position.
+    pub position: Option<Position>,
+    /// The library's record of who set it.
+    pub marks: u32,
+}
+
+/// What setting a place did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlacesChanged {
+    /// The changed items as they were: what undoes the change.
+    pub before: Vec<StoredPlace>,
+    /// The changed items as the change left them: what redoes it.
+    pub after: Vec<StoredPlace>,
+}
+
 /// A quarter turn of a picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Turn {
@@ -1224,6 +1275,30 @@ pub trait LibrarySource {
         &self,
         dates: Vec<StoredDate>,
     ) -> LocalFuture<Result<Vec<(ItemId, LocalDateTime)>, String>>;
+
+    /// Where the items `ids` were taken: those without a position, and
+    /// the places of the others.
+    fn selection_places(&self, ids: Vec<ItemId>) -> LocalFuture<Result<SelectionPlaces, String>>;
+
+    /// The towns whose name starts with `text`, from the offline place
+    /// index: those the library's items are already named after first,
+    /// then by name. An error when the index is not installed.
+    fn find_places(&self, text: String) -> LocalFuture<Result<Vec<PlaceChoice>, String>>;
+
+    /// Gives the items `ids` the position `position`, as set by hand: the
+    /// library keeps it, their sidecars state it, and their files stay as
+    /// they are. Completes with what changed, the items named after the
+    /// place nearest to it.
+    fn set_place(
+        &self,
+        ids: Vec<ItemId>,
+        position: Position,
+    ) -> LocalFuture<Result<PlacesChanged, String>>;
+
+    /// Puts back `places` exactly, as [`LibrarySource::set_place`]
+    /// reported them, for the items that still exist: what undoes or
+    /// redoes a change of place. Completes with each item put back.
+    fn restore_places(&self, places: Vec<StoredPlace>) -> LocalFuture<Result<Vec<ItemId>, String>>;
 
     /// Turns the photos among `ids` a quarter turn. Only how the library
     /// shows them changes: their files stay as they are. Videos are left

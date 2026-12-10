@@ -73,6 +73,20 @@ pub(crate) const ORIENTATION: Property = Property {
     name: "Orientation",
 };
 
+/// Where the picture was taken, as the Exif schema states it: degrees and
+/// decimal minutes with the hemisphere (`48,51.396000N`), which darktable,
+/// digiKam, Lightroom and Immich read.
+pub(crate) const GPS_LATITUDE: Property = Property {
+    namespace: NS_EXIF,
+    prefix: "exif",
+    name: "GPSLatitude",
+};
+pub(crate) const GPS_LONGITUDE: Property = Property {
+    namespace: NS_EXIF,
+    prefix: "exif",
+    name: "GPSLongitude",
+};
+
 /// The picture's title, a language alternative (`rdf:Alt`) as the Dublin
 /// Core schema states it: the Metadata Working Group's title, which
 /// darktable, digiKam, Lightroom and Immich read.

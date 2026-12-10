@@ -2,8 +2,8 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! The session's undo history: favourites, events, albums, tags, the
-//! Trash, dates, rotations, edits, originals found elsewhere and replaced
-//! files.
+//! Trash, dates, places, rotations, edits, originals found elsewhere and
+//! replaced files.
 //! Ctrl+Z undoes the last action, Ctrl+Shift+Z redoes the last one undone,
 //! and the note after an action offers to undo it (`main_window`).
 //!
@@ -31,7 +31,8 @@ use std::{
 use gtk::glib;
 
 use crate::source::{
-    ItemId, LibraryChange, LocalFuture, StoredDate, StoredEdits, StoredOrientation, TagPlacement,
+    ItemId, LibraryChange, LocalFuture, StoredDate, StoredEdits, StoredOrientation, StoredPlace,
+    TagPlacement,
 };
 
 /// A change to the library that undoes or redoes an action.
@@ -40,6 +41,8 @@ pub enum Step {
     Change(LibraryChange),
     /// Puts these dates back.
     Dates(Vec<StoredDate>),
+    /// Puts these places back, or none where there was none.
+    Places(Vec<StoredPlace>),
     /// Shows these photos turned this way again.
     Orientations(Vec<StoredOrientation>),
     /// Gives these photos these edits again.
@@ -91,6 +94,7 @@ impl Step {
                 | LibraryChange::DeleteTag(_),
             ) => {}
             Step::Dates(dates) => dates.retain(|date| kept(&date.id)),
+            Step::Places(places) => places.retain(|place| kept(&place.id)),
             Step::Orientations(photos) => photos.retain(|photo| kept(&photo.id)),
             Step::Edits(photos) => photos.retain(|photo| kept(&photo.id)),
         }
@@ -433,6 +437,28 @@ mod tests {
         let taken = take(&mut history, Direction::Undo);
         assert_eq!(taken.entry.undo, Step::Dates(vec![date(2)]));
         assert_eq!(taken.entry.redo, Step::Dates(vec![date(2)]));
+    }
+
+    #[test]
+    fn deleted_places_leave_too() {
+        let mut history = History::default();
+        let place = |id| StoredPlace {
+            id: ItemId(id),
+            position: None,
+            marks: 0,
+        };
+        history.record(Entry {
+            what: "set the place".to_owned(),
+            undo: Step::Places(vec![place(1), place(2)]),
+            redo: Step::Places(vec![place(1), place(2)]),
+            items: vec![ItemId(1), ItemId(2)],
+        });
+
+        history.deleted(&[ItemId(1)].into_iter().collect());
+
+        let taken = take(&mut history, Direction::Undo);
+        assert_eq!(taken.entry.undo, Step::Places(vec![place(2)]));
+        assert_eq!(taken.entry.redo, Step::Places(vec![place(2)]));
     }
 
     #[test]

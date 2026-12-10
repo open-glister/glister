@@ -36,10 +36,11 @@ use crate::{
         ExportSize, FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep,
         FoundFiles, FractionRect, HeavyItem, ImportBatch, ImportFrom, ImportReport, ImportStep,
         ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
-        OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling, RemovedDuplicates, Rotated,
-        ScannedFile, ShotwellLibrary, ShotwellSearch, ShownEye, ShrinkProgress, ShrinkReport,
-        StoredDate, StoredEdits, StoredEye, StoredOrientation, Tag, TagId, TagsMoved, TimelineItem,
-        Turn, VideoEdit, VideoRescaling,
+        OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling, PlaceChoice, PlacesChanged,
+        Position, RemovedDuplicates, Rotated, ScannedFile, SelectionPlaces, ShotwellLibrary,
+        ShotwellSearch, ShownEye, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredEye,
+        StoredOrientation, StoredPlace, Tag, TagId, TagsMoved, TimelineItem, Turn, VideoEdit,
+        VideoRescaling,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -59,6 +60,7 @@ mod hover_preview;
 mod missing;
 mod on_this_day;
 mod people_changes;
+mod place;
 mod red_eye;
 mod replace;
 mod rotate;
@@ -83,6 +85,12 @@ struct SmallLibrary {
     date_changes: RefCell<Vec<(Vec<ItemId>, DateChange)>>,
     /// Every set of dates put back, in order.
     restored_dates: RefCell<Vec<Vec<StoredDate>>>,
+    /// Where the located items were taken.
+    positions: RefCell<std::collections::HashMap<ItemId, Position>>,
+    /// Every place set, in order.
+    places_set: RefCell<Vec<(Vec<ItemId>, Position)>>,
+    /// Every set of places put back, in order.
+    restored_places: RefCell<Vec<Vec<StoredPlace>>>,
     /// Every rotation asked, in order.
     rotations: RefCell<Vec<(Vec<ItemId>, Turn)>>,
     /// Every set of orientations put back, in order.
@@ -219,6 +227,9 @@ impl SmallLibrary {
             current: RefCell::new(items.clone()),
             date_changes: RefCell::default(),
             restored_dates: RefCell::default(),
+            positions: RefCell::default(),
+            places_set: RefCell::default(),
+            restored_places: RefCell::default(),
             rotations: RefCell::default(),
             restored_orientations: RefCell::default(),
             missing: RefCell::default(),
@@ -821,6 +832,76 @@ impl LibrarySource for SmallLibrary {
         }
         self.reload(items);
         ready(Ok(restored))
+    }
+
+    fn selection_places(&self, ids: Vec<ItemId>) -> LocalFuture<Result<SelectionPlaces, String>> {
+        let positions = self.positions.borrow();
+        let mut places = SelectionPlaces::default();
+        for id in ids {
+            let Some(position) = positions.get(&id) else {
+                places.unlocated.push(id);
+                continue;
+            };
+            places.located += 1;
+            let town = place::TOWNS
+                .into_iter()
+                .map(place::town)
+                .find(|town| town.position == *position);
+            if let Some(town) = town
+                && !places.places.contains(&town)
+            {
+                places.places.push(town);
+            }
+        }
+        ready(Ok(places))
+    }
+
+    fn find_places(&self, text: String) -> LocalFuture<Result<Vec<PlaceChoice>, String>> {
+        ready(Ok(place::TOWNS
+            .into_iter()
+            .map(place::town)
+            .filter(|town| town.label.to_lowercase().starts_with(&text.to_lowercase()))
+            .collect()))
+    }
+
+    fn set_place(
+        &self,
+        ids: Vec<ItemId>,
+        position: Position,
+    ) -> LocalFuture<Result<PlacesChanged, String>> {
+        self.places_set.borrow_mut().push((ids.clone(), position));
+        let mut positions = self.positions.borrow_mut();
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        // Marks 0 before, 2 after: a place set by hand. Like the library,
+        // those already there did not change.
+        for id in ids {
+            let previous = positions.insert(id, position);
+            if previous != Some(position) {
+                before.push(StoredPlace {
+                    id,
+                    position: previous,
+                    marks: 0,
+                });
+                after.push(StoredPlace {
+                    id,
+                    position: Some(position),
+                    marks: 2,
+                });
+            }
+        }
+        ready(Ok(PlacesChanged { before, after }))
+    }
+
+    fn restore_places(&self, places: Vec<StoredPlace>) -> LocalFuture<Result<Vec<ItemId>, String>> {
+        self.restored_places.borrow_mut().push(places.clone());
+        let mut positions = self.positions.borrow_mut();
+        for place in &places {
+            match place.position {
+                Some(position) => positions.insert(place.id, position),
+                None => positions.remove(&place.id),
+            };
+        }
+        ready(Ok(places.iter().map(|place| place.id).collect()))
     }
 
     /// Each video is replaced by its edited file, numbered as a shrunk
@@ -3815,9 +3896,11 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Select all",
             "Select none",
             "Send by email…",
+            "Set place…",
             "Shift+Ctrl+A",
             "Shift+Ctrl+D",
             "Shift+Ctrl+E",
+            "Shift+Ctrl+P",
             "Slideshow"
         ]
     );
@@ -3852,9 +3935,11 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
             "Select none",
             "Send by email…",
             "Set as wallpaper…",
+            "Set place…",
             "Shift+Ctrl+A",
             "Shift+Ctrl+D",
             "Shift+Ctrl+E",
+            "Shift+Ctrl+P",
             "Show in folder",
             "Slideshow"
         ]
@@ -7828,6 +7913,7 @@ fn the_menu_lists_its_sections_in_order_without_the_faces() {
         ],
         &[
             "Change date…",
+            "Set place…",
             "Replace with…",
             "Rebuild thumbnails",
             "Shrink…",

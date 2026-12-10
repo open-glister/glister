@@ -21,7 +21,8 @@
 //! has the window's selection actions ([`SelectionActions`]): in the header
 //! while something is selected, and in the menu of a secondary click on a
 //! picture. "Change date…" and the favourite's heart also work on
-//! the picture the viewer shows, from its header, Ctrl+Shift+D or Ctrl+D.
+//! the picture the viewer shows, from its header, Ctrl+Shift+D or Ctrl+D,
+//! and "Set place…" from Ctrl+Shift+P.
 //! "Add tag…" (Ctrl+T) also tags the picture the viewer shows.
 //! The selection, or the picture viewed, can be shared: dragged out,
 //! copied (Ctrl+C), sent by email, opened with another application or set
@@ -112,7 +113,7 @@ use crate::{
     notifications::{Job, NOTE_RADIUS, Notifications, Report},
     people_pages::{FaceGrid, PeopleContext, PeoplePages},
     people_source::{GroupId, PeopleSource, PersonId},
-    print,
+    place_dialog, print,
     scrubber::YearScrubber,
     search_field::SearchField,
     selection_actions::{self, Action, Selected, SelectionActions},
@@ -2745,6 +2746,13 @@ impl Navigation {
                 }
                 None => self.selection.activate(Action::ChangeDate),
             },
+            Command::SetPlace => match viewed {
+                Some(item) => {
+                    self.set_place(vec![item]);
+                    true
+                }
+                None => self.selection.activate(Action::SetPlace),
+            },
             Command::Export if viewing => self.viewer.share(Share::Export),
             Command::Export => self.selection.activate(Action::Share(Share::Export)),
             Command::Print => match viewed {
@@ -2825,6 +2833,7 @@ impl Navigation {
                 self.open(items, index, Some(&view), Opening::Slideshow);
             }
             Action::ChangeDate => self.change_dates(view.selected_items()),
+            Action::SetPlace => self.set_place(view.selected_items()),
             Action::ReplaceWith => {
                 if let Some((_, item)) = view.single_selected() {
                     self.replace_with(item);
@@ -3016,6 +3025,79 @@ impl Navigation {
         });
     }
 
+    /// Opens "Set place…" for `items`, in timeline order, once the
+    /// library said where they were taken, then gives those the dialog
+    /// changes the place the user chose.
+    fn set_place(self: &Rc<Self>, items: Vec<TimelineItem>) {
+        let Some(window) = self.stack.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let navigation = Rc::downgrade(self);
+        let source = self.source.clone();
+        glib::spawn_future_local(async move {
+            let ids = items.iter().map(|item| item.id).collect();
+            let places = source.selection_places(ids).await;
+            let Some(asked) = navigation.upgrade() else {
+                return;
+            };
+            let places = match places {
+                Ok(places) => places,
+                Err(error) => {
+                    asked.notifications.show(&error);
+                    return;
+                }
+            };
+            let finder = source.clone();
+            let changing = items.clone();
+            place_dialog::open(
+                &window,
+                items,
+                places,
+                move |text| finder.find_places(text),
+                move |ids, place| {
+                    let Some(asked) = navigation.upgrade() else {
+                        return;
+                    };
+                    let source = asked.source.clone();
+                    let (navigation, items) = (navigation.clone(), changing.clone());
+                    asked.write(async move {
+                        let changed = source.set_place(ids, place.position).await;
+                        let Some(navigation) = navigation.upgrade() else {
+                            return;
+                        };
+                        match changed {
+                            Ok(changed) => {
+                                let ids: Vec<ItemId> =
+                                    changed.after.iter().map(|place| place.id).collect();
+                                if ids.is_empty() {
+                                    // Nothing to undo either: the history stays.
+                                    navigation.notifications.show("Already at that place.");
+                                    return;
+                                }
+                                navigation.viewer.places_changed(&ids);
+                                let known: HashSet<ItemId> = ids.iter().copied().collect();
+                                let items: Vec<TimelineItem> = items
+                                    .into_iter()
+                                    .filter(|item| known.contains(&item.id))
+                                    .collect();
+                                navigation.record(
+                                    Entry {
+                                        what: place_dialog::changed_what(&items),
+                                        undo: Step::Places(changed.before),
+                                        redo: Step::Places(changed.after),
+                                        items: ids,
+                                    },
+                                    true,
+                                );
+                            }
+                            Err(error) => navigation.notifications.show(&error),
+                        }
+                    });
+                },
+            );
+        });
+    }
+
     /// Records `entry`, an action just done, as the next to undo. `noted`:
     /// a note says what it did, with an Undo button unless more changes
     /// wait to run (the button would then undo another action). Otherwise
@@ -3130,6 +3212,11 @@ impl Navigation {
                     // The timeline is read again, with the dates put back.
                     let navigation = navigation.upgrade()?;
                     Some(result.map(|times| navigation.viewer.dates_changed(&times)))
+                }
+                Step::Places(places) => {
+                    let result = source.restore_places(places).await;
+                    let navigation = navigation.upgrade()?;
+                    Some(result.map(|placed| navigation.viewer.places_changed(&placed)))
                 }
                 Step::Orientations(photos) => {
                     let result = source.restore_orientations(photos).await;

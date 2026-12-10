@@ -912,6 +912,7 @@ fn read_facts() -> FileFacts {
         sidecar_comment: None,
         sidecar_orientation: None,
         sidecar_edits: None,
+        sidecar_location: None,
     }
 }
 
@@ -2458,6 +2459,7 @@ fn titles_and_comments_are_due_only_once_the_user_changes_the_item() {
                     comment: Some("Boats at dusk".to_owned()),
                     orientation: None,
                     transformations: None,
+                    location: None,
                 },
                 written: SidecarValues::default(),
             },
@@ -2471,6 +2473,7 @@ fn titles_and_comments_are_due_only_once_the_user_changes_the_item() {
                     comment: Some("Boats at dusk".to_owned()),
                     orientation: None,
                     transformations: None,
+                    location: None,
                 },
                 written: SidecarValues::default(),
             },
@@ -2528,6 +2531,7 @@ fn a_title_or_comment_no_longer_edited_comes_back_out_of_the_sidecar() {
                 comment: Some("Boats at dusk".to_owned()),
                 orientation: None,
                 transformations: None,
+                location: None,
             },
         }]
     );

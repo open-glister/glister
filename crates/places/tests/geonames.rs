@@ -71,3 +71,28 @@ fn names_nothing_at_sea() {
     // Mid-Atlantic, 1,400 km from the Azores.
     assert_eq!(at(&places(), 30.0, -40.0), None);
 }
+
+#[test]
+#[ignore = "needs `cargo xtask fetch-places`"]
+fn finds_towns_by_name() {
+    let places = places();
+    let named = |text: &str| -> Vec<(&str, &str)> {
+        places
+            .named(text)
+            .map(|place| (place.name, place.country))
+            .collect()
+    };
+    // Alphabetical by country: the index holds no population to put the
+    // capital first.
+    let paris = named("paris");
+    assert_eq!(paris[..2], [("Paris", "Canada"), ("Paris", "France")]);
+    assert!(paris.contains(&("Paris", "United States")));
+    assert_eq!(named("reykjavik"), [("Reykjavík", "Iceland")]);
+    assert_eq!(named("saint etienne")[0], ("Saint-Étienne", "France"));
+    // A town's own position names it.
+    let town = places.named("reykjavik").next().expect("found");
+    assert_eq!(
+        at(&places, town.latitude, town.longitude),
+        Some(("Reykjavík", Some("Capital Region"), "Iceland"))
+    );
+}

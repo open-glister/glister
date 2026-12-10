@@ -567,6 +567,51 @@ fn without_location_no_field_locates_the_copy() {
 }
 
 #[test]
+fn a_place_set_by_hand_is_kept_or_removed_as_any_other() {
+    let fixture = Fixture::new();
+    // An old scan: its file states no position, the library holds the
+    // town's, set by hand.
+    let path = fixture.originals.join("scan.jpg");
+    let jpeg = synthetic::jpeg(
+        &halves(64, 48),
+        64,
+        48,
+        &PhotoMetadata {
+            gps: None,
+            ..read_photo_metadata(&fixture.original("IMG_1.jpg", 64, 48).path).expect("read")
+        },
+        None,
+    )
+    .expect("encode");
+    fs::write(&path, jpeg).expect("write");
+    assert_eq!(read_photo_metadata(&path).expect("read").gps, None);
+    let original = Original {
+        path,
+        item: library_item("scan.jpg", 64, 48, Orientation::Normal),
+        edited: None,
+        tags: SidecarKeywords::default(),
+    };
+    assert_eq!(original.item.facts.location, Some(PLACE));
+
+    run(
+        std::slice::from_ref(&original),
+        &fixture.settings(None, MetadataChoice::KeepLocation),
+    );
+    run(
+        &[original],
+        &fixture.settings(None, MetadataChoice::RemoveLocation),
+    );
+
+    let kept = read_photo_metadata(&fixture.copies.join("scan.jpg")).expect("read");
+    let gps = kept.gps.expect("kept on request");
+    assert!((gps.latitude - PLACE.latitude).abs() < 1e-6);
+    assert!((gps.longitude - PLACE.longitude).abs() < 1e-6);
+    let removed = read_photo_metadata(&fixture.copies.join("scan-1.jpg")).expect("read");
+    assert_eq!(removed.gps, None);
+    assert!(removed.captured.is_some(), "the rest stays");
+}
+
+#[test]
 fn without_any_metadata_only_the_pixels_remain() {
     let fixture = Fixture::new();
     let original = fixture.original("IMG_1.jpg", 64, 48);

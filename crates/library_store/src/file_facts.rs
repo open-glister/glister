@@ -19,7 +19,8 @@ use std::{
 };
 
 use glister_domain::{
-    CaptureFacts, CaptureTime, MediaItemId, MediaKind, Orientation, PixelSize, RelativePath,
+    CaptureFacts, CaptureTime, GeoPoint, MediaItemId, MediaKind, Orientation, PixelSize,
+    RelativePath,
 };
 use jiff::tz::TimeZone;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -28,11 +29,11 @@ use crate::{
     EditedFacts, LibraryStore, SidecarValues, StoreError, StoreResult,
     codec::{
         captured_from_db, described_columns, described_from_row, id_from_db, kind_from_db,
-        optional_orientation_from_db, path_from_db, write_described,
+        location_from_db, optional_orientation_from_db, path_from_db, write_described,
     },
     edits::{
-        Described, Incoming, reconcile, sidecar_comment, sidecar_orientation, sidecar_time,
-        sidecar_title,
+        Described, Incoming, reconcile, sidecar_comment, sidecar_location, sidecar_orientation,
+        sidecar_time, sidecar_title,
     },
 };
 
@@ -77,6 +78,9 @@ pub struct FileFacts {
     pub sidecar_orientation: Option<Orientation>,
     /// The edits a photo's XMP sidecar states, as their text, if any.
     pub sidecar_edits: Option<String>,
+    /// The position the file's XMP sidecar states (`exif:GPSLatitude`,
+    /// `exif:GPSLongitude`), if any.
+    pub sidecar_location: Option<GeoPoint>,
 }
 
 /// The timeline columns of one item, compared before and after an update.
@@ -137,8 +141,9 @@ impl LibraryStore {
     /// or comment that the file contradicts or lacks is kept as the user's
     /// edit; a capture time without an offset is compared as a time on a
     /// clock in `zone`, this computer's. An edited value is never replaced.
-    /// A capture time, title or comment the file's XMP sidecar states fills
-    /// in one the library holds no edit for (see `edits::sidecar_time`), and
+    /// A capture time, position, title or comment the file's XMP sidecar
+    /// states fills in one the library holds no edit for (see
+    /// `edits::sidecar_time`), and
     /// an orientation it states that is not the file's is a rotation the
     /// user made: the photo keeps it. The edits
     /// a photo's sidecar states become its own, as made in Glister, unless
@@ -203,7 +208,8 @@ pub(crate) fn record_facts(
             "SELECT file_facts_read, ",
             described_columns!(),
             ", sidecar_captured_local, sidecar_captured_utc_offset, \
-                sidecar_title, sidecar_comment, sidecar_orientation \
+                sidecar_title, sidecar_comment, sidecar_orientation, \
+                sidecar_latitude, sidecar_longitude \
              FROM media_items WHERE id = ?1"
         ))?;
         let mut update = transaction.prepare_cached(
@@ -268,6 +274,7 @@ pub(crate) fn record_facts(
                         orientation: optional_orientation_from_db(row, 12)?,
                         // Not a fact of the file.
                         transformations: None,
+                        location: location_from_db(row, 13)?,
                     };
                     Ok((row.get::<_, bool>(0)?, described, edited, written))
                 })
@@ -277,6 +284,7 @@ pub(crate) fn record_facts(
                 continue;
             };
             let capture = facts.capture.as_ref();
+            let file_location = capture.and_then(|capture| capture.location);
             let from_file = Described {
                 captured: facts.captured,
                 location: capture.and_then(|capture| capture.location),
@@ -319,6 +327,17 @@ pub(crate) fn record_facts(
             if let Some(comment) = comment_from_sidecar {
                 described.comment = Some(comment);
                 edited = edited.union(EditedFacts::COMMENT);
+            }
+            // A place set by hand, by the same rule and as little recorded.
+            let location_from_sidecar = sidecar_location(
+                edited,
+                file_location,
+                facts.sidecar_location,
+                written.location,
+            );
+            if let Some(location) = location_from_sidecar {
+                described.location = Some(location);
+                edited = edited.union(EditedFacts::LOCATION);
             }
             // A rotation the sidecar holds and the library does not: the
             // sidecar holds it already, so no write is due.

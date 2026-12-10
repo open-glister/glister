@@ -44,6 +44,7 @@ pub enum Command {
     SelectNone,
     Copy,
     ChangeDate,
+    SetPlace,
     Export,
     Print,
     Favourite,
@@ -161,6 +162,7 @@ pub const SECTIONS: &[Section] = &[
             row(Command::SelectNone, "Select none", &["<Shift><Control>a"]),
             row(Command::Copy, "Copy the original files", &["<Control>c"]),
             row(Command::ChangeDate, "Change date", &["<Shift><Control>d"]),
+            row(Command::SetPlace, "Set place", &["<Shift><Control>p"]),
             row(Command::Export, "Export", &["<Shift><Control>e"]),
             row(Command::Print, "Print", &["<Control>p"]),
             row(

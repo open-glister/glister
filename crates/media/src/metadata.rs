@@ -318,6 +318,9 @@ pub struct SidecarMetadata {
     /// A photo's edits made in Glister, as the text the library keeps
     /// (`glister_edits::Edits::to_text`).
     pub edits: Option<String>,
+    /// `exif:GPSLatitude` and `exif:GPSLongitude`, in decimal degrees:
+    /// where it was taken, when set by hand.
+    pub position: Option<(f64, f64)>,
 }
 
 /// What the XMP sidecar at `sidecar` (see
@@ -341,6 +344,7 @@ pub fn read_sidecar(sidecar: &Path) -> Option<SidecarMetadata> {
         description: xmp.sidecar_description().map(str::to_owned),
         orientation: xmp.sidecar_orientation(),
         edits: xmp.sidecar_edits(),
+        position: xmp.sidecar_position(),
     })
 }
 
