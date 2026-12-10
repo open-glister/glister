@@ -15,6 +15,12 @@
 //! tag comes back with its id, name, place, the tags under it and their
 //! items ([`LibraryStore::restore_tags`]).
 //!
+//! A tag with tags under it is what the sidebar shows as a folder: tags
+//! move under another tag, under a new one made for them, or back to the
+//! top ([`LibraryStore::move_tags`]). A tag left with no tag under it and
+//! no item goes away then, as a folder left empty does; what is returned
+//! brings it back.
+//!
 //! A tag's page and count show the items that carry that tag itself: a
 //! tag's items are not its sub-tags' (Shotwell gives the parent tags their
 //! children's items itself).
@@ -48,6 +54,25 @@ pub struct DeletedTag {
     pub tag: Tag,
     /// The items that carried it, those in the Trash included.
     pub items: Vec<MediaItemId>,
+}
+
+/// Where tags sit in the tree: what undoes or redoes a move.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TagPlacement {
+    /// The tags to bring back first, each after the one it sits under:
+    /// those the move made, or took away once left empty.
+    pub restored: Vec<DeletedTag>,
+    /// Each tag with the tag it goes under; `None` for the top.
+    pub parents: Vec<(TagId, Option<TagId>)>,
+}
+
+/// Tags moved in the tree.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TagsMoved {
+    /// What undoes it.
+    pub before: TagPlacement,
+    /// What redoes it.
+    pub after: TagPlacement,
 }
 
 /// Fails with [`StoreError::UnknownTag`] unless `tag` exists.
@@ -113,6 +138,127 @@ fn add_items(
     Ok(added)
 }
 
+/// Brings back each of `tags`, after the one it sits under, with its id,
+/// name and place, on those of its items still in the library. Returns the
+/// items that carry them again.
+fn restore(transaction: &Transaction<'_>, tags: &[DeletedTag]) -> StoreResult<Vec<MediaItemId>> {
+    let mut restored = Vec::new();
+    for deleted in tags {
+        check_name(
+            transaction,
+            deleted.tag.parent,
+            &deleted.tag.name,
+            Some(deleted.id),
+        )?;
+        transaction.execute(
+            "INSERT INTO tags (id, parent_id, name) VALUES (?1, ?2, ?3)",
+            params![
+                deleted.id.get(),
+                deleted.tag.parent.map(TagId::get),
+                deleted.tag.name
+            ],
+        )?;
+        restored.extend(add_items(transaction, deleted.id, &deleted.items)?);
+    }
+    Ok(restored)
+}
+
+/// The sidecars of the items of `tag` and of the tags under it mirror
+/// their tags from now on: the paths of these tags changed.
+fn mirror_below(transaction: &Transaction<'_>, tag: TagId) -> StoreResult<()> {
+    transaction.execute(
+        "WITH RECURSIVE below (id) AS ( \
+             SELECT ?1 \
+             UNION ALL \
+             SELECT t.id FROM tags AS t JOIN below AS b ON t.parent_id = b.id) \
+         UPDATE media_items SET sidecar_mirror = 1 \
+         WHERE sidecar_mirror = 0 \
+           AND id IN (SELECT item_id FROM item_tags WHERE tag_id IN below)",
+        [tag.get()],
+    )?;
+    Ok(())
+}
+
+/// Puts each tag under the tag beside it, then takes away the tags they
+/// left that hold nothing any more: no tag under them and no item, those
+/// in the Trash included. Returns where the tags moved were, and the tags
+/// taken away, each after the one it sat under.
+fn place(
+    transaction: &Transaction<'_>,
+    parents: &[(TagId, Option<TagId>)],
+) -> StoreResult<TagPlacement> {
+    let mut before = TagPlacement::default();
+    for &(tag, parent) in parents {
+        let (name, old): (String, Option<i64>) = transaction
+            .query_row(
+                "SELECT name, parent_id FROM tags WHERE id = ?1",
+                [tag.get()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or(StoreError::UnknownTag(tag))?;
+        let old = old.and_then(TagId::new);
+        if old == parent {
+            continue;
+        }
+        if let Some(parent) = parent {
+            check_tag(transaction, parent)?;
+            let inside: bool = transaction.query_row(
+                "WITH RECURSIVE above (id) AS ( \
+                     SELECT ?1 \
+                     UNION ALL \
+                     SELECT t.parent_id FROM tags AS t JOIN above AS a ON t.id = a.id \
+                     WHERE t.parent_id IS NOT NULL) \
+                 SELECT EXISTS (SELECT 1 FROM above WHERE id = ?2)",
+                [parent.get(), tag.get()],
+                |row| row.get(0),
+            )?;
+            if inside {
+                return Err(StoreError::TagUnderItself(tag));
+            }
+        }
+        check_name(transaction, parent, &name, Some(tag))?;
+        transaction.execute(
+            "UPDATE tags SET parent_id = ?2 WHERE id = ?1",
+            params![tag.get(), parent.map(TagId::get)],
+        )?;
+        mirror_below(transaction, tag)?;
+        before.parents.push((tag, old));
+    }
+    // A tag left empty goes, then the one it sat under if that left it
+    // empty too.
+    let mut left: Vec<Option<TagId>> = before.parents.iter().map(|(_, old)| *old).collect();
+    while let Some(tag) = left.pop() {
+        let Some(tag) = tag else {
+            continue;
+        };
+        let empty: Option<(Option<i64>, String)> = transaction
+            .query_row(
+                "SELECT parent_id, name FROM tags WHERE id = ?1 \
+                   AND NOT EXISTS (SELECT 1 FROM tags WHERE parent_id = ?1) \
+                   AND NOT EXISTS (SELECT 1 FROM item_tags WHERE tag_id = ?1)",
+                [tag.get()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((parent, name)) = empty else {
+            continue;
+        };
+        let parent = parent.and_then(TagId::new);
+        transaction.execute("DELETE FROM tags WHERE id = ?1", [tag.get()])?;
+        before.restored.push(DeletedTag {
+            id: tag,
+            tag: Tag { parent, name },
+            items: Vec::new(),
+        });
+        left.push(parent);
+    }
+    // A tag went only after those under it: read backwards, each comes
+    // after the one it sat under.
+    before.restored.reverse();
+    Ok(before)
+}
+
 impl LibraryStore {
     /// A new tag, carried by `items`, in one transaction. Its id is never
     /// used again once it is deleted.
@@ -151,18 +297,7 @@ impl LibraryStore {
             "UPDATE tags SET name = ?2 WHERE id = ?1",
             params![tag.get(), name],
         )?;
-        // The paths of its items' tags change, and those of the items of
-        // the tags under it.
-        transaction.execute(
-            "WITH RECURSIVE below (id) AS ( \
-                 SELECT ?1 \
-                 UNION ALL \
-                 SELECT t.id FROM tags AS t JOIN below AS b ON t.parent_id = b.id) \
-             UPDATE media_items SET sidecar_mirror = 1 \
-             WHERE sidecar_mirror = 0 \
-               AND id IN (SELECT item_id FROM item_tags WHERE tag_id IN below)",
-            [tag.get()],
-        )?;
+        mirror_below(&transaction, tag)?;
         transaction.commit()?;
         Ok(())
     }
@@ -236,28 +371,66 @@ impl LibraryStore {
     /// made beside one meanwhile. Returns the items that carry them again.
     pub fn restore_tags(&mut self, tags: &[DeletedTag]) -> StoreResult<Vec<MediaItemId>> {
         let transaction = self.connection.transaction()?;
-        let mut restored = Vec::new();
-        for deleted in tags {
-            check_name(
-                &transaction,
-                deleted.tag.parent,
-                &deleted.tag.name,
-                Some(deleted.id),
-            )?;
-            transaction.execute(
-                "INSERT INTO tags (id, parent_id, name) VALUES (?1, ?2, ?3)",
-                params![
-                    deleted.id.get(),
-                    deleted.tag.parent.map(TagId::get),
-                    deleted.tag.name
-                ],
-            )?;
-            restored.extend(add_items(&transaction, deleted.id, &deleted.items)?);
-        }
+        let mut restored = restore(&transaction, tags)?;
         transaction.commit()?;
         restored.sort_unstable();
         restored.dedup();
         Ok(restored)
+    }
+
+    /// Moves `tags` under `parent`, or to the top with `None`; with
+    /// `folder`, under a new tag of that name made under `parent`, which
+    /// no item carries. In one transaction. The sidecars of their items,
+    /// and of the items of the tags under them, then mirror their tags:
+    /// their paths changed. A tag they left that holds nothing any more
+    /// (no tag under it, no item) goes away. Fails, changing nothing, for
+    /// a tag moved under itself or beside one of its name.
+    pub fn move_tags(
+        &mut self,
+        tags: &[TagId],
+        parent: Option<TagId>,
+        folder: Option<&str>,
+    ) -> StoreResult<TagsMoved> {
+        let transaction = self.connection.transaction()?;
+        let mut after = TagPlacement::default();
+        let mut under = parent;
+        if let Some(name) = folder {
+            if let Some(parent) = parent {
+                check_tag(&transaction, parent)?;
+            }
+            check_name(&transaction, parent, name, None)?;
+            transaction.execute(
+                "INSERT INTO tags (parent_id, name) VALUES (?1, ?2)",
+                params![parent.map(TagId::get), name],
+            )?;
+            let id =
+                TagId::new(transaction.last_insert_rowid()).expect("SQLite rowids are positive");
+            after.restored.push(DeletedTag {
+                id,
+                tag: Tag {
+                    parent,
+                    name: name.to_owned(),
+                },
+                items: Vec::new(),
+            });
+            under = Some(id);
+        }
+        after.parents = tags.iter().map(|tag| (*tag, under)).collect();
+        let before = place(&transaction, &after.parents)?;
+        transaction.commit()?;
+        Ok(TagsMoved { before, after })
+    }
+
+    /// Brings back the tags of `placement` to restore, then puts each tag
+    /// where it says, in one transaction: what undoes or redoes
+    /// [`LibraryStore::move_tags`]. A tag left empty by it goes away, as
+    /// there.
+    pub fn place_tags(&mut self, placement: &TagPlacement) -> StoreResult<()> {
+        let transaction = self.connection.transaction()?;
+        restore(&transaction, &placement.restored)?;
+        place(&transaction, &placement.parents)?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Puts `tag` on `items`. Returns those that did not carry it yet.

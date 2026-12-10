@@ -17,14 +17,23 @@
 //! icon of their own.
 //! Files dragged from another application may be dropped on an album or a
 //! tag: the window imports them into it. A smart album takes none.
+//!
+//! Albums and tags are put in folders by dragging their rows: on another
+//! of its kind for a new folder holding both, on a folder to go in it, on
+//! its section's heading to go back to the top. The window does the moves
+//! ([`Sidebar::connect_moved`]). An album folder is a row of its own, which
+//! leads nowhere; a tag folder is a tag with tags under it. Folders are
+//! always open, as the tag tree is.
+//! A secondary click on an album or a tag offers to delete it, as Delete
+//! does on the row with the focus ([`Sidebar::focused`]).
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
 };
 
-use gtk::{gdk, prelude::*};
+use gtk::{gdk, gio, glib, prelude::*};
 
 use crate::{
     device_source::{Device, DeviceId, DeviceKind},
@@ -34,8 +43,30 @@ use crate::{
 /// The sidebar's width.
 pub const SIDEBAR_WIDTH: i32 = 210;
 
-/// How far a tag is indented under the one it sits in.
+/// How far a tag is indented under the one it sits in, and an album under
+/// its folder.
 const TAG_INDENT: i32 = 14;
+
+/// The album whose row is dragged within the sidebar.
+#[derive(Clone, Copy, glib::Boxed)]
+#[boxed_type(name = "GlisterDraggedAlbum")]
+struct DraggedAlbum(AlbumId);
+
+/// The tag whose row is dragged within the sidebar.
+#[derive(Clone, Copy, glib::Boxed)]
+#[boxed_type(name = "GlisterDraggedTag")]
+struct DraggedTag(TagId);
+
+/// Where an album or a tag dragged within the sidebar is dropped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DropPlace {
+    /// On the row of an album or a tag.
+    Row(Destination),
+    /// On the row of an album folder.
+    AlbumFolder(String),
+    /// On its section's heading, or on "New album": the top.
+    Top,
+}
 
 /// A row of the sidebar: a name, and a count once known.
 struct Row {
@@ -109,6 +140,13 @@ type Ejected = Box<dyn Fn(DeviceId)>;
 /// Told the album or the tag files were dropped on, and the files.
 type Dropped = Box<dyn Fn(Destination, &gdk::FileList)>;
 
+/// Told the album or the tag dragged within the sidebar, and where it was
+/// dropped.
+type Moved = Box<dyn Fn(Destination, DropPlace)>;
+
+/// Told the album or the tag to delete.
+type Deleted = Box<dyn Fn(Destination)>;
+
 /// The rows that lead somewhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Destination {
@@ -174,11 +212,18 @@ pub struct Sidebar {
     eject: Rc<RefCell<Option<Ejected>>>,
     /// Told the album or the tag files were dropped on.
     dropped: Rc<RefCell<Option<Dropped>>>,
-    /// One row per album, by name, above "New album".
-    albums: RefCell<Vec<(AlbumId, gtk::ListBoxRow)>>,
+    /// Told the album or the tag dragged, and where it was dropped.
+    moved: Rc<RefCell<Option<Moved>>>,
+    /// Told the album or the tag to delete, from its menu.
+    delete: Rc<RefCell<Option<Deleted>>>,
+    /// One row per album, by name, above "New album": each folder's after
+    /// the folder's own row.
+    albums: Rc<RefCell<Vec<(AlbumId, gtk::ListBoxRow)>>>,
+    /// One row per album folder.
+    album_folders: RefCell<Vec<gtk::ListBoxRow>>,
     new_album: Row,
     /// One row per tag, as a tree, at the end.
-    tags: RefCell<Vec<(TagId, gtk::ListBoxRow)>>,
+    tags: Rc<RefCell<Vec<(TagId, gtk::ListBoxRow)>>>,
     /// Says there are none, while there are none.
     no_tags: gtk::ListBoxRow,
     people_heading: gtk::ListBoxRow,
@@ -237,9 +282,9 @@ impl Sidebar {
         let people = row(&list, "avatar-default-symbolic", "People", true);
         people_heading.set_visible(false);
         people.row.set_visible(false);
-        heading(&list, "Albums", None);
+        let albums_heading = heading(&list, "Albums", None);
         let new_album = row(&list, "list-add-symbolic", "New album", true);
-        heading(&list, "Tags", None);
+        let tags_heading = heading(&list, "Tags", None);
         let no_tags = row(&list, "user-bookmarks-symbolic", "No tags yet", false).row;
         list.select_row(Some(&photos.row));
 
@@ -248,7 +293,7 @@ impl Sidebar {
         widget.set_hscrollbar_policy(gtk::PolicyType::Never);
         widget.set_size_request(SIDEBAR_WIDTH, -1);
         widget.set_child(Some(&list));
-        Self {
+        let sidebar = Self {
             widget,
             list,
             photos,
@@ -270,37 +315,96 @@ impl Sidebar {
             importing: Cell::default(),
             eject: Rc::default(),
             dropped: Rc::default(),
-            albums: RefCell::default(),
+            moved: Rc::default(),
+            delete: Rc::default(),
+            albums: Rc::default(),
+            album_folders: RefCell::default(),
             new_album,
-            tags: RefCell::default(),
+            tags: Rc::default(),
             no_tags,
             people_heading,
             people,
-        }
+        };
+        // Dropped there, an album or a tag leaves its folder.
+        let album = DraggedAlbum::static_type();
+        sidebar.take_drops(&albums_heading, None, album, DropPlace::Top);
+        sidebar.take_drops(&sidebar.new_album.row, None, album, DropPlace::Top);
+        let tag = DraggedTag::static_type();
+        sidebar.take_drops(&tags_heading, None, tag, DropPlace::Top);
+        sidebar.drags_rows();
+        sidebar.offers_delete();
+        sidebar
     }
 
-    /// Lists `albums`, in their order, in place of those listed. The
-    /// window then marks where it is again ([`Self::select`]).
+    /// Lists `albums`, in their order, in place of those listed: each
+    /// folder's albums come together, and show indented under a row for
+    /// the folder. The window then marks where it is again
+    /// ([`Self::select`]).
     pub fn set_albums(&self, albums: &[Album]) {
         for (_, row) in self.albums.take() {
-            self.list.remove(&row);
+            self.remove(&row);
+        }
+        for row in self.album_folders.take() {
+            self.remove(&row);
         }
         let mut rows = Vec::with_capacity(albums.len());
+        let mut folders = Vec::new();
+        let mut folder: Option<&String> = None;
         for album in albums {
+            if album.folder.as_ref() != folder {
+                folder = album.folder.as_ref();
+                if let Some(folder) = folder {
+                    // The folder leads nowhere: it only holds its albums.
+                    let row = new_row("folder-symbolic", folder, true).row;
+                    row.add_css_class("sidebar-folder");
+                    row.set_activatable(false);
+                    row.set_selectable(false);
+                    row.set_can_focus(false);
+                    self.take_drops(
+                        &row,
+                        None,
+                        DraggedAlbum::static_type(),
+                        DropPlace::AlbumFolder(folder.clone()),
+                    );
+                    self.list.insert(&row, self.new_album.row.index());
+                    folders.push(row);
+                }
+            }
             let icon = if album.query.is_some() {
                 "folder-saved-search-symbolic"
             } else {
                 "folder-pictures-symbolic"
             };
             let row = new_row(icon, &album.name, true).row;
-            // A smart album takes nothing by hand.
-            if album.query.is_none() {
-                self.take_files(&row, Destination::Album(album.id));
+            if let (Some(_), Some(content)) = (folder, row.child()) {
+                content.set_margin_start(TAG_INDENT);
             }
+            let destination = Destination::Album(album.id);
+            // A smart album takes nothing by hand.
+            self.take_drops(
+                &row,
+                album.query.is_none().then_some(destination),
+                DraggedAlbum::static_type(),
+                DropPlace::Row(destination),
+            );
             self.list.insert(&row, self.new_album.row.index());
             rows.push((album.id, row));
         }
         self.albums.replace(rows);
+        self.album_folders.replace(folders);
+    }
+
+    /// Takes `row` out of the list, without the menu it may hold or the
+    /// popover asking for a name over it.
+    fn remove(&self, row: &gtk::ListBoxRow) {
+        let mut child = row.first_child();
+        while let Some(current) = child {
+            child = current.next_sibling();
+            if current.is::<gtk::Popover>() {
+                current.unparent();
+            }
+        }
+        self.list.remove(row);
     }
 
     /// Lists `devices`, in their order, in place of those listed. The
@@ -363,31 +467,193 @@ impl Sidebar {
         }
     }
 
-    /// Lets files dragged from another application be dropped on `row`,
-    /// which leads to `destination`. A drag that started in Glister holds
-    /// library originals or copies of them: refused, as on the window.
-    fn take_files(&self, row: &gtk::ListBoxRow, destination: Destination) {
-        let files = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
-        files.connect_accept(|_, drop| {
-            drop.drag().is_none() && drop.formats().contains_type(gdk::FileList::static_type())
+    /// Lets `row` take what is dropped on it. Files dragged from another
+    /// application, if it leads to `files`, an album or a tag: a drag that
+    /// started in Glister holds library originals or copies of them, and
+    /// is refused, as on the window. And the rows of the sidebar dragged
+    /// as `dragged` (an album's, or a tag's), dropped at `place`: these
+    /// move, which is why the target takes both actions.
+    fn take_drops(
+        &self,
+        row: &gtk::ListBoxRow,
+        files: Option<Destination>,
+        dragged: glib::Type,
+        place: DropPlace,
+    ) {
+        let file_list = gdk::FileList::static_type();
+        let target = gtk::DropTarget::new(
+            glib::Type::INVALID,
+            gdk::DragAction::COPY | gdk::DragAction::MOVE,
+        );
+        target.set_types(&[file_list, dragged]);
+        target.connect_accept(move |_, drop| {
+            let formats = drop.formats();
+            // Files are only ever copied: a drag that offers nothing but to
+            // move them would have its application delete them once dropped.
+            formats.contains_type(dragged)
+                || (files.is_some()
+                    && drop.drag().is_none()
+                    && drop.actions().contains(gdk::DragAction::COPY)
+                    && formats.contains_type(file_list))
         });
-        let dropped = Rc::clone(&self.dropped);
-        files.connect_drop(move |_, files, _, _| {
-            match (dropped.borrow().as_ref(), files.get::<gdk::FileList>()) {
-                (Some(dropped), Ok(files)) => {
-                    dropped(destination, &files);
+        let (dropped, moved) = (Rc::clone(&self.dropped), Rc::clone(&self.moved));
+        target.connect_drop(move |_, value, _, _| {
+            if let Ok(list) = value.get::<gdk::FileList>() {
+                return match (dropped.borrow().as_ref(), files) {
+                    (Some(dropped), Some(destination)) => {
+                        dropped(destination, &list);
+                        true
+                    }
+                    _ => false,
+                };
+            }
+            let dragged = if let Ok(album) = value.get::<DraggedAlbum>() {
+                Destination::Album(album.0)
+            } else if let Ok(tag) = value.get::<DraggedTag>() {
+                Destination::Tag(tag.0)
+            } else {
+                return false;
+            };
+            // Dropped on itself, it stays.
+            if place == DropPlace::Row(dragged) {
+                return false;
+            }
+            match moved.borrow().as_ref() {
+                Some(moved) => {
+                    moved(dragged, place.clone());
                     true
                 }
-                _ => false,
+                None => false,
             }
         });
-        row.add_controller(files);
+        row.add_controller(target);
+    }
+
+    /// What tells the album or the tag a row is the row of, if it is one
+    /// of theirs.
+    fn album_or_tag(&self) -> impl Fn(&gtk::ListBoxRow) -> Option<Destination> + 'static {
+        let (albums, tags) = (Rc::clone(&self.albums), Rc::clone(&self.tags));
+        move |row| {
+            let albums = albums.borrow();
+            let album = albums.iter().find(|(_, known)| known == row);
+            let tags = tags.borrow();
+            let tag = tags.iter().find(|(_, known)| known == row);
+            let album = album.map(|(id, _)| Destination::Album(*id));
+            album.or(tag.map(|(id, _)| Destination::Tag(*id)))
+        }
+    }
+
+    /// Lets the rows of the albums and the tags be dragged within the
+    /// sidebar: one controller on the list, for whichever row is under the
+    /// pointer.
+    fn drags_rows(&self) {
+        let source = gtk::DragSource::new();
+        source.set_actions(gdk::DragAction::MOVE);
+        let (list, leads_to) = (self.list.downgrade(), self.album_or_tag());
+        source.connect_prepare(move |source, _, y| {
+            let row = list.upgrade()?.row_at_y(y as i32)?;
+            let dragged = match leads_to(&row)? {
+                Destination::Album(album) => DraggedAlbum(album).to_value(),
+                Destination::Tag(tag) => DraggedTag(tag).to_value(),
+                _ => return None,
+            };
+            // The row itself follows the pointer.
+            source.set_icon(Some(&gtk::WidgetPaintable::new(Some(&row))), 0, 0);
+            Some(gdk::ContentProvider::for_value(&dragged))
+        });
+        self.list.add_controller(source);
+    }
+
+    /// A secondary click on the row of an album or a tag opens a menu
+    /// offering to delete it: one controller on the list.
+    fn offers_delete(&self) {
+        let click = gtk::GestureClick::new();
+        click.set_button(gdk::BUTTON_SECONDARY);
+        let (list, leads_to) = (self.list.downgrade(), self.album_or_tag());
+        let delete = Rc::clone(&self.delete);
+        click.connect_pressed(move |gesture, _, x, y| {
+            let Some(list) = list.upgrade() else {
+                return;
+            };
+            let Some(row) = list.row_at_y(y as i32) else {
+                return;
+            };
+            let Some(destination) = leads_to(&row) else {
+                return;
+            };
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            let action = gio::SimpleAction::new("delete", None);
+            let delete = Rc::clone(&delete);
+            action.connect_activate(move |_, _| {
+                if let Some(delete) = delete.borrow().as_ref() {
+                    delete(destination);
+                }
+            });
+            let actions = gio::SimpleActionGroup::new();
+            actions.add_action(&action);
+            row.insert_action_group("row", Some(&actions));
+            let menu = gio::Menu::new();
+            menu.append(Some("Delete…"), Some("row.delete"));
+            let popover = gtk::PopoverMenu::from_model(Some(&menu));
+            popover.set_has_arrow(false);
+            popover.set_halign(gtk::Align::Start);
+            // Where the click was, in the row.
+            let point = list
+                .compute_point(&row, &gtk::graphene::Point::new(x as f32, y as f32))
+                .unwrap_or_default();
+            popover.set_pointing_to(Some(&gdk::Rectangle::new(
+                point.x() as i32,
+                point.y() as i32,
+                1,
+                1,
+            )));
+            popover.set_parent(&row);
+            popover.connect_closed(|popover| {
+                let popover = popover.clone();
+                // After GTK is done closing it.
+                glib::idle_add_local_once(move || popover.unparent());
+            });
+            popover.popup();
+        });
+        self.list.add_controller(click);
     }
 
     /// `dropped` is told the album or the tag files from another
     /// application were dropped on, and the files.
     pub fn connect_files_dropped(&self, dropped: impl Fn(Destination, &gdk::FileList) + 'static) {
         self.dropped.replace(Some(Box::new(dropped)));
+    }
+
+    /// `moved` is told the album or the tag whose row was dragged, and
+    /// where it was dropped: never on itself.
+    pub fn connect_moved(&self, moved: impl Fn(Destination, DropPlace) + 'static) {
+        self.moved.replace(Some(Box::new(moved)));
+    }
+
+    /// `delete` is told the album or the tag whose menu asks to delete it.
+    pub fn connect_delete(&self, delete: impl Fn(Destination) + 'static) {
+        self.delete.replace(Some(Box::new(delete)));
+    }
+
+    /// The album or the tag whose row has the keyboard focus, if one has.
+    pub fn focused(&self) -> Option<Destination> {
+        let row = self
+            .list
+            .root()?
+            .focus()
+            .and_downcast::<gtk::ListBoxRow>()?;
+        self.album_or_tag()(&row)
+    }
+
+    /// The row of `destination`, an album or a tag listed: what a popover
+    /// about it points at.
+    pub fn row(&self, destination: Destination) -> Option<gtk::Widget> {
+        match destination {
+            Destination::Album(album) => self.album_row(album),
+            Destination::Tag(tag) => self.tag_row(tag),
+            _ => None,
+        }
+        .map(Cast::upcast)
     }
 
     /// `ejected` is told the device whose eject button is clicked.
@@ -397,11 +663,13 @@ impl Sidebar {
 
     /// Lists `tags`, a tree with each after its parent, in place of those
     /// listed: each indented under its parent, with how many items have
-    /// it. The window then marks where it is again ([`Self::select`]).
+    /// it. A tag with tags under it and no item shows as a folder. The
+    /// window then marks where it is again ([`Self::select`]).
     pub fn set_tags(&self, tags: &[Tag]) {
         for (_, row) in self.tags.take() {
-            self.list.remove(&row);
+            self.remove(&row);
         }
+        let parents: HashSet<TagId> = tags.iter().filter_map(|tag| tag.parent).collect();
         let mut depths: HashMap<TagId, i32> = HashMap::new();
         let mut rows = Vec::with_capacity(tags.len());
         for tag in tags {
@@ -410,7 +678,12 @@ impl Sidebar {
                 .and_then(|parent| depths.get(&parent))
                 .map_or(0, |depth| depth + 1);
             depths.insert(tag.id, depth);
-            let row = new_row("user-bookmarks-symbolic", &tag.name, true);
+            let icon = if tag.count == 0 && parents.contains(&tag.id) {
+                "folder-symbolic"
+            } else {
+                "user-bookmarks-symbolic"
+            };
+            let row = new_row(icon, &tag.name, true);
             row.row.add_css_class("sidebar-tag");
             if let Some(content) = row.row.child() {
                 content.set_margin_start(depth * TAG_INDENT);
@@ -418,7 +691,13 @@ impl Sidebar {
             if tag.count > 0 {
                 row.count.set_label(&thousands(tag.count as usize));
             }
-            self.take_files(&row.row, Destination::Tag(tag.id));
+            let destination = Destination::Tag(tag.id);
+            self.take_drops(
+                &row.row,
+                Some(destination),
+                DraggedTag::static_type(),
+                DropPlace::Row(destination),
+            );
             self.list.append(&row.row);
             rows.push((tag.id, row.row));
         }

@@ -32,8 +32,8 @@ use crate::source::{
     ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, LibraryChange, LibrarySource,
     LocalDateTime, LocalFuture, MediaKind, OrganiseProgress, OrganiseReport, PhotoEditor,
     PhotoRescaling, RemovedDuplicates, Rotated, ShotwellSearch, ShrinkProgress, ShrinkReport,
-    StoredDate, StoredEdits, StoredEye, StoredOrientation, Tag, TagId, TimelineItem, Turn,
-    VideoEdit, VideoRescaling,
+    StoredDate, StoredEdits, StoredEye, StoredOrientation, Tag, TagId, TagsMoved, TimelineItem,
+    Turn, VideoEdit, VideoRescaling,
 };
 
 mod memory_events;
@@ -513,7 +513,8 @@ pub(crate) struct MemoryAlbums {
 }
 
 impl MemoryAlbums {
-    /// Every album, by name.
+    /// Every album, as the sidebar lists them: the folders and the albums
+    /// at the top by name, each folder's albums together, by name.
     pub fn albums(&self) -> Vec<Album> {
         let mut albums: Vec<Album> = self
             .albums
@@ -521,7 +522,13 @@ impl MemoryAlbums {
             .iter()
             .map(|(album, _)| album.clone())
             .collect();
-        albums.sort_by_key(|album| album.name.to_lowercase());
+        albums.sort_by_key(|album| {
+            let name = album.name.to_lowercase();
+            match &album.folder {
+                Some(folder) => (folder.to_lowercase(), false, folder.clone(), name),
+                None => (name.clone(), true, String::new(), name),
+            }
+        });
         albums
     }
 
@@ -546,9 +553,13 @@ impl MemoryAlbums {
     fn push(&self, name: String, query: Option<String>, items: Vec<ItemId>) -> AlbumId {
         let id = AlbumId(self.last_id.get() + 1);
         self.last_id.set(id.0);
-        self.albums
-            .borrow_mut()
-            .push((Album { id, name, query }, items));
+        let album = Album {
+            id,
+            name,
+            query,
+            folder: None,
+        };
+        self.albums.borrow_mut().push((album, items));
         id
     }
 
@@ -580,11 +591,29 @@ impl MemoryAlbums {
             | LibraryChange::RemoveTag { .. }
             | LibraryChange::RenameTag { .. }
             | LibraryChange::DeleteTag(_)
-            | LibraryChange::RestoreTags(_) => return Ok(Vec::new()),
+            | LibraryChange::RestoreTags(_)
+            | LibraryChange::PlaceTags(_) => return Ok(Vec::new()),
+            LibraryChange::PlaceAlbums(places) => {
+                let mut albums = self.albums.borrow_mut();
+                if let Some((gone, _)) = places
+                    .iter()
+                    .find(|(album, _)| !albums.iter().any(|(known, _)| known.id == *album))
+                {
+                    return Err(format!("The album {} no longer exists.", gone.0));
+                }
+                for (album, _) in albums.iter_mut() {
+                    if let Some((_, folder)) = places.iter().find(|(placed, _)| *placed == album.id)
+                    {
+                        album.folder.clone_from(folder);
+                    }
+                }
+                return Ok(Vec::new());
+            }
             LibraryChange::RestoreAlbum {
                 album,
                 name,
                 query,
+                folder,
                 items,
             } => {
                 let mut albums = self.albums.borrow_mut();
@@ -595,6 +624,7 @@ impl MemoryAlbums {
                     id: *album,
                     name: name.clone(),
                     query: query.clone(),
+                    folder: folder.clone(),
                 };
                 // A smart album holds no item by hand.
                 let items = if query.is_some() {
@@ -628,11 +658,13 @@ impl MemoryAlbums {
             | LibraryChange::SetEventKey { .. }
             | LibraryChange::PlaceInEvents(_)
             | LibraryChange::RestoreAlbum { .. }
+            | LibraryChange::PlaceAlbums(_)
             | LibraryChange::AddTag { .. }
             | LibraryChange::RemoveTag { .. }
             | LibraryChange::RenameTag { .. }
             | LibraryChange::DeleteTag(_)
-            | LibraryChange::RestoreTags(_) => {}
+            | LibraryChange::RestoreTags(_)
+            | LibraryChange::PlaceTags(_) => {}
             LibraryChange::AddToAlbum { items, .. } if album.query.is_none() => {
                 for item in items {
                     if !held.contains(&item) {
@@ -1276,6 +1308,19 @@ impl LibrarySource for DemoSource {
         Box::pin(std::future::ready(self.tags.delete(tag)))
     }
 
+    fn move_tags(
+        &self,
+        tags: Vec<TagId>,
+        parent: Option<TagId>,
+        folder: Option<String>,
+    ) -> LocalFuture<Result<TagsMoved, String>> {
+        Box::pin(std::future::ready(self.tags.move_tags(
+            &tags,
+            parent,
+            folder.as_deref(),
+        )))
+    }
+
     fn change(&self, change: LibraryChange) -> LocalFuture<Result<Vec<ItemId>, String>> {
         let changed = match change {
             LibraryChange::MoveToTrash(_) | LibraryChange::Restore(_) => {
@@ -1285,7 +1330,8 @@ impl LibrarySource for DemoSource {
             | LibraryChange::RemoveTag { .. }
             | LibraryChange::RenameTag { .. }
             | LibraryChange::DeleteTag(_)
-            | LibraryChange::RestoreTags(_) => self.tags.change(change),
+            | LibraryChange::RestoreTags(_)
+            | LibraryChange::PlaceTags(_) => self.tags.change(change),
             LibraryChange::RenameEvent { .. }
             | LibraryChange::SetEventKey { .. }
             | LibraryChange::PlaceInEvents(_) => match self.library().1 {

@@ -47,6 +47,9 @@ pub struct Album {
     /// finds each time it opens, and none are added or removed by hand.
     /// `None` for an album made by hand.
     pub query: Option<String>,
+    /// The folder the sidebar shows it in, which is the name its albums
+    /// share and nothing more; `None` at the top.
+    pub folder: Option<String>,
 }
 
 /// The library's identifier of a tag. A deleted tag's id is never used
@@ -123,6 +126,25 @@ pub struct DeletedTag {
     pub items: Vec<ItemId>,
 }
 
+/// Where tags sit in the tree: what undoes or redoes a move.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TagPlacement {
+    /// The tags to bring back first, each after the one it sits under:
+    /// those the move made, or took away once left empty.
+    pub restored: Vec<DeletedTag>,
+    /// Each tag with the tag it goes under; `None` for the top.
+    pub parents: Vec<(TagId, Option<TagId>)>,
+}
+
+/// Tags moved in the tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TagsMoved {
+    /// What undoes it.
+    pub before: TagPlacement,
+    /// What redoes it.
+    pub after: TagPlacement,
+}
+
 /// A change the user makes to the library, over a set of items at once.
 /// Favourites, hidden items, events, albums, tags and the Trash live in the
 /// library database: no change is written to the files, nor deletes one.
@@ -169,14 +191,20 @@ pub enum LibraryChange {
     /// undoes or redoes a merge or a move to a new event. Events are never
     /// deleted, so each is there to take its items back.
     PlaceInEvents(EventPlacement),
-    /// The deleted album comes back with its id, name and query, holding
-    /// those of `items` still in the library: what undoes its deletion.
+    /// The deleted album comes back with its id, name, query and folder,
+    /// holding those of `items` still in the library: what undoes its
+    /// deletion.
     RestoreAlbum {
         album: AlbumId,
         name: String,
         query: Option<String>,
+        folder: Option<String>,
         items: Vec<ItemId>,
     },
+    /// Each album goes in the folder beside it, or to the top with `None`:
+    /// what moves albums in the sidebar, and what undoes it. A folder is
+    /// there while an album is in it.
+    PlaceAlbums(Vec<(AlbumId, Option<String>)>),
     AddTag {
         tag: TagId,
         items: Vec<ItemId>,
@@ -196,6 +224,10 @@ pub enum LibraryChange {
     /// Deleted tags come back as they were, holding those of their items
     /// still in the library: what undoes a deletion.
     RestoreTags(Vec<DeletedTag>),
+    /// The tags to restore come back, then each tag goes under the tag
+    /// beside it: what undoes or redoes [`LibrarySource::move_tags`]. A
+    /// tag left with no tag under it and no item goes away.
+    PlaceTags(TagPlacement),
     /// These items go to the Trash: out of every view but the Trash's,
     /// their files untouched.
     MoveToTrash(Vec<ItemId>),
@@ -1468,6 +1500,18 @@ pub trait LibrarySource {
     /// which stay. Completes with what brings them back
     /// ([`LibraryChange::RestoreTags`]).
     fn delete_tag(&self, tag: TagId) -> LocalFuture<Result<Vec<DeletedTag>, String>>;
+
+    /// Moves `tags` under `parent`, or to the top with `None`; with
+    /// `folder`, under a new tag of that name made under `parent`, on no
+    /// item. A tag they left that holds nothing any more (no tag under it,
+    /// no item) goes away, as a folder left empty does. Completes with
+    /// what undoes and redoes it ([`LibraryChange::PlaceTags`]).
+    fn move_tags(
+        &self,
+        tags: Vec<TagId>,
+        parent: Option<TagId>,
+        folder: Option<String>,
+    ) -> LocalFuture<Result<TagsMoved, String>>;
 
     /// Stores `change`. Completes once stored with the items it changed
     /// (none for a rename; for an album's or a tag's deletion, the items it

@@ -11,8 +11,14 @@
 //!
 //! Each change is one call over a set of items, in one transaction, and
 //! returns the items it changed, so that it can be undone exactly. A
-//! deleted album comes back with its id, name, query and items
+//! deleted album comes back with its id, name, query, folder and items
 //! ([`LibraryStore::restore_album`]).
+//!
+//! The sidebar shows albums in folders. A folder is the name its albums
+//! share (`albums.folder`), nothing more: it holds no item, it is there
+//! while an album names it and gone with the last one, and albums given
+//! the name of a folder there already join it
+//! ([`LibraryStore::place_albums`]).
 
 use glister_domain::{Album, AlbumId, MediaItemId};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -28,6 +34,8 @@ pub struct AlbumSummary {
     pub name: String,
     /// The search a smart album saves; `None` for an album made by hand.
     pub query: Option<String>,
+    /// The folder it is in; `None` at the top.
+    pub folder: Option<String>,
     pub item_count: u32,
 }
 
@@ -112,24 +120,43 @@ impl LibraryStore {
     }
 
     /// Brings back the deleted album `id`, named and saving the query of
-    /// `album`, holding those of `items` still in the library, in one
-    /// transaction: what undoes its deletion. Ids are never reused, so
-    /// `id` is free unless the album was restored already, which fails.
-    /// Returns the items it holds.
+    /// `album`, in `folder`, holding those of `items` still in the
+    /// library, in one transaction: what undoes its deletion. Ids are
+    /// never reused, so `id` is free unless the album was restored
+    /// already, which fails. Returns the items it holds.
     pub fn restore_album(
         &mut self,
         id: AlbumId,
         album: &Album,
+        folder: Option<&str>,
         items: &[MediaItemId],
     ) -> StoreResult<Vec<MediaItemId>> {
         let transaction = self.connection.transaction()?;
         transaction.execute(
-            "INSERT INTO albums (id, name, search_query) VALUES (?1, ?2, ?3)",
-            params![id.get(), album.name, album.query],
+            "INSERT INTO albums (id, name, search_query, folder) VALUES (?1, ?2, ?3, ?4)",
+            params![id.get(), album.name, album.query, folder],
         )?;
         let added = add_items(&transaction, id, items)?;
         transaction.commit()?;
         Ok(added)
+    }
+
+    /// Puts each album in the folder beside it, or at the top with `None`,
+    /// in one transaction: what moves albums in the sidebar, and what
+    /// undoes it. A folder no album names any more is gone.
+    pub fn place_albums(&mut self, places: &[(AlbumId, Option<String>)]) -> StoreResult<()> {
+        let transaction = self.connection.transaction()?;
+        for (album, folder) in places {
+            let changed = transaction.execute(
+                "UPDATE albums SET folder = ?2 WHERE id = ?1",
+                params![album.get(), folder],
+            )?;
+            if changed == 0 {
+                return Err(StoreError::UnknownAlbum(*album));
+            }
+        }
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Adds `items` to `album`. Returns those that were not in it yet:
@@ -170,15 +197,18 @@ impl LibraryStore {
         Ok(removed)
     }
 
-    /// Every album, by name, with its query and item count.
+    /// Every album with its query, folder and item count, as the sidebar
+    /// lists them: the folders and the albums at the top by name, each
+    /// folder's albums together, by name.
     pub fn albums(&self) -> StoreResult<Vec<AlbumSummary>> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT a.id, a.name, a.search_query, COUNT(m.id) \
+            "SELECT a.id, a.name, a.search_query, a.folder, COUNT(m.id) \
              FROM albums AS a \
              LEFT JOIN album_items AS ai ON ai.album_id = a.id \
              LEFT JOIN media_items AS m ON m.id = ai.item_id AND m.trashed_at_unix IS NULL \
              GROUP BY a.id \
-             ORDER BY a.name COLLATE NOCASE, a.id",
+             ORDER BY COALESCE(a.folder, a.name) COLLATE NOCASE, a.folder IS NULL, a.folder, \
+                      a.name COLLATE NOCASE, a.id",
         )?;
         let albums = statement
             .query_map([], |row| {
@@ -186,7 +216,8 @@ impl LibraryStore {
                     id: id_from_db(row, 0, AlbumId::new)?,
                     name: row.get(1)?,
                     query: row.get(2)?,
-                    item_count: row.get(3)?,
+                    folder: row.get(3)?,
+                    item_count: row.get(4)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

@@ -17,7 +17,9 @@ use rusqlite::{Connection, Transaction};
 
 use crate::{
     StoreError, StoreResult,
-    schema::{SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL},
+    schema::{
+        SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
+    },
 };
 
 struct Migration {
@@ -59,6 +61,12 @@ const MIGRATIONS: &[Migration] = &[
         description: "themes of videos, in bytes",
         sql: SCHEMA_V5_SQL,
         then: Some(themes_in_bytes),
+    },
+    Migration {
+        version: 6,
+        description: "folders for albums",
+        sql: SCHEMA_V6_SQL,
+        then: None,
     },
 ];
 
@@ -103,7 +111,7 @@ fn themes_in_bytes(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
     transaction.execute_batch("DROP TABLE photo_themes;")
 }
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 5;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 6;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -465,6 +473,36 @@ mod tests {
         assert_eq!(store.tag_suggestions_enabled(), Ok(false));
         store.set_tag_suggestions_enabled(true).expect("on");
         assert_eq!(store.tag_suggestions_enabled(), Ok(true));
+    }
+
+    #[test]
+    fn a_version_5_library_upgrades_with_its_albums_at_the_top() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 5).expect("version 5");
+        connection
+            .execute_batch(
+                "INSERT INTO albums (name) VALUES ('kept'); \
+                 INSERT INTO albums (name, search_query) VALUES ('smart', 'sea');",
+            )
+            .expect("albums");
+        let mut store = crate::LibraryStore::from_connection(connection, None).expect("upgrade");
+
+        assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
+        let albums = store.albums().expect("albums");
+        assert_eq!(albums.len(), 2);
+        assert!(albums.iter().all(|album| album.folder.is_none()));
+        // A folder is a name: never an empty one.
+        store
+            .place_albums(&[(albums[0].id, Some("Trips".to_owned()))])
+            .expect("into a folder");
+        let placed = store.albums().expect("albums");
+        assert_eq!(placed[1].id, albums[0].id);
+        assert_eq!(placed[1].folder.as_deref(), Some("Trips"));
+        assert!(
+            store
+                .place_albums(&[(albums[1].id, Some(String::new()))])
+                .is_err()
+        );
     }
 
     #[test]

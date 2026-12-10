@@ -63,6 +63,7 @@ fn a_search_is_saved_as_a_smart_album_that_shows_what_it_finds_now() {
         id: smart,
         name: "Paris trips".to_owned(),
         query: Some("paris".to_owned()),
+        folder: None,
     }));
     assert_eq!(library.albums.items(smart), Vec::new(), "no item stored");
 

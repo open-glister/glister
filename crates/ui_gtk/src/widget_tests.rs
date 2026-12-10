@@ -38,8 +38,8 @@ use crate::{
         ItemDetails, ItemId, LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail,
         OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling, RemovedDuplicates, Rotated,
         ScannedFile, ShotwellLibrary, ShotwellSearch, ShownEye, ShrinkProgress, ShrinkReport,
-        StoredDate, StoredEdits, StoredEye, StoredOrientation, Tag, TagId, TimelineItem, Turn,
-        VideoEdit, VideoRescaling,
+        StoredDate, StoredEdits, StoredEye, StoredOrientation, Tag, TagId, TagsMoved, TimelineItem,
+        Turn, VideoEdit, VideoRescaling,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -51,6 +51,7 @@ mod crop;
 mod duplicates;
 mod edit;
 mod events;
+mod folders;
 mod header;
 mod heavy;
 mod hidden;
@@ -1285,6 +1286,21 @@ impl LibrarySource for SmallLibrary {
         ready(self.tags.delete(tag))
     }
 
+    fn move_tags(
+        &self,
+        tags: Vec<TagId>,
+        parent: Option<TagId>,
+        folder: Option<String>,
+    ) -> LocalFuture<Result<TagsMoved, String>> {
+        let moved = self.tags.move_tags(&tags, parent, folder.as_deref());
+        if let Ok(moved) = &moved {
+            self.changes
+                .borrow_mut()
+                .push(LibraryChange::PlaceTags(moved.after.clone()));
+        }
+        ready(moved)
+    }
+
     fn change(&self, change: LibraryChange) -> LocalFuture<Result<Vec<ItemId>, String>> {
         self.changes.borrow_mut().push(change.clone());
         let changed = match change {
@@ -1296,7 +1312,8 @@ impl LibrarySource for SmallLibrary {
             | LibraryChange::RemoveTag { .. }
             | LibraryChange::RenameTag { .. }
             | LibraryChange::DeleteTag(_)
-            | LibraryChange::RestoreTags(_) => self.tags.change(change),
+            | LibraryChange::RestoreTags(_)
+            | LibraryChange::PlaceTags(_) => self.tags.change(change),
             LibraryChange::RenameEvent { .. }
             | LibraryChange::SetEventKey { .. }
             | LibraryChange::PlaceInEvents(_) => self.events.change(change),
@@ -4982,8 +4999,8 @@ fn an_album_is_made_filled_renamed_and_deleted_without_its_pictures() {
     let (dialog, delete) = dialog_button("Delete the album “Holiday”?", "Delete");
     assert!(label_shown(
         dialog.upcast_ref(),
-        "Its photos and videos stay in your library and in their other albums: \
-         only this album goes."
+        "No photo or video is deleted: they stay in your library and in their other \
+         albums. Only the album itself is lost."
     ));
     delete.emit_clicked();
     run_for(Duration::from_millis(100));
@@ -5689,6 +5706,7 @@ fn a_deleted_album_comes_back_with_its_pictures() {
             album: trip,
             name: "Trip".to_owned(),
             query: None,
+            folder: None,
             items: held.clone(),
         })
     );
@@ -5866,6 +5884,7 @@ fn items_deleted_for_good_leave_the_undo_history() {
             album: trip,
             name: "Trip".to_owned(),
             query: None,
+            folder: None,
             items: vec![second],
         })
     );
@@ -6835,11 +6854,13 @@ fn sidebar_tags(root: &gtk::Widget) -> Vec<(String, i32)> {
                 if !row.has_css_class("sidebar-tag") {
                     continue;
                 }
-                let name = descendants::<gtk::Label>(row.upcast_ref())
+                // Not the row's: a popover asking for a name may be over it.
+                let content = row.child().expect("the row's content");
+                let name = descendants::<gtk::Label>(&content)
                     .into_iter()
                     .find(|label| !label.has_css_class("sidebar-count"))
                     .expect("the tag's name");
-                let indent = row.child().map_or(0, |content| content.margin_start());
+                let indent = content.margin_start();
                 rows.push((name.label().to_string(), indent));
             }
             rows
@@ -6957,8 +6978,8 @@ fn a_tag_is_given_listed_renamed_and_deleted_without_its_pictures() {
     let (dialog, delete) = dialog_button("Delete the tag “Holiday”?", "Delete");
     assert!(label_shown(
         dialog.upcast_ref(),
-        "Photos and videos with it, or with a tag under it: 2. They stay in your library; \
-         the tags under it go too."
+        "No photo or video is deleted: only the tag itself is lost, and the tags under \
+         it. Photos and videos with it, or with a tag under it: 2."
     ));
     delete.emit_clicked();
     run_for(Duration::from_millis(100));

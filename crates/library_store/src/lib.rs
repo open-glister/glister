@@ -71,7 +71,7 @@ pub use photo_edits::{EditedPhoto, EditsChanged, EditsState};
 pub use replace::{NewFile, PlacedFile, ReplacedFile, Replacement};
 pub use search::fold;
 pub use sidecars::{KeywordsDue, KeywordsWritten, SidecarDue, SidecarKeywords, SidecarValues};
-pub use tags::{DeletedTag, TagSummary};
+pub use tags::{DeletedTag, TagPlacement, TagSummary, TagsMoved};
 pub use themes::THEME_VALUES;
 
 pub type StoreResult<T> = Result<T, StoreError>;
@@ -112,6 +112,8 @@ pub enum StoreError {
     UnknownEvent(glister_domain::EventId),
     /// Another tag beside it has that name.
     TagExists(String),
+    /// A tag cannot go under itself, nor under a tag under it.
+    TagUnderItself(glister_domain::TagId),
     /// A tag name must hold something.
     InvalidTagName(String),
     /// A correction arrived after People was turned off, and its data
@@ -170,6 +172,7 @@ impl std::fmt::Display for StoreError {
             Self::UnknownTag(id) => write!(f, "tag {} no longer exists", id.get()),
             Self::UnknownEvent(id) => write!(f, "event {} no longer exists", id.get()),
             Self::TagExists(name) => write!(f, "a tag named “{name}” exists already there"),
+            Self::TagUnderItself(_) => write!(f, "a tag cannot go under itself"),
             Self::InvalidTagName(name) => write!(
                 f,
                 "“{name}” cannot name a tag: a name needs a character other than a space"

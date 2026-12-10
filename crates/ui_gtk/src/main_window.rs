@@ -119,7 +119,7 @@ use crate::{
     settings_window::{SettingsWindow, Tab},
     share::{Desktop, Share, Sharing},
     shortcuts::{self, Command, Scope},
-    sidebar::{Destination, Sidebar},
+    sidebar::{Destination, DropPlace, Sidebar},
     source::{
         Album, AlbumId, Colours, Crop, DeletedTag, Event, EventId, HeavyKind, ImportFrom, ItemId,
         LibraryChange, LibrarySource, LocalFuture, MediaKind, StoredEye, Tag, TagId, TimelineItem,
@@ -599,21 +599,21 @@ impl Navigation {
             .cloned()
     }
 
-    fn album_name(&self, album: AlbumId) -> Option<String> {
+    fn album(&self, album: AlbumId) -> Option<Album> {
         self.albums
             .borrow()
             .iter()
             .find(|known| known.id == album)
-            .map(|known| known.name.clone())
+            .cloned()
+    }
+
+    fn album_name(&self, album: AlbumId) -> Option<String> {
+        self.album(album).map(|known| known.name)
     }
 
     /// The search `album` saves, if it is a smart album.
     fn album_query(&self, album: AlbumId) -> Option<String> {
-        self.albums
-            .borrow()
-            .iter()
-            .find(|known| known.id == album)
-            .and_then(|known| known.query.clone())
+        self.album(album).and_then(|known| known.query)
     }
 
     /// The collection `page` shows, if it shows one: an album's is a smart
@@ -1246,6 +1246,7 @@ impl Navigation {
                                         album,
                                         name,
                                         query: None,
+                                        folder: None,
                                         items: ids,
                                     }),
                                     items: Vec::new(),
@@ -1497,13 +1498,13 @@ impl Navigation {
         );
     }
 
-    /// Deletes the tag shown, with the tags under it, once confirmed; their
-    /// pictures stay.
-    fn delete_tag(self: &Rc<Self>) {
-        let Page::Tag(tag) = self.current.get() else {
+    /// Deletes `tag`, with the tags under it, once confirmed; their
+    /// pictures stay. From the Delete button of its page, or from its row
+    /// in the sidebar.
+    fn delete_tag(self: &Rc<Self>, tag: TagId) {
+        let Some(name) = self.tag_name(tag) else {
             return;
         };
-        let name = self.tag_name(tag).unwrap_or_default();
         let parent = self.stack.root().and_downcast::<gtk::Window>();
         let source = self.source.clone();
         let navigation = Rc::downgrade(self);
@@ -1551,6 +1552,208 @@ impl Navigation {
                     Err(error) => navigation.notifications.show(&error),
                 }
             });
+        });
+    }
+
+    /// An album or a tag dragged in the sidebar was dropped at `place`.
+    fn sidebar_moved(self: &Rc<Self>, dragged: Destination, place: DropPlace) {
+        match dragged {
+            Destination::Album(album) => self.move_album(album, place),
+            Destination::Tag(tag) => self.move_tag(tag, place),
+            _ => {}
+        }
+    }
+
+    /// Moves `album` where its row was dropped: into the folder dropped
+    /// on, or the folder of the album dropped on; with that album into a
+    /// new folder, once named, if it is in none; or out of its folder.
+    fn move_album(self: &Rc<Self>, album: AlbumId, place: DropPlace) {
+        let Some(name) = self.album_name(album) else {
+            return;
+        };
+        let onto = match place {
+            DropPlace::Top => {
+                let what = format!("moved the album “{name}” out of its folder");
+                return self.place_albums(vec![(album, None)], what);
+            }
+            DropPlace::AlbumFolder(folder) => Err(folder),
+            DropPlace::Row(Destination::Album(onto)) => match self.album(onto) {
+                Some(Album {
+                    folder: Some(folder),
+                    ..
+                }) => Err(folder),
+                Some(onto) => Ok(onto),
+                None => return,
+            },
+            DropPlace::Row(_) => return,
+        };
+        let onto = match onto {
+            Ok(onto) => onto,
+            Err(folder) => {
+                let what = format!("moved the album “{name}” into the folder “{folder}”");
+                return self.place_albums(vec![(album, Some(folder))], what);
+            }
+        };
+        let Some(anchor) = self.sidebar.row(Destination::Album(onto.id)) else {
+            return;
+        };
+        let navigation = Rc::downgrade(self);
+        albums::ask_name(&anchor, "", "Folder name", "Create", move |folder| {
+            if let Some(navigation) = navigation.upgrade() {
+                let what = format!(
+                    "put the albums “{}” and “{name}” in the folder “{folder}”",
+                    onto.name
+                );
+                let places = vec![(onto.id, Some(folder.clone())), (album, Some(folder))];
+                navigation.place_albums(places, what);
+            }
+        });
+    }
+
+    /// Puts each album in the folder beside it, or at the top, as one
+    /// action to undo, `what` saying what it does. The sidebar shows it:
+    /// no note.
+    fn place_albums(self: &Rc<Self>, places: Vec<(AlbumId, Option<String>)>, what: String) {
+        // Those that move, and where they are.
+        let (places, before): (Vec<_>, Vec<_>) = places
+            .into_iter()
+            .filter_map(|(album, folder)| {
+                let now = self.album(album)?.folder;
+                (now != folder).then_some(((album, folder), (album, now)))
+            })
+            .unzip();
+        if places.is_empty() {
+            return;
+        }
+        let started = Instant::now();
+        let change = LibraryChange::PlaceAlbums(places.clone());
+        self.store(change, move |navigation, _| {
+            glister_profiler::profile!(
+                "sidebar: {} albums moved in {:.2}ms",
+                places.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            navigation.record(
+                Entry {
+                    what,
+                    undo: Step::Change(LibraryChange::PlaceAlbums(before)),
+                    redo: Step::Change(LibraryChange::PlaceAlbums(places)),
+                    items: Vec::new(),
+                },
+                false,
+            );
+            glib::spawn_future_local(navigation.read_albums());
+        });
+    }
+
+    /// Moves `tag` where its row was dropped: under the tag dropped on, if
+    /// that one is a folder (it has tags under it); with that tag into a
+    /// new folder beside it, once named, if it is not; or to the top.
+    /// Dropped on a tag under itself, it stays.
+    fn move_tag(self: &Rc<Self>, tag: TagId, place: DropPlace) {
+        let Some(name) = self.tag_name(tag) else {
+            return;
+        };
+        let onto = match place {
+            DropPlace::Top => {
+                let what = format!("moved the tag “{name}” to the top");
+                return self.move_tags(vec![tag], None, None, what);
+            }
+            DropPlace::Row(Destination::Tag(onto)) => onto,
+            DropPlace::Row(_) | DropPlace::AlbumFolder(_) => return,
+        };
+        let (onto_name, parent, is_folder) = {
+            let tags = self.tags.borrow();
+            let Some(known) = tags.iter().find(|known| known.id == onto) else {
+                return;
+            };
+            // The tags above the one dropped on, as far as the tree goes.
+            let mut above = known.parent;
+            let mut levels = 0;
+            while let Some(id) = above.filter(|_| levels < tags.len()) {
+                if id == tag {
+                    return;
+                }
+                above = tags
+                    .iter()
+                    .find(|known| known.id == id)
+                    .and_then(|known| known.parent);
+                levels += 1;
+            }
+            let is_folder = tags.iter().any(|known| known.parent == Some(onto));
+            (known.name.clone(), known.parent, is_folder)
+        };
+        if is_folder {
+            let what = format!("moved the tag “{name}” into “{onto_name}”");
+            return self.move_tags(vec![tag], Some(onto), None, what);
+        }
+        let Some(anchor) = self.sidebar.row(Destination::Tag(onto)) else {
+            return;
+        };
+        let navigation = Rc::downgrade(self);
+        albums::ask_name(&anchor, "", "Folder name", "Create", move |folder| {
+            let Some(navigation) = navigation.upgrade() else {
+                return;
+            };
+            if refuse_typed_tag_name(&navigation.notifications, &folder) {
+                return;
+            }
+            let what = format!("put the tags “{onto_name}” and “{name}” in the folder “{folder}”");
+            navigation.move_tags(vec![onto, tag], parent, Some(folder), what);
+        });
+    }
+
+    /// Moves `tags` under `parent`, or under a new tag named `folder` made
+    /// there, as one action to undo, `what` saying what it does. The
+    /// sidebar shows it: no note, unless a folder left empty went away.
+    fn move_tags(
+        self: &Rc<Self>,
+        tags: Vec<TagId>,
+        parent: Option<TagId>,
+        folder: Option<String>,
+        what: String,
+    ) {
+        let (source, navigation) = (self.source.clone(), Rc::downgrade(self));
+        self.write(async move {
+            let started = Instant::now();
+            let result = source.move_tags(tags, parent, folder).await;
+            let Some(navigation) = navigation.upgrade() else {
+                return;
+            };
+            let moved = match result {
+                Ok(moved) => moved,
+                Err(error) => return navigation.notifications.show(&error),
+            };
+            // Dropped where it is already.
+            if moved.before.parents.is_empty() {
+                return;
+            }
+            glister_profiler::profile!(
+                "sidebar: {} tags moved in {:.2}ms",
+                moved.before.parents.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            let gone: Vec<String> = moved
+                .before
+                .restored
+                .iter()
+                .map(|tag| format!("“{}”", tag.name))
+                .collect();
+            let what = if gone.is_empty() {
+                what
+            } else {
+                format!("{what}; {}, left empty, went away", gone.join(", "))
+            };
+            navigation.record(
+                Entry {
+                    what,
+                    undo: Step::Change(LibraryChange::PlaceTags(moved.before)),
+                    redo: Step::Change(LibraryChange::PlaceTags(moved.after)),
+                    items: Vec::new(),
+                },
+                !gone.is_empty(),
+            );
+            navigation.tags_changed();
         });
     }
 
@@ -1908,6 +2111,7 @@ impl Navigation {
                                 album,
                                 name,
                                 query,
+                                folder: None,
                                 items: Vec::new(),
                             }),
                             items: Vec::new(),
@@ -2118,13 +2322,13 @@ impl Navigation {
         );
     }
 
-    /// Deletes the album shown, once confirmed; its pictures stay.
-    fn delete_album(self: &Rc<Self>) {
-        let Page::Album(album) = self.current.get() else {
+    /// Deletes `album`, once confirmed; its pictures stay. From the Delete
+    /// button of its page, or from its row in the sidebar.
+    fn delete_album(self: &Rc<Self>, album: AlbumId) {
+        let Some(known) = self.album(album) else {
             return;
         };
-        let name = self.album_name(album).unwrap_or_default();
-        let query = self.album_query(album);
+        let (name, query, folder) = (known.name, known.query, known.folder);
         let parent = self.stack.root().and_downcast::<gtk::Window>();
         let navigation = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -2142,6 +2346,7 @@ impl Navigation {
                                     album,
                                     name: name.clone(),
                                     query: query.clone(),
+                                    folder: folder.clone(),
                                     items: held,
                                 }),
                                 redo: Step::Change(LibraryChange::DeleteAlbum(album)),
@@ -2571,10 +2776,22 @@ impl Navigation {
             Command::Slideshow if viewing => self.viewer.start_slideshow(),
             Command::Slideshow => self.selection.activate(Action::Slideshow),
             Command::Delete if viewing => self.delete_shown(),
-            Command::Delete => {
-                self.selection.activate(Action::MoveToTrash)
-                    || self.selection.activate(Action::DeleteForGood)
-            }
+            // On an album or a tag in the sidebar, Delete is about it, not
+            // about the pictures selected.
+            Command::Delete => match self.sidebar.focused() {
+                Some(Destination::Album(album)) => {
+                    self.delete_album(album);
+                    true
+                }
+                Some(Destination::Tag(tag)) => {
+                    self.delete_tag(tag);
+                    true
+                }
+                _ => {
+                    self.selection.activate(Action::MoveToTrash)
+                        || self.selection.activate(Action::DeleteForGood)
+                }
+            },
             // The main menu's over the viewer, and the timeline's and the
             // viewer's own.
             _ => false,
@@ -2947,14 +3164,16 @@ impl Navigation {
             }
             LibraryChange::RenameAlbum { .. }
             | LibraryChange::DeleteAlbum(_)
-            | LibraryChange::RestoreAlbum { .. } => {
+            | LibraryChange::RestoreAlbum { .. }
+            | LibraryChange::PlaceAlbums(_) => {
                 glib::spawn_future_local(self.read_albums());
             }
             LibraryChange::AddTag { .. }
             | LibraryChange::RemoveTag { .. }
             | LibraryChange::RenameTag { .. }
             | LibraryChange::DeleteTag(_)
-            | LibraryChange::RestoreTags(_) => self.tags_changed(),
+            | LibraryChange::RestoreTags(_)
+            | LibraryChange::PlaceTags(_) => self.tags_changed(),
             LibraryChange::MoveToTrash(_) => {
                 self.trashed(&changed);
             }
@@ -3619,14 +3838,18 @@ pub fn build_with(
         });
     let weak = Rc::downgrade(&navigation);
     navigation.collection.delete_tag.connect_clicked(move |_| {
-        if let Some(navigation) = weak.upgrade() {
-            navigation.delete_tag();
+        if let Some(navigation) = weak.upgrade()
+            && let Page::Tag(tag) = navigation.current.get()
+        {
+            navigation.delete_tag(tag);
         }
     });
     let weak = Rc::downgrade(&navigation);
     navigation.collection.delete.connect_clicked(move |_| {
-        if let Some(navigation) = weak.upgrade() {
-            navigation.delete_album();
+        if let Some(navigation) = weak.upgrade()
+            && let Page::Album(album) = navigation.current.get()
+        {
+            navigation.delete_album(album);
         }
     });
     let weak = Rc::downgrade(&navigation);
@@ -3979,6 +4202,22 @@ pub fn build_with(
         if let Some(navigation) = weak.upgrade() {
             glister_profiler::profile!("sidebar: files dropped on an album or a tag");
             navigation.import_file_list(files, navigation.then_add(destination));
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
+    sidebar.connect_moved(move |dragged, place| {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.sidebar_moved(dragged, place);
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
+    sidebar.connect_delete(move |destination| {
+        if let Some(navigation) = weak.upgrade() {
+            match destination {
+                Destination::Album(album) => navigation.delete_album(album),
+                Destination::Tag(tag) => navigation.delete_tag(tag),
+                _ => {}
+            }
         }
     });
     let weak = Rc::downgrade(&navigation);

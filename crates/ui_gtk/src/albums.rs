@@ -70,13 +70,14 @@ pub fn ask_name(
 }
 
 /// Asks whether to delete the album `name`, over `parent`; completes with
-/// the answer. Its pictures stay in the library, and the question says so.
+/// the answer. Its pictures stay in the library, and the question says so,
+/// and that the album itself is lost.
 pub fn confirm_delete(parent: Option<gtk::Window>, name: &str) -> LocalFuture<bool> {
     let dialog = gtk::AlertDialog::builder()
         .message(format!("Delete the album “{name}”?"))
         .detail(
-            "Its photos and videos stay in your library and in their other albums: \
-             only this album goes.",
+            "No photo or video is deleted: they stay in your library and in their other \
+             albums. Only the album itself is lost.",
         )
         .buttons(["Cancel", "Delete"])
         .cancel_button(0)
@@ -88,7 +89,7 @@ pub fn confirm_delete(parent: Option<gtk::Window>, name: &str) -> LocalFuture<bo
 
 /// Asks whether to delete the tag `name` and the tags under it, which
 /// `count` items have, over `parent`; completes with the answer. The
-/// question says the pictures stay.
+/// question says the pictures stay, and that the tags themselves are lost.
 pub fn confirm_delete_tag(
     parent: Option<gtk::Window>,
     name: &str,
@@ -97,8 +98,8 @@ pub fn confirm_delete_tag(
     let dialog = gtk::AlertDialog::builder()
         .message(format!("Delete the tag “{name}”?"))
         .detail(format!(
-            "Photos and videos with it, or with a tag under it: {count}. They stay in your \
-             library; the tags under it go too."
+            "No photo or video is deleted: only the tag itself is lost, and the tags under \
+             it. Photos and videos with it, or with a tag under it: {count}."
         ))
         .buttons(["Cancel", "Delete"])
         .cancel_button(0)

@@ -604,6 +604,14 @@ CREATE TABLE item_themes (
 );
 "#;
 
+/// Migration 6: folders for albums in the sidebar (#130, `crate::albums`).
+pub(crate) const SCHEMA_V6_SQL: &str = r#"
+-- The folder the sidebar shows the album in, by its name: the albums with
+-- the same `folder` are the folder, which holds nothing else and is gone
+-- with the last of them. NULL for an album at the top.
+ALTER TABLE albums ADD COLUMN folder TEXT CHECK (folder <> '');
+"#;
+
 /// Migration 2: the edits made in Glister (`crate::photo_edits`).
 pub(crate) const SCHEMA_V2_SQL: &str = r#"
 -- A photo's edits made in Glister, in the form Shotwell stores its own

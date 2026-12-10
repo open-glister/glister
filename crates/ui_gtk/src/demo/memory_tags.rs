@@ -3,12 +3,13 @@
 
 //! Tags kept in memory, for one run: the demo's, and the tests'. They
 //! follow the library's rules: a name unique beside its own, a page and a
-//! count of a tag's own items, and a deletion that takes the tags under it
-//! too. The Trash is not left out of the counts.
+//! count of a tag's own items, a deletion that takes the tags under it
+//! too, and a move that takes away the tags it leaves empty. The Trash is
+//! not left out of the counts.
 
 use std::cell::{Cell, RefCell};
 
-use crate::source::{DeletedTag, ItemId, LibraryChange, Tag, TagId};
+use crate::source::{DeletedTag, ItemId, LibraryChange, Tag, TagId, TagPlacement, TagsMoved};
 
 #[derive(Default)]
 pub(crate) struct MemoryTags {
@@ -139,6 +140,96 @@ impl MemoryTags {
         Ok(deleted)
     }
 
+    /// Moves `tags` under `parent`, or under a new tag named `folder` made
+    /// there; returns what undoes and redoes it. A failed move changes
+    /// nothing.
+    pub fn move_tags(
+        &self,
+        tags: &[TagId],
+        parent: Option<TagId>,
+        folder: Option<&str>,
+    ) -> Result<TagsMoved, String> {
+        let saved = self.tags.borrow().clone();
+        let moved = (|| {
+            let mut after = TagPlacement::default();
+            let mut under = parent;
+            if let Some(name) = folder {
+                if let Some(parent) = parent {
+                    self.check_tag(parent)?;
+                }
+                let id = self.create(name, parent, &[])?;
+                after.restored.push(DeletedTag {
+                    id,
+                    parent,
+                    name: name.to_owned(),
+                    items: Vec::new(),
+                });
+                under = Some(id);
+            }
+            after.parents = tags.iter().map(|tag| (*tag, under)).collect();
+            let before = self.place(&after.parents)?;
+            Ok(TagsMoved { before, after })
+        })();
+        if moved.is_err() {
+            self.tags.replace(saved);
+        }
+        moved
+    }
+
+    /// Puts each tag under the tag beside it, then takes away the tags
+    /// they left that hold nothing any more. Returns where the tags moved
+    /// were, and the tags taken away, each after the one it sat under.
+    fn place(&self, parents: &[(TagId, Option<TagId>)]) -> Result<TagPlacement, String> {
+        let mut before = TagPlacement::default();
+        for &(tag, parent) in parents {
+            let name = self
+                .name_of(tag)
+                .ok_or_else(|| "The tag no longer exists.".to_owned())?;
+            let old = self.parent(tag);
+            if old == parent {
+                continue;
+            }
+            if let Some(parent) = parent {
+                self.check_tag(parent)?;
+                if self.subtree(tag).iter().any(|(id, _, _)| *id == parent) {
+                    return Err("A tag cannot go under itself.".to_owned());
+                }
+            }
+            self.check_name(parent, &name)?;
+            for (id, above, _) in self.tags.borrow_mut().iter_mut() {
+                if *id == tag {
+                    *above = parent;
+                }
+            }
+            before.parents.push((tag, old));
+        }
+        let mut left: Vec<Option<TagId>> = before.parents.iter().map(|(_, old)| *old).collect();
+        while let Some(tag) = left.pop() {
+            let Some((tag, name)) = tag.and_then(|tag| Some((tag, self.name_of(tag)?))) else {
+                continue;
+            };
+            let holds = self
+                .tags
+                .borrow()
+                .iter()
+                .any(|(_, above, _)| *above == Some(tag));
+            if holds || !self.items(tag).is_empty() {
+                continue;
+            }
+            let parent = self.parent(tag);
+            self.tags.borrow_mut().retain(|(id, _, _)| *id != tag);
+            before.restored.push(DeletedTag {
+                id: tag,
+                parent,
+                name,
+                items: Vec::new(),
+            });
+            left.push(parent);
+        }
+        before.restored.reverse();
+        Ok(before)
+    }
+
     /// Applies `change`, if it is about tags; returns the items it changed.
     pub fn change(&self, change: LibraryChange) -> Result<Vec<ItemId>, String> {
         match change {
@@ -197,6 +288,17 @@ impl MemoryTags {
                 }
                 Ok(items)
             }
+            LibraryChange::PlaceTags(placement) => {
+                let saved = (self.tags.borrow().clone(), self.links.borrow().clone());
+                let placed = self
+                    .change(LibraryChange::RestoreTags(placement.restored))
+                    .and_then(|_| self.place(&placement.parents));
+                if placed.is_err() {
+                    self.tags.replace(saved.0);
+                    self.links.replace(saved.1);
+                }
+                placed.map(|_| Vec::new())
+            }
             LibraryChange::Favourite { .. }
             | LibraryChange::Hidden { .. }
             | LibraryChange::AddToAlbum { .. }
@@ -204,6 +306,7 @@ impl MemoryTags {
             | LibraryChange::RenameAlbum { .. }
             | LibraryChange::DeleteAlbum(_)
             | LibraryChange::RestoreAlbum { .. }
+            | LibraryChange::PlaceAlbums(_)
             | LibraryChange::MoveToTrash(_)
             | LibraryChange::Restore(_)
             | LibraryChange::Relink(_)

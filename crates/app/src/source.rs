@@ -42,7 +42,8 @@ use glister_ui_gtk::source::{
     LocalDateTime, LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport, PhotoEditor,
     PhotoRescaling, Relinked, RemovedDuplicates, Rotated, ScannedFile, ShotwellLibrary,
     ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredEye,
-    StoredOrientation, Tag, TagId, TimelineItem, Turn, VideoEdit, VideoRescaling,
+    StoredOrientation, Tag, TagId, TagPlacement, TagsMoved, TimelineItem, Turn, VideoEdit,
+    VideoRescaling,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -1129,6 +1130,40 @@ fn store_deleted_tag(deleted: DeletedTag) -> Option<StoreDeletedTag> {
             parent,
         },
         items: media_items(&deleted.items),
+    })
+}
+
+/// `placement` as the interface holds it.
+fn tag_placement(placement: glister_library_store::TagPlacement) -> TagPlacement {
+    TagPlacement {
+        restored: placement.restored.into_iter().map(deleted_tag).collect(),
+        parents: placement
+            .parents
+            .into_iter()
+            .map(|(tag, parent)| (tag_id(tag), parent.map(tag_id)))
+            .collect(),
+    }
+}
+
+/// `placement` as the store holds it; `None` with a tag it never gave.
+fn store_tag_placement(placement: TagPlacement) -> Option<glister_library_store::TagPlacement> {
+    Some(glister_library_store::TagPlacement {
+        restored: placement
+            .restored
+            .into_iter()
+            .map(store_deleted_tag)
+            .collect::<Option<_>>()?,
+        parents: placement
+            .parents
+            .into_iter()
+            .map(|(tag, parent)| {
+                let parent = match parent {
+                    Some(parent) => Some(store_tag(parent)?),
+                    None => None,
+                };
+                Some((store_tag(tag)?, parent))
+            })
+            .collect::<Option<_>>()?,
     })
 }
 
@@ -2909,6 +2944,7 @@ impl LibrarySource for StoreSource {
                     id: AlbumId(album.id.get() as u64),
                     name: album.name,
                     query: album.query,
+                    folder: album.folder,
                 })
                 .collect())
         })
@@ -3024,6 +3060,31 @@ impl LibrarySource for StoreSource {
         })
     }
 
+    fn move_tags(
+        &self,
+        tags: Vec<TagId>,
+        parent: Option<TagId>,
+        folder: Option<String>,
+    ) -> LocalFuture<Result<TagsMoved, String>> {
+        let parent = match parent {
+            Some(parent) => match store_tag(parent) {
+                Some(parent) => Some(parent),
+                None => return tag_gone(),
+            },
+            None => None,
+        };
+        let Some(tags) = tags.into_iter().map(store_tag).collect::<Option<Vec<_>>>() else {
+            return tag_gone();
+        };
+        self.change_tags("move the tags", move |store| {
+            let moved = store.move_tags(&tags, parent, folder.as_deref())?;
+            Ok(TagsMoved {
+                before: tag_placement(moved.before),
+                after: tag_placement(moved.after),
+            })
+        })
+    }
+
     fn change(&self, change: LibraryChange) -> LocalFuture<Result<Vec<ItemId>, String>> {
         let ids = |changed: Vec<MediaItemId>| changed.into_iter().map(item_id).collect();
         match change {
@@ -3107,15 +3168,29 @@ impl LibrarySource for StoreSource {
                 album,
                 name,
                 query,
+                folder,
                 items,
             } => {
                 let (Some(album), items) = (store_album(album), media_items(&items)) else {
                     return album_gone();
                 };
                 self.with_store("restore the album", move |store| {
+                    let restored = glister_domain::Album { name, query };
                     store
-                        .restore_album(album, &glister_domain::Album { name, query }, &items)
+                        .restore_album(album, &restored, folder.as_deref(), &items)
                         .map(ids)
+                })
+            }
+            LibraryChange::PlaceAlbums(places) => {
+                let Some(places) = places
+                    .into_iter()
+                    .map(|(album, folder)| Some((store_album(album)?, folder)))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return album_gone();
+                };
+                self.with_store("move the albums", move |store| {
+                    store.place_albums(&places).map(|()| Vec::new())
                 })
             }
             LibraryChange::AddTag { tag, items } => {
@@ -3165,6 +3240,14 @@ impl LibrarySource for StoreSource {
                 };
                 self.change_tags("restore the tag", move |store| {
                     store.restore_tags(&tags).map(ids)
+                })
+            }
+            LibraryChange::PlaceTags(placement) => {
+                let Some(placement) = store_tag_placement(placement) else {
+                    return tag_gone();
+                };
+                self.change_tags("move the tags", move |store| {
+                    store.place_tags(&placement).map(|()| Vec::new())
                 })
             }
             LibraryChange::MoveToTrash(items) => {
@@ -3991,6 +4074,23 @@ mod tests {
                     context.block_on(source.tag_items(tag)).expect("items"),
                     [item]
                 );
+
+                // Moved into a new folder: its path in the sidecar follows,
+                // there and back.
+                let moved = context
+                    .block_on(source.move_tags(vec![tag], None, Some("Travel".to_owned())))
+                    .expect("moved");
+                wait_for(&|| {
+                    std::fs::read_to_string(&sidecar)
+                        .is_ok_and(|text| text.contains("<rdf:li>Travel|Trip</rdf:li>"))
+                });
+                context
+                    .block_on(source.change(LibraryChange::PlaceTags(moved.before)))
+                    .expect("moved back");
+                wait_for(&|| {
+                    std::fs::read_to_string(&sidecar).is_ok_and(|text| !text.contains("Travel"))
+                });
+                assert_eq!(context.block_on(source.tags()).expect("tags").len(), 1);
 
                 // Undone: the tag goes, out of the sidecar too. (The
                 // picture has no date of its own: the library's, an edit,

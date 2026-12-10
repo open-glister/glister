@@ -2047,6 +2047,48 @@
   import's report to the error). Declined: the duplicate found only during the copy (above),
   and the report's Undo button staying after a later action, where it does nothing: hiding
   it would hide the report.
+- 2026-12-10: Folders for albums and tags in the sidebar, by drag and drop, and Delete on
+  their rows (#130, `sidebar.rs`, `main_window.rs`, `library_store/src/{albums,tags}.rs`,
+  migration 6). A row dragged on another of its kind asks for a name and makes a folder
+  holding both; on a folder it goes in; on its section's heading (or on "New album") it goes
+  back to the top. Folders are always open, as the tag tree is.
+  Tags: a folder is a tag with tags under it, nothing more: no kind was added, and a parent
+  tag may still be on pictures. A new folder is a new tag on no picture. `move_tags` moves
+  tags under a tag, a new one or the top in one transaction, refuses a tag under itself or
+  beside one of its name, and marks the sidecars of every item under the tags moved
+  (`sidecar_mirror`, as a rename does): their hierarchical keywords follow, seen in the app
+  test over a real sidecar. A tag left with no tag under it and no item (the Trash's counted)
+  goes away, then the one above it if that left it empty too; what is returned
+  (`TagPlacement`) brings them back, and `place_tags` undoes and redoes. A note with Undo
+  says so only when a folder went away.
+  Albums: a folder is the name its albums share (`albums.folder`, migration 6), not a row of
+  its own: it holds no picture and is gone with its last album by construction, with no rule
+  to enforce. Neither `albums.parent_id` with a kind nor an `album_folders` table, which the
+  issue's direction named: both need those two rules written and tested. The price: one
+  level only, and albums given the name of a folder there already join it. `place_albums` is
+  the move and its undo; a deleted album comes back in its folder. Smart albums go in
+  folders too: nothing sets them apart there.
+  Delete: the Delete key on the album or tag row with the focus, and "Delete…" in the row's
+  menu (secondary click), go through the page's existing confirmation and undo; the wording
+  now says that no photo is deleted and that the album or the tag itself is lost. Deleting a
+  tag folder deletes the tags under it, as deleting any tag did, and Undo restores them. An
+  album folder's row has no menu: it goes when its albums are dragged out (#138 for a menu
+  there, and for "Move to folder…" from the keyboard).
+  Measured, release build, AC, `balanced`, load average 4 (not idle): listing 500 tags in
+  the sidebar 11.3 ms before, 11.2 ms after; 200 albums 4.4 ms before, 4.4 ms after with 9
+  folders (best of 20, three runs each, a throwaway test). A first version with a drag source
+  and a click gesture on each row cost 13.4 ms for the tags: both are now one controller on
+  the list. Landmarks: `sidebar: N albums moved`, `sidebar: N tags moved` (0.7 ms and
+  0.03 ms in the demo). Seen in the release build under Xvfb in the demo library, light and
+  dark, with real drags (xdotool): album on album, tag into a folder, out on the heading,
+  tag on tag in a folder, Ctrl+Z, the row's menu.
+  Reviewed by gpt-6.2-astra (high), on the workstation, this machine's quota being empty: 1
+  fixed (the rows' drop target now takes "move" for the rows dragged, so files dragged from
+  an application offering only to move them were accepted, and that application could
+  delete them once dropped: files are taken only when a copy is offered). Declined: undoing
+  a move under a tag with nothing under it and no item removes that tag (the sidebar never
+  moves a tag under one without tags under it: it makes a folder), and two moves of one
+  album queued before the sidebar is read again undo to the wrong folder.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

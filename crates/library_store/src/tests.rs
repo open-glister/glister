@@ -1710,12 +1710,14 @@ fn an_album_holds_items_in_timeline_order_without_the_trash() {
                 id: empty,
                 name: "Empty".to_owned(),
                 query: None,
+                folder: None,
                 item_count: 0,
             },
             AlbumSummary {
                 id: holiday,
                 name: "holiday".to_owned(),
                 query: None,
+                folder: None,
                 item_count: 2,
             },
         ])
@@ -1828,6 +1830,7 @@ fn a_smart_album_saves_its_search_and_follows_the_library() {
             id: beach,
             name: "By the sea".to_owned(),
             query: Some("beach".to_owned()),
+            folder: None,
             item_count: 0,
         }])
     );
@@ -1880,7 +1883,7 @@ fn a_smart_album_is_renamed_and_deleted_without_its_items_and_comes_back() {
     assert_eq!(store.albums(), Ok(Vec::new()));
     assert_eq!(store.timeline().expect("timeline").len(), 2);
     store
-        .restore_album(beach, &smart_album("Seaside", "beach"), &[])
+        .restore_album(beach, &smart_album("Seaside", "beach"), None, &[])
         .expect("restore");
     assert_eq!(
         store.albums().expect("albums")[0].query.as_deref(),
@@ -2281,6 +2284,78 @@ fn undoing_back_to_an_earlier_edit_rewrites_the_sidecar() {
     assert_eq!(due[0].wanted, dated(captured_at(first, None)));
 }
 
+/// Each album's name, after its folder's if it is in one.
+fn albums_listed(store: &LibraryStore) -> Vec<String> {
+    store
+        .albums()
+        .expect("albums")
+        .into_iter()
+        .map(|album| match album.folder {
+            Some(folder) => format!("{folder}/{}", album.name),
+            None => album.name,
+        })
+        .collect()
+}
+
+#[test]
+fn a_folder_is_the_albums_that_name_it_and_goes_with_the_last() {
+    let (mut store, ids) = store_with(&[photo("a.jpg", Some(NOV_28_2026))]);
+    let alps = store.create_album(&album("Alps"), &ids).expect("create");
+    let rome = store.create_album(&album("rome"), &[]).expect("create");
+    let zoo = store.create_album(&album("Zoo"), &[]).expect("create");
+    let beach = store
+        .create_album(&smart_album("Beach", "beach"), &[])
+        .expect("create");
+    let trips = Some("Trips".to_owned());
+
+    store
+        .place_albums(&[(alps, trips.clone()), (rome, trips.clone())])
+        .expect("placed");
+    // The folder sits among the albums at the top by its name, its albums
+    // together by name; the album keeps its items.
+    assert_eq!(
+        albums_listed(&store),
+        ["Beach", "Trips/Alps", "Trips/rome", "Zoo"]
+    );
+    assert_eq!(store.album_items(alps), Ok(ids.clone()));
+    // A smart album goes in a folder as any album; a folder of the same
+    // name is the same folder.
+    store
+        .place_albums(&[(beach, trips.clone())])
+        .expect("placed");
+    assert_eq!(
+        albums_listed(&store),
+        ["Trips/Alps", "Trips/Beach", "Trips/rome", "Zoo"]
+    );
+
+    // Out of it one by one: the folder is gone with the last.
+    store
+        .place_albums(&[(alps, None), (beach, None)])
+        .expect("placed");
+    assert_eq!(
+        albums_listed(&store),
+        ["Alps", "Beach", "Trips/rome", "Zoo"]
+    );
+    store.delete_album(rome).expect("deleted");
+    assert_eq!(albums_listed(&store), ["Alps", "Beach", "Zoo"]);
+    // Restored, it is back in its folder.
+    store
+        .restore_album(rome, &album("rome"), Some("Trips"), &[])
+        .expect("restored");
+    assert_eq!(
+        albums_listed(&store),
+        ["Alps", "Beach", "Trips/rome", "Zoo"]
+    );
+
+    // An album gone fails the whole change.
+    store.delete_album(zoo).expect("deleted");
+    assert_eq!(
+        store.place_albums(&[(alps, trips.clone()), (zoo, trips)]),
+        Err(StoreError::UnknownAlbum(zoo))
+    );
+    assert_eq!(albums_listed(&store), ["Alps", "Beach", "Trips/rome"]);
+}
+
 #[test]
 fn a_deleted_album_comes_back_with_its_id_and_the_items_still_there() {
     let items: Vec<MediaItem> = (0..4)
@@ -2301,7 +2376,7 @@ fn a_deleted_album_comes_back_with_its_id_and_the_items_still_there() {
     delete_for_good(&mut store, &ids[2..3]);
 
     let mut restored = store
-        .restore_album(trip, &album("Trip"), &held)
+        .restore_album(trip, &album("Trip"), None, &held)
         .expect("restore");
 
     restored.sort_unstable();
@@ -2311,7 +2386,11 @@ fn a_deleted_album_comes_back_with_its_id_and_the_items_still_there() {
     assert_eq!(store.album_items(trip), Ok(vec![ids[3], ids[1], ids[0]]));
     assert_eq!(item_count(&store), 3);
     // Restored once only; a new album still gets a new id.
-    assert!(store.restore_album(trip, &album("Trip"), &[]).is_err());
+    assert!(
+        store
+            .restore_album(trip, &album("Trip"), None, &[])
+            .is_err()
+    );
     let names: Vec<String> = store
         .albums()
         .expect("albums")

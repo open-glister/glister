@@ -288,6 +288,208 @@ fn a_deleted_tag_comes_back_with_its_id_its_sub_tags_and_their_items() {
 }
 
 #[test]
+fn tags_move_into_a_new_folder_and_out_and_a_folder_left_empty_goes() {
+    let (mut store, ids) = library(2);
+    let paris = create(&mut store, "Paris", None);
+    let rome = create(&mut store, "Rome", None);
+    let other = create(&mut store, "Other", None);
+    store.add_tag(paris, &ids).expect("paris");
+    let at_first = listed(&store);
+
+    // A new folder holds both, and carries no item itself.
+    let grouped = store
+        .move_tags(&[paris, rome], None, Some("Places"))
+        .expect("grouped");
+    let places = named(&store, "Places");
+    let in_places = [
+        ("Other".to_owned(), 0),
+        ("Places".to_owned(), 0),
+        ("  Paris".to_owned(), 2),
+        ("  Rome".to_owned(), 0),
+    ];
+    assert_eq!(listed(&store), in_places);
+    assert_eq!(
+        grouped.after,
+        TagPlacement {
+            restored: vec![DeletedTag {
+                id: places,
+                tag: tag("Places", None),
+                items: Vec::new(),
+            }],
+            parents: vec![(paris, Some(places)), (rome, Some(places))],
+        }
+    );
+    assert_eq!(
+        grouped.before,
+        TagPlacement {
+            restored: Vec::new(),
+            parents: vec![(paris, None), (rome, None)],
+        }
+    );
+
+    // Undone, the folder is gone; redone, it is back with its id.
+    store.place_tags(&grouped.before).expect("undone");
+    assert_eq!(listed(&store), at_first);
+    store.place_tags(&grouped.after).expect("redone");
+    assert_eq!(listed(&store), in_places);
+    assert_eq!(named(&store, "Places"), places);
+
+    // Into a folder, then out one by one: it goes with the last, and what
+    // is returned brings it back.
+    let into = store
+        .move_tags(&[other], Some(places), None)
+        .expect("moved in");
+    assert_eq!(into.before.parents, [(other, None)]);
+    store.move_tags(&[other, rome], None, None).expect("out");
+    assert_eq!(listed(&store).len(), 4);
+    let last = store.move_tags(&[paris], None, None).expect("out");
+    assert_eq!(listed(&store), at_first);
+    assert_eq!(
+        last.before,
+        TagPlacement {
+            restored: vec![DeletedTag {
+                id: places,
+                tag: tag("Places", None),
+                items: Vec::new(),
+            }],
+            parents: vec![(paris, Some(places))],
+        }
+    );
+    store.place_tags(&last.before).expect("undone");
+    assert_eq!(
+        listed(&store),
+        [
+            ("Other".to_owned(), 0),
+            ("Places".to_owned(), 0),
+            ("  Paris".to_owned(), 2),
+            ("Rome".to_owned(), 0),
+        ]
+    );
+}
+
+#[test]
+fn a_folder_with_items_stays_and_folders_left_empty_go_from_the_bottom_up() {
+    let (mut store, ids) = library(2);
+    let europe = create(&mut store, "Europe", None);
+    let france = create(&mut store, "France", Some(europe));
+    let paris = create(&mut store, "Paris", Some(france));
+    let lyon = create(&mut store, "Lyon", Some(france));
+    let trips = create(&mut store, "Trips", None);
+    let alps = create(&mut store, "Alps", Some(trips));
+    store.add_tag(trips, &ids[..1]).expect("trips");
+    store.move_to_trash(&ids[..1], 5).expect("trashed");
+    let at_first = listed(&store);
+
+    // Trips is on a picture, even if in the Trash: it stays. France and
+    // Europe hold nothing any more: both go.
+    let moved = store
+        .move_tags(&[paris, lyon, alps], None, None)
+        .expect("moved");
+    assert_eq!(
+        listed(&store),
+        [
+            ("Alps".to_owned(), 0),
+            ("Lyon".to_owned(), 0),
+            ("Paris".to_owned(), 0),
+            ("Trips".to_owned(), 0),
+        ]
+    );
+    assert_eq!(
+        moved.before.restored,
+        [
+            DeletedTag {
+                id: europe,
+                tag: tag("Europe", None),
+                items: Vec::new(),
+            },
+            DeletedTag {
+                id: france,
+                tag: tag("France", Some(europe)),
+                items: Vec::new(),
+            },
+        ]
+    );
+    store.place_tags(&moved.before).expect("undone");
+    assert_eq!(listed(&store), at_first);
+}
+
+#[test]
+fn a_move_under_itself_or_beside_its_name_fails_and_changes_nothing() {
+    let (mut store, _) = library(1);
+    let places = create(&mut store, "Places", None);
+    let paris = create(&mut store, "Paris", Some(places));
+    let other = create(&mut store, "Paris", None);
+    let at_first = listed(&store);
+
+    assert_eq!(
+        store.move_tags(&[places], Some(paris), None),
+        Err(StoreError::TagUnderItself(places))
+    );
+    assert_eq!(
+        store.move_tags(&[places], Some(places), None),
+        Err(StoreError::TagUnderItself(places))
+    );
+    // The new folder would sit under the tag put in it.
+    assert_eq!(
+        store.move_tags(&[places, other], Some(paris), Some("Folder")),
+        Err(StoreError::TagUnderItself(places))
+    );
+    assert_eq!(
+        store.move_tags(&[paris], None, None),
+        Err(StoreError::TagExists("Paris".to_owned()))
+    );
+    assert_eq!(
+        store.move_tags(&[other], None, Some("Places")),
+        Err(StoreError::TagExists("Places".to_owned()))
+    );
+    assert!(store.move_tags(&[other], TagId::new(99), None).is_err());
+    assert_eq!(listed(&store), at_first);
+    // Where it is already: nothing moves.
+    assert_eq!(
+        store
+            .move_tags(&[paris], Some(places), None)
+            .map(|moved| moved.before),
+        Ok(TagPlacement::default())
+    );
+}
+
+#[test]
+fn moving_a_tag_mirrors_the_tags_of_the_items_under_it() {
+    let (mut store, ids) = imported(
+        3,
+        &[
+            (&["Places"], 0..0),
+            (&["Places", "Paris"], 0..2),
+            (&["Beach"], 0..1),
+            (&["Other"], 2..3),
+        ],
+    );
+    let (places, beach) = (named(&store, "Places"), named(&store, "Beach"));
+    assert_eq!(keywords_due(&store), []);
+
+    // The paths change on every item under the tags moved, not on the
+    // others.
+    store
+        .move_tags(&[places, beach], None, Some("All"))
+        .expect("moved");
+    assert_eq!(
+        keywords_due(&store),
+        [
+            (
+                ids[0],
+                keywords(&["Beach", "Paris"], &["All|Beach", "All|Places|Paris"]),
+                SidecarKeywords::default(),
+            ),
+            (
+                ids[1],
+                keywords(&["Paris"], &["All|Places|Paris"]),
+                SidecarKeywords::default(),
+            ),
+        ]
+    );
+}
+
+#[test]
 fn a_restored_tag_skips_items_gone_and_never_takes_a_new_tags_place() {
     let (mut store, ids) = library(2);
     let trip = store.create_tag(&tag("Trip", None), &ids).expect("trip");

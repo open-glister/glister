@@ -180,7 +180,8 @@ pub const SECTIONS: &[Section] = &[
             row(Command::RotateLeft, "Rotate left", &["<Shift><Control>r"]),
             row(
                 Command::Delete,
-                "Move to Trash; in the Trash, delete permanently",
+                "Move to Trash; in the Trash, delete permanently; on an album or a tag in \
+                 the sidebar, delete it",
                 &["Delete"],
             ),
         ],

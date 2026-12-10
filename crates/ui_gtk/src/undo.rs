@@ -31,7 +31,7 @@ use std::{
 use gtk::glib;
 
 use crate::source::{
-    ItemId, LibraryChange, LocalFuture, StoredDate, StoredEdits, StoredOrientation,
+    ItemId, LibraryChange, LocalFuture, StoredDate, StoredEdits, StoredOrientation, TagPlacement,
 };
 
 /// A change to the library that undoes or redoes an action.
@@ -67,7 +67,10 @@ impl Step {
             Step::Change(LibraryChange::PlaceInEvents(placement)) => {
                 placement.items.retain(|(item, _)| kept(item));
             }
-            Step::Change(LibraryChange::RestoreTags(tags)) => {
+            Step::Change(
+                LibraryChange::RestoreTags(tags)
+                | LibraryChange::PlaceTags(TagPlacement { restored: tags, .. }),
+            ) => {
                 for tag in tags {
                     tag.items.retain(kept);
                 }
@@ -83,6 +86,7 @@ impl Step {
                 LibraryChange::RenameEvent { .. }
                 | LibraryChange::RenameAlbum { .. }
                 | LibraryChange::DeleteAlbum(_)
+                | LibraryChange::PlaceAlbums(_)
                 | LibraryChange::RenameTag { .. }
                 | LibraryChange::DeleteTag(_),
             ) => {}
@@ -332,6 +336,7 @@ mod tests {
                 album: AlbumId(1),
                 name: "Trip".to_owned(),
                 query: None,
+                folder: None,
                 items: vec![ItemId(1), ItemId(2)],
             }),
             redo: Step::Change(LibraryChange::DeleteAlbum(AlbumId(1))),
@@ -359,6 +364,7 @@ mod tests {
                 album: AlbumId(1),
                 name: "Trip".to_owned(),
                 query: None,
+                folder: None,
                 items: vec![ItemId(1)],
             })
         );
