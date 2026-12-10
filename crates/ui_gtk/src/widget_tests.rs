@@ -6150,11 +6150,13 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
     let (copies, fraction) = export_bar(&dialog);
     assert_eq!(copies, "Copies about 1.6\u{a0}MB");
     assert!((fraction - 2.0 * 2048.0 * 1536.0 * 0.25 / 12e6).abs() < 1e-6);
-    // What the copies keep is set in Settings: the dialog says it.
-    assert!(label_shown(
-        &dialog,
-        crate::export_dialog::metadata_text(ExportMetadata::WithoutLocation, false)
-    ));
+    // What a size means, beside the list. What the copies keep is set in
+    // Settings: the panel has neither a row nor a note for it.
+    assert!(label_shown(&dialog, "on the long edge,\nnever enlarged"));
+    assert!(descendants::<gtk::Label>(&dialog).iter().all(|label| {
+        let text = label.text();
+        text != "Metadata" && !text.contains("Settings") && !text.contains("replaced")
+    }));
     assert!(descendants::<gtk::CheckButton>(&dialog).is_empty());
     let pictures = crate::export_dialog::Choices::default().folder();
     assert_eq!(
@@ -6237,10 +6239,6 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
     assert_eq!(form.sizes.selected(), 3);
     assert_eq!(form.custom_edge.value(), 1000.0);
     assert_eq!(form.quality.value(), 80.0);
-    assert!(label_shown(
-        &dialog,
-        crate::export_dialog::metadata_text(ExportMetadata::Everything, false)
-    ));
     click_button(&dialog, "Cancel");
     assert!(export_dialog(&window).is_none());
     assert_eq!(library.exports.borrow().len(), 1);
@@ -6322,10 +6320,7 @@ fn the_viewer_exports_its_picture_and_videos_are_exported_too() {
     let heights = export_list(&dialog, "Original").expect("the videos' sizes");
     assert_eq!(offered(&heights), ["Original", "720p", "480p"]);
     assert_eq!(heights.selected(), 0);
-    assert!(label_shown(
-        &dialog,
-        crate::export_dialog::metadata_text(ExportMetadata::Everything, true)
-    ));
+    assert!(!label_shown(&dialog, "on the long edge,\nnever enlarged"));
     assert!(label_shown(&dialog, "Originals 100.0\u{a0}MB"));
     assert_eq!(
         export_bar(&dialog),

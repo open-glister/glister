@@ -11,7 +11,7 @@
 //!
 //! Photos leave as JPEG copies: their size (the original's, or a long edge
 //! of 2048, 3840 or a custom number of pixels, never larger than the
-//! original) and the JPEG quality. Videos leave as they are ("Original"),
+//! original, as the words beside the list say) and the JPEG quality. Videos leave as they are ("Original"),
 //! or smaller: the standard heights under the tallest video chosen, among
 //! 2160p, 1080p, 720p and 480p; a video already that small goes as it is.
 //! Each row shows only when the selection holds its kind.
@@ -22,7 +22,7 @@
 //! which follows the choices.
 //!
 //! The metadata goes as Settings say ("Remove location", on until turned
-//! off, and "Remove all metadata"), which the panel recalls. The sizes,
+//! off, and "Remove all metadata"): the panel has no row for it. The sizes,
 //! the quality and the folder stay as last used in the session; the folder
 //! starts as Downloads. Export closes the panel; the progress, with
 //! Cancel, then what was exported, its numbers first, show in the
@@ -280,41 +280,12 @@ pub fn report_notes(report: &ExportReport) -> String {
     lines.join("\n")
 }
 
-/// What the panel says before exporting: how copies are made and named.
-fn note_text(photos: u32, videos: u32) -> &'static str {
-    match (photos, videos) {
-        (_, 0) => "JPEG copies named after the originals; no file is replaced.",
-        (0, _) => "Copies named after the originals; no file is replaced.",
-        _ => "Copies named after the originals, the photos as JPEG; no file is replaced.",
-    }
-}
-
 /// A label for the left column of the panel's form.
 fn row_label(text: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
     label.set_xalign(1.0);
     label.add_css_class("dim-label");
     label
-}
-
-/// What copies keep of `metadata`, as Settings say: of what the library
-/// holds for photos, of what the file says for videos, which is all a
-/// selection of `videos_only` has.
-pub fn metadata_text(metadata: ExportMetadata, videos_only: bool) -> &'static str {
-    match (metadata, videos_only) {
-        // Tags are a setting of their own, not named here.
-        (ExportMetadata::Everything, false) => {
-            "Date, camera, title, comment and location, as set in Settings"
-        }
-        (ExportMetadata::WithoutLocation, false) => {
-            "Date, camera, title and comment, without the location, as set in Settings"
-        }
-        (ExportMetadata::Everything, true) => "All of it, as set in Settings",
-        (ExportMetadata::WithoutLocation, true) => {
-            "Date and camera, without the location, as set in Settings"
-        }
-        (ExportMetadata::Nothing, _) => "None, as set in Settings",
-    }
 }
 
 /// The folder's name, for its button.
@@ -441,7 +412,6 @@ impl ExportPanel {
             (photos, videos),
             sizes,
             &self.choices.borrow(),
-            metadata,
         ));
         form.show_sizes(&self.choices.borrow());
 
@@ -683,16 +653,13 @@ impl Form {
         (photos, videos): (u32, u32),
         sizes: Option<Vec<ExportSize>>,
         choices: &Choices,
-        metadata: ExportMetadata,
     ) -> Self {
         let form = gtk::Grid::new();
         form.set_row_spacing(12);
         form.set_column_spacing(12);
         let mut row = 0;
         let mut attach = |label: &str, widget: &gtk::Widget| {
-            if !label.is_empty() {
-                form.attach(&row_label(label), 0, row, 1, 1);
-            }
+            form.attach(&row_label(label), 0, row, 1, 1);
             form.attach(widget, 1, row, 1, 1);
             row += 1;
         };
@@ -711,9 +678,12 @@ impl Form {
             let size_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             size_row.append(&sizes);
             size_row.append(&custom_edge);
-            let size_hint = gtk::Label::new(Some("on the long edge, never enlarged"));
+            // What a size means, beside the list; a custom edge between.
+            let size_hint = gtk::Label::new(Some("on the long edge,\nnever enlarged"));
             size_hint.add_css_class("dim-label");
+            size_hint.add_css_class("caption");
             size_hint.set_xalign(0.0);
+            size_row.append(&size_hint);
 
             let quality = gtk::Scale::with_range(gtk::Orientation::Horizontal, 50.0, 100.0, 1.0);
             quality.set_digits(0);
@@ -727,7 +697,6 @@ impl Form {
                 if videos > 0 { "Photo size" } else { "Size" },
                 size_row.upcast_ref(),
             );
-            attach("", size_hint.upcast_ref());
             attach("JPEG quality", quality.upcast_ref());
             PhotoRows {
                 sizes,
@@ -762,12 +731,6 @@ impl Form {
             (heights, offered)
         });
 
-        let kept = gtk::Label::new(Some(metadata_text(metadata, photos == 0)));
-        kept.set_xalign(0.0);
-        kept.set_wrap(true);
-        kept.set_max_width_chars(40);
-        attach("Metadata", kept.upcast_ref());
-
         let folder_name = gtk::Label::new(Some(&folder_label(&choices.folder())));
         folder_name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         let folder_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -788,15 +751,19 @@ impl Form {
             )]);
             let originals = sizes.iter().map(|item| item.bytes).sum();
             let copies = gtk::Label::new(None);
-            copies.set_halign(gtk::Align::Start);
             copies.set_margin_start(10);
             let total = gtk::Label::new(Some(&format!("Originals {}", file_size(originals))));
+            total.set_hexpand(true);
             total.set_halign(gtk::Align::End);
             total.set_margin_end(10);
+            // The panel is at least as wide as the two say, side by side.
+            let texts = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            texts.append(&copies);
+            texts.append(&total);
             let written = gtk::Overlay::new();
             written.set_child(Some(&bar));
-            written.add_overlay(&copies);
-            written.add_overlay(&total);
+            written.add_overlay(&texts);
+            written.set_measure_overlay(&texts, true);
             content.append(&written);
             SizeBar {
                 bar,
@@ -805,13 +772,6 @@ impl Form {
                 originals,
             }
         });
-
-        let note = gtk::Label::new(Some(note_text(photos, videos)));
-        note.set_wrap(true);
-        note.set_max_width_chars(48);
-        note.set_xalign(0.0);
-        note.add_css_class("dim-label");
-        content.append(&note);
 
         let cancel = gtk::Button::with_label("Cancel");
         let export = gtk::Button::with_label(&export_label(photos, videos));

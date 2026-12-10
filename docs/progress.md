@@ -2145,6 +2145,11 @@
   Reviewed by gpt-6.2-sol, on the workstation, with #140: 2 fixed ("Show Imported" clicked
   over the viewer left it open over the imported pictures: it closes; the pill's test
   held only before any test that installs the stylesheet: it installs it).
+- 2026-12-10: the Export panel says less (#140, `export_dialog.rs`). No Metadata row and no
+  note under the size bar; "on the long edge, never enlarged" stands on two lines, dim,
+  to the right of the size list, the custom edge between the two when it shows. The bar's
+  two texts now count in the panel's width, which the removed texts no longer set. Not a
+  hot path: nothing measured. Reviewed by gpt-6.2-sol with #139: nothing found here.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
