@@ -894,17 +894,23 @@ impl Viewer {
         true
     }
 
-    /// Runs the crop mode's Auto, opening the mode on the photo shown
-    /// first if it is not open: whether there was a photo to crop.
+    /// Auto's key: in the crop mode, its Auto; else what Auto proposes
+    /// for the photo shown is stored at once, through the mode, which
+    /// opens for it and closes. Whether there was a photo to crop.
     pub fn auto_crop(self: &Rc<Self>) -> bool {
-        let photo = self.crop_mode.item().is_some()
+        let in_mode = self.crop_mode.item().is_some();
+        let photo = in_mode
             || self
                 .to_rotate()
                 .is_some_and(|item| item.kind == MediaKind::Photo);
         if !photo || self.state.borrow().slideshow.is_some() || !self.crop_shown() {
             return false;
         }
-        self.crop_mode.auto();
+        if in_mode {
+            self.crop_mode.auto();
+        } else {
+            self.crop_mode.auto_and_apply();
+        }
         true
     }
 

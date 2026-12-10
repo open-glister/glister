@@ -2464,6 +2464,14 @@
   lying against the scan's side is ignored and the other cropped (as a lid's shadow is,
   and the proposal is shown before anything is stored); Enter before the photo has
   opened closes the mode, as it did, and the Auto asked for goes with it.
+- 2026-12-10: Shift+Ctrl+C stores what Auto proposes at once (#121, the maintainer's
+  answer the same day: a crop is undone as any edit is, so nothing needs confirming). From
+  the grid with one photo selected, or the viewer: the crop mode opens, Auto runs, its
+  proposal is stored as one undo step and the mode closes on the cropped photo
+  (`CropMode::auto_and_apply`); when Auto finds nothing the pill says so and the mode
+  closes. In the mode the key stays its Auto button, stored by Apply or Enter. Review
+  (gpt-6.2-astra, one round): when Auto found nothing the mode's opening box was stored
+  on a photo straightened but not cropped, fixed (nothing is stored then).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

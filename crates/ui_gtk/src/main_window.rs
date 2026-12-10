@@ -2546,8 +2546,9 @@ impl Navigation {
         }
     }
 
-    /// Opens the crop mode, as [`Self::crop_shown`], with what its Auto
-    /// proposes; in the mode, runs its Auto. Whether there was a photo.
+    /// Crops and levels the photo shown, or the one selected, as the
+    /// crop mode's Auto proposes, at once; in the mode, runs its Auto.
+    /// Whether there was a photo.
     fn auto_crop_shown(self: &Rc<Self>) -> bool {
         (self.viewer.is_open() || self.open_selected(false)) && self.viewer.auto_crop()
     }

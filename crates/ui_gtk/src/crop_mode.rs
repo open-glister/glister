@@ -339,6 +339,10 @@ struct State {
     proposing: Option<glib::JoinHandle<()>>,
     /// Auto was asked for before the photo was open: it runs once it is.
     auto_asked: bool,
+    /// Auto's key opened the mode: what Auto proposes is stored at once
+    /// and the mode closes, with nothing to confirm (it is undone as any
+    /// crop is).
+    store_proposal: bool,
     /// The crop as the library holds it, which Cancel keeps.
     initial: Option<Crop>,
     degrees: f64,
@@ -609,6 +613,13 @@ impl CropMode {
         self.render();
     }
 
+    /// Auto, then its proposal stored and the mode closed: what Auto's
+    /// key does when it opened the mode itself.
+    pub fn auto_and_apply(self: &Rc<Self>) {
+        self.state.borrow_mut().store_proposal = true;
+        self.auto();
+    }
+
     /// Auto, as its key asks for it: now, or once the photo is open. Not
     /// while it is working already, nor during a drag, which its proposal
     /// would undo.
@@ -641,8 +652,13 @@ impl CropMode {
             let Some(mode) = weak.upgrade() else {
                 return;
             };
-            mode.state.borrow_mut().proposing = None;
+            let store = {
+                let mut state = mode.state.borrow_mut();
+                state.proposing = None;
+                std::mem::take(&mut state.store_proposal)
+            };
             mode.set_ready(true);
+            let found = proposal.is_some();
             match proposal {
                 // A print: its angle and its box.
                 Some(crop) if crop.rect.is_some() => mode.show(crop),
@@ -652,6 +668,13 @@ impl CropMode {
                 None => mode
                     .notifications
                     .show("Auto found nothing to straighten or crop in this photo."),
+            }
+            // The proposal is stored if it changes the photo; with none,
+            // nothing is: the box the mode opened on is not Auto's.
+            match (store, found) {
+                (true, true) => mode.apply(),
+                (true, false) => mode.cancel(),
+                (false, _) => {}
             }
         });
         self.state.borrow_mut().proposing = Some(task);

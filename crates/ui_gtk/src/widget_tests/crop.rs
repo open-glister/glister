@@ -291,7 +291,7 @@ fn shift_and_the_wheel_straighten_by_the_sliders_step() {
 }
 
 #[gtk::test]
-fn the_auto_key_opens_the_mode_on_its_proposal_and_runs_auto_in_it() {
+fn the_auto_key_stores_what_auto_proposes_and_runs_auto_in_the_mode() {
     const KEY: &str = "<Shift><Control>c";
     let library = Rc::new(SmallLibrary::new(photos()));
     let (window, root) = small_window(Rc::clone(&library));
@@ -305,16 +305,28 @@ fn the_auto_key_opens_the_mode_on_its_proposal_and_runs_auto_in_it() {
     assert!(!press_shortcut(&window, KEY));
     assert!(!viewer_shown(&root));
 
-    // The one photo selected opens in the mode, on what Auto proposes.
-    // Nothing is stored until Apply.
+    // The one photo selected opens in the viewer, cropped as Auto
+    // proposes: stored at once, the mode closed, one step to undo.
     click(&view, 1, NONE);
     assert!(press_shortcut(&window, KEY));
     run_for(Duration::from_millis(100));
     assert!(viewer_shown(&root));
-    assert!(label_shown(&root, TITLE));
+    assert!(!label_shown(&root, TITLE));
     assert_eq!(*library.editors.borrow(), [shown[1].id]);
-    assert_eq!(control::<gtk::Scale>(&root).value(), AUTO_CROP.degrees);
-    assert!(library.crops_stored.borrow().is_empty());
+    {
+        let stored = library.crops_stored.borrow();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].1.degrees, AUTO_CROP.degrees);
+    }
+    assert!(press_shortcut(&window, "<Control>z"));
+    assert!(label_shown(&root, "Undid: cropped a photo."));
+    library.crops_stored.borrow_mut().clear();
+
+    // In the mode, the key is its Auto, and nothing is stored until
+    // Apply.
+    button_labelled(&root, TITLE).expect("⌗").emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert!(label_shown(&root, TITLE));
     assert!(
         button_labelled(&root, "Auto")
             .expect("Auto")
@@ -322,7 +334,6 @@ fn the_auto_key_opens_the_mode_on_its_proposal_and_runs_auto_in_it() {
             .is_some_and(|text| text.ends_with("(Shift+Ctrl+C)"))
     );
 
-    // In the mode, the key is its Auto.
     button_labelled(&root, "Reset")
         .expect("Reset")
         .emit_clicked();
@@ -331,25 +342,13 @@ fn the_auto_key_opens_the_mode_on_its_proposal_and_runs_auto_in_it() {
     assert!(press_shortcut(&window, KEY));
     run_for(Duration::from_millis(100));
     assert_eq!(control::<gtk::Scale>(&root).value(), AUTO_CROP.degrees);
-    button_labelled(&root, "Apply")
-        .expect("Apply")
-        .emit_clicked();
-    run_for(Duration::from_millis(100));
-    let stored = library.crops_stored.borrow().clone();
-    assert_eq!(stored.len(), 1);
-    assert_eq!(stored[0].1.degrees, AUTO_CROP.degrees);
-    assert_eq!(
-        stored[0].1.rect.map(|rect| rect.x),
-        AUTO_CROP.rect.map(|rect| rect.x)
-    );
+    assert!(label_shown(&root, TITLE));
+    assert!(library.crops_stored.borrow().is_empty());
+    press_escape(&window);
+    assert!(!label_shown(&root, TITLE));
 
     // From the viewer too; not during a slideshow.
     assert!(viewer_shown(&root));
-    assert!(press_shortcut(&window, KEY));
-    run_for(Duration::from_millis(100));
-    assert!(label_shown(&root, TITLE));
-    assert_eq!(control::<gtk::Scale>(&root).value(), AUTO_CROP.degrees);
-    press_escape(&window);
     assert!(!label_shown(&root, TITLE));
     assert!(press_shortcut(&window, "F5"));
     assert!(!press_shortcut(&window, KEY));
