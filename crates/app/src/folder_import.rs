@@ -243,6 +243,10 @@ pub struct Scan {
     pub new: Vec<SourceFile>,
     /// Files whose content the library holds, in the Trash or not.
     pub in_library: usize,
+    /// The library's items that hold those files, each once, in the order
+    /// of their ids: for each file, an item whose file is there, one in
+    /// the Trash only if no other is.
+    pub held: Vec<MediaItemId>,
     /// Files identical to another one in the folder, which is copied once.
     pub repeated: usize,
     /// Files that are not photos or videos Glister imports. Hidden files
@@ -349,6 +353,9 @@ pub enum Failure {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     pub imported: usize,
+    /// The items it stored, one for each file imported, in their order. A
+    /// file counted in `duplicates` has none here.
+    pub items: Vec<MediaItemId>,
     /// Files found at their name already, the same bytes, as an item: not
     /// copied. (The scan counts the duplicates found before.)
     pub duplicates: usize,
@@ -635,6 +642,8 @@ fn scan_by(
             &b.path,
         ))
     });
+    scan.held.sort_unstable();
+    scan.held.dedup();
     // Those the library holds already move the marks now.
     record_marks(library, &scan, &HashSet::new());
     Ok(scan)
@@ -973,24 +982,32 @@ impl Counter<'_> {
 
 /// Sorts `file`, whose hash or fingerprint is `key` if it was read, into
 /// the files the library holds, those repeated in the folder and the new
-/// ones. `known` holds, for each key, the files of the items with it.
+/// ones. `known` holds, for each key, the items with it and their files.
 fn sort_file<K: Copy + Eq + std::hash::Hash>(
     file: SourceFile,
     key: Option<K>,
-    known: &HashMap<K, Vec<PathBuf>>,
+    known: &HashMap<K, Vec<(&SameSizeItem, PathBuf)>>,
     seen: &mut HashSet<K>,
     scan: &mut Scan,
 ) {
     // One of the items holding these bytes still has its file: a regular
-    // file as long as this one, which is not read again.
-    let held = key.and_then(|key| known.get(&key)).is_some_and(|paths| {
-        paths.iter().any(|path| {
-            fs::symlink_metadata(path)
-                .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.size)
-        })
+    // file as long as this one, which is not read again. One out of the
+    // Trash is named before one in it.
+    let held = key.and_then(|key| known.get(&key)).and_then(|items| {
+        items
+            .iter()
+            .filter(|(_, path)| {
+                fs::symlink_metadata(path)
+                    .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.size)
+            })
+            .min_by_key(|(item, _)| item.trashed)
     });
+    if let Some((item, _)) = held {
+        scan.in_library += 1;
+        scan.held.push(item.id);
+        return;
+    }
     match key {
-        _ if held => scan.in_library += 1,
         Some(key) if !seen.insert(key) => {
             scan.repeated += 1;
             // Its copy may go from the device before it is imported: it
@@ -1043,10 +1060,11 @@ fn compare(
     };
 
     // Each hash the library holds, with the files of its items.
-    let mut known: HashMap<ContentHash, Vec<PathBuf>> = HashMap::new();
+    let mut known: HashMap<ContentHash, Vec<(&SameSizeItem, PathBuf)>> = HashMap::new();
     for item in &same_size {
         if let Some(hash) = item.content_hash {
-            known.entry(hash).or_default().push(item.path.resolve(root));
+            let path = item.path.resolve(root);
+            known.entry(hash).or_default().push((item, path));
         }
     }
     let mut computed = Vec::new();
@@ -1056,7 +1074,7 @@ fn compare(
         let path = item.path.resolve(root);
         match copy::hash_file(&path) {
             Ok((hash, _)) => {
-                known.entry(hash).or_default().push(path);
+                known.entry(hash).or_default().push((item, path));
                 computed.push((item.id, hash));
             }
             Err(_) => missing += 1,
@@ -1115,13 +1133,13 @@ fn compare_ends(
         cancel,
         step,
     };
-    let mut known: HashMap<Fingerprint, Vec<PathBuf>> = HashMap::new();
+    let mut known: HashMap<Fingerprint, Vec<(&SameSizeItem, PathBuf)>> = HashMap::new();
     let mut missing = 0;
     for item in &same_size {
         counter.advance()?;
         let path = item.path.resolve(root);
         match copy::fingerprint_file(&path, item.file_size) {
-            Ok(fingerprint) => known.entry(fingerprint).or_default().push(path),
+            Ok(fingerprint) => known.entry(fingerprint).or_default().push((item, path)),
             Err(_) => missing += 1,
         }
     }
@@ -1272,6 +1290,7 @@ pub fn import(
     }
     remember(library, run.learnt);
     record_marks(library, scan, &held_files);
+    report.items.clone_from(&run.added);
     group_into_events(library, run.added);
     delete_from_device(library, &imported, &mut report);
     log(&report);

@@ -618,6 +618,7 @@ fn folder_scan(scan: &folder_import::Scan) -> FolderScan {
             })
             .collect(),
         in_library: count(scan.in_library),
+        held: scan.held.iter().copied().map(item_id).collect(),
         repeated: count(scan.repeated),
         unsupported: count(scan.unsupported),
         unreadable: count(scan.unreadable),
@@ -664,6 +665,7 @@ fn folder_report(
         .collect();
     FolderReport {
         imported: count(report.imported),
+        items: report.items.iter().copied().map(item_id).collect(),
         // A copy found in place, with its item, is one the library holds.
         in_library: count(scan.in_library + report.duplicates),
         repeated: count(scan.repeated),

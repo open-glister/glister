@@ -1075,6 +1075,7 @@ impl LibrarySource for SmallLibrary {
             .iter()
             .map(|index| self.folder_scan.files[*index as usize].bytes)
             .sum();
+        let imported = chosen.clone();
         self.chosen.borrow_mut().push(chosen);
         let gate = self.folder_gate.clone();
         Box::pin(async move {
@@ -1099,6 +1100,8 @@ impl LibrarySource for SmallLibrary {
                     reason: "could not be read".to_owned(),
                     error: Some("Input/output error (os error 5)".to_owned()),
                 }],
+                // One item for each file it was asked to import.
+                items: imported.into_iter().map(imported_item).collect(),
                 unsupported: 1,
                 cancelled,
                 stopped: None,
@@ -4056,6 +4059,7 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
             })
             .collect(),
         in_library: 2,
+        held: Vec::new(),
         repeated: 0,
         unsupported: 1,
         unreadable: 0,
@@ -7498,11 +7502,14 @@ fn a_device_that_left_files_unread_offers_to_check_them_all() {
     };
     assert!(!check_all().is_visible());
 
-    assert!(page.scan(ImportFrom::Device {
-        name: "Pixel 9 Pro".to_owned(),
-        uri: "mtp://Google_Pixel_9_Pro_1A2B3C/".to_owned(),
-        all: false,
-    }));
+    assert!(page.scan(
+        ImportFrom::Device {
+            name: "Pixel 9 Pro".to_owned(),
+            uri: "mtp://Google_Pixel_9_Pro_1A2B3C/".to_owned(),
+            all: false,
+        },
+        None,
+    ));
     run_for(Duration::from_millis(100));
     // The device holds them too.
     assert_eq!(page.title(), "Pixel 9 Pro (1,201 photos and videos)");
@@ -7546,6 +7553,190 @@ fn files_dropped_are_listed_to_import_and_glisters_own_are_not_pasted() {
     assert!(header_title(&root).starts_with("IMG_1.jpg and 1 more"));
     assert_eq!(*library.scanned.borrow(), dropped);
     assert!(library.chosen.borrow().is_empty());
+    window.close();
+}
+
+/// The item the test library's import stores for the new file numbered
+/// `index`.
+fn imported_item(index: u32) -> ItemId {
+    ItemId(9_000 + u64::from(index))
+}
+
+/// Drops `files`, from another application, on the sidebar's row named
+/// `name`: whether it took them.
+fn drop_on_sidebar_row(root: &gtk::Widget, name: &str, files: &[PathBuf]) -> bool {
+    let row = descendants::<gtk::ListBoxRow>(root)
+        .into_iter()
+        .find(|row| {
+            row.is_visible()
+                && descendants::<gtk::Label>(row.upcast_ref())
+                    .iter()
+                    .any(|label| label.label() == name)
+        })
+        .expect("the row");
+    let Some(target) = row
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .find_map(|controller| controller.downcast::<gtk::DropTarget>().ok())
+    else {
+        return false;
+    };
+    let files: Vec<_> = files.iter().map(gtk::gio::File::for_path).collect();
+    let files = gdk::FileList::from_array(&files);
+    let taken =
+        target.emit_by_name::<bool>("drop", &[&glib::BoxedValue(files.to_value()), &10.0, &10.0]);
+    run_for(Duration::from_millis(100));
+    taken
+}
+
+#[gtk::test]
+fn files_dropped_on_an_album_or_a_tag_are_imported_into_it() {
+    let items = items_without_favourites(20);
+    let held = items[3].id;
+    let mut library = SmallLibrary::new(items);
+    // Two new photos, and one the library holds already.
+    library.folder_scan = FolderScan {
+        files: vec![
+            ScannedFile {
+                kind: crate::source::MediaKind::Photo,
+                modified: Some(LocalDateTime(1_700_000_000)),
+                bytes: 2_000_000,
+            };
+            2
+        ],
+        in_library: 1,
+        held: vec![held],
+        ..FolderScan::default()
+    };
+    let trip = library.albums.create("Trip".to_owned(), Vec::new());
+    library
+        .albums
+        .create_smart("Summers".to_owned(), "summer".to_owned());
+    let cars = library.tags.create("Cars", None, &[]).expect("Cars");
+    let library = Rc::new(library);
+    let (window, root) = small_window(Rc::clone(&library));
+    let dropped = [
+        PathBuf::from("/home/user/Downloads/IMG_1.jpg"),
+        PathBuf::from("/home/user/Downloads/IMG_2.jpg"),
+        PathBuf::from("/home/user/Downloads/IMG_3.jpg"),
+    ];
+    let all = vec![held, imported_item(0), imported_item(1)];
+
+    // Only albums that take pictures by hand, and tags, take files.
+    assert!(!drop_on_sidebar_row(&root, "Photos", &dropped));
+    assert!(!drop_on_sidebar_row(&root, "Summers", &dropped));
+    assert!(library.scanned.borrow().is_empty());
+
+    // On an album: listed as any files dropped, and the title says
+    // where they go. Nothing is imported or added before the click.
+    assert!(drop_on_sidebar_row(&root, "Trip", &dropped));
+    assert_eq!(*library.scanned.borrow(), dropped);
+    assert_eq!(
+        header_title(&root),
+        "For the album “Trip” (3 photos and videos)"
+    );
+    let import_all = format!(
+        "Import All (2 photos, {})",
+        crate::format::file_size(4_000_000)
+    );
+    let import = header_button(&root, &import_all).expect("the import button");
+    assert!(library.chosen.borrow().is_empty());
+    assert!(library.changes.borrow().is_empty());
+    import.emit_clicked();
+    run_for(Duration::from_millis(100));
+    // The new ones and the one held are added, as one action; the
+    // report says so, and Undo takes them out again, not the import.
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::AddToAlbum {
+            album: trip,
+            items: all.clone()
+        })
+    );
+    let report = label_starting(&root, "2 photos and videos imported").expect("the report");
+    assert!(
+        report.contains("Copied in 1.5 s. Added 3 photos and videos to “Trip”."),
+        "{report}"
+    );
+    pill_button(&root, "Undo").expect("Undo").emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::RemoveFromAlbum {
+            album: trip,
+            items: all.clone()
+        })
+    );
+
+    // On a tag: the same, and they are given the tag.
+    assert!(drop_on_sidebar_row(&root, "Cars", &dropped));
+    assert_eq!(
+        header_title(&root),
+        "For the tag “Cars” (3 photos and videos)"
+    );
+    header_button(&root, &import_all)
+        .expect("the import button")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::AddTag {
+            tag: cars,
+            items: all.clone()
+        })
+    );
+    let report = label_starting(&root, "2 photos and videos imported").expect("the report");
+    assert!(
+        report.contains("Tagged 3 photos and videos with “Cars”."),
+        "{report}"
+    );
+
+    // Files dropped on the window after that go nowhere else.
+    let files = gdk::FileList::from_array(&dropped.clone().map(gtk::gio::File::for_path));
+    let target = window
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .find_map(|controller| controller.downcast::<gtk::DropTarget>().ok())
+        .expect("the window's drop target");
+    assert!(
+        target.emit_by_name::<bool>("drop", &[&glib::BoxedValue(files.to_value()), &10.0, &10.0])
+    );
+    run_for(Duration::from_millis(100));
+    assert!(header_title(&root).starts_with("IMG_1.jpg and 2 more"));
+    assert!(header_button(&root, &import_all).is_some());
+    window.close();
+}
+
+#[gtk::test]
+fn files_the_library_holds_dropped_on_an_album_are_added_at_once() {
+    let items = items_without_favourites(20);
+    let held = vec![items[3].id, items[5].id];
+    let mut library = SmallLibrary::new(items);
+    library.folder_scan = FolderScan {
+        in_library: 2,
+        held: held.clone(),
+        ..FolderScan::default()
+    };
+    let trip = library.albums.create("Trip".to_owned(), Vec::new());
+    let library = Rc::new(library);
+    let (window, root) = small_window(Rc::clone(&library));
+
+    let dropped = [PathBuf::from("/home/user/Downloads/IMG_1.jpg")];
+    assert!(drop_on_sidebar_row(&root, "Trip", &dropped));
+    // Nothing to import: the page says so, and they are in the album.
+    assert!(label_shown(&root, "Nothing new to import."));
+    assert!(header_title(&root).starts_with("IMG_1.jpg"));
+    assert!(library.chosen.borrow().is_empty());
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::AddToAlbum {
+            album: trip,
+            items: held
+        })
+    );
+    assert!(pill_button(&root, "Undo").is_some());
     window.close();
 }
 

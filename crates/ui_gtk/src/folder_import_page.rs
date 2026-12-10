@@ -15,6 +15,11 @@
 //! did, its numbers first, and errors go to the notifications, in every
 //! view.
 //!
+//! Files dropped on an album or a tag of the sidebar are imported the same
+//! way, then added to it or given it ([`Then`]), with those the library
+//! held already: the title says where they go, and the import's report
+//! what was added. When none of them is new, they are added at once.
+//!
 //! From a device, the user may also have the files imported deleted from
 //! it, with a check box in the header: off each time a device is read, and
 //! confirmed with their number before the import starts. Each file is
@@ -68,6 +73,18 @@ enum State {
 /// Told each time what the page shows changes.
 type Changed = Box<dyn Fn()>;
 
+/// What an import does with its files once the library holds them: adds
+/// them to the album, or gives them the tag, they were dropped on.
+pub struct Then {
+    /// Where they go, as the title says it in place of the files' name:
+    /// "For the album “Summer”".
+    pub label: String,
+    /// Does it to the items that hold the files, those imported and those
+    /// the library held already, and says so: in the import's report, if
+    /// there was an import.
+    pub run: Box<dyn Fn(Vec<ItemId>, Option<Report>)>,
+}
+
 pub struct FolderImportPage {
     pub widget: gtk::Box,
     /// The text, in place of the grid: while reading, when nothing is new,
@@ -103,6 +120,9 @@ pub struct FolderImportPage {
     device: RefCell<Option<String>>,
     /// What was read last.
     from: RefCell<Option<ImportFrom>>,
+    /// What becomes of the files read last once the library holds them,
+    /// until it is done.
+    then: RefCell<Option<Then>>,
     /// Set to stop the reading or the import under way.
     stop: RefCell<Arc<AtomicBool>>,
     /// Told when the user asks to see what was imported.
@@ -441,6 +461,7 @@ impl FolderImportPage {
             state: Cell::new(State::Idle),
             device: RefCell::default(),
             from: RefCell::default(),
+            then: RefCell::default(),
             stop: RefCell::default(),
             imported: RefCell::default(),
             changed: RefCell::default(),
@@ -467,11 +488,14 @@ impl FolderImportPage {
             if let Some(page) = weak.upgrade() {
                 let from = page.from.borrow().clone();
                 if let Some(ImportFrom::Device { name, uri, .. }) = from {
-                    page.scan(ImportFrom::Device {
-                        name,
-                        uri,
-                        all: true,
-                    });
+                    page.scan(
+                        ImportFrom::Device {
+                            name,
+                            uri,
+                            all: true,
+                        },
+                        None,
+                    );
                 }
             }
         });
@@ -510,15 +534,18 @@ impl FolderImportPage {
         self.changed.replace(Some(Box::new(changed)));
     }
 
-    /// The header's title: the folder's or the device's name, with the
-    /// photos and videos it holds once read.
+    /// The header's title: the folder's or the device's name, or the
+    /// album or the tag its files go to, with the photos and videos it
+    /// holds once read.
     pub fn title(&self) -> String {
         let name = self.name.borrow();
         if name.is_empty() {
             return "Import from Folder".to_owned();
         }
         let scan = self.scan.borrow();
-        title_text(&name, (self.state.get() == State::Ready).then_some(&*scan))
+        let then = self.then.borrow();
+        let name = then.as_ref().map_or(name.as_str(), |then| &then.label);
+        title_text(name, (self.state.get() == State::Ready).then_some(&*scan))
     }
 
     /// Whether files are being copied into the library.
@@ -606,15 +633,18 @@ impl FolderImportPage {
         stop
     }
 
-    /// Reads `from`, a folder or a device, and shows what it holds.
+    /// Reads `from`, a folder or a device, and shows what it holds; its
+    /// files are `then` added to an album or given a tag once the library
+    /// holds them, at once if it holds them all already.
     /// Refused while another is read or imported: returns whether it
     /// started.
-    pub fn scan(self: &Rc<Self>, from: ImportFrom) -> bool {
+    pub fn scan(self: &Rc<Self>, from: ImportFrom, then: Option<Then>) -> bool {
         if self.busy() {
             self.notifications
                 .show("Another import is under way. Wait for it, or cancel it.");
             return false;
         }
+        self.then.replace(then);
         let (name, device) = match &from {
             ImportFrom::Folder(folder) => (
                 folder.file_name().map_or_else(
@@ -675,15 +705,29 @@ impl FolderImportPage {
                     }
                     page.scans.set(page.scans.get().wrapping_add(1));
                     page.files.set_items(grid_items(page.scans.get(), &scan));
+                    // Nothing to import: what the library holds of them
+                    // is added now.
+                    let now = if scan.files.is_empty() {
+                        page.then.take().map(|then| (then, scan.held.clone()))
+                    } else {
+                        None
+                    };
                     page.scan.replace(scan);
                     page.show_chosen();
                     page.show_state(State::Ready);
+                    if let Some((then, held)) = now
+                        && !held.is_empty()
+                    {
+                        (then.run)(held, None);
+                    }
                 }
                 Ok(None) => {
+                    page.then.take();
                     page.summary.set_label("Cancelled.");
                     page.show_state(State::Idle);
                 }
                 Err(error) => {
+                    page.then.take();
                     page.summary.set_label(&error);
                     page.show_state(State::Idle);
                     page.notifications.show(&error);
@@ -758,13 +802,21 @@ impl FolderImportPage {
         glib::spawn_future_local(async move {
             match import.await {
                 Ok(report) => {
+                    let then = page.then.take();
                     // Green alone says what the library now holds.
                     page.files.clear_selection();
                     page.show_state(State::Done);
                     page.show_imported.set_visible(report.imported > 0);
                     let device = page.device.borrow().is_some();
-                    page.notifications
-                        .show_result(&report_of(&report, device), None);
+                    let shown = report_of(&report, device);
+                    match then {
+                        Some(then) => {
+                            let mut items = page.scan.borrow().held.clone();
+                            items.extend(report.items);
+                            (then.run)(items, Some(shown));
+                        }
+                        None => page.notifications.show_result(&shown, None),
+                    }
                 }
                 Err(error) => {
                     // Nothing was copied: the user may make room and retry.
@@ -857,6 +909,7 @@ mod tests {
         let scan = FolderScan {
             files: vec![photo; 1_248],
             in_library: 12,
+            held: Vec::new(),
             repeated: 0,
             unsupported: 1,
             unreadable: 0,
@@ -906,6 +959,7 @@ mod tests {
 
         let report = FolderReport {
             imported: 245,
+            items: Vec::new(),
             in_library: 3,
             repeated: 2,
             failed: vec![FolderFailure {

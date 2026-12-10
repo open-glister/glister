@@ -2015,6 +2015,38 @@
   counted here; Ctrl+E under the crop mode closed the card it gives back; Ctrl+E opened the
   card over a slideshow). The fourth, scrolling counted from before the key was held, went
   with the first.
+- 2026-12-10: Files dropped from another application on an album or a tag of the sidebar
+  (#131, `sidebar.rs`, `folder_import_page.rs`, `main_window.rs`, `folder_import.rs`). Each
+  row of an album that takes pictures by hand, and of a tag, takes a list of files (not a
+  smart album; not a drag that started in Glister, as on the window). The drop goes through
+  the one import flow: the same page, the same comparison and copy, nothing imported before
+  Import is clicked. The page carries what comes after (`Then`): its title names where the
+  files go ("For the album “…” (3 photos and videos)") in place of their names, and when the
+  import ends the items imported and those the library held already are added through the
+  same change as the header's "To album…" and "Tag…" (`add_ids_to_album`,
+  `add_tag_to_ids`): one action to undo, said in the import's report with its Undo button
+  ("… Copied in 1.2 s. Added 3 photos and videos to “…”."). Undo takes them out of the album;
+  it never undoes the import. When every file dropped is in the library already there is
+  nothing to click: they are added at once, with the usual note. A cancelled import adds what
+  it imported and what was held. The title, not the Import button, says where they go: a
+  longer button fell into the header's "More actions" menu in a 1000-pixel window.
+  The pipeline now names items: `Scan::held` (the library's items that hold the folder's
+  files, each once, from the comparison's own map: no query added) and `Report::items` (those
+  stored). A file found at its name as an item during the copy (`Report::duplicates`, which
+  the scan normally finds first) is not named. A file held both in the Trash and out of it is
+  named by the item out of it (`SameSizeItem::trashed`); one held only in the Trash is added
+  to the album as the trashed item it is.
+  No hot path changed; one landmark (`sidebar: files dropped on an album or a tag`), and the
+  import's and the tags' own. Not measured: the scan pushes one id per file held. Seen in the
+  debug build under Xvfb, from the window test over a real store (drop on the tag with one
+  new file, its report, then three held files tagged at once); a real drag from another
+  application was not tried, the drop signal was emitted.
+  Reviewed by gpt-6.2-astra (high), on the workstation, this machine's quota being empty: 2
+  fixed (a file held by a trashed item and a kept one could name the trashed one, and the
+  album then showed nothing; an album or a tag deleted while its import ran lost the
+  import's report to the error). Declined: the duplicate found only during the copy (above),
+  and the report's Undo button staying after a later action, where it does nothing: hiding
+  it would hide the report.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

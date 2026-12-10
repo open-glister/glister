@@ -821,6 +821,8 @@ pub struct FolderScan {
     pub files: Vec<ScannedFile>,
     /// Files whose content the library holds, in the Trash or not.
     pub in_library: u32,
+    /// The library's items that hold those files, each once.
+    pub held: Vec<ItemId>,
     /// Files identical to another one in the folder, copied once.
     pub repeated: u32,
     /// Files that are not photos or videos Glister imports.
@@ -851,6 +853,8 @@ pub struct FolderProgress {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FolderReport {
     pub imported: u32,
+    /// The items it stored, one for each file imported.
+    pub items: Vec<ItemId>,
     /// Files skipped because the library holds them.
     pub in_library: u32,
     /// Files skipped because the folder holds them more than once: one

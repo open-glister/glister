@@ -316,6 +316,12 @@ scrubber {
     color: @glister_accent_fg_color;
 }
 
+/* An album or a tag, while files from another application are held over
+   it: dropped, they are imported into it (sidebar.rs). */
+.sidebar-list > row:drop(active) {
+    box-shadow: inset 0 0 0 2px @glister_accent_bg_color;
+}
+
 .sidebar-heading {
     margin-top: 12px;
     font-size: 0.78em;

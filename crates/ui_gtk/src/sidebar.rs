@@ -15,6 +15,8 @@
 //! imported: the way back to its page.
 //! Smart albums, which save a search, sit among the albums by name, with an
 //! icon of their own.
+//! Files dragged from another application may be dropped on an album or a
+//! tag: the window imports them into it. A smart album takes none.
 
 use std::{
     cell::{Cell, RefCell},
@@ -22,7 +24,7 @@ use std::{
     rc::Rc,
 };
 
-use gtk::prelude::*;
+use gtk::{gdk, prelude::*};
 
 use crate::{
     device_source::{Device, DeviceId, DeviceKind},
@@ -104,6 +106,9 @@ fn transfer_badge() -> gtk::Image {
 /// Told the device whose eject button is clicked.
 type Ejected = Box<dyn Fn(DeviceId)>;
 
+/// Told the album or the tag files were dropped on, and the files.
+type Dropped = Box<dyn Fn(Destination, &gdk::FileList)>;
+
 /// The rows that lead somewhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Destination {
@@ -167,6 +172,8 @@ pub struct Sidebar {
     importing: Cell<Option<DeviceId>>,
     /// Told the device whose eject button is clicked.
     eject: Rc<RefCell<Option<Ejected>>>,
+    /// Told the album or the tag files were dropped on.
+    dropped: Rc<RefCell<Option<Dropped>>>,
     /// One row per album, by name, above "New album".
     albums: RefCell<Vec<(AlbumId, gtk::ListBoxRow)>>,
     new_album: Row,
@@ -262,6 +269,7 @@ impl Sidebar {
             no_device,
             importing: Cell::default(),
             eject: Rc::default(),
+            dropped: Rc::default(),
             albums: RefCell::default(),
             new_album,
             tags: RefCell::default(),
@@ -285,6 +293,10 @@ impl Sidebar {
                 "folder-pictures-symbolic"
             };
             let row = new_row(icon, &album.name, true).row;
+            // A smart album takes nothing by hand.
+            if album.query.is_none() {
+                self.take_files(&row, Destination::Album(album.id));
+            }
             self.list.insert(&row, self.new_album.row.index());
             rows.push((album.id, row));
         }
@@ -351,6 +363,33 @@ impl Sidebar {
         }
     }
 
+    /// Lets files dragged from another application be dropped on `row`,
+    /// which leads to `destination`. A drag that started in Glister holds
+    /// library originals or copies of them: refused, as on the window.
+    fn take_files(&self, row: &gtk::ListBoxRow, destination: Destination) {
+        let files = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        files.connect_accept(|_, drop| {
+            drop.drag().is_none() && drop.formats().contains_type(gdk::FileList::static_type())
+        });
+        let dropped = Rc::clone(&self.dropped);
+        files.connect_drop(move |_, files, _, _| {
+            match (dropped.borrow().as_ref(), files.get::<gdk::FileList>()) {
+                (Some(dropped), Ok(files)) => {
+                    dropped(destination, &files);
+                    true
+                }
+                _ => false,
+            }
+        });
+        row.add_controller(files);
+    }
+
+    /// `dropped` is told the album or the tag files from another
+    /// application were dropped on, and the files.
+    pub fn connect_files_dropped(&self, dropped: impl Fn(Destination, &gdk::FileList) + 'static) {
+        self.dropped.replace(Some(Box::new(dropped)));
+    }
+
     /// `ejected` is told the device whose eject button is clicked.
     pub fn connect_eject(&self, ejected: impl Fn(DeviceId) + 'static) {
         self.eject.replace(Some(Box::new(ejected)));
@@ -379,6 +418,7 @@ impl Sidebar {
             if tag.count > 0 {
                 row.count.set_label(&thousands(tag.count as usize));
             }
+            self.take_files(&row.row, Destination::Tag(tag.id));
             self.list.append(&row.row);
             rows.push((tag.id, row.row));
         }

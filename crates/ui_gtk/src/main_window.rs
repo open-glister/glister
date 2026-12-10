@@ -101,15 +101,15 @@ use crate::{
     duplicates_page::DuplicatesPage,
     events_page::{EventsPage, event_title},
     export_dialog::{self, ExportPanel},
-    folder_import_page::{self, FolderImportPage},
+    folder_import_page::{self, FolderImportPage, Then},
     format, frame_profile,
     glass::{GlassFrame, Pane},
     header::{DEFAULT_STYLE, HEADER_HEIGHT, Header, set_view_controls},
     header_actions::{self, HeaderActions},
     hover_preview::{HoverPreview, Play},
-    import_page::ImportPage,
+    import_page::{ImportPage, counted},
     name_chooser::{self, Choice},
-    notifications::{Job, NOTE_RADIUS, Notifications},
+    notifications::{Job, NOTE_RADIUS, Notifications, Report},
     people_pages::{FaceGrid, PeopleContext, PeoplePages},
     people_source::{GroupId, PeopleSource, PersonId},
     print,
@@ -127,7 +127,7 @@ use crate::{
     },
     timeline_view::TimelineView,
     trash,
-    undo::{Direction, Entry, History, Step, Taken, Writes},
+    undo::{Direction, Entry, EntryId, History, Step, Taken, Writes},
     video_player,
     viewer::{Opening, Viewer},
 };
@@ -1173,41 +1173,59 @@ impl Navigation {
         )
     }
 
+    /// Adds `ids` to `album`, as one action to undo, and says so: in
+    /// `report`, what the import that brought them did, if one did.
+    fn add_ids_to_album(self: &Rc<Self>, album: AlbumId, ids: Vec<ItemId>, report: Option<Report>) {
+        let name = self.album_name(album);
+        // The album was deleted while the import for it ran: what the
+        // import did is still said.
+        if let (None, Some(report)) = (&name, &report) {
+            self.notifications.show_result(report, None);
+            return;
+        }
+        let name = name.unwrap_or_default();
+        let change = LibraryChange::AddToAlbum { album, items: ids };
+        self.store(change, move |navigation, added| {
+            // A search may find the album by name; the album itself may
+            // show, opened while an import for it ran.
+            if navigation.shows_search() || navigation.current.get() == Page::Album(album) {
+                navigation.refresh_collection();
+            }
+            if added.is_empty() {
+                match report {
+                    Some(report) => navigation.notifications.show_result(&report, None),
+                    None => navigation
+                        .notifications
+                        .show(&format!("Already in “{name}”.")),
+                }
+                return;
+            }
+            let what = format!(
+                "added {} to “{name}”",
+                navigation.added_text(&added, report.is_some())
+            );
+            navigation.record_reported(
+                Entry {
+                    what,
+                    undo: Step::Change(LibraryChange::RemoveFromAlbum {
+                        album,
+                        items: added.clone(),
+                    }),
+                    redo: Step::Change(LibraryChange::AddToAlbum {
+                        album,
+                        items: added.clone(),
+                    }),
+                    items: added,
+                },
+                report,
+            );
+        });
+    }
+
     fn add_to_album(self: &Rc<Self>, choice: Choice<AlbumId>, items: &[TimelineItem]) {
         let ids: Vec<ItemId> = items.iter().map(|item| item.id).collect();
         match choice {
-            Choice::Existing(album) => {
-                let name = self.album_name(album).unwrap_or_default();
-                let change = LibraryChange::AddToAlbum { album, items: ids };
-                self.store(change, move |navigation, added| {
-                    // A search may find the album by name.
-                    if navigation.shows_search() {
-                        navigation.refresh_collection();
-                    }
-                    if added.is_empty() {
-                        navigation
-                            .notifications
-                            .show(&format!("Already in “{name}”."));
-                        return;
-                    }
-                    let what = format!("added {} to “{name}”", navigation.items_text(&added));
-                    navigation.record(
-                        Entry {
-                            what,
-                            undo: Step::Change(LibraryChange::RemoveFromAlbum {
-                                album,
-                                items: added.clone(),
-                            }),
-                            redo: Step::Change(LibraryChange::AddToAlbum {
-                                album,
-                                items: added.clone(),
-                            }),
-                            items: added,
-                        },
-                        true,
-                    );
-                });
-            }
+            Choice::Existing(album) => self.add_ids_to_album(album, ids, None),
             Choice::New(name) => {
                 let what = albums::items_text(items);
                 let source = self.source.clone();
@@ -1297,44 +1315,62 @@ impl Navigation {
         )
     }
 
+    /// Gives `ids` the tag `tag`, as one action to undo, and says so: in
+    /// `report`, what the import that brought them did, if one did.
+    fn add_tag_to_ids(self: &Rc<Self>, tag: TagId, ids: Vec<ItemId>, report: Option<Report>) {
+        let started = Instant::now();
+        let name = self.tag_name(tag);
+        // The tag was deleted while the import for it ran: what the import
+        // did is still said.
+        if let (None, Some(report)) = (&name, &report) {
+            self.notifications.show_result(report, None);
+            return;
+        }
+        let name = name.unwrap_or_default();
+        let change = LibraryChange::AddTag { tag, items: ids };
+        self.store(change, move |navigation, added| {
+            navigation.tags_changed();
+            if added.is_empty() {
+                match report {
+                    Some(report) => navigation.notifications.show_result(&report, None),
+                    None => navigation
+                        .notifications
+                        .show(&format!("Already tagged “{name}”.")),
+                }
+                return;
+            }
+            let what = format!(
+                "tagged {} with “{name}”",
+                navigation.added_text(&added, report.is_some())
+            );
+            glister_profiler::profile!(
+                "tags: {} items tagged in {:.2}ms",
+                added.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            navigation.record_reported(
+                Entry {
+                    what,
+                    undo: Step::Change(LibraryChange::RemoveTag {
+                        tag,
+                        items: added.clone(),
+                    }),
+                    redo: Step::Change(LibraryChange::AddTag {
+                        tag,
+                        items: added.clone(),
+                    }),
+                    items: added,
+                },
+                report,
+            );
+        });
+    }
+
     fn add_tag(self: &Rc<Self>, choice: Choice<TagId>, items: &[TimelineItem]) {
         let started = Instant::now();
         let ids: Vec<ItemId> = items.iter().map(|item| item.id).collect();
         match choice {
-            Choice::Existing(tag) => {
-                let name = self.tag_name(tag).unwrap_or_default();
-                let change = LibraryChange::AddTag { tag, items: ids };
-                self.store(change, move |navigation, added| {
-                    navigation.tags_changed();
-                    if added.is_empty() {
-                        navigation
-                            .notifications
-                            .show(&format!("Already tagged “{name}”."));
-                        return;
-                    }
-                    let what = format!("tagged {} with “{name}”", navigation.items_text(&added));
-                    glister_profiler::profile!(
-                        "tags: {} items tagged in {:.2}ms",
-                        added.len(),
-                        started.elapsed().as_secs_f64() * 1000.0
-                    );
-                    navigation.record(
-                        Entry {
-                            what,
-                            undo: Step::Change(LibraryChange::RemoveTag {
-                                tag,
-                                items: added.clone(),
-                            }),
-                            redo: Step::Change(LibraryChange::AddTag {
-                                tag,
-                                items: added.clone(),
-                            }),
-                            items: added,
-                        },
-                        true,
-                    );
-                });
-            }
+            Choice::Existing(tag) => self.add_tag_to_ids(tag, ids, None),
             Choice::New(name) => {
                 if refuse_typed_tag_name(&self.notifications, &name) {
                     return;
@@ -2449,7 +2485,7 @@ impl Navigation {
                 true
             }
             Command::ImportFolder if !viewing => {
-                self.import(None);
+                self.import(None, None);
                 true
             }
             Command::Paste if !viewing => self.paste_files(),
@@ -2774,17 +2810,37 @@ impl Navigation {
         if !noted {
             self.notifications.withdraw_undo();
         } else if self.writes.none_waiting() {
-            let navigation = Rc::downgrade(self);
-            self.notifications.show_undoable(&what, move || {
-                if let Some(navigation) = navigation.upgrade() {
-                    navigation.go_through_history(Direction::Undo, move |history| {
-                        history.take_to_undo(id)
-                    });
-                }
-            });
+            self.notifications
+                .show_undoable(&what, self.undo_button(id));
         } else {
             self.notifications.show(&what);
         }
+    }
+
+    /// Records `entry` as [`Self::record`] does, noted. After an import,
+    /// `report` is what it did: one note says both, with the Undo button,
+    /// which undoes the entry, never the import.
+    fn record_reported(self: &Rc<Self>, entry: Entry, report: Option<Report>) {
+        let Some(mut report) = report else {
+            self.record(entry, true);
+            return;
+        };
+        report.summary = format!("{} {}", report.summary, sentence(&entry.what));
+        let id = self.undo_history.borrow_mut().record(entry);
+        let undo = (self.writes.none_waiting()).then(|| ("Undo", self.undo_button(id)));
+        self.notifications.show_result(&report, undo);
+    }
+
+    /// What an Undo button for the entry `id` does: undoes it, if it is
+    /// still the next to undo.
+    fn undo_button(self: &Rc<Self>, id: EntryId) -> Box<dyn Fn()> {
+        let navigation = Rc::downgrade(self);
+        Box::new(move || {
+            if let Some(navigation) = navigation.upgrade() {
+                navigation
+                    .go_through_history(Direction::Undo, move |history| history.take_to_undo(id));
+            }
+        })
     }
 
     /// Undoes the last action done, or redoes the last one undone, once
@@ -2929,6 +2985,43 @@ impl Navigation {
         albums::items_text(&items)
     }
 
+    /// What the items `ids`, just added to an album or given a tag, are,
+    /// in a sentence. Those an import `imported` a moment ago may not be
+    /// in the timeline yet to tell photos from videos: they are counted.
+    fn added_text(&self, ids: &[ItemId], imported: bool) -> String {
+        if imported {
+            counted(ids.len() as u32, "photo or video", "photos and videos")
+        } else {
+            self.items_text(ids)
+        }
+    }
+
+    /// What an import does with files dropped on the sidebar's row for
+    /// `destination` once the library holds them: adds them to its album,
+    /// or gives them its tag.
+    fn then_add(self: &Rc<Self>, destination: Destination) -> Option<Then> {
+        let navigation = Rc::downgrade(self);
+        match destination {
+            Destination::Album(album) => Some(Then {
+                label: format!("For the album “{}”", self.album_name(album)?),
+                run: Box::new(move |items, report| {
+                    if let Some(navigation) = navigation.upgrade() {
+                        navigation.add_ids_to_album(album, items, report);
+                    }
+                }),
+            }),
+            Destination::Tag(tag) => Some(Then {
+                label: format!("For the tag “{}”", self.tag_name(tag)?),
+                run: Box::new(move |items, report| {
+                    if let Some(navigation) = navigation.upgrade() {
+                        navigation.add_tag_to_ids(tag, items, report);
+                    }
+                }),
+            }),
+            _ => None,
+        }
+    }
+
     /// Offers to import the files another application copied, as
     /// [`Self::import_file_list`] does: whether the clipboard holds any.
     /// What Glister copied itself is a library original or a copy of one,
@@ -2951,7 +3044,7 @@ impl Navigation {
                 return;
             };
             match files.map(|files| files.get::<gdk::FileList>()) {
-                Ok(Ok(files)) => navigation.import_file_list(&files),
+                Ok(Ok(files)) => navigation.import_file_list(&files, None),
                 _ => navigation
                     .notifications
                     .show("Cannot read the files copied."),
@@ -2961,8 +3054,9 @@ impl Navigation {
     }
 
     /// Offers to import `files`, dropped on the window or pasted: the
-    /// import page lists them, and imports nothing until asked.
-    fn import_file_list(self: &Rc<Self>, files: &gdk::FileList) {
+    /// import page lists them, and imports nothing until asked. Dropped
+    /// on an album or a tag of the sidebar, they are `then` added to it.
+    fn import_file_list(self: &Rc<Self>, files: &gdk::FileList, then: Option<Then>) {
         let files: Vec<PathBuf> = files
             .files()
             .iter()
@@ -2973,18 +3067,19 @@ impl Navigation {
                 .show("Only files on this computer can be dropped or pasted.");
             return;
         }
-        self.import(Some(ImportFrom::Files(files)));
+        self.import(Some(ImportFrom::Files(files)), then);
     }
 
-    /// Imports `from`, a folder or files, or a folder the user chooses. A
+    /// Imports `from`, a folder or files, or a folder the user chooses,
+    /// `then` adds its files to an album or gives them a tag. A
     /// library without a folder to copy into is given one first. While a
     /// folder or a device is read or imported, shows it instead.
-    fn import(self: &Rc<Self>, from: Option<ImportFrom>) {
+    fn import(self: &Rc<Self>, from: Option<ImportFrom>, then: Option<Then>) {
         if self.folder_import.busy() {
             self.go(self.folder_import_as.get());
             // Refused, with why.
             if let Some(from) = from {
-                self.folder_import.scan(from);
+                self.folder_import.scan(from, then);
             }
             return;
         }
@@ -3002,7 +3097,7 @@ impl Navigation {
                     .map(ImportFrom::Folder),
             };
             if let (Some(from), Some(navigation)) = (from, navigation.upgrade())
-                && navigation.folder_import.scan(from)
+                && navigation.folder_import.scan(from, then)
             {
                 navigation.folder_import_as.set(Page::FolderImport);
                 navigation.go(Page::FolderImport);
@@ -3042,11 +3137,14 @@ impl Navigation {
             };
             // Another import may have started while the device mounted.
             if let Some(navigation) = navigation.upgrade()
-                && navigation.folder_import.scan(ImportFrom::Device {
-                    name,
-                    uri,
-                    all: false,
-                })
+                && navigation.folder_import.scan(
+                    ImportFrom::Device {
+                        name,
+                        uri,
+                        all: false,
+                    },
+                    None,
+                )
             {
                 let page = Page::DeviceImport(device);
                 navigation.folder_import_as.set(page);
@@ -3642,7 +3740,7 @@ pub fn build_with(
     let import_folder = gio::ActionEntry::builder("import-folder")
         .activate(move |_: &gtk::ApplicationWindow, _, _| {
             if let Some(navigation) = weak.upgrade() {
-                navigation.import(None);
+                navigation.import(None, None);
             }
         })
         .build();
@@ -3655,7 +3753,7 @@ pub fn build_with(
                 weak.upgrade(),
                 folder.and_then(|folder| folder.get::<String>()),
             ) {
-                navigation.import(Some(ImportFrom::Folder(PathBuf::from(folder))));
+                navigation.import(Some(ImportFrom::Folder(PathBuf::from(folder))), None);
             }
         })
         .build();
@@ -3861,7 +3959,7 @@ pub fn build_with(
     files.connect_drop(move |_, files, _, _| {
         match (weak.upgrade(), files.get::<gdk::FileList>()) {
             (Some(navigation), Ok(files)) => {
-                navigation.import_file_list(&files);
+                navigation.import_file_list(&files, None);
                 true
             }
             _ => false,
@@ -3876,6 +3974,13 @@ pub fn build_with(
                 .is_some_and(|navigation| navigation.shortcut(command))
         }));
     }
+    let weak = Rc::downgrade(&navigation);
+    sidebar.connect_files_dropped(move |destination, files| {
+        if let Some(navigation) = weak.upgrade() {
+            glister_profiler::profile!("sidebar: files dropped on an album or a tag");
+            navigation.import_file_list(files, navigation.then_add(destination));
+        }
+    });
     let weak = Rc::downgrade(&navigation);
     sidebar.connect_eject(move |device| {
         if let Some(navigation) = weak.upgrade() {

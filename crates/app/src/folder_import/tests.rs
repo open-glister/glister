@@ -253,6 +253,24 @@ impl Fixture {
         items
     }
 
+    /// The paths of `items`, under the library folder, sorted.
+    fn paths_of(&self, items: &[MediaItemId]) -> Vec<String> {
+        let items = items.to_vec();
+        let mut paths = on_library(&self.library, move |opened| {
+            items
+                .iter()
+                .map(|id| {
+                    Ok(opened.store.item(*id)?.map_or_else(String::new, |item| {
+                        item.path.as_path().to_string_lossy().into_owned()
+                    }))
+                })
+                .collect::<StoreResult<Vec<_>>>()
+        })
+        .expect("items");
+        paths.sort();
+        paths
+    }
+
     fn paths(&self) -> Vec<String> {
         self.items().into_iter().map(|(path, _, _)| path).collect()
     }
@@ -355,9 +373,11 @@ fn a_card_is_copied_by_day_with_its_sidecar_and_left_as_it_was() {
         report,
         Report {
             imported: 3,
+            items: report.items.clone(),
             ..Report::default()
         }
     );
+    assert_eq!(report.items.len(), 3);
     let summer = fixture.root.join("2024/07/14");
     assert_eq!(names(&summer), ["IMG_1.JPG", "IMG_1.JPG.xmp", "IMG_2.JPG"]);
     assert_eq!(fs::read(summer.join("IMG_1.JPG")).expect("copy"), first);
@@ -439,15 +459,46 @@ fn duplicates_of_the_library_the_trash_and_the_card_are_skipped() {
             ("old/trashed.jpg".to_owned(), 100, Some(hash_of(&trashed))),
         ]
     );
+    // The items that hold the card's files already are named.
+    assert_eq!(
+        fixture.paths_of(&scan.held),
+        ["old/kept.jpg", "old/trashed.jpg"]
+    );
 
     let report = import_all(&fixture, &scan);
 
     assert_eq!(report.imported, 2);
+    // So are those stored, the file repeated on the card once.
+    assert_eq!(
+        fixture.paths_of(&report.items),
+        ["2024/07/14/new.jpg", "2024/07/14/twice.jpg"]
+    );
     assert_eq!(
         names(&fixture.root.join("2024/07/14")),
         ["new.jpg", "twice.jpg"]
     );
     assert_eq!(tree(card), before);
+}
+
+#[test]
+fn a_file_held_in_the_trash_and_out_of_it_is_named_by_the_item_out_of_it() {
+    let fixture = Fixture::new();
+    let photo = photo(SUMMER, 10);
+    write(&fixture.root.join("old/a trashed.jpg"), &photo);
+    write(&fixture.root.join("old/kept.jpg"), &photo);
+    fixture.insert(vec![
+        MediaItem {
+            trashed_at_unix: Some(500),
+            ..library_item("old/a trashed.jpg", photo.len() as u64)
+        },
+        library_item("old/kept.jpg", photo.len() as u64),
+    ]);
+    write(&fixture.card.join("copy.jpg"), &photo);
+
+    let scan = fixture.scan().expect("scan");
+
+    assert_eq!((scan.in_library, scan.new.len()), (1, 0));
+    assert_eq!(fixture.paths_of(&scan.held), ["old/kept.jpg"]);
 }
 
 #[test]
@@ -834,10 +885,16 @@ fn every_photo_format_is_imported_by_its_date() {
     let scan = fixture.scan().expect("scan");
     assert_eq!(scan.new.len(), samples.len());
     assert!(scan.new.iter().all(|file| file.kind == MediaKind::Photo));
+    let report = import_all(&fixture, &scan);
     assert_eq!(
-        import_all(&fixture, &scan),
+        (report.imported, report.items.len()),
+        (samples.len(), samples.len())
+    );
+    assert_eq!(
+        report,
         Report {
             imported: samples.len(),
+            items: report.items.clone(),
             ..Report::default()
         }
     );
@@ -1108,6 +1165,8 @@ fn a_phone_is_compared_by_both_ends_of_its_files() {
     .expect("scan");
 
     assert_eq!((scan.in_library, scan.repeated), (2, 1));
+    // One item holds both: it is named once.
+    assert_eq!(scan.held.len(), 1);
     let new: Vec<_> = scan.new.iter().map(|file| file.path.clone()).collect();
     assert_eq!(
         new,

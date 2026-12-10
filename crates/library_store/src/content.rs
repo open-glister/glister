@@ -28,6 +28,8 @@ pub struct SameSizeItem {
     pub file_size: u64,
     /// `None` until computed.
     pub content_hash: Option<ContentHash>,
+    /// Whether it is in the Trash.
+    pub trashed: bool,
 }
 
 /// A file an import read, on a device or in a folder, with the hash of
@@ -51,8 +53,8 @@ impl LibraryStore {
     pub fn items_of_sizes(&self, sizes: &[u64]) -> StoreResult<Vec<SameSizeItem>> {
         let sizes: Vec<Value> = sizes.iter().map(|size| Value::from(*size as i64)).collect();
         let mut statement = self.connection.prepare_cached(
-            "SELECT id, relative_path, file_size, content_hash FROM media_items \
-             WHERE file_size IN rarray(?1)",
+            "SELECT id, relative_path, file_size, content_hash, trashed_at_unix IS NOT NULL \
+             FROM media_items WHERE file_size IN rarray(?1)",
         )?;
         let items = statement
             .query_map([Rc::new(sizes)], |row| {
@@ -61,6 +63,7 @@ impl LibraryStore {
                     path: path_from_db(row, 1)?,
                     file_size: row.get::<_, i64>(2)? as u64,
                     content_hash: hash_from_db(row.get(3)?),
+                    trashed: row.get(4)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
