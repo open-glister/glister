@@ -2556,6 +2556,34 @@
   moments. Cold cache, default window, 3 interleaved runs each (load 1.84-1.98 before, 4.8-7.6
   after from rendering): median 63-76 (median 65) before, 66-77 (median 75) after; worst window
   50-53 before, 49-52 after. Not re-measured after the change: the full matrix.
+- 2026-12-10: `v0.1.0-alpha.12` released (#154, #121, #134, #133): the closer map, Auto
+  crop for scanned prints, the tags and places over the pictures.
+- 2026-12-10: three fixes from the maintainer's first evening on alpha.12, released as
+  `v0.1.0-alpha.13`.
+  - Heavy pictures: a lossy result under the SSIMULACRA 2 gate is no longer refused but
+    made again at a finer setting (`JPEG_XL_DISTANCES` 0.5, 0.35, 0.25; `JPEG_QUALITIES`
+    90, 94, 97), and refused only if none passes or the result saves under 10 %. The
+    case: a grainy scan under the long edge, so not resampled, scored 84.5 to 88 on every
+    tile at distance 0.5 (gate 85): grain, not damage. It now shrinks to a fifth of its
+    size at score 88.7 (JPEG: a quarter, 83.6). The pixels are decoded again for each
+    setting, so the gate's memory is what it was.
+  - A file made of the item's own (a picture shrunk, a video re-encoded) is the same
+    picture (`NewPicture::Same`): the item keeps its face scan, signature and themes,
+    so its faces are not looked for again, and its edits, which went to the Trash with
+    the old file, stay with it, restated in the new file's pixels when it is downscaled
+    (`Edits::resampled`). The old file keeps its edits for the day it is put back. A
+    new file whose stored pixels are not the old ones resampled (a scan stored turned,
+    which JPEG XL gives upright) refuses the replacement when the photo has edits: it
+    is kept, and said. "Replace with…" and a video trimmed or turned stay another
+    picture. Putting the original back still has its faces looked for again.
+  - The pill's action (Cancel, Undo) is glass tinted with the accent, under the theme's
+    text, instead of an opaque accent button.
+  Review (gpt-6.2-astra high, one round, 8 findings): 3 fixed (a cancel during the
+    lossless comparison was no longer seen; the lossless gate held the pixels a third
+    time; a crop edge at the largest number overflowed), 1 filed (#155: a scan stored
+    turned, also rotated in Glister, shrunk to JPEG XL), 4 declined (a two-pixel crop
+    and a 100:1 panorama rounded away, a failed face scan kept as failed, colour-only
+    edits refused with the others on a scan stored turned).
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

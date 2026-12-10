@@ -71,7 +71,7 @@ pub use orientations::{OrientationChanged, OrientationState};
 pub use people::{FaceDetails, FaceInPhoto, GroupSummary, PersonSummary};
 pub use photo_edits::{EditedPhoto, EditsChanged, EditsState};
 pub use places::ItemLabels;
-pub use replace::{NewFile, PlacedFile, ReplacedFile, Replacement};
+pub use replace::{NewFile, NewPicture, PlacedFile, ReplacedFile, Replacement};
 pub use search::fold;
 pub use sidecars::{KeywordsDue, KeywordsWritten, SidecarDue, SidecarKeywords, SidecarValues};
 pub use tags::{DeletedTag, TagPlacement, TagSummary, TagsMoved};
@@ -138,6 +138,9 @@ pub enum StoreError {
     /// A replacement of this item's file is not journaled as asked, or
     /// the item changed meanwhile: nothing was stored.
     ReplacementChanged(i64),
+    /// This item's edits cannot be restated for the file made of its
+    /// own: nothing was stored.
+    EditsCannotFollow(i64),
 }
 
 impl std::fmt::Display for StoreError {
@@ -187,6 +190,10 @@ impl std::fmt::Display for StoreError {
             }
             Self::YearOutOfRange(year) => write!(f, "the year {year} is not between 1 and 9999"),
             Self::UnknownItem(id) => write!(f, "item {id} no longer exists"),
+            Self::EditsCannotFollow(id) => write!(
+                f,
+                "the edits of item {id} cannot follow its new file; it was not replaced"
+            ),
             Self::ReplacementChanged(id) => write!(
                 f,
                 "the file of item {id} changed meanwhile; it was not replaced"

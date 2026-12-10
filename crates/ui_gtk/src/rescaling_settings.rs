@@ -36,7 +36,9 @@ const ENCODINGS: [(PhotoEncoding, &str); 3] = [
 /// What a mode does, under its toggles.
 fn mode_text(encoding: PhotoEncoding) -> &'static str {
     match encoding {
-        PhotoEncoding::Jpeg => "JPEG at quality 90, downscaled to the long edge. Opens everywhere.",
+        PhotoEncoding::Jpeg => {
+            "JPEG at quality 90 at least, downscaled to the long edge. Opens everywhere."
+        }
         PhotoEncoding::JpegXl => {
             "JPEG XL, downscaled to the long edge. Smaller than JPEG; some applications \
              cannot open it yet."

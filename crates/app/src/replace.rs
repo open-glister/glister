@@ -37,6 +37,12 @@
 //! keeps the import's temporary name, which the next import into that
 //! folder removes.
 //!
+//! A file made of the item's own (a heavy picture shrunk, a heavy video
+//! re-encoded) is the same picture (`SAME_PICTURE`): the item keeps what
+//! was looked at in it (its face scan, so its faces are not looked for
+//! again) and its edits, restated in the new file's pixels. A file the
+//! user chose is another picture.
+//!
 //! [`put_back`] swaps a replaced file in the Trash and its item's file the
 //! same way, without a copy: only the sidecar changes its name, and both
 //! files stay where they are.
@@ -47,8 +53,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use glister_domain::PixelSize;
 use glister_domain::{MediaItemId, MediaKind, Orientation, RelativePath, media_format};
-use glister_library_store::{LibraryStore, NewFile, PlacedFile, Replacement, StoreResult};
+use glister_edits::Edits;
+use glister_library_store::{
+    LibraryStore, NewFile, NewPicture, PlacedFile, Replacement, StoreResult,
+};
 use glister_media::{ThumbnailCache, ThumbnailError};
 use glister_metadata_writer::sidecar_path;
 use gtk::gio;
@@ -243,10 +253,42 @@ pub fn replace_file(
     item: MediaItemId,
     new_file: &Path,
 ) -> Result<MediaItemId, String> {
-    replace_file_at(library, files, cache, item, new_file, None)
+    replace_file_at(
+        library,
+        files,
+        cache,
+        item,
+        new_file,
+        NewPicture::Another,
+        None,
+    )
 }
 
-/// [`replace_file`], refused unless the item's file is still `expected`
+/// The same picture made again, at its size or resampled: its edits
+/// follow it ([`resampled_edits`]).
+pub(crate) const SAME_PICTURE: NewPicture = NewPicture::Same {
+    edits: resampled_edits,
+};
+
+/// A photo's edits, as text, for its file resampled from `from` to `to`
+/// stored pixels. `None` when `to` is not `from` scaled, to the pixel:
+/// the picture was turned or cut, and its edits would land elsewhere.
+fn resampled_edits(edits: &str, from: PixelSize, to: PixelSize) -> Option<String> {
+    if from == to {
+        return Some(edits.to_owned());
+    }
+    let (from, to) = ((from.width(), from.height()), (to.width(), to.height()));
+    // Each side rounded to a pixel: the two shapes differ by less than
+    // one, on the scale of the larger.
+    let skew = (u64::from(from.0) * u64::from(to.1)).abs_diff(u64::from(from.1) * u64::from(to.0));
+    if skew > u64::from(from.0.max(from.1)) {
+        return None;
+    }
+    Some(Edits::from_text(edits).resampled(from, to).to_text())
+}
+
+/// [`replace_file`] with `new_file` being `picture` to the item's file,
+/// refused unless the item's file is still `expected`
 /// once the files lock is held: `new_file` was made from that file, and
 /// another replacement or an undo may have swapped it meanwhile.
 pub fn replace_file_at(
@@ -255,6 +297,7 @@ pub fn replace_file_at(
     cache: &ThumbnailCache,
     item: MediaItemId,
     new_file: &Path,
+    picture: NewPicture,
     expected: Option<&RelativePath>,
 ) -> Result<MediaItemId, String> {
     let Some(kind) = kind_of(new_file) else {
@@ -343,7 +386,7 @@ pub fn replace_file_at(
         .map_err(|error| format!("Cannot give the new file its name: {error}"))
         .and_then(|()| {
             on_library(library, move |opened| {
-                opened.store.replace_file(item, &new, now_unix())
+                opened.store.replace_file(item, &new, picture, now_unix())
             })
         });
     match committed {

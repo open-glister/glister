@@ -242,6 +242,42 @@ fn only_the_selected_pictures_are_replaced_and_their_originals_go_to_the_trash()
 }
 
 #[test]
+fn a_shrunk_picture_keeps_its_edits_and_so_does_its_original() {
+    let fixture = Fixture::new();
+    let a = fixture.scans[0];
+    let crop = glister_edits::Edits {
+        crop: Some(glister_edits::CropBox::new(10, 20, 199, 149)),
+        ..Default::default()
+    }
+    .to_text();
+    let edits = |item: MediaItemId| {
+        fixture
+            .library
+            .run(move |opened| opened.store.edited_photo(item))
+            .recv_blocking()
+            .expect("library")
+            .expect("edits")
+            .map(|photo| photo.transformations)
+    };
+    {
+        let crop = crop.clone();
+        fixture
+            .library
+            .run(move |opened| opened.store.set_edits(a, &crop, Orientation::Normal))
+            .recv_blocking()
+            .expect("library")
+            .expect("edited");
+    }
+
+    let report = fixture.shrink(&[a], &Disk, false);
+
+    assert_eq!(report.replaced.len(), 1, "{report:?}");
+    let (item, original) = report.replaced[0];
+    assert_eq!(edits(item), Some(crop.clone()));
+    assert_eq!(edits(original), Some(crop));
+}
+
+#[test]
 fn without_room_or_once_cancelled_nothing_changes() {
     let fixture = Fixture::new();
     let a = fixture.scans[0];
@@ -314,6 +350,7 @@ fn a_file_replaced_meanwhile_is_kept_with_the_new_file() {
         &fixture.cache,
         a,
         &chosen,
+        replace::SAME_PICTURE,
         Some(&stale),
     );
     assert_eq!(refused, Err("Its file changed meanwhile.".to_owned()));

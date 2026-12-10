@@ -100,8 +100,7 @@ scrubber {
 .small-dialog button.suggested-action,
 .edit-card button.suggested-action,
 .mode-bar button.suggested-action,
-.video-trim button.suggested-action,
-.notification button.suggested-action {
+.video-trim button.suggested-action {
     background-color: alpha(@glister_accent_bg_color, 0.82);
     color: @glister_accent_fg_color;
 }
@@ -110,8 +109,7 @@ scrubber {
 .small-dialog button.suggested-action:hover,
 .edit-card button.suggested-action:hover,
 .mode-bar button.suggested-action:hover,
-.video-trim button.suggested-action:hover,
-.notification button.suggested-action:hover {
+.video-trim button.suggested-action:hover {
     background-color: @glister_accent_bg_color;
 }
 
@@ -637,6 +635,21 @@ worldmap > .place {
 .notification button.image-button {
     min-width: 0;
     padding: 0 7px;
+}
+
+/* Its action is glass in the accent: the pictures under the pill, and
+   how far its job is, show through it. Its text stays the theme's, which
+   reads over any tint. */
+.notification button.suggested-action {
+    background-color: alpha(@glister_accent_bg_color, 0.32);
+}
+
+.notification button.suggested-action:hover {
+    background-color: alpha(@glister_accent_bg_color, 0.46);
+}
+
+.notification button.suggested-action:active {
+    background-color: alpha(@glister_accent_bg_color, 0.56);
 }
 
 .notification button + button {

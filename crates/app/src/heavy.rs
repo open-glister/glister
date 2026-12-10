@@ -40,7 +40,7 @@ use std::{
 };
 
 use glister_domain::{MediaItemId, PhotoEncoding, PhotoRescaling, RelativePath};
-use glister_library_store::HeavyPicture;
+use glister_library_store::{HeavyPicture, NewPicture};
 use glister_media::{
     ThumbnailCache,
     shrink::{self, Encoding, Kept, Request, TEMPORARY_PREFIX},
@@ -294,6 +294,8 @@ pub(crate) struct Made<'a> {
     pub before: (u64, SystemTime),
     /// The smaller copy, finished.
     pub file: &'a Path,
+    /// What it is to the item's file.
+    pub picture: NewPicture,
     pub saved: u64,
 }
 
@@ -309,7 +311,15 @@ pub(crate) fn put_in_place(
         return Outcome::Kept("it changed meanwhile".to_owned());
     }
     // Refused if its file is no longer the one shrunk.
-    match replace::replace_file_at(library, files, cache, made.id, made.file, Some(made.path)) {
+    match replace::replace_file_at(
+        library,
+        files,
+        cache,
+        made.id,
+        made.file,
+        made.picture,
+        Some(made.path),
+    ) {
         Ok(file) => Outcome::Replaced {
             file,
             saved: made.saved,
@@ -378,6 +388,7 @@ impl Job<'_> {
                 source: &source,
                 before,
                 file: &shrunk.file,
+                picture: replace::SAME_PICTURE,
                 saved: shrunk.original_size.saturating_sub(shrunk.size),
             },
         )

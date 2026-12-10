@@ -646,3 +646,49 @@ fn a_second_process_neither_opens_the_library_nor_undoes_a_replacement() {
     assert_eq!(tree(&fixture.root), under_way);
     assert_eq!(fixture.journal().len(), 1);
 }
+
+#[test]
+fn edits_follow_a_picture_resampled_and_no_other() {
+    let size = |width, height| PixelSize::new(width, height).expect("a size");
+    let edits = Edits {
+        red_eyes: vec![glister_edits::RedEye {
+            center_x: 100,
+            center_y: 60,
+            radius: 9,
+        }],
+        straighten_degrees: Some(2.0),
+        crop: Some(glister_edits::CropBox::new(10, 20, 399, 299)),
+        adjustments: None,
+    };
+    let text = edits.to_text();
+    // At its size, as they are.
+    assert_eq!(
+        resampled_edits(&text, size(4000, 3000), size(4000, 3000)),
+        Some(text.clone())
+    );
+    // At half its size, halved: the crop keeps the same part.
+    let halved = resampled_edits(&text, size(4000, 3000), size(2000, 1500)).expect("halved");
+    assert_eq!(
+        Edits::from_text(&halved),
+        Edits {
+            red_eyes: vec![glister_edits::RedEye {
+                center_x: 50,
+                center_y: 30,
+                radius: 5,
+            }],
+            crop: Some(glister_edits::CropBox::new(5, 10, 199, 149)),
+            ..edits
+        }
+    );
+    // A side rounded to the pixel is the same shape still.
+    assert!(resampled_edits(&text, size(4000, 3001), size(2048, 1537)).is_some());
+    // Turned, or of another shape: not the picture resampled.
+    assert_eq!(
+        resampled_edits(&text, size(4000, 3000), size(1500, 2000)),
+        None
+    );
+    assert_eq!(
+        resampled_edits(&text, size(4000, 3000), size(2000, 1400)),
+        None
+    );
+}

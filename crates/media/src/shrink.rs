@@ -36,9 +36,9 @@
 //!    and floating point.
 //! 3. **Resample** to the long edge with Lanczos 3 at the stored depth, in
 //!    the downscaling modes, never up.
-//! 4. **Encode**: JPEG at quality [`JPEG_QUALITY`], 4:4:4 (16-bit samples
-//!    rounded to 8), or JPEG XL through `cjxl` at distance
-//!    [`JPEG_XL_DISTANCE`] or 0 (lossless), effort [`JPEG_XL_EFFORT`].
+//! 4. **Encode**: JPEG at the first of [`JPEG_QUALITIES`], 4:4:4 (16-bit
+//!    samples rounded to 8), or JPEG XL through `cjxl` at the first of
+//!    [`JPEG_XL_DISTANCES`] or 0 (lossless), effort [`JPEG_XL_EFFORT`].
 //!    The ICC profile, EXIF and XMP go along unchanged, but for the EXIF's
 //!    pixel dimensions and resolution, which follow a downscale. `cjxl`
 //!    takes the codestream orientation from that EXIF.
@@ -56,7 +56,10 @@
 //!      exported copy is (oriented, sRGB, Lanczos 3), is at least
 //!      [`MIN_SCORE_JPEG`] or [`MIN_SCORE_JPEG_XL`]. Both sides are
 //!      colour-managed to sRGB by glycin, so a lossy JPEG XL's colours
-//!      are checked through this score only.
+//!      are checked through this score only. A picture that scores
+//!      lower is encoded again at the next, finer setting, and gated
+//!      again: the settings promise a quality, and a picture harder to
+//!      encode (a grainy scan at full size) takes more bytes to keep it.
 //!
 //! # Thresholds
 //!
@@ -65,8 +68,10 @@
 //! 0.5`), 80 at "very high quality" and 70 at "high quality". The
 //! settings aim at 90 (JPEG XL distance 0.5) and about 85 (JPEG quality
 //! 90, 4:4:4); the gates sit 5 points below, so a picture passes when its
-//! worst tile is still very high quality, and a grainy scan the encoder
-//! smooths is kept as it is. The minimum is per tile, not over the whole
+//! worst tile is still very high quality. A grainy scan the encoder
+//! smooths at its first setting scores a little lower on every tile: it
+//! is made again at the finer ones, and kept as it is only if none
+//! passes or the last saves too little. The minimum is per tile, not over the whole
 //! picture, so damage to one area is not averaged away; the tiles also
 //! bound the gate's memory on large pictures.
 
@@ -88,10 +93,12 @@ mod inspect;
 
 use inspect::{Carried, Format};
 
-/// The JPEG quality heavy pictures are made at.
-pub const JPEG_QUALITY: u8 = 90;
-/// The JPEG XL distance of the lossy mode: "visually lossless".
-pub const JPEG_XL_DISTANCE: &str = "0.5";
+/// The JPEG qualities heavy pictures are made at: the first, then each
+/// next one only for a picture the one before left under the gate.
+pub const JPEG_QUALITIES: [u8; 3] = [90, 94, 97];
+/// The JPEG XL distances of the lossy mode, likewise: the first is
+/// "visually lossless" on most pictures.
+pub const JPEG_XL_DISTANCES: [&str; 3] = ["0.5", "0.35", "0.25"];
 /// `cjxl`'s effort, its default: 8 and 9 save 1 to 2 % more for 2 to 10
 /// times the time (`docs/research/heavy-pictures.md`, §1.3).
 pub const JPEG_XL_EFFORT: &str = "7";
@@ -222,44 +229,71 @@ pub fn shrink(request: &Request) -> Result<Shrunk, Kept> {
     drop(bytes);
     checkpoint(request)?;
 
-    let (stored, _) = decode_native(request.source)?;
-    let (width, height) = if request.encoding.downscales() {
-        fit_long_edge(stored.width, stored.height, request.long_edge)
-    } else {
-        (stored.width, stored.height)
-    };
-    let stored_size = (stored.width, stored.height);
-    let image = stored.resampled(width, height);
-    let exif = carried.exif_for(stored_size, (width, height))?;
-    checkpoint(request)?;
-
-    let file = match request.encoding {
-        Encoding::Jpeg => encode_jpeg(request, &image, &carried, exif.as_deref(), stored_size.0)?,
-        Encoding::JpegXl | Encoding::JpegXlLossless => {
-            encode_jpeg_xl(request, &image, &carried, exif.as_deref())?
+    // Each setting in turn, until one passes the gate. The pixels are
+    // decoded for each and let go before its gate, which holds two
+    // pictures of its own.
+    let mut setting = 0;
+    let (file, size, (width, height), score) = loop {
+        let (stored, _) = decode_native(request.source)?;
+        let (width, height) = if request.encoding.downscales() {
+            fit_long_edge(stored.width, stored.height, request.long_edge)
+        } else {
+            (stored.width, stored.height)
+        };
+        let stored_size = (stored.width, stored.height);
+        let image = stored.resampled(width, height);
+        let exif = carried.exif_for(stored_size, (width, height))?;
+        checkpoint(request)?;
+        let file = match request.encoding {
+            Encoding::Jpeg => encode_jpeg(
+                request,
+                &image,
+                &carried,
+                exif.as_deref(),
+                stored_size.0,
+                JPEG_QUALITIES[setting],
+            )?,
+            Encoding::JpegXl => encode_jpeg_xl(
+                request,
+                &image,
+                &carried,
+                exif.as_deref(),
+                JPEG_XL_DISTANCES[setting],
+            )?,
+            Encoding::JpegXlLossless => {
+                encode_jpeg_xl(request, &image, &carried, exif.as_deref(), "0")?
+            }
+        };
+        drop(image);
+        let size = std::fs::metadata(&file)
+            .map_err(|error| failed("cannot read the result", error))?
+            .len();
+        // A finer setting would only make it larger.
+        if size as f64 > original_size as f64 * MAX_RESULT_RATIO {
+            return Err(Kept::TooSmall {
+                original: original_size,
+                result: size,
+            });
         }
-    };
-    drop(image);
-    let size = std::fs::metadata(&file)
-        .map_err(|error| failed("cannot read the result", error))?
-        .len();
-    if size as f64 > original_size as f64 * MAX_RESULT_RATIO {
-        return Err(Kept::TooSmall {
-            original: original_size,
-            result: size,
-        });
-    }
-    check_metadata(&file, request.encoding, &carried, exif.as_deref())?;
-    checkpoint(request)?;
-
-    let score = match request.encoding.min_score() {
-        None => {
+        check_metadata(&file, request.encoding, &carried, exif.as_deref())?;
+        checkpoint(request)?;
+        let Some(minimum) = request.encoding.min_score() else {
             check_lossless(request.source, &file)?;
-            None
+            checkpoint(request)?;
+            break (file, size, (width, height), None);
+        };
+        let score = perceptual_score(request, &file)?;
+        checkpoint(request)?;
+        if score >= minimum {
+            break (file, size, (width, height), Some(score));
         }
-        Some(minimum) => Some(check_perceptual(request, &file, minimum)?),
+        setting += 1;
+        if setting == JPEG_QUALITIES.len().min(JPEG_XL_DISTANCES.len()) {
+            return Err(Kept::Failed(format!(
+                "it would lose too much: SSIMULACRA 2 {score:.1}, below {minimum:.0}"
+            )));
+        }
     };
-    checkpoint(request)?;
     Ok(Shrunk {
         file,
         size,
@@ -529,18 +563,19 @@ fn temporary(request: &Request, suffix: &str) -> Result<NamedTempFile, Kept> {
         .map_err(|error| failed("cannot write in the working folder", error))
 }
 
-/// A JPEG of `image` with what `carried` holds and `exif`.
+/// A JPEG of `image` at `quality` with what `carried` holds and `exif`.
 fn encode_jpeg(
     request: &Request,
     image: &Native,
     carried: &Carried,
     exif: Option<&[u8]>,
     stored_width: u32,
+    quality: u8,
 ) -> Result<TempPath, Kept> {
     let side = |value: u32| u16::try_from(value).map_err(|_| failed("too large", "JPEG"));
     let (width, height) = (side(image.width)?, side(image.height)?);
     let mut out = Vec::new();
-    let mut encoder = Encoder::new(&mut out, JPEG_QUALITY);
+    let mut encoder = Encoder::new(&mut out, quality);
     encoder.set_sampling_factor(SamplingFactor::R_4_4_4);
     if let Some((unit, x, y)) = carried.density {
         let scale = |value: u16| {
@@ -585,13 +620,14 @@ fn encode_jpeg(
     Ok(file.into_temp_path())
 }
 
-/// A JPEG XL of `image` with what `carried` holds and `exif`, through
-/// `cjxl`.
+/// A JPEG XL of `image` at `distance` (0 is lossless) with what `carried`
+/// holds and `exif`, through `cjxl`.
 fn encode_jpeg_xl(
     request: &Request,
     image: &Native,
     carried: &Carried,
     exif: Option<&[u8]>,
+    distance: &str,
 ) -> Result<TempPath, Kept> {
     let writing = |error| failed("cannot write cjxl's input", error);
     let pixels = temporary(request, if image.channels == 1 { ".pgm" } else { ".ppm" })?;
@@ -618,10 +654,6 @@ fn encode_jpeg_xl(
         keep.push(file);
     }
     let output = temporary(request, ".jxl")?.into_temp_path();
-    let distance = match request.encoding {
-        Encoding::JpegXlLossless => "0",
-        _ => JPEG_XL_DISTANCE,
-    };
     let mut command = Command::new("cjxl");
     command
         .arg(pixels.path())
@@ -755,9 +787,9 @@ fn check_lossless(source: &Path, result: &Path) -> Result<(), Kept> {
     Ok(())
 }
 
-/// The lossy gate: the lowest tile score of `result` against the original
-/// resampled to the long edge, at least `minimum`.
-fn check_perceptual(request: &Request, result: &Path, minimum: f64) -> Result<f64, Kept> {
+/// What the lossy gate measures: the lowest tile score of `result`
+/// against the original resampled to the long edge.
+fn perceptual_score(request: &Request, result: &Path) -> Result<f64, Kept> {
     let cancellable = gio::Cancellable::new();
     let decoding = |what: &str, error: ThumbnailError| failed(what, error);
     let reference = decode_in_sandbox(
@@ -770,13 +802,7 @@ fn check_perceptual(request: &Request, result: &Path, minimum: f64) -> Result<f6
     let made = decode_in_sandbox(result, &cancellable, None)
         .map_err(|error| decoding("the result does not decode", error))?;
     checkpoint(request)?;
-    let score = lowest_score(&reference, &made)?;
-    if score < minimum {
-        return Err(Kept::Failed(format!(
-            "it would lose too much: SSIMULACRA 2 {score:.1}, below {minimum:.0}"
-        )));
-    }
-    Ok(score)
+    lowest_score(&reference, &made)
 }
 
 /// The lowest SSIMULACRA 2 score over the tiles of two sRGB pictures of

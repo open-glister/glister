@@ -134,7 +134,9 @@ fn replace(store: &mut LibraryStore, id: MediaItemId, to: &str) -> MediaItemId {
     store
         .journal_replacement(&replacing(id, "2020/a.jpg", to))
         .expect("journal");
-    store.replace_file(id, &new_file(), 100).expect("replaced")
+    store
+        .replace_file(id, &new_file(), NewPicture::Another, 100)
+        .expect("replaced")
 }
 
 #[test]
@@ -290,7 +292,7 @@ fn a_replacement_not_as_journaled_changes_nothing() {
     let (mut store, id) = library();
     // Nothing journaled.
     assert_eq!(
-        store.replace_file(id, &new_file(), 1),
+        store.replace_file(id, &new_file(), NewPicture::Another, 1),
         Err(StoreError::ReplacementChanged(id.get()))
     );
     // Journaled from another path.
@@ -298,7 +300,7 @@ fn a_replacement_not_as_journaled_changes_nothing() {
         .journal_replacement(&replacing(id, "2020/b.jpg", "2020/a.png"))
         .expect("journal");
     assert_eq!(
-        store.replace_file(id, &new_file(), 1),
+        store.replace_file(id, &new_file(), NewPicture::Another, 1),
         Err(StoreError::ReplacementChanged(id.get()))
     );
     store.forget_replacement(id).expect("forget");
@@ -308,7 +310,7 @@ fn a_replacement_not_as_journaled_changes_nothing() {
         .journal_replacement(&replacing(id, "2020/a.jpg", "2020/a.png"))
         .expect("journal");
     assert_eq!(
-        store.replace_file(id, &new_file(), 1),
+        store.replace_file(id, &new_file(), NewPicture::Another, 1),
         Err(StoreError::ReplacementChanged(id.get()))
     );
     assert_eq!(
@@ -424,6 +426,106 @@ fn edits_go_with_the_file_they_were_made_on() {
         edits(&store),
         [(id, crop.to_owned()), (file, exposure.to_owned())]
     );
+}
+
+/// The photo of [`library`] made again at half its size, stored as it is.
+fn shrunk_file() -> NewFile {
+    NewFile {
+        pixel_size: PixelSize::new(200, 150),
+        orientation: Orientation::Rotate90,
+        ..new_file()
+    }
+}
+
+/// Edits restated by naming the two widths after them.
+const SAME: NewPicture = NewPicture::Same {
+    edits: |edits, from, to| Some(format!("{edits}{}>{}", from.width(), to.width())),
+};
+
+#[test]
+fn the_same_picture_made_again_keeps_its_looks_and_its_edits_restated() {
+    let (mut store, id) = library();
+    store.set_people_enabled(true).expect("people");
+    let face = detection(
+        rect(0),
+        Embedding::normalized(vec![1.0; 128]).expect("non-zero"),
+    );
+    store
+        .record_face_scans(MODEL, &Thresholds::SFACE, &[(id, vec![face])])
+        .expect("scan");
+    let crop = "[crop]\nleft=1\ntop=2\nright=30\nbottom=40\n\n";
+    store
+        .set_edits(id, crop, Orientation::Rotate90)
+        .expect("edit");
+    let edits = |store: &LibraryStore, item: MediaItemId| {
+        store
+            .edited_photo(item)
+            .expect("edits")
+            .map(|photo| photo.transformations)
+    };
+
+    store
+        .journal_replacement(&replacing(id, "2020/a.jpg", "2020/a.jxl"))
+        .expect("journal");
+    let file = store
+        .replace_file(id, &shrunk_file(), SAME, 100)
+        .expect("replaced");
+
+    // Scanned still: its faces are not looked for again.
+    assert!(store.unscanned_photos(MODEL).expect("unscanned").is_empty());
+    assert_eq!(store.face_set().expect("faces").faces().count(), 1);
+    // Its edits in the new file's pixels; the old file's as they were.
+    assert_eq!(edits(&store, id), Some(format!("{crop}400>200")));
+    assert_eq!(edits(&store, file), Some(crop.to_owned()));
+
+    // Put back, the item has its file's edits again.
+    store
+        .journal_replacement(&Replacement {
+            item: id,
+            from: path("2020/a.jxl"),
+            to: path("2020/a.jpg"),
+            placed: None,
+            sidecar: None,
+        })
+        .expect("journal");
+    store.put_back(file, 200).expect("put back");
+    assert_eq!(edits(&store, id), Some(crop.to_owned()));
+}
+
+#[test]
+fn edits_that_cannot_follow_the_same_picture_refuse_the_replacement() {
+    let (mut store, id) = library();
+    store
+        .set_edits(id, "[crop]\n", Orientation::Rotate90)
+        .expect("edit");
+    store
+        .journal_replacement(&replacing(id, "2020/a.jpg", "2020/a.jxl"))
+        .expect("journal");
+    let refused = Err(StoreError::EditsCannotFollow(id.get()));
+    // Stored turned otherwise: its pixels are not the old ones resampled.
+    let upright = NewFile {
+        orientation: Orientation::Normal,
+        ..shrunk_file()
+    };
+    assert_eq!(store.replace_file(id, &upright, SAME, 100), refused);
+    // Or the edits themselves cannot be restated.
+    let never = NewPicture::Same {
+        edits: |_, _, _| None,
+    };
+    assert_eq!(store.replace_file(id, &shrunk_file(), never, 100), refused);
+    assert_eq!(
+        store.item(id).expect("item").expect("exists").path,
+        path("2020/a.jpg")
+    );
+
+    // A photo without edits is replaced by either.
+    let (mut store, id) = library();
+    store
+        .journal_replacement(&replacing(id, "2020/a.jpg", "2020/a.jxl"))
+        .expect("journal");
+    store
+        .replace_file(id, &upright, never, 100)
+        .expect("replaced");
 }
 
 /// A detection near `rect(0)`, overlapping it by at least

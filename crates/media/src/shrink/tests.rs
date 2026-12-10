@@ -652,3 +652,45 @@ fn a_cancel_stops_before_anything_is_kept() {
     assert_eq!(kept, Kept::Cancelled);
     space.assert_clean(None);
 }
+
+#[test]
+fn a_grainy_scan_is_made_again_at_a_finer_setting() {
+    let space = workspace();
+    let (width, height) = (512, 384);
+    // Strong grain at full size: more than the first setting keeps.
+    let source = space.write("grainy.tif", &scan(width, height, 3, 8, 45));
+    let cancel = AtomicBool::new(false);
+    let request = Request {
+        source: &source,
+        encoding: Encoding::JpegXl,
+        long_edge: 2048,
+        work_dir: &space.work,
+        cancel: &cancel,
+        threads: 2,
+    };
+    let bytes = std::fs::read(&source).expect("test data");
+    let format = Format::of(&bytes).expect("test data");
+    let carried = inspect::inspect(&bytes, format, Encoding::JpegXl).expect("test data");
+    let (image, _) = decode_native(&source).expect("test data");
+    let size = (width, height);
+    let exif = carried.exif_for(size, size).expect("test data");
+    let first = encode_jpeg_xl(
+        &request,
+        &image,
+        &carried,
+        exif.as_deref(),
+        JPEG_XL_DISTANCES[0],
+    )
+    .expect("test data");
+    let score = perceptual_score(&request, &first).expect("test data");
+    assert!(score < MIN_SCORE_JPEG_XL, "{score}");
+    let first_size = std::fs::metadata(&first).expect("test data").len();
+    drop(first);
+
+    // Shrunk all the same: larger than at the first setting, and as
+    // good as the gate asks.
+    let shrunk = shrink(&request).expect("shrunk");
+    assert!(shrunk.score.expect("a score") >= MIN_SCORE_JPEG_XL);
+    assert!(shrunk.size > first_size);
+    space.assert_clean(Some(&shrunk));
+}

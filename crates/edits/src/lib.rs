@@ -81,6 +81,30 @@ impl Edits {
         self
     }
 
+    /// The same edits for the picture resampled from `from` to `to`
+    /// stored pixels (width, height), to the nearest pixel.
+    #[must_use]
+    pub fn resampled(mut self, from: (u32, u32), to: (u32, u32)) -> Self {
+        let scale_of = |value: f64, from: u32, to: u32| {
+            (value * f64::from(to) / f64::from(from.max(1))).round()
+        };
+        let scale = |value: i32, from: u32, to: u32| scale_of(f64::from(value), from, to) as i32;
+        for eye in &mut self.red_eyes {
+            eye.center_x = scale(eye.center_x, from.0, to.0);
+            eye.center_y = scale(eye.center_y, from.1, to.1);
+            eye.radius = scale(eye.radius, from.0, to.0).max(1);
+        }
+        if let Some(crop) = &mut self.crop {
+            // Its last column and row are in it: the edge after them is
+            // what scales.
+            crop.left = scale(crop.left, from.0, to.0);
+            crop.top = scale(crop.top, from.1, to.1);
+            crop.right = (scale_of(f64::from(crop.right) + 1.0, from.0, to.0) - 1.0) as i32;
+            crop.bottom = (scale_of(f64::from(crop.bottom) + 1.0, from.1, to.1) - 1.0) as i32;
+        }
+        self
+    }
+
     /// Whether the edits change nothing.
     pub fn is_empty(&self) -> bool {
         self.red_eyes.is_empty()
