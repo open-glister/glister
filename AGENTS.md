@@ -277,6 +277,8 @@ never compare numbers taken on different power states without saying so.
 
 Spare the SSD: avoid huge writes when they can be avoided (gigabytes of scratch
 copies, a library or a cache regenerated for nothing, full rebuilds repeated).
+Remove build output that will not be reused (stale `target/debug` builds, old
+worktree targets) regularly, so `target/` does not balloon.
 Keep large scratch data in memory (`/dev/shm`): the laptop has 128 GB of
 LPDDR5X, and Ulmus 192 GB of DDR5 for what needs more. Moderate writes are fine.
 
