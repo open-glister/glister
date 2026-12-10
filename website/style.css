@@ -231,8 +231,6 @@ h2 { font-size: clamp(2.2rem, 4.2vw, 3.9rem); text-wrap: balance; }
 .feature-leads article { border-top: 1px solid var(--line); padding-top: 1.15rem; }
 .feature-leads h3 { font-size: clamp(1.45rem, 2.8vw, 2.15rem); }
 .feature-leads p, .feature-grid p { margin-top: .65rem; color: var(--muted); text-wrap: pretty; }
-.feature-leads .benchmark { font-size: .9rem; }
-.benchmark strong { color: var(--text); }
 .feature-grid {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 15.75rem), 1fr));
   margin-top: clamp(1.85rem, 4vw, 3rem);
