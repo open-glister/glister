@@ -4,21 +4,24 @@
 //! Rotating photos (#15) and videos (#109): two buttons centred in the
 //! header, before the heart, turn the selected photos and videos, and two
 //! in the viewer's header the item shown; Ctrl+R and Shift+Ctrl+R do the
-//! same. A photo's rotation is undone and redone; a video's asks first,
+//! same, under the Edit card too, where Alt and the wheel also turn the
+//! photo. A photo's rotation is undone and redone; a video's asks first,
 //! as its file is written again.
 
-use std::{rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
-use gtk::prelude::*;
+use gtk::{gdk, glib, prelude::*};
 
 use super::{
-    CTRL, FakePeople, NONE, SHRUNK_FILES, SmallLibrary, click, descendants, dialog_button,
-    generate_items, label_shown, open_first_photo, open_people, people_window_with, press_shortcut,
-    run_for, select_adas_second_face, shown_timeline, small_window,
+    CTRL, FakePeople, NONE, SHRUNK_FILES, SmallLibrary, button_labelled, click, descendants,
+    dialog_button, generate_items, label_shown, open_first_photo, open_people, people_window_with,
+    press_shortcut, run_for, select_adas_second_face, shown_timeline, small_window, viewer_shown,
 };
 use crate::{
     people_source::FaceId,
+    picture_view::PictureView,
     source::{ItemId, LibraryChange, MediaKind, Turn, VideoEdit},
+    viewer::turn_by_notches,
 };
 
 /// The drawable buttons that rotate left and right, in that order.
@@ -283,6 +286,118 @@ fn a_persons_faces_are_cut_again_once_one_of_their_photos_was_rotated() {
     run_for(Duration::from_millis(200));
     let asked = people.crops.borrow().clone();
     assert!(asked.contains(&FaceId(2)), "the face of the photo turned");
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn the_keys_turn_in_the_grid_the_viewer_and_the_edit_card_and_the_wheel_in_the_card() {
+    let mut items = generate_items(20, 7);
+    for item in &mut items {
+        item.kind = MediaKind::Photo;
+    }
+    let library = Rc::new(SmallLibrary::new(items));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let photo = view.items()[0].id;
+    let last = || library.rotations.borrow().last().cloned();
+    let count = || library.rotations.borrow().len();
+
+    // The grid, on its selection.
+    click(&view, 0, NONE);
+    assert!(press_shortcut(&window, "<Control>r"));
+    run_for(Duration::from_millis(100));
+    assert_eq!(last(), Some((vec![photo], Turn::Right)));
+    assert!(press_shortcut(&window, "<Shift><Control>r"));
+    run_for(Duration::from_millis(100));
+    assert_eq!(last(), Some((vec![photo], Turn::Left)));
+    assert_eq!(count(), 2);
+
+    // The viewer, on the photo it shows.
+    view.emit_by_name::<()>("item-activated", &[&0u32]);
+    run_for(Duration::from_millis(100));
+    assert!(viewer_shown(&root));
+    // Its buttons, before its header hides.
+    let (left, right) = rotate_buttons(&root);
+    assert!(press_shortcut(&window, "<Shift><Control>r"));
+    run_for(Duration::from_millis(100));
+    assert_eq!(count(), 3);
+
+    // Under the Edit card, which stays, on the photo turned.
+    assert!(press_shortcut(&window, "<Control>e"));
+    run_for(Duration::from_millis(100));
+    for (keys, turn) in [
+        ("<Control>r", Turn::Right),
+        ("<Shift><Control>r", Turn::Left),
+    ] {
+        assert!(press_shortcut(&window, keys));
+        run_for(Duration::from_millis(100));
+        assert_eq!(last(), Some((vec![photo], turn)));
+        assert!(button_labelled(&root, "Done").is_some());
+    }
+    assert_eq!(count(), 5);
+
+    // Alt and the wheel over the photo, there: before the picture pans.
+    let picture = descendants::<PictureView>(&root)
+        .into_iter()
+        .find(|picture| picture.is_drawable())
+        .expect("the viewer's picture");
+    let scroll = picture
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .filter_map(|controller| controller.downcast::<gtk::EventControllerScroll>().ok())
+        .find(|scroll| scroll.propagation_phase() == gtk::PropagationPhase::Capture)
+        .expect("the wheel's turns");
+    assert!(
+        !scroll.emit_by_name::<bool>("scroll", &[&0.0f64, &1.0f64]),
+        "without Alt, nothing"
+    );
+    assert_eq!(
+        right.tooltip_text().as_deref(),
+        Some("Rotate right (Ctrl+R) – Alt+scroll while editing")
+    );
+    let alt = gdk::ModifierType::ALT_MASK;
+    let pending = Cell::new(0.0);
+    for (notches, turn) in [(1.0, Turn::Right), (-1.0, Turn::Left)] {
+        assert_eq!(
+            turn_by_notches(&left, &right, &pending, true, alt, notches),
+            glib::Propagation::Stop
+        );
+        run_for(Duration::from_millis(100));
+        assert_eq!(last(), Some((vec![photo], turn)));
+        assert!(button_labelled(&root, "Done").is_some());
+    }
+    assert_eq!(count(), 7);
+    // Not with Ctrl, the zoom's, nor outside the card.
+    for (editing, held) in [(true, alt | CTRL), (true, NONE), (false, alt)] {
+        assert_eq!(
+            turn_by_notches(&left, &right, &pending, editing, held, 1.0),
+            glib::Propagation::Proceed
+        );
+    }
+    run_for(Duration::from_millis(100));
+    assert_eq!(count(), 7);
+    // A touchpad's scrolling adds up to a notch before it turns.
+    for (notches, turns) in [(0.6, 7), (0.6, 8)] {
+        turn_by_notches(&left, &right, &pending, true, alt, notches);
+        run_for(Duration::from_millis(100));
+        assert_eq!(count(), turns);
+    }
+
+    // The crop mode has no turning: its box maps the photo as it is.
+    // Its button is beside them, in the header, hidden by now.
+    left.next_sibling()
+        .and_then(|right| right.next_sibling())
+        .and_downcast::<gtk::Button>()
+        .expect("⌗")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert!(button_labelled(&root, "Apply").is_some());
+    assert!(!press_shortcut(&window, "<Control>r"));
+    run_for(Duration::from_millis(100));
+    assert_eq!(count(), 8);
+    assert!(button_labelled(&root, "Apply").is_some());
     window.close();
     run_for(Duration::from_millis(50));
 }

@@ -11,7 +11,8 @@
 //! photo, whose corners turn with the straightening: changing the angle,
 //! or the ratio, fits the largest box that stays within it. A
 //! rule-of-thirds grid shows while dragging. Auto shows what the editor
-//! proposes from the photo's pixels (#116). Apply and Enter store the
+//! proposes from the photo's pixels (#116). Shift + scroll over the photo
+//! moves the straightening's slider a step a notch. Apply and Enter store the
 //! crop as one step to undo; Cancel and Esc leave the photo as it was.
 
 use std::{
@@ -24,12 +25,16 @@ use gtk::{gdk, glib, graphene, prelude::*};
 use crate::{
     header::HEADER_HEIGHT,
     notifications::Notifications,
-    picture_view::PictureView,
+    picture_view::{PictureView, notch_scroller, wheel_notches, whole_notches},
     source::{Crop, CropFrame, FractionRect, ItemId, LocalFuture, PhotoEditor},
 };
 
 /// Shotwell's straightening range, in degrees either way.
 const MAX_DEGREES: f64 = 15.0;
+
+/// The straightening's finest step, in degrees: the slider's, and a wheel
+/// notch's.
+const ANGLE_STEP: f64 = 0.1;
 
 /// The smallest box side, as a fraction of the photo's height.
 const MIN_SIDE: f64 = 0.02;
@@ -248,6 +253,31 @@ impl Outline {
     }
 }
 
+/// Shift + scroll over the photo straightens it as the slider `angle`
+/// does, which it moves: its finest step for each whole notch, upwards
+/// for its right; `pending` keeps the fraction of a notch a touchpad
+/// leaves. Not while the slider waits, as for Auto.
+pub(crate) fn straighten_by_notches(
+    angle: &gtk::Scale,
+    pending: &Cell<f64>,
+    held: gdk::ModifierType,
+    notches: f64,
+) -> glib::Propagation {
+    if held & gtk::accelerator_get_default_mod_mask() != gdk::ModifierType::SHIFT_MASK
+        || !angle.is_sensitive()
+    {
+        pending.set(0.0);
+        return glib::Propagation::Proceed;
+    }
+    let whole = whole_notches(pending, notches);
+    if whole != 0.0 {
+        // In whole steps, which adding tenths would drift from.
+        let steps = (angle.value() / ANGLE_STEP).round() - whole;
+        angle.set_value(steps * ANGLE_STEP);
+    }
+    glib::Propagation::Stop
+}
+
 /// `start` with its `corner` (clockwise from the top left) dragged to
 /// `pointer`, the opposite one staying, `ratio` wide over high if not
 /// Free. The corner stays on its side of the opposite one.
@@ -369,13 +399,18 @@ impl CropMode {
         orientation.append(&portrait);
 
         let straighten = gtk::Label::new(Some("Straighten"));
-        let angle =
-            gtk::Scale::with_range(gtk::Orientation::Horizontal, -MAX_DEGREES, MAX_DEGREES, 0.1);
+        let angle = gtk::Scale::with_range(
+            gtk::Orientation::Horizontal,
+            -MAX_DEGREES,
+            MAX_DEGREES,
+            ANGLE_STEP,
+        );
         angle.set_draw_value(false);
         angle.set_digits(1);
         angle.set_round_digits(1);
         angle.set_has_origin(false);
         angle.set_size_request(220, -1);
+        angle.set_tooltip_text(Some("Straighten (Shift+scroll over the photo)"));
         angle.update_relation(&[gtk::accessible::Relation::LabelledBy(&[
             straighten.upcast_ref()
         ])]);
@@ -975,6 +1010,20 @@ impl CropMode {
                 mode.fit_picture();
             }
         });
+
+        let pending = Rc::new(Cell::new(0.0));
+        let scroll = notch_scroller(&pending);
+        let angle = self.angle.downgrade();
+        scroll.connect_scroll(move |scroll, _, dy| match angle.upgrade() {
+            Some(angle) => straighten_by_notches(
+                &angle,
+                &pending,
+                scroll.current_event_state(),
+                wheel_notches(scroll, dy),
+            ),
+            None => glib::Propagation::Proceed,
+        });
+        self.area.add_controller(scroll);
 
         let drag = gtk::GestureDrag::new();
         let weak = Rc::downgrade(self);

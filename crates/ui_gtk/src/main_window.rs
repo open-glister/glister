@@ -2204,24 +2204,36 @@ impl Navigation {
     /// Opens the crop mode on the photo the viewer shows, else on the one
     /// photo selected in the timeline shown, in the viewer.
     fn crop_shown(self: &Rc<Self>) {
-        if self.viewer.is_open() {
+        if self.viewer.is_open() || self.open_selected(false) {
             self.viewer.crop_shown();
-            return;
         }
+    }
+
+    /// Opens the Edit card on the photo the viewer shows, or the trim row
+    /// under its video, or closes it; else on the one item selected in
+    /// the timeline shown, in the viewer. Whether the item may be edited.
+    fn edit_shown(self: &Rc<Self>) -> bool {
+        (self.viewer.is_open() || self.open_selected(true)) && self.viewer.toggle_editing()
+    }
+
+    /// Opens the viewer on the one item selected in the timeline shown,
+    /// to edit it: a photo, or a video if `videos`, whose original is
+    /// there, and not in the Trash. Whether it did.
+    fn open_selected(self: &Rc<Self>, videos: bool) -> bool {
         if self.current.get() == Page::Trash {
-            return;
+            return false;
         }
         let Some(view) = self.shown_timeline() else {
-            return;
+            return false;
         };
         let Some((index, item)) = view.single_selected() else {
-            return;
+            return false;
         };
-        if item.kind != MediaKind::Photo || self.missing.borrow().contains(&item.id) {
-            return;
+        if (item.kind != MediaKind::Photo && !videos) || self.missing.borrow().contains(&item.id) {
+            return false;
         }
         self.open(view.items(), index as usize, Some(&view), Opening::Item);
-        self.viewer.crop_shown();
+        true
     }
 
     /// Rotates the photo the viewer shows, else the photos selected in
@@ -2507,6 +2519,7 @@ impl Navigation {
                 self.selection.activate(Action::AddFavourite)
                     || self.selection.activate(Action::RemoveFavourite)
             }
+            Command::Edit => self.edit_shown(),
             Command::RotateLeft => self.rotate_shown(Turn::Left),
             Command::RotateRight => self.rotate_shown(Turn::Right),
             Command::AddTag => match viewed {

@@ -35,7 +35,9 @@
 //! once, at the size of the screen, and its full picture is decoded again
 //! once the card closes. The card follows ← and → to the next photo. On a
 //! video, Edit opens its trim row, under its controls, which stay with
-//! the header until it closes ([`crate::video_player`]).
+//! the header until it closes ([`crate::video_player`]). Ctrl+E does
+//! the same. While the card is open, Alt + scroll over the photo turns it
+//! a quarter turn a notch, as the rotate buttons do.
 //!
 //! The ⌗ button beside the rotate buttons opens the crop mode
 //! ([`crate::crop_mode`]) on a photo: the header keeps only its title and
@@ -88,7 +90,7 @@ use crate::{
     motion_photo::{self, MotionPhoto},
     notifications::Notifications,
     people_pages::PeopleContext,
-    picture_view::PictureView,
+    picture_view::{PictureView, notch_scroller, wheel_notches, whole_notches},
     red_eye_mode::RedEyeMode,
     screen_copy::screen_copy_job,
     selection_actions::{self, Action},
@@ -163,6 +165,33 @@ pub enum Opening {
     Faces,
     /// Playing a slideshow; ending it closes the viewer.
     Slideshow,
+}
+
+/// Alt + scroll over the photo turns it while `editing`, the Edit card
+/// open: a quarter turn for each whole notch, right downwards, by the
+/// header's `left` and `right` buttons, which it clicks; `pending` keeps
+/// the fraction of a notch a touchpad leaves.
+pub(crate) fn turn_by_notches(
+    left: &gtk::Button,
+    right: &gtk::Button,
+    pending: &Cell<f64>,
+    editing: bool,
+    held: gdk::ModifierType,
+    notches: f64,
+) -> glib::Propagation {
+    if !editing
+        || held & gtk::accelerator_get_default_mod_mask() != gdk::ModifierType::ALT_MASK
+        || !right.is_sensitive()
+    {
+        pending.set(0.0);
+        return glib::Propagation::Proceed;
+    }
+    let whole = whole_notches(pending, notches);
+    let button = if whole > 0.0 { right } else { left };
+    for _ in 0..whole.abs() as u32 {
+        button.emit_clicked();
+    }
+    glib::Propagation::Stop
 }
 
 /// An item's picture at full resolution, and its copy no larger than the
@@ -356,6 +385,16 @@ impl Viewer {
         faces_off.set_visible(false);
         let info_button = toggle("help-about-symbolic", "Information");
         let rotate = RotateButtons::default();
+        // The wheel's turns, which the shortcuts' window cannot list.
+        for (button, text, command) in [
+            (&rotate.left, "Rotate left", Command::RotateLeft),
+            (&rotate.right, "Rotate right", Command::RotateRight),
+        ] {
+            button.set_tooltip_text(Some(&format!(
+                "{} – Alt+scroll while editing",
+                shortcuts::with_key(text, command)
+            )));
+        }
         let controls = view_controls();
         controls.append(&info_button);
         let header_controls = controls.clone();
@@ -370,6 +409,7 @@ impl Viewer {
         slideshow_button.set_tooltip_text(Some("Slideshow (F5)"));
         slideshow_button.set_focus_on_click(false);
         let edit_button = crate::header_actions::icon_button("document-edit-symbolic", "Edit");
+        edit_button.set_tooltip_text(Some(&shortcuts::with_key("Edit", Command::Edit)));
         edit_button.set_focus_on_click(false);
         let share = ShareMenu::default();
         let add_button = selection_actions::add_button();
@@ -549,6 +589,23 @@ impl Viewer {
                 rotate(item, turn);
             }
         });
+        // Before the picture pans.
+        let pending = Rc::new(Cell::new(0.0));
+        let scroll = notch_scroller(&pending);
+        scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&viewer);
+        scroll.connect_scroll(move |scroll, _, dy| match weak.upgrade() {
+            Some(viewer) => turn_by_notches(
+                &viewer.rotate.left,
+                &viewer.rotate.right,
+                &pending,
+                viewer.edit_card.item().is_some(),
+                scroll.current_event_state(),
+                wheel_notches(scroll, dy),
+            ),
+            None => glib::Propagation::Proceed,
+        });
+        viewer.picture.add_controller(scroll);
         let weak = Rc::downgrade(&viewer);
         change_date.connect_clicked(move |_| {
             if let Some(viewer) = weak.upgrade()
@@ -740,6 +797,10 @@ impl Viewer {
     /// Opens the Edit card on the photo shown, or the trim row under the
     /// video shown, or closes it. Whether the item may be edited.
     pub fn toggle_editing(self: &Rc<Self>) -> bool {
+        // As the header's Edit, hidden then: its key waits too.
+        if self.mode_item().is_some() || self.state.borrow().slideshow.is_some() {
+            return false;
+        }
         if self.edit_card.item().is_some() {
             self.edit_card.close();
             return true;

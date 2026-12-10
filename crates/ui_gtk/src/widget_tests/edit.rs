@@ -4,16 +4,17 @@
 //! The viewer's Edit card: each change shows at once and is stored once
 //! the slider rests, as one step that Ctrl+Z undoes; ✦ Auto is a step
 //! too. Esc closes the card before the viewer, and the card follows the
-//! viewer to the next photo.
+//! viewer to the next photo. Ctrl+E opens and closes it, as the header's
+//! Edit does, in the viewer or on the one item selected in the timeline.
 
 use std::{rc::Rc, time::Duration};
 
 use gtk::prelude::*;
 
 use super::{
-    AUTO_COLOURS, SmallLibrary, button_labelled, descendants, generate_items, header_button,
-    label_shown, open_first_photo, own_shortcuts, press_escape, press_own_shortcut, press_shortcut,
-    run_for, small_window, viewer_shown,
+    AUTO_COLOURS, CTRL, NONE, SmallLibrary, button_labelled, click, descendants, generate_items,
+    header_button, label_shown, open_first_photo, own_shortcuts, press_escape, press_own_shortcut,
+    press_shortcut, run_for, shown_timeline, small_window, viewer_shown,
 };
 use crate::source::{Colours, MediaKind};
 
@@ -140,6 +141,66 @@ fn the_card_follows_to_the_next_photo() {
     // The next photo's own colours.
     assert_eq!(slider(&root, "Contrast").value(), 0.0);
     assert!(button_labelled(&root, "Done").is_some());
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn ctrl_e_edits_the_photo_shown_or_the_one_selected() {
+    let mut items = generate_items(20, 7);
+    for item in &mut items {
+        item.kind = MediaKind::Photo;
+    }
+    let library = Rc::new(SmallLibrary::new(items));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let shown = view.items();
+    let (first, second) = (0, 1);
+
+    // Nothing to edit without a selection, nor with several items.
+    assert!(!press_shortcut(&window, "<Control>e"));
+    click(&view, first, NONE);
+    click(&view, second, CTRL);
+    assert!(!press_shortcut(&window, "<Control>e"));
+    assert!(!viewer_shown(&root));
+
+    // The one photo selected opens in the viewer, under the card.
+    click(&view, second, NONE);
+    assert!(press_shortcut(&window, "<Control>e"));
+    run_for(Duration::from_millis(100));
+    assert!(viewer_shown(&root));
+    assert!(button_labelled(&root, "Done").is_some());
+    assert_eq!(*library.editors.borrow(), [shown[second].id]);
+    // Before the header hides.
+    let crop = button_labelled(&root, "Crop and straighten").expect("⌗");
+    assert_eq!(
+        header_button(&root, "Edit")
+            .expect("Edit")
+            .tooltip_text()
+            .as_deref(),
+        Some("Edit (Ctrl+E)")
+    );
+    // In the viewer, it closes the card, and opens it again.
+    assert!(press_shortcut(&window, "<Control>e"));
+    assert!(button_labelled(&root, "Done").is_none());
+    assert!(viewer_shown(&root));
+    assert!(press_shortcut(&window, "<Control>e"));
+    run_for(Duration::from_millis(100));
+    assert!(button_labelled(&root, "Done").is_some());
+    // Not under the crop mode, which gives the card back, nor during a
+    // slideshow: the header's Edit is hidden then.
+    crop.emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert!(!press_shortcut(&window, "<Control>e"));
+    press_escape(&window);
+    assert!(button_labelled(&root, "Done").is_some());
+    press_escape(&window);
+    assert!(press_shortcut(&window, "F5"));
+    assert!(!press_shortcut(&window, "<Control>e"));
+    assert!(button_labelled(&root, "Done").is_none());
+    press_escape(&window);
+    press_escape(&window);
+    assert!(!viewer_shown(&root));
     window.close();
     run_for(Duration::from_millis(50));
 }

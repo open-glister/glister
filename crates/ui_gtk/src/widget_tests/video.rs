@@ -12,8 +12,9 @@ use gstreamer::prelude::*;
 use gtk::{glib, prelude::*};
 
 use super::{
-    SmallLibrary, controller, descendants, dialog_button, press_escape, press_in_viewer, run_for,
-    shown_timeline, small_window, tile_centre,
+    NONE, SmallLibrary, click, controller, descendants, dialog_button, press_escape,
+    press_in_viewer, press_shortcut, run_for, shown_timeline, small_window, tile_centre,
+    viewer_shown,
 };
 use crate::{
     demo::generate_items,
@@ -265,6 +266,49 @@ fn a_video_plays_pauses_seeks_and_stops_once_left() {
     assert!(pipeline.property::<bool>("mute"));
     press_escape(&window);
     assert_torn_down(pipeline);
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn ctrl_e_opens_the_trim_row_under_the_video_selected() {
+    if let Some(reason) = missing(&[PLAYING, H264]) {
+        eprintln!("{reason}");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let clip = dir.path().join("clip.mp4");
+    encode(&clip, (320, 240), 2, X264, "");
+    let (items, id) = items_with_a_video(2, 4.0 / 3.0);
+    let library = Rc::new(SmallLibrary::new(items));
+    library.video_files.borrow_mut().insert(id, clip);
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let index = view
+        .items()
+        .iter()
+        .position(|item| item.id == id)
+        .expect("the video");
+    let trim = || {
+        descendants::<gtk::Button>(&root).into_iter().any(|button| {
+            button.is_drawable()
+                && button.tooltip_text().as_deref() == Some("Trim the video to what is kept")
+        })
+    };
+
+    // From the timeline: the viewer opens on it, its trim row shown.
+    click(&view, index, NONE);
+    assert!(press_shortcut(&window, "<Control>e"));
+    assert!(viewer_shown(&root));
+    wait_until("the first frame", Duration::from_secs(10), || {
+        viewer_picture(&root).has_video()
+    });
+    assert!(trim());
+    // In the viewer, as its Edit button: it closes the row, and opens it.
+    assert!(press_shortcut(&window, "<Control>e"));
+    assert!(!trim());
+    assert!(press_shortcut(&window, "<Control>e"));
+    assert!(trim());
     window.close();
     run_for(Duration::from_millis(50));
 }

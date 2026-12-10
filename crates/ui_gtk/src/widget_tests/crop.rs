@@ -5,18 +5,22 @@
 //! viewer or on the one photo selected in the timeline. Its header keeps
 //! only its title. Apply stores the crop as one step to undo; Cancel, Esc
 //! and an Apply that changes nothing store nothing, and the Edit card, if
-//! open, comes back.
+//! open, comes back. Shift and the wheel over the photo move the
+//! straightening's slider.
 
-use std::{rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
-use gtk::prelude::*;
+use gtk::{glib, prelude::*};
 
 use super::{
-    AUTO_CROP, CTRL, EDITED_SIZE, NONE, SmallLibrary, button_labelled, click, descendants,
+    AUTO_CROP, CTRL, EDITED_SIZE, NONE, SHIFT, SmallLibrary, button_labelled, click, descendants,
     generate_items, header_button, label_shown, open_first_photo, press_escape, press_shortcut,
     run_for, shown_timeline, small_window, viewer_shown,
 };
-use crate::source::{MediaKind, TimelineItem};
+use crate::{
+    crop_mode::straighten_by_notches,
+    source::{MediaKind, TimelineItem},
+};
 
 const TITLE: &str = "Crop and straighten";
 
@@ -206,6 +210,82 @@ fn auto_shows_its_proposal_and_apply_stores_it() {
     ] {
         assert!((got - wanted).abs() < 1e-6);
     }
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn shift_and_the_wheel_straighten_by_the_sliders_step() {
+    let library = Rc::new(SmallLibrary::new(photos()));
+    let (window, root) = small_window(Rc::clone(&library));
+    open_first_photo(&root);
+    button_labelled(&root, TITLE).expect("⌗").emit_clicked();
+    run_for(Duration::from_millis(100));
+    let angle = control::<gtk::Scale>(&root);
+    assert_eq!(
+        angle.tooltip_text().as_deref(),
+        Some("Straighten (Shift+scroll over the photo)")
+    );
+    // Over the photo, which the crop box covers.
+    let scroll = control::<gtk::DrawingArea>(&root)
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .find_map(|controller| controller.downcast::<gtk::EventControllerScroll>().ok())
+        .expect("the box's scrolling");
+    assert!(
+        !scroll.emit_by_name::<bool>("scroll", &[&0.0f64, &-1.0f64]),
+        "without Shift, nothing"
+    );
+    assert_eq!(angle.value(), 0.0);
+
+    let near = |wanted: f64| (angle.value() - wanted).abs() < 1e-9;
+    let pending = Cell::new(0.0);
+    assert_eq!(
+        straighten_by_notches(&angle, &pending, SHIFT, -1.0),
+        glib::Propagation::Stop
+    );
+    assert!(near(0.1), "up, a step to the right");
+    for _ in 0..2 {
+        straighten_by_notches(&angle, &pending, SHIFT, -1.0);
+    }
+    assert!(near(0.3));
+    assert!(label_shown(&root, "0.3°"));
+    straighten_by_notches(&angle, &pending, SHIFT, 5.0);
+    assert!(near(-0.2), "down, to the left");
+    straighten_by_notches(&angle, &pending, SHIFT, 1000.0);
+    assert_eq!(angle.value(), -15.0, "no further than the slider");
+    straighten_by_notches(&angle, &pending, SHIFT, -152.0);
+    assert!(near(0.2));
+    // Ctrl is the viewer's zoom, with Shift or without.
+    assert_eq!(
+        straighten_by_notches(&angle, &pending, SHIFT | CTRL, -1.0),
+        glib::Propagation::Proceed
+    );
+    assert!(near(0.2));
+    // A touchpad's scrolling adds up to a notch; what was scrolled
+    // without Shift does not count.
+    straighten_by_notches(&angle, &pending, SHIFT, -0.6);
+    assert!(near(0.2));
+    straighten_by_notches(&angle, &pending, SHIFT, -0.6);
+    assert!(near(0.3));
+    straighten_by_notches(&angle, &pending, NONE, -0.9);
+    straighten_by_notches(&angle, &pending, SHIFT, 0.5);
+    assert!(near(0.3));
+    straighten_by_notches(&angle, &pending, SHIFT, 0.5);
+    assert!(near(0.2));
+
+    // The slider's own change: Apply stores it as one step.
+    run_for(Duration::from_millis(50));
+    button_labelled(&root, "Apply")
+        .expect("Apply")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    let stored = library.crops_stored.borrow().clone();
+    assert_eq!(stored.len(), 1);
+    assert!((stored[0].1.degrees - 0.2).abs() < 1e-9);
+    assert!(press_shortcut(&window, "<Control>z"));
+    assert!(label_shown(&root, "Undid: cropped a photo."));
     window.close();
     run_for(Duration::from_millis(50));
 }

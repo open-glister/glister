@@ -15,6 +15,10 @@
 //! the main menu.
 //! The date's, the export's and Ctrl+T to tag are Shotwell's, as are Ctrl+I to import
 //! and Ctrl+R and Shift+Ctrl+R to rotate.
+//!
+//! The table holds keys only. The wheel's gestures (Shift + scroll to
+//! straighten in the crop mode, Alt + scroll to turn under the Edit card)
+//! are told by the tooltips of their controls.
 
 use std::rc::Rc;
 
@@ -44,6 +48,7 @@ pub enum Command {
     Print,
     Favourite,
     AddTag,
+    Edit,
     RotateLeft,
     RotateRight,
     Delete,
@@ -165,6 +170,11 @@ pub const SECTIONS: &[Section] = &[
             ),
             // Shotwell's, for its "Add Tags…".
             row(Command::AddTag, "Add a tag", &["<Control>t"]),
+            row(
+                Command::Edit,
+                "Edit the photo, or trim the video",
+                &["<Control>e"],
+            ),
             // Shotwell's too.
             row(Command::RotateRight, "Rotate right", &["<Control>r"]),
             row(Command::RotateLeft, "Rotate left", &["<Shift><Control>r"]),

@@ -87,6 +87,35 @@ const WHEEL_ZOOM: f64 = 1.25;
 /// How far one wheel notch moves a zoomed picture, in pixels.
 const WHEEL_STEP: f64 = 64.0;
 
+/// A scroller that counts in whole wheel notches, for what takes a step
+/// a notch: its `scroll` handler asks [`wheel_notches`] of what it is
+/// given. A touchpad's scrolling adds up in `pending`, which starts
+/// afresh with each of its gestures.
+pub(crate) fn notch_scroller(pending: &std::rc::Rc<Cell<f64>>) -> gtk::EventControllerScroll {
+    let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    let pending = std::rc::Rc::clone(pending);
+    scroll.connect_scroll_end(move |_| pending.set(0.0));
+    scroll
+}
+
+/// How many wheel notches `scroll` moved by `dy`: a touchpad scrolls
+/// [`WHEEL_STEP`] pixels for one.
+pub(crate) fn wheel_notches(scroll: &gtk::EventControllerScroll, dy: f64) -> f64 {
+    match scroll.unit() {
+        gdk::ScrollUnit::Surface => dy / WHEEL_STEP,
+        _ => dy,
+    }
+}
+
+/// The whole notches scrolled once `notches` join those `pending`, which
+/// keeps the fraction left for the next scroll.
+pub(crate) fn whole_notches(pending: &Cell<f64>, notches: f64) -> f64 {
+    let total = pending.get() + notches;
+    let whole = total.trunc();
+    pending.set(total - whole);
+    whole
+}
+
 /// A drawn box smaller than this, in pixels, is a slip.
 const SMALLEST_BOX: f32 = 16.0;
 

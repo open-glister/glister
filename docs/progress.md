@@ -1988,6 +1988,33 @@
   camcorder writes inside the H.264 stream survives a copy made as it is. Declined: a
   smaller copy loses QuickTime's own keys and the subtitles (a copy, and said in the
   module); a disk filling during a video fails each video left instead of stopping.
+- 2026-12-10: Keys and the wheel for editing (#129, `shortcuts.rs`, `viewer.rs`,
+  `crop_mode.rs`). Ctrl+E does what the viewer's Edit button does (`Viewer::toggle_editing`:
+  the Edit card on a photo, the trim row under a video, or closes it); in the grid, where the
+  header has no Edit, it opens the one item selected in the viewer first, as the ⌗ button
+  does for the crop mode (one function now, `Navigation::open_selected`). A plain E was
+  not taken: every action of the table is a Ctrl key, and Shift+Ctrl+E is the export's.
+  Shift + scroll over the photo in the crop mode moves the straightening's slider by its own
+  step, 0.1°, a notch (`straighten_by_notches`: it sets the slider, so the box, the preview
+  and Apply are the slider's). Alt + scroll over the photo under the Edit card turns it a
+  quarter turn a notch, down for right (`turn_by_notches`: it clicks the header's rotate
+  buttons). Ctrl stays the viewer's zoom; a touchpad's scrolling adds up to whole notches
+  (64 pixels each, as the viewer pans a notch), counted only while the key is held. The table holds keys only: the wheel's gestures are in
+  the tooltips of the slider and of the viewer's rotate buttons. Ctrl+R and Shift+Ctrl+R
+  were checked by a test in the grid, the viewer and under the Edit card, where they already
+  worked (the card opens again on the photo turned). The crop mode still has no turning, by
+  key or wheel: its box maps the photo as it is turned, and a turn there would drop the box
+  being drawn. The key for Auto crop comes with #121.
+  No hot path changed and no new landmark: the key takes the paths of the buttons. Seen in
+  the release build under Xvfb with real key and wheel events (xdotool) on the scratch
+  library: Ctrl+E from the grid, Alt + scroll both ways, Shift + scroll 7 notches up then 3
+  down (0.7° then 0.4°), a plain and a Ctrl scroll doing nothing there. No touchpad was
+  tried: its notches are tested by the numbers only.
+  Reviewed by gpt-6.2-sol: 3 fixed (GTK's discrete scroll controller, put before the
+  picture's own, swallowed a touchpad's small steps of zoom and pan: the notches are now
+  counted here; Ctrl+E under the crop mode closed the card it gives back; Ctrl+E opened the
+  card over a slideshow). The fourth, scrolling counted from before the key was held, went
+  with the first.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
