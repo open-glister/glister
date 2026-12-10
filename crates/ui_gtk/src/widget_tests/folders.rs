@@ -3,17 +3,19 @@
 
 //! Folders in the sidebar: albums and tags dragged on each other, into a
 //! folder made at once and named in its row, and out of it, and an album
-//! or a tag deleted from its row.
+//! or a tag deleted from its row. Files dropped on an album or a tag in a
+//! folder, and those dropped among them on no row.
 
-use std::{rc::Rc, time::Duration};
+use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use gtk::{gdk, glib, prelude::*};
 
 use super::{
-    SmallLibrary, descendants, dialog_button, items_without_favourites, label_shown, pill_button,
-    pill_says, press_shortcut, run_for, sidebar_tags, small_window,
+    SmallLibrary, descendants, dialog_button, drop_on_sidebar_row, header_button, header_title,
+    imported_item, items_without_favourites, label_shown, label_starting, pill_button, pill_says,
+    press_shortcut, run_for, sidebar_tags, small_window,
 };
-use crate::source::{ItemId, LibraryChange};
+use crate::source::{FolderScan, ItemId, LibraryChange, LocalDateTime, MediaKind, ScannedFile};
 
 /// The sidebar's row showing `name`.
 fn sidebar_row(root: &gtk::Widget, name: &str) -> gtk::ListBoxRow {
@@ -586,4 +588,175 @@ fn delete_in_the_sidebar_is_about_the_album_not_the_pictures_selected() {
     );
     window.close();
     run_for(Duration::from_millis(50));
+}
+
+/// One new photo to import, and none the library holds.
+fn one_new_photo() -> FolderScan {
+    FolderScan {
+        files: vec![ScannedFile {
+            kind: MediaKind::Photo,
+            modified: Some(LocalDateTime(1_700_000_000)),
+            bytes: 2_000_000,
+        }],
+        ..FolderScan::default()
+    }
+}
+
+/// Clicks the button importing the one new photo.
+fn import_the_photo(root: &gtk::Widget) {
+    let import = format!(
+        "Import All (1 photo, {})",
+        crate::format::file_size(2_000_000)
+    );
+    header_button(root, &import)
+        .expect("the import button")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+}
+
+#[gtk::test]
+fn files_dropped_on_a_tag_or_an_album_in_a_folder_just_made_go_to_it() {
+    let mut library = SmallLibrary::new(items_without_favourites(20));
+    library.folder_scan = one_new_photo();
+    library.albums.create("Alps".to_owned(), Vec::new());
+    let rome = library.albums.create("Rome".to_owned(), Vec::new());
+    library.tags.create("Cars", None, &[]).expect("Cars");
+    let nature = library.tags.create("Nature", None, &[]).expect("Nature");
+    let library = Rc::new(library);
+    let (window, root) = small_window(Rc::clone(&library));
+    let dropped = [PathBuf::from("/home/user/Downloads/IMG_1.jpg")];
+    let new = vec![imported_item(0)];
+
+    // A tag put in a folder a moment ago, the folder's name still edited
+    // in its row: the one new photo dropped on it is imported, and tagged.
+    assert!(drag_row(&root, "Nature", "Cars"));
+    assert!(name_field(&root).is_some());
+    assert!(drop_on_sidebar_row(&root, "Nature", &dropped));
+    assert_eq!(
+        header_title(&root),
+        "For the tag “Nature” (1 photo or video)"
+    );
+    import_the_photo(&root);
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::AddTag {
+            tag: nature,
+            items: new.clone()
+        })
+    );
+    let report = label_starting(&root, "1 photo or video imported").expect("the report");
+    assert!(
+        report.contains("Tagged 1 photo or video with “Nature”."),
+        "{report}"
+    );
+
+    // An album in a folder made and named: the same.
+    assert!(drag_row(&root, "Rome", "Alps"));
+    name_new_folder(&root, "New folder", "Trips");
+    assert!(drop_on_sidebar_row(&root, "Rome", &dropped));
+    assert_eq!(
+        header_title(&root),
+        "For the album “Rome” (1 photo or video)"
+    );
+    import_the_photo(&root);
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::AddToAlbum {
+            album: rome,
+            items: new
+        })
+    );
+    // Not the first label of a report: the tag's still fades behind it.
+    assert!(descendants::<gtk::Label>(&root).iter().any(|label| {
+        label.is_drawable() && label.label().contains("Added 1 photo or video to “Rome”.")
+    }));
+    window.close();
+}
+
+#[gtk::test]
+fn files_held_among_the_albums_and_tags_on_no_row_are_refused() {
+    let mut library = SmallLibrary::new(items_without_favourites(20));
+    library.folder_scan = one_new_photo();
+    library.albums.create("Trip".to_owned(), Vec::new());
+    library.tags.create("Cars", None, &[]).expect("Cars");
+    let library = Rc::new(library);
+    let (window, root) = small_window(Rc::clone(&library));
+    let target = controller::<gtk::DropTarget>(&window, |_| true).expect("the window's target");
+    // The action the window offers files held at a point of it.
+    let offered = |(x, y): (f64, f64)| target.emit_by_name::<gdk::DragAction>("motion", &[&x, &y]);
+    // A point of the window in the sidebar's row showing `name`, `below`
+    // its top.
+    let in_row = |name: &str, below: f32| {
+        let bounds = sidebar_row(&root, name)
+            .compute_bounds(&window)
+            .expect("the row's place");
+        (
+            f64::from(bounds.x() + bounds.width() / 2.0),
+            f64::from(bounds.y() + below),
+        )
+    };
+    let height = |name: &str| sidebar_row(&root, name).height() as f32;
+
+    // On the pictures, and on the library's rows: offered for import.
+    assert_eq!(offered((600.0, 400.0)), gdk::DragAction::COPY);
+    assert_eq!(offered(in_row("Photos", 5.0)), gdk::DragAction::COPY);
+    assert_eq!(offered(in_row("Trash", 5.0)), gdk::DragAction::COPY);
+    // Among the albums and the tags, the rows of an album and of a tag
+    // take them, before the window. Anywhere else there, a heading, the
+    // space under a row, the room under the last tag, they are refused:
+    // no import leaves out the album or the tag that was just missed.
+    let none = gdk::DragAction::empty();
+    assert_eq!(offered(in_row("Albums", 5.0)), none);
+    assert_eq!(offered(in_row("New album", 5.0)), none);
+    assert_eq!(offered(in_row("Tags", 5.0)), none);
+    assert_eq!(offered(in_row("Trip", height("Trip") + 0.5)), none);
+    assert_eq!(offered(in_row("Cars", height("Cars") + 0.5)), none);
+    assert_eq!(offered(in_row("Cars", 200.0)), none);
+    // Beside the sidebar, at the height of a tag: the pictures again.
+    let (_, y) = in_row("Cars", 5.0);
+    assert_eq!(offered((600.0, y)), gdk::DragAction::COPY);
+
+    // Dropped there all the same, they go nowhere.
+    let files = gdk::FileList::from_array(&[gtk::gio::File::for_path("/home/user/IMG_1.jpg")]);
+    let (x, y) = in_row("Tags", 5.0);
+    assert!(!target.emit_by_name::<bool>("drop", &[&glib::BoxedValue(files.to_value()), &x, &y]));
+    run_for(Duration::from_millis(100));
+    assert!(library.scanned.borrow().is_empty());
+    assert_eq!(header_title(&root), "Photos");
+    window.close();
+}
+
+#[gtk::test]
+fn an_import_for_a_tag_deleted_meanwhile_says_nothing_was_tagged() {
+    let (open_gate, gate) = async_channel::bounded(1);
+    let mut library = SmallLibrary::new(items_without_favourites(20));
+    library.folder_scan = one_new_photo();
+    library.folder_gate = Some(gate);
+    library.tags.create("Cars", None, &[]).expect("Cars");
+    let library = Rc::new(library);
+    let (window, root) = small_window(Rc::clone(&library));
+
+    assert!(drop_on_sidebar_row(
+        &root,
+        "Cars",
+        &[PathBuf::from("/home/user/Downloads/IMG_1.jpg")]
+    ));
+    import_the_photo(&root);
+    // While the photo is copied, the tag is deleted.
+    delete_from_menu(&root, "Cars");
+    let (_, delete) = dialog_button("Delete the tag “Cars”?", "Delete");
+    delete.emit_clicked();
+    run_for(Duration::from_millis(100));
+    let changes = library.changes.borrow().len();
+    open_gate.send_blocking(()).expect("open the gate");
+    run_for(Duration::from_millis(100));
+
+    // The report does not read as if the import did all it was for.
+    let report = label_starting(&root, "1 photo or video imported").expect("the report");
+    assert!(
+        report.contains("The tag is gone: nothing was tagged with it."),
+        "{report}"
+    );
+    assert_eq!(library.changes.borrow().len(), changes);
+    window.close();
 }

@@ -1177,14 +1177,22 @@ impl Navigation {
         )
     }
 
+    /// Shows `report`, what an import for an album or a tag did, saying
+    /// with `why` that none of its files was added or tagged: the import
+    /// was asked for that, and its report must not read as if it was done.
+    fn show_none_added(&self, mut report: Report, why: &str) {
+        report.summary = format!("{} {why}", report.summary);
+        self.notifications.show_result(&report, None);
+    }
+
     /// Adds `ids` to `album`, as one action to undo, and says so: in
     /// `report`, what the import that brought them did, if one did.
     fn add_ids_to_album(self: &Rc<Self>, album: AlbumId, ids: Vec<ItemId>, report: Option<Report>) {
         let name = self.album_name(album);
         // The album was deleted while the import for it ran: what the
         // import did is still said.
-        if let (None, Some(report)) = (&name, &report) {
-            self.notifications.show_result(report, None);
+        if let (None, Some(report)) = (&name, report.clone()) {
+            self.show_none_added(report, "The album is gone: nothing was added to it.");
             return;
         }
         let name = name.unwrap_or_default();
@@ -1197,7 +1205,8 @@ impl Navigation {
             }
             if added.is_empty() {
                 match report {
-                    Some(report) => navigation.notifications.show_result(&report, None),
+                    Some(report) => navigation
+                        .show_none_added(report, &format!("Nothing was added to “{name}”.")),
                     None => navigation
                         .notifications
                         .show(&format!("Already in “{name}”.")),
@@ -1327,8 +1336,8 @@ impl Navigation {
         let name = self.tag_name(tag);
         // The tag was deleted while the import for it ran: what the import
         // did is still said.
-        if let (None, Some(report)) = (&name, &report) {
-            self.notifications.show_result(report, None);
+        if let (None, Some(report)) = (&name, report.clone()) {
+            self.show_none_added(report, "The tag is gone: nothing was tagged with it.");
             return;
         }
         let name = name.unwrap_or_default();
@@ -1337,7 +1346,8 @@ impl Navigation {
             navigation.tags_changed();
             if added.is_empty() {
                 match report {
-                    Some(report) => navigation.notifications.show_result(&report, None),
+                    Some(report) => navigation
+                        .show_none_added(report, &format!("Nothing was tagged with “{name}”.")),
                     None => navigation
                         .notifications
                         .show(&format!("Already tagged “{name}”.")),
@@ -4337,8 +4347,24 @@ pub fn build_with(
     });
     // Files dropped from another application are offered for import. A
     // drag that started in Glister holds library originals or copies of
-    // them, and the viewer covers the import page: both are refused.
+    // them, and the viewer covers the import page: both are refused. So
+    // are files held among the sidebar's albums and tags but over none of
+    // their rows, which take them first: dropped a few pixels off a row,
+    // they would be imported without its album or its tag (#147).
     let files = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+    let action_at = {
+        let (window, sidebar) = (window.downgrade(), Rc::downgrade(&sidebar));
+        move |x: f64, y: f64| match (window.upgrade(), sidebar.upgrade()) {
+            (Some(window), Some(sidebar)) if sidebar.among_albums_and_tags(&window, x, y) => {
+                gdk::DragAction::empty()
+            }
+            _ => gdk::DragAction::COPY,
+        }
+    };
+    let at = action_at.clone();
+    files.connect_enter(move |_, x, y| at(x, y));
+    let at = action_at.clone();
+    files.connect_motion(move |_, x, y| at(x, y));
     let weak = Rc::downgrade(&navigation);
     files.connect_accept(move |_, drop| {
         drop.drag().is_none()
@@ -4348,9 +4374,9 @@ pub fn build_with(
                 .is_some_and(|navigation| !navigation.viewer.is_open())
     });
     let weak = Rc::downgrade(&navigation);
-    files.connect_drop(move |_, files, _, _| {
+    files.connect_drop(move |_, files, x, y| {
         match (weak.upgrade(), files.get::<gdk::FileList>()) {
-            (Some(navigation), Ok(files)) => {
+            (Some(navigation), Ok(files)) if !action_at(x, y).is_empty() => {
                 navigation.import_file_list(&files, None);
                 true
             }
@@ -4370,7 +4396,14 @@ pub fn build_with(
     sidebar.connect_files_dropped(move |destination, files| {
         if let Some(navigation) = weak.upgrade() {
             glister_profiler::profile!("sidebar: files dropped on an album or a tag");
-            navigation.import_file_list(files, navigation.then_add(destination));
+            // Never imported without where they were dropped: its row
+            // may outlive it by a moment.
+            match navigation.then_add(destination) {
+                Some(then) => navigation.import_file_list(files, Some(then)),
+                None => navigation
+                    .notifications
+                    .show("That album or tag is gone: nothing was imported."),
+            }
         }
     });
     let weak = Rc::downgrade(&navigation);

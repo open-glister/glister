@@ -5,6 +5,7 @@
 //! them, over the library store: imported as any files dropped, then added
 //! to the album or given the tag with those the library held already,
 //! which are not imported twice. The files dropped are left as they were.
+//! The same on an album and on a tag that sit in a folder.
 
 use std::{
     path::Path,
@@ -18,7 +19,7 @@ use glister_media::{
     metadata::{CaptureModes, ImageFormat, Orientation, PhotoMetadata},
     synthetic,
 };
-use glister_ui_gtk::source::LibrarySource;
+use glister_ui_gtk::source::{LibraryChange, LibrarySource};
 use gtk::{gdk, glib, prelude::*};
 
 /// Runs the main loop until `done` holds, or panics after `limit`.
@@ -160,6 +161,9 @@ fn files_dropped_on_an_album_or_a_tag_are_imported_once_and_added_to_it() {
     write_photo(&first, 60);
     write_photo(&second, 120);
     write_photo(&third, 180);
+    let (fourth, fifth) = (downloads.join("fourth.jpg"), downloads.join("fifth.jpg"));
+    write_photo(&fourth, 200);
+    write_photo(&fifth, 220);
     let before = contents(&downloads);
 
     let database = dir.path().join("library.db");
@@ -178,6 +182,26 @@ fn files_dropped_on_an_album_or_a_tag_are_imported_once_and_added_to_it() {
     let cars = context
         .block_on(source.create_tag("Cars".to_owned(), Vec::new()))
         .expect("a tag");
+    // A tag under a folder made for it and another, as dragging one on
+    // the other makes it, and an album in a folder.
+    let lorries = context
+        .block_on(source.create_tag("Lorries".to_owned(), Vec::new()))
+        .expect("a tag");
+    let nature = context
+        .block_on(source.create_tag("Nature".to_owned(), Vec::new()))
+        .expect("a tag");
+    context
+        .block_on(source.move_tags(vec![lorries, nature], None, Some("Outdoors".to_owned())))
+        .expect("the tags in a folder");
+    let rome = context
+        .block_on(source.create_album("Rome".to_owned(), Vec::new()))
+        .expect("an album");
+    context
+        .block_on(source.change(LibraryChange::PlaceAlbums(vec![(
+            rome,
+            Some("Trips".to_owned()),
+        )])))
+        .expect("the album in a folder");
     let app = gtk::Application::builder().build();
     app.register(None::<&gtk::gio::Cancellable>)
         .expect("register the application");
@@ -186,7 +210,9 @@ fn files_dropped_on_an_album_or_a_tag_are_imported_once_and_added_to_it() {
     window.present();
     let root = window.clone().upcast::<gtk::Widget>();
     run_until(Duration::from_secs(10), "the sidebar's rows", || {
-        label_starting(&root, "Trip").is_some() && label_starting(&root, "Cars").is_some()
+        ["Trip", "Cars", "Nature", "Rome"]
+            .iter()
+            .all(|name| label_starting(&root, name).is_some())
     });
 
     // The library holds the first photo already.
@@ -256,13 +282,55 @@ fn files_dropped_on_an_album_or_a_tag_are_imported_once_and_added_to_it() {
             .is_ok_and(|tagged| tagged.len() == 3)
     });
 
+    // One new photo, none held, on the tag under the folder: imported,
+    // and given that tag alone.
+    drop_on_sidebar_row(&root, "Nature", &[&fourth]);
+    run_until(Duration::from_secs(10), "the fourth photo read", || {
+        title(&root) == "For the tag “Nature” (1 photo or video)" && import_one(&root).is_some()
+    });
+    import_one(&root).expect("Import All").emit_clicked();
+    run_until(Duration::from_secs(30), "the fourth photo tagged", || {
+        context
+            .block_on(source.tag_items(nature))
+            .is_ok_and(|tagged| tagged.len() == 1)
+    });
+    run_until(Duration::from_secs(10), "the report", || {
+        descendants::<gtk::Label>(&root).iter().any(|label| {
+            label.is_drawable()
+                && label
+                    .label()
+                    .contains("Tagged 1 photo or video with “Nature”.")
+        })
+    });
+    assert!(
+        context
+            .block_on(source.tag_items(lorries))
+            .expect("the tag beside it")
+            .is_empty()
+    );
+    // Another, on the album in the folder.
+    drop_on_sidebar_row(&root, "Rome", &[&fifth]);
+    run_until(Duration::from_secs(10), "the fifth photo read", || {
+        title(&root) == "For the album “Rome” (1 photo or video)" && import_one(&root).is_some()
+    });
+    import_one(&root).expect("Import All").emit_clicked();
+    run_until(
+        Duration::from_secs(30),
+        "the fifth photo in the album",
+        || {
+            context
+                .block_on(source.album_items(rome))
+                .is_ok_and(|held| held.len() == 1)
+        },
+    );
+
     // Nothing was imported twice, and the files dropped are as they were.
     // (The tag is written to a sidecar next to each copy.)
     let copies = contents(&pictures)
         .into_iter()
         .filter(|(path, _)| path.extension().is_some_and(|extension| extension == "jpg"))
         .count();
-    assert_eq!(copies, 3);
+    assert_eq!(copies, 5);
     assert_eq!(contents(&downloads), before);
     window.close();
 }

@@ -2249,6 +2249,36 @@
   (it says their count and size, and shrinks those; Export's panel waits the same way);
   files dropped on the window open the import page under the card, as under Export's. Filed
   as #151: the card has no accessible role or name, for Export as for Shrink.
+- 2026-12-10: files dragged from another application and held among the sidebar's albums
+  and tags, but over none of their rows, are refused (#131, #147; `sidebar.rs`
+  `among_albums_and_tags`, the window's drop target in `main_window.rs`). From the "Albums"
+  heading down, a heading, a folder's row, a smart album, "New album", the 2 px between two
+  rows and the room under the last tag show the "no drop" pointer and take nothing: before,
+  the window took the drop there and imported the files without the album or the tag just
+  missed, which only the import page's title told. The rows of albums and tags take them
+  as before; the pictures and the library's rows still offer a plain import.
+  #131 itself (a picture dropped on a tag under a folder, imported without the tag, twice
+  in the maintainer's hands) was not reproduced, again. Read: the whole path from the row's
+  target to `add_tag_to_ids`; a row's target is made on every path that makes a row, and
+  an import page read again keeps or replaces its `Then` as meant. Tried with real drags
+  from Nautilus 51 under a headless Wayland shell, on a scratch library with faces scanned
+  and the face models loaded: a tag under a folder made by a real drag of its row (the
+  folder's name still edited, then named), a tag at the top, the sidebar scrolled, the
+  pointer coming down the whole sidebar, the rows made again every 250 ms during the drag,
+  a photo with faces (the scanner running after the import), Nautilus on another session
+  bus. Each time the row took the drop and the item got its tag. What the code could lose
+  in silence now says so: an import whose album or tag is gone, or that added nothing,
+  ends its report with it ("The tag is gone: nothing was tagged with it."), and a drop on
+  a row whose album or tag is gone imports nothing. Seen on the way, not Glister's: when
+  the file manager and Glister run on two session buses that each have a document portal,
+  GTK reads the drop through the portal, fails ("Failed to receive drop data" on stderr)
+  and drops nothing at all.
+  Tests: `files_held_among_the_albums_and_tags_on_no_row_are_refused`,
+  `files_dropped_on_a_tag_or_an_album_in_a_folder_just_made_go_to_it`,
+  `an_import_for_a_tag_deleted_meanwhile_says_nothing_was_tagged`, and the store test
+  `sidebar_drop_window` with a tag and an album in folders. No landmark: no new path.
+  Review (gpt-6.2-sol, one round over the four changes of the day): one finding, fixed:
+  with the sidebar scrolled, files held over the header above it were refused too.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

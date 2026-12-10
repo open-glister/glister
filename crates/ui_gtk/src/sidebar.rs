@@ -16,7 +16,10 @@
 //! Smart albums, which save a search, sit among the albums by name, with an
 //! icon of their own.
 //! Files dragged from another application may be dropped on an album or a
-//! tag: the window imports them into it. A smart album takes none.
+//! tag: the window imports them into it. A smart album takes none. From
+//! the "Albums" heading down, they are meant for an album or a tag: the
+//! window refuses them anywhere else there ([`Sidebar::among_albums_and_tags`]),
+//! so that a drop that just misses a row does not import them without it.
 //!
 //! Albums and tags are put in folders by dragging their rows: on another
 //! of its kind for a new folder holding both, on a folder to go in it, on
@@ -231,6 +234,8 @@ pub struct Sidebar {
     albums: Rc<RefCell<Vec<(AlbumId, gtk::ListBoxRow)>>>,
     /// One row per album folder, by name.
     album_folders: RefCell<Vec<(String, gtk::ListBoxRow)>>,
+    /// "Albums": the albums and the tags come after it.
+    albums_heading: gtk::ListBoxRow,
     new_album: Row,
     /// One row per tag, as a tree, at the end.
     tags: Rc<RefCell<Vec<(TagId, gtk::ListBoxRow)>>>,
@@ -329,6 +334,7 @@ impl Sidebar {
             delete: Rc::default(),
             albums: Rc::default(),
             album_folders: RefCell::default(),
+            albums_heading,
             new_album,
             tags: Rc::default(),
             no_tags,
@@ -337,7 +343,7 @@ impl Sidebar {
         };
         // Dropped there, an album or a tag leaves its folder.
         let album = DraggedAlbum::static_type();
-        sidebar.take_drops(&albums_heading, None, album, DropPlace::Top);
+        sidebar.take_drops(&sidebar.albums_heading, None, album, DropPlace::Top);
         sidebar.take_drops(&sidebar.new_album.row, None, album, DropPlace::Top);
         let tag = DraggedTag::static_type();
         sidebar.take_drops(&tags_heading, None, tag, DropPlace::Top);
@@ -537,6 +543,28 @@ impl Sidebar {
             }
         });
         row.add_controller(target);
+    }
+
+    /// Whether the point (`x`, `y`) of `widget` is in the sidebar, among
+    /// the albums and the tags: at the "Albums" heading or below. Files
+    /// held there go to the album or the tag whose row they are over, and
+    /// nowhere otherwise: a heading, a folder, a smart album, the space
+    /// between two rows. Not under the header, which covers the rows
+    /// scrolled there.
+    pub fn among_albums_and_tags(&self, widget: &impl IsA<gtk::Widget>, x: f64, y: f64) -> bool {
+        let point = gtk::graphene::Point::new(x as f32, y as f32);
+        let under_header = self.list.margin_top() as f32;
+        let in_sidebar = widget
+            .compute_point(&self.widget, &point)
+            .is_some_and(|point| {
+                point.y() >= under_header
+                    && self.widget.contains(point.x().into(), point.y().into())
+            });
+        in_sidebar
+            && self.widget.is_mapped()
+            && widget
+                .compute_point(&self.albums_heading, &point)
+                .is_some_and(|point| point.y() >= 0.0)
     }
 
     /// What tells the album or the tag a row is the row of, if it is one
