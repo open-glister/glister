@@ -9,6 +9,9 @@
 //!   picture per pixel of the screen) around the pointer; Ctrl and the
 //!   wheel, or a pinch, zoom around the pointer. Zoomed, a drag or the
 //!   wheel moves the picture.
+//! - Two fingers turning ask for quarter turns
+//!   ([`PictureView::connect_turn`]). Two fingers do one or the other, as
+//!   [`Pinch`] decides: turned first, they stop zooming.
 //! - While drawing ([`PictureView::set_drawing`]), a drag draws a box over
 //!   the picture instead, handed to [`PictureView::connect_box_drawn`].
 //! - Fitted, a drag from the picture takes it out of the window, as
@@ -51,6 +54,67 @@ use crate::{
 
 /// Called with each box drawn.
 type BoxDrawn = Box<dyn Fn(FaceBox)>;
+
+/// Called with the quarter turns two fingers ask for, to the right when
+/// positive; says whether the picture turns.
+type Turned = Box<dyn Fn(i32) -> bool>;
+
+/// How far two fingers turn before the picture does, in radians: 30°.
+/// Fingers that pinch to zoom turn by less.
+const TURN_AT: f64 = std::f64::consts::FRAC_PI_6;
+
+/// How much two fingers spread, or close, before they are zooming for
+/// good. Fingers that turn spread by less.
+const ZOOM_AT: f64 = 1.25;
+
+/// What two fingers on the picture are doing: zooming or turning it,
+/// whichever they did first. Until then the picture zooms with them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Pinch {
+    #[default]
+    Undecided,
+    Zoom,
+    /// The quarter turns asked for so far, to the right when positive.
+    Turn(i32),
+}
+
+impl Pinch {
+    /// The gesture once its fingers are `scale` times as far apart as
+    /// they started.
+    pub(crate) fn scaled(self, scale: f64) -> Self {
+        if self == Pinch::Undecided && !(1.0 / ZOOM_AT..ZOOM_AT).contains(&scale) {
+            Pinch::Zoom
+        } else {
+            self
+        }
+    }
+
+    /// The gesture once its fingers have turned by `angle` radians from
+    /// where they started, clockwise when positive: a quarter turn at
+    /// [`TURN_AT`], then one more for each further 90°, never one back.
+    /// GTK gives the angle within one turn, so half a turn is the most a
+    /// gesture can tell: two quarter turns.
+    pub(crate) fn turned(self, angle: f64) -> Self {
+        use std::f64::consts::{FRAC_PI_2, PI, TAU};
+        let made = match self {
+            Pinch::Undecided => 0,
+            Pinch::Zoom => return self,
+            Pinch::Turn(made) => made,
+        };
+        // The shorter way round.
+        let angle = (angle + PI).rem_euclid(TAU) - PI;
+        if angle.abs() < TURN_AT {
+            return self;
+        }
+        let due = 1 + ((angle.abs() - TURN_AT) / FRAC_PI_2) as i32;
+        let due = if angle < 0.0 { -due } else { due };
+        if made == 0 || (due.signum() == made.signum() && due.abs() > made.abs()) {
+            Pinch::Turn(due)
+        } else {
+            self
+        }
+    }
+}
 
 /// What a drag of the picture out of the view offers, if anything.
 type DragContent = Box<dyn Fn() -> Option<gdk::ContentProvider>>;
@@ -335,6 +399,9 @@ mod imp {
         pub(super) pan_from: Cell<Option<graphene::Rect>>,
         /// The zoom when a pinch started.
         pub(super) pinch_from: Cell<Option<graphene::Rect>>,
+        /// What the two fingers on the picture are doing.
+        pub(super) pinch: Cell<Pinch>,
+        pub(super) turned: RefCell<Option<Turned>>,
         pub(super) pointer: Cell<(f32, f32)>,
         pub(super) box_drawn: RefCell<Option<BoxDrawn>>,
         /// What a drag of the picture out of the view offers.
@@ -1000,6 +1067,46 @@ impl PictureView {
         self.imp().box_drawn.replace(Some(Box::new(callback)));
     }
 
+    /// Sets what two fingers turning on the picture ask: `callback` gets
+    /// the quarter turns, to the right when positive, and says whether the
+    /// picture turns. If not, the fingers go on zooming.
+    pub fn connect_turn(&self, callback: impl Fn(i32) -> bool + 'static) {
+        self.imp().turned.replace(Some(Box::new(callback)));
+    }
+
+    /// Two fingers have turned by `angle` radians since they came down.
+    fn fingers_turned(&self, angle: f64) {
+        let imp = self.imp();
+        let before = imp.pinch.get();
+        let Pinch::Turn(asked) = before.turned(angle) else {
+            return;
+        };
+        let made = match before {
+            Pinch::Turn(made) => made,
+            _ => 0,
+        };
+        if asked == made {
+            return;
+        }
+        let turns = imp
+            .turned
+            .borrow()
+            .as_ref()
+            .is_some_and(|turned| turned(asked - made));
+        if !turns {
+            imp.pinch.set(Pinch::Zoom);
+            return;
+        }
+        imp.pinch.set(Pinch::Turn(asked));
+        // What the fingers zoomed on their way is taken back.
+        if before == Pinch::Undecided
+            && let Some(from) = imp.pinch_from.get()
+        {
+            let centre = from.center();
+            self.zoom_around(from, 1.0, centre.x(), centre.y());
+        }
+    }
+
     /// Zooms by `factor` around (`x`, `y`), between fitted and
     /// [`MAX_ZOOM`] times 100 %.
     fn zoom_around(&self, from: graphene::Rect, factor: f32, x: f32, y: f32) {
@@ -1105,19 +1212,35 @@ impl PictureView {
         pinch.connect_begin(|gesture, _| {
             if let Some(view) = gesture.widget().and_downcast::<PictureView>() {
                 view.imp().pinch_from.set(Some(view.picture_rect()));
+                view.imp().pinch.set(Pinch::Undecided);
             }
         });
         pinch.connect_scale_changed(|gesture, scale| {
             let Some(view) = gesture.widget().and_downcast::<PictureView>() else {
                 return;
             };
+            let imp = view.imp();
+            let pinch = imp.pinch.get().scaled(scale);
+            imp.pinch.set(pinch);
+            if matches!(pinch, Pinch::Turn(_)) {
+                return;
+            }
             if let (Some(from), Some((x, y))) =
-                (view.imp().pinch_from.get(), gesture.bounding_box_center())
+                (imp.pinch_from.get(), gesture.bounding_box_center())
             {
                 view.zoom_around(from, scale as f32, x as f32, y as f32);
             }
         });
-        self.add_controller(pinch);
+        // The same two fingers, turning.
+        let turn = gtk::GestureRotate::new();
+        turn.connect_angle_changed(|gesture, _, angle| {
+            if let Some(view) = gesture.widget().and_downcast::<PictureView>() {
+                view.fingers_turned(angle);
+            }
+        });
+        self.add_controller(pinch.clone());
+        self.add_controller(turn.clone());
+        turn.group_with(&pinch);
 
         let drag = gtk::GestureDrag::new();
         drag.connect_drag_begin(|gesture, x, y| {
@@ -1232,6 +1355,40 @@ mod tests {
             8,
         )
         .upcast()
+    }
+
+    #[test]
+    fn two_fingers_turn_or_zoom_whichever_they_do_first() {
+        let turned = |pinch: Pinch, degrees: f64| pinch.turned(degrees.to_radians());
+        let start = Pinch::Undecided;
+        // A quarter turn at 30°, either way; less is a pinch's wobble.
+        assert_eq!(turned(start, 29.0), start);
+        assert_eq!(turned(start, -29.0), start);
+        assert_eq!(turned(start, 30.5), Pinch::Turn(1));
+        assert_eq!(turned(start, -30.5), Pinch::Turn(-1));
+        // GTK counts a turn to the left from a whole turn down.
+        assert_eq!(turned(start, 325.0), Pinch::Turn(-1));
+        assert_eq!(turned(start, 331.0), start);
+        // One more for each further 90°, and none back.
+        let one = Pinch::Turn(1);
+        assert_eq!(turned(one, 119.0), one);
+        assert_eq!(turned(one, 121.0), Pinch::Turn(2));
+        assert_eq!(turned(start, 121.0), Pinch::Turn(2));
+        assert_eq!(turned(Pinch::Turn(2), 40.0), Pinch::Turn(2));
+        assert_eq!(turned(one, 0.0), one);
+        assert_eq!(turned(one, -40.0), one);
+        assert_eq!(turned(Pinch::Turn(-1), -125.0), Pinch::Turn(-2));
+        // Past half a turn the angle reads as the other way round: no more.
+        assert_eq!(turned(Pinch::Turn(2), 215.0), Pinch::Turn(2));
+
+        // Spread or closed by a quarter first, the fingers zoom for good.
+        assert_eq!(start.scaled(1.2), start);
+        assert_eq!(start.scaled(0.85), start);
+        assert_eq!(start.scaled(1.25), Pinch::Zoom);
+        assert_eq!(start.scaled(0.79), Pinch::Zoom);
+        assert_eq!(turned(Pinch::Zoom, 90.0), Pinch::Zoom);
+        // Turned first, they turn for good.
+        assert_eq!(one.scaled(2.0), one);
     }
 
     #[gtk::test]

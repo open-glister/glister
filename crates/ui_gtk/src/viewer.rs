@@ -385,13 +385,14 @@ impl Viewer {
         faces_off.set_visible(false);
         let info_button = toggle("help-about-symbolic", "Information");
         let rotate = RotateButtons::default();
-        // The wheel's turns, which the shortcuts' window cannot list.
+        // The fingers' and the wheel's turns, which the shortcuts' window
+        // cannot list.
         for (button, text, command) in [
             (&rotate.left, "Rotate left", Command::RotateLeft),
             (&rotate.right, "Rotate right", Command::RotateRight),
         ] {
             button.set_tooltip_text(Some(&format!(
-                "{} – Alt+scroll while editing",
+                "{}, or turn two fingers on the picture – Alt+scroll while editing",
                 shortcuts::with_key(text, command)
             )));
         }
@@ -607,6 +608,11 @@ impl Viewer {
         });
         viewer.picture.add_controller(scroll);
         let weak = Rc::downgrade(&viewer);
+        viewer.picture.connect_turn(move |turns| {
+            weak.upgrade()
+                .is_some_and(|viewer| viewer.turn_by_fingers(turns))
+        });
+        let weak = Rc::downgrade(&viewer);
         change_date.connect_clicked(move |_| {
             if let Some(viewer) = weak.upgrade()
                 && let Some(item) = viewer.current()
@@ -775,6 +781,26 @@ impl Viewer {
                 state.open && self.rotatable.get() && !state.missing.contains_key(&item.id)
             })
             .cloned()
+    }
+
+    /// Two fingers turning on the picture ask for `turns` quarter turns,
+    /// to the right when positive: the header's buttons, clicked, as
+    /// Ctrl+R and Shift+Ctrl+R do. Whether the item shown may be turned:
+    /// not in the crop or the red-eye mode, whose picture it is then.
+    fn turn_by_fingers(&self, turns: i32) -> bool {
+        if self.to_rotate().is_none() || !self.rotate.right.is_sensitive() {
+            return false;
+        }
+        let button = if turns > 0 {
+            &self.rotate.right
+        } else {
+            &self.rotate.left
+        };
+        for _ in 0..turns.abs() {
+            button.emit_clicked();
+        }
+        glister_profiler::profile!("viewer: {turns} quarter turns by two fingers");
+        true
     }
 
     /// Sets what stores a photo's colours and what clears its edits, as

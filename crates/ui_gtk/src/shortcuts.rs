@@ -18,7 +18,8 @@
 //!
 //! The table holds keys only. The wheel's gestures (Shift + scroll to
 //! straighten in the crop mode, Alt + scroll to turn under the Edit card)
-//! are told by the tooltips of their controls.
+//! and the fingers' (two turning on the viewer's picture turn it) are told
+//! by the tooltips of their controls.
 
 use std::rc::Rc;
 

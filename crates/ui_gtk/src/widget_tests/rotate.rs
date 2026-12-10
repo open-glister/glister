@@ -5,8 +5,9 @@
 //! header, before the heart, turn the selected photos and videos, and two
 //! in the viewer's header the item shown; Ctrl+R and Shift+Ctrl+R do the
 //! same, under the Edit card too, where Alt and the wheel also turn the
-//! photo. A photo's rotation is undone and redone; a video's asks first,
-//! as its file is written again.
+//! photo. Two fingers turning on the viewer's picture turn it too (#143).
+//! A photo's rotation is undone and redone; a video's asks first, as its
+//! file is written again.
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -15,7 +16,8 @@ use gtk::{gdk, glib, prelude::*};
 use super::{
     CTRL, FakePeople, NONE, SHRUNK_FILES, SmallLibrary, button_labelled, click, descendants,
     dialog_button, generate_items, label_shown, open_first_photo, open_people, people_window_with,
-    press_shortcut, run_for, select_adas_second_face, shown_timeline, small_window, viewer_shown,
+    press_escape, press_shortcut, run_for, select_adas_second_face, shown_timeline, small_window,
+    viewer_shown,
 };
 use crate::{
     people_source::FaceId,
@@ -355,7 +357,9 @@ fn the_keys_turn_in_the_grid_the_viewer_and_the_edit_card_and_the_wheel_in_the_c
     );
     assert_eq!(
         right.tooltip_text().as_deref(),
-        Some("Rotate right (Ctrl+R) – Alt+scroll while editing")
+        Some(
+            "Rotate right (Ctrl+R), or turn two fingers on the picture – Alt+scroll while editing"
+        )
     );
     let alt = gdk::ModifierType::ALT_MASK;
     let pending = Cell::new(0.0);
@@ -398,6 +402,117 @@ fn the_keys_turn_in_the_grid_the_viewer_and_the_edit_card_and_the_wheel_in_the_c
     run_for(Duration::from_millis(100));
     assert_eq!(count(), 8);
     assert!(button_labelled(&root, "Apply").is_some());
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// The controller of type `T` on `picture`.
+fn gesture<T: IsA<gtk::EventController> + IsA<glib::Object>>(picture: &PictureView) -> T {
+    picture
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .find_map(|controller| controller.downcast::<T>().ok())
+        .expect("the gesture")
+}
+
+#[gtk::test]
+fn two_fingers_turning_on_the_picture_turn_it_by_quarter_turns() {
+    let mut items = generate_items(20, 7);
+    for item in &mut items {
+        item.kind = MediaKind::Photo;
+    }
+    let library = Rc::new(SmallLibrary::new(items));
+    let (window, root) = small_window(Rc::clone(&library));
+    open_first_photo(&root);
+    let photo = shown_timeline(&root).items()[0].id;
+    // The crop mode's button, beside those that turn, before the header
+    // hides.
+    let crop = rotate_buttons(&root)
+        .1
+        .next_sibling()
+        .and_downcast::<gtk::Button>()
+        .expect("⌗");
+    let turns = || {
+        run_for(Duration::from_millis(100));
+        library
+            .rotations
+            .borrow()
+            .iter()
+            .map(|(items, turn)| {
+                assert_eq!(*items, [photo]);
+                *turn
+            })
+            .collect::<Vec<_>>()
+    };
+    let picture = descendants::<PictureView>(&root)
+        .into_iter()
+        .find(|picture| picture.is_drawable())
+        .expect("the viewer's picture");
+    let pinch = gesture::<gtk::GestureZoom>(&picture);
+    let turn = gesture::<gtk::GestureRotate>(&picture);
+    // Two fingers come down, then turn by so many degrees in all: GTK
+    // tells the angle from 0 to a whole turn.
+    let down = || pinch.emit_by_name::<()>("begin", &[&None::<gdk::EventSequence>]);
+    let turned = |degrees: f64| {
+        let angle = degrees.rem_euclid(360.0).to_radians();
+        turn.emit_by_name::<()>("angle-changed", &[&angle, &angle]);
+    };
+
+    // A pinch's wobble turns nothing; 30° does, once, to the right.
+    down();
+    turned(12.0);
+    turned(-8.0);
+    assert!(turns().is_empty());
+    turned(31.0);
+    turned(45.0);
+    turned(100.0);
+    assert_eq!(turns(), [Turn::Right]);
+    // A further 90° turns again; coming back turns nothing back.
+    turned(125.0);
+    turned(20.0);
+    turned(-40.0);
+    assert_eq!(turns(), [Turn::Right; 2]);
+    // The next gesture, to the left.
+    down();
+    turned(-33.0);
+    assert_eq!(turns(), [Turn::Right, Turn::Right, Turn::Left]);
+
+    // Fingers that spread first are zooming: they turn nothing.
+    down();
+    pinch.emit_by_name::<()>("scale-changed", &[&1.4f64]);
+    turned(50.0);
+    assert_eq!(turns().len(), 3);
+    // Fingers that turn first go on turning, however they spread.
+    down();
+    turned(35.0);
+    pinch.emit_by_name::<()>("scale-changed", &[&3.0f64]);
+    turned(125.0);
+    assert_eq!(turns().len(), 5);
+
+    // Not in the crop mode, whose box maps the photo as it is.
+    crop.emit_clicked();
+    run_for(Duration::from_millis(100));
+    down();
+    turned(60.0);
+    assert_eq!(turns().len(), 5);
+    press_escape(&window);
+    // Nor in the red-eye mode; under the Edit card it came from, again.
+    assert!(press_shortcut(&window, "<Control>e"));
+    run_for(Duration::from_millis(100));
+    button_labelled(&root, "◉ Red-eye")
+        .expect("◉ Red-eye")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    down();
+    turned(60.0);
+    assert_eq!(turns().len(), 5);
+    press_escape(&window);
+    assert!(button_labelled(&root, "Done").is_some());
+    assert!(viewer_shown(&root));
+    down();
+    turned(60.0);
+    assert_eq!(turns().len(), 6);
     window.close();
     run_for(Duration::from_millis(50));
 }

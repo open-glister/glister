@@ -2203,6 +2203,21 @@
   Review (astra, one round): 1 finding, fixed (a click on a month's header moved the
   anchor but not where the keys step from, so Shift+Right selected from that month to the
   picture clicked before; the keys now go on from the month's last picture).
+- 2026-12-10: two fingers turning on the viewer's picture turn it by quarter turns (#143,
+  `picture_view.rs`, `viewer.rs`). A `gtk::GestureRotate` on the picture, grouped with its
+  pinch: at 30° the picture turns a quarter, the way the fingers went, and once more for
+  each further 90° (120°; GTK tells the angle within one turn, so two quarter turns are
+  the most one gesture makes), never back. The turn is the header's button, clicked, as
+  Ctrl+R and Alt+scroll do: one step to undo each, and nothing in the crop or the red-eye
+  mode. Two fingers do one thing, whichever they did first (`Pinch`, pure and tested): the
+  picture zooms with them from the start, as before; turned 30° before they spread or
+  close by a quarter, they stop zooming and the zoom made on the way is taken back; spread
+  first, they never turn. The rotate buttons' tooltip says it. New landmark `viewer: N
+  quarter turns by two fingers`; no timing, the turn itself has its own. Not tried on a
+  touchpad or a touch screen: the tests emit the gesture's signals. The direction (GTK's
+  angle growing clockwise) and the two thresholds are to be felt on hardware.
+  Review (astra, one round): 1 finding, declined (in a slideshow, a gesture held across a
+  change of slide and turned past 120° turns the next photo too).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
