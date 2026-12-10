@@ -16,7 +16,10 @@
 //! The view holds its [`Selection`]: a click, Ctrl+click or Shift+click on
 //! a tile, a click on a month's header, or a rubber band dragged from
 //! anywhere but a selected picture, which scrolls the view near its top
-//! and bottom edges. A double click or Enter opens an item without
+//! and bottom edges. Shift with an arrow, Page Up, Page Down, Home or End
+//! steps from the item last clicked and selects from the anchor to where
+//! the step lands, as Shift+click there does. A double click or Enter
+//! opens an item without
 //! changing the selection. A drag from a selected picture takes the whole
 //! selection out of the window, as the window offers it
 //! ([`TimelineView::set_drag_content`]); so a plain click on a selected
@@ -47,8 +50,8 @@ use crate::{
     hover_card::HoverCard,
     hover_preview::HoverPreview,
     layout::{
-        Anchor, Grouping, Layout, LayoutParams, Rect, RowKind, Section, SectionKey, TILE_GAP,
-        TileStyle, YearMark,
+        Anchor, Grouping, HEADER_HEIGHT, Layout, LayoutParams, Rect, RowKind, Section, SectionKey,
+        Step, TILE_GAP, TileStyle, YearMark,
     },
     selection::Selection,
     share,
@@ -184,8 +187,9 @@ struct State {
     /// That press's picture and point: a release near it, with no drag,
     /// selects the picture alone, as a click does.
     narrow_on_release: Option<(u32, (f32, f32))>,
-    /// The item last clicked or opened, which Enter opens when the
-    /// pointer is on none.
+    /// The item last clicked, opened or reached by the keyboard, which
+    /// Enter opens when the pointer is on none, and which Shift with a key
+    /// that moves steps from.
     current: Option<u32>,
     /// The thumbnails being fetched, by item and size: those of the tiles
     /// in view, then the next screenful's.
@@ -589,6 +593,9 @@ mod imp {
                 let Some(view) = weak.upgrade() else {
                     return false;
                 };
+                if let Command::Extend(step) = command {
+                    return view.extend_selection(step);
+                }
                 let state = view.imp().state.borrow();
                 let Some(index) = state.hovered.or(state.current) else {
                     return false;
@@ -1564,6 +1571,9 @@ impl TimelineView {
             }
         } else if let Some(section) = header.and_then(|header| state.sections.get(header as usize))
         {
+            // The month's range ends at its last item: the keyboard
+            // extends it from there.
+            state.current = section.items().next_back();
             state
                 .selection
                 .select_group(&state.items, section.items(), ctrl);
@@ -1572,6 +1582,49 @@ impl TimelineView {
         }
         drop(guard);
         self.selection_changed();
+    }
+
+    /// Shift with a key that moves: the selection becomes the items from
+    /// its anchor to where `step` lands from the item last clicked or
+    /// reached, which comes into view. Stepping back towards the anchor
+    /// shrinks it. Whether there was an item to step from.
+    fn extend_selection(&self, step: Step) -> bool {
+        let started = Instant::now();
+        let imp = self.imp();
+        let Some(adjustment) = imp.vadjustment.borrow().clone() else {
+            return false;
+        };
+        let (value, page) = (adjustment.value() as f32, adjustment.page_size() as f32);
+        let top_inset = imp.top_inset.get();
+        let mut guard = imp.state.borrow_mut();
+        let state = &mut *guard;
+        let Some(to) = state.current.and_then(|from| {
+            state
+                .layout
+                .as_ref()?
+                .step_from(from, step, page - top_inset, &state.aspects)
+        }) else {
+            return false;
+        };
+        state.current = Some(to);
+        state.selection.select_to(&state.items, to, false);
+        let rect = self.tile_rect(state, to);
+        drop(guard);
+        // No further than it takes to show the whole tile: below the
+        // window's header, with room for its month's above it.
+        if let Some(rect) = rect {
+            if rect.y < value + top_inset {
+                adjustment.set_value(f64::from(rect.y - top_inset - HEADER_HEIGHT));
+            } else if rect.y + rect.height > value + page {
+                adjustment.set_value(f64::from(rect.y + rect.height + TILE_GAP - page));
+            }
+        }
+        self.selection_changed();
+        glister_profiler::profile!(
+            "selection: extended by the keyboard in {:.2}ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        true
     }
 
     /// A secondary click at (`x`, `y`): over an item, selects it alone

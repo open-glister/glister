@@ -2185,6 +2185,24 @@
   albums moved` in 1 to 11 ms.
   Review (astra, one round): 1 finding, declined (two drops made while a long write is
   still queued give both folders the same name; Undo takes it back).
+- 2026-12-10: Shift with the keys that move extends the selection in the grid (#142,
+  `layout.rs`, `timeline_view.rs`, `shortcuts.rs`). Shift+Left/Right/Up/Down, Shift+Page
+  Up/Down and Shift+Home/End step from the picture last clicked (or last reached) and
+  select from the anchor to where the step lands: a Shift+click there, by the same
+  `Selection::select_to`, so stepping back towards the anchor shrinks the range and past
+  it grows the other way. The step is pure (`Layout::step_from`): left and right follow
+  the order across rows and months; up, down and a page take the nearest tile of the row
+  reached (a mosaic's rows are uneven, so up after down may land beside where it started),
+  a page as far as the view is high and at least a row. The view scrolls no further than
+  it takes to show the tile reached. Plain arrows still scroll. With no picture clicked
+  since the view's items were read, the keys do nothing. Eight rows in the shortcuts
+  table. New landmark `selection: extended by the keyboard`: on `--demo` (50,000 items),
+  Shift+End from the first picture takes 3.9 to 4.4 ms, the header's update included
+  (three runs), Shift+Home back 2.2 to 2.5 ms, a single step 0.7 to 1.9 ms (release,
+  Xvfb, AC, `balanced`, load average 2 to 3: not idle).
+  Review (astra, one round): 1 finding, fixed (a click on a month's header moved the
+  anchor but not where the keys step from, so Shift+Right selected from that month to the
+  picture clicked before; the keys now go on from the month's last picture).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

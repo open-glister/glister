@@ -159,6 +159,19 @@ pub struct Row {
     pub count: u32,
 }
 
+/// A step of the keyboard from one tile to another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Left,
+    Right,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    First,
+    Last,
+}
+
 /// A rectangle in timeline coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
@@ -376,6 +389,63 @@ impl Layout {
         }
         self.tiles(row, aspects)
             .find(|(_, rect)| rect.contains(x, y))
+    }
+
+    /// The item a `step` from the item `from` lands on, in a view `page`
+    /// high. Left and right follow the items' order, across rows and
+    /// months. Up, down and a page go to the tile nearest above or below,
+    /// a page as far as `page` reaches and at least one row away; with no
+    /// row that way, the item stays.
+    pub fn step_from(&self, from: u32, step: Step, page: f32, aspects: &[f32]) -> Option<u32> {
+        let last = self
+            .rows
+            .last()
+            .map(|row| row.first + row.count)?
+            .checked_sub(1)?;
+        let forward = match step {
+            Step::Left => return Some(from.saturating_sub(1)),
+            Step::Right => return Some((from + 1).min(last)),
+            Step::First => return Some(0),
+            Step::Last => return Some(last),
+            Step::Up | Step::PageUp => false,
+            Step::Down | Step::PageDown => true,
+        };
+        // The last row starting at or before the item: its tile row, as a
+        // month's header shares its first item.
+        let current = self
+            .rows
+            .partition_point(|row| row.first <= from)
+            .checked_sub(1)?;
+        let row = &self.rows[current];
+        let is_tiles = |index: &usize| self.rows[*index].kind == RowKind::Tiles;
+        let next = if forward {
+            (current + 1..self.rows.len()).find(is_tiles)
+        } else {
+            (0..current).rev().find(is_tiles)
+        };
+        let Some(next) = next else {
+            return Some(from);
+        };
+        let target = match step {
+            Step::PageDown => {
+                // The furthest tile row within a page.
+                let landed = self.row_index_at(row.y + page)?;
+                (next..=landed).rev().find(is_tiles).unwrap_or(next)
+            }
+            Step::PageUp => {
+                let landed = self.rows.partition_point(|above| above.y < row.y - page);
+                (landed..=next).find(is_tiles).unwrap_or(next)
+            }
+            _ => next,
+        };
+        let middle = |rect: Rect| rect.x + rect.width / 2.0;
+        let x = self
+            .tiles(row, aspects)
+            .find(|(item, _)| *item == from)
+            .map(|(_, rect)| middle(rect))?;
+        self.tiles(&self.rows[target], aspects)
+            .min_by(|(_, a), (_, b)| (middle(*a) - x).abs().total_cmp(&(middle(*b) - x).abs()))
+            .map(|(item, _)| item)
     }
 
     /// The items whose tiles `band` touches, in order.
@@ -744,6 +814,55 @@ mod tests {
         // The gap between tiles, and the header, hold no tile.
         assert_eq!(layout.item_at(101.5, tile_top + 10.0, &aspects), None);
         assert_eq!(layout.item_at(10.0, 60.0, &aspects), None);
+    }
+
+    #[test]
+    fn keyboard_steps_follow_the_order_and_the_rows() {
+        // Two months: 7 squares then 5, in rows of 3 cells of 100.
+        let mut items = vec![item(2026, 12, 1, 1.0, false); 7];
+        items.extend(vec![item(2026, 11, 1, 1.0, false); 5]);
+        let sections = Grouping::Month.sections(&items);
+        let aspects = vec![1.0; 12];
+        for style in [TileStyle::Square, TileStyle::Whole, TileStyle::Mosaic] {
+            let layout = Layout::new(&sections, &aspects, params(306.0, 100.0, style));
+            assert_eq!(
+                tile_rows(&layout),
+                [(0, 3), (3, 3), (6, 1), (7, 3), (10, 2)]
+            );
+            let step = |from, step| layout.step_from(from, step, 250.0, &aspects);
+            // Left and right, across rows and months, stopping at the ends.
+            assert_eq!(step(2, Step::Right), Some(3));
+            assert_eq!(step(7, Step::Left), Some(6));
+            assert_eq!(step(0, Step::Left), Some(0));
+            assert_eq!(step(11, Step::Right), Some(11));
+            assert_eq!(step(5, Step::First), Some(0));
+            assert_eq!(step(5, Step::Last), Some(11));
+            // Up and down keep the column, or take the nearest tile of a
+            // shorter row, across a month's header.
+            assert_eq!(step(1, Step::Down), Some(4));
+            assert_eq!(step(5, Step::Down), Some(6));
+            assert_eq!(step(6, Step::Down), Some(7));
+            assert_eq!(step(9, Step::Down), Some(11));
+            assert_eq!(step(8, Step::Up), Some(6));
+            assert_eq!(step(4, Step::Up), Some(1));
+            // No row that way: it stays.
+            assert_eq!(step(1, Step::Up), Some(1));
+            assert_eq!(step(10, Step::Down), Some(10));
+            assert_eq!(step(1, Step::PageUp), Some(1));
+            assert_eq!(step(10, Step::PageDown), Some(10));
+            // A page of 250 is two rows, or one and a month's header; the
+            // ends stop it.
+            assert_eq!(step(1, Step::PageDown), Some(6));
+            assert_eq!(step(4, Step::PageDown), Some(6));
+            assert_eq!(step(8, Step::PageDown), Some(11));
+            assert_eq!(step(11, Step::PageUp), Some(8));
+            assert_eq!(step(5, Step::PageUp), Some(2));
+            // A page smaller than a row still moves by one.
+            assert_eq!(layout.step_from(1, Step::PageDown, 10.0, &aspects), Some(4));
+            assert_eq!(layout.step_from(4, Step::PageUp, 10.0, &aspects), Some(1));
+        }
+        let empty = Layout::new(&[], &[], params(306.0, 100.0, TileStyle::Square));
+        assert_eq!(empty.step_from(0, Step::Right, 250.0, &[]), None);
     }
 
     #[test]

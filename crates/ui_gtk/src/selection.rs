@@ -14,6 +14,7 @@
 //! - Ctrl+click toggles one item: it becomes the anchor.
 //! - Shift+click selects from the anchor to the item; with Ctrl, adds that
 //!   range. The anchor stays, so a second Shift+click redraws the range.
+//!   Shift with a key that moves is a Shift+click where the step lands.
 //! - A month (a run of items) is selected like a range, from its first.
 //! - A rubber band shows what it covers on top of the selection while it
 //!   is dragged, and adds it when released. Without Ctrl, it starts by

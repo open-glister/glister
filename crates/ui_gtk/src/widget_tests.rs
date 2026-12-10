@@ -3495,6 +3495,69 @@ const SHIFT: gdk::ModifierType = gdk::ModifierType::SHIFT_MASK;
 const NONE: gdk::ModifierType = gdk::ModifierType::empty();
 
 #[gtk::test]
+fn shift_with_the_keys_that_move_extends_the_selection_from_its_anchor() {
+    let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(400, 7))));
+    let view = shown_timeline(&root);
+    let widget = view.clone().upcast::<gtk::Widget>();
+    let extend = |key: &str| press_own_shortcut(&widget, key);
+    let range = |range: std::ops::RangeInclusive<usize>| range.collect::<Vec<_>>();
+    // No picture to step from: the key is not the view's.
+    assert!(!extend("<Shift>Right"));
+    assert!(selected(&view).is_empty());
+
+    click(&view, 4, NONE);
+    assert!(extend("<Shift>Right"));
+    assert!(extend("<Shift>Right"));
+    assert_eq!(selected(&view), range(4..=6));
+    // Back towards the anchor shrinks it, and past it grows the other way.
+    assert!(extend("<Shift>Left"));
+    assert_eq!(selected(&view), range(4..=5));
+    for _ in 0..3 {
+        assert!(extend("<Shift>Left"));
+    }
+    assert_eq!(selected(&view), range(2..=4));
+    assert_eq!(tiles_shown_selected(&view), selected(&view));
+    // A row down, from where the last step landed, and up again: to the
+    // nearest picture of that row, which a mosaic's uneven rows decide.
+    assert!(extend("<Shift>Down"));
+    let below = selected(&view);
+    assert!(below.contains(&4) && !below.contains(&2));
+    assert!(extend("<Shift>Up"));
+    assert_ne!(selected(&view), below);
+    assert!(selected(&view).contains(&4));
+
+    // The ends, and the last picture comes into view.
+    let adjustment = view.vadjustment().expect("the view scrolls");
+    assert_eq!(adjustment.value(), 0.0);
+    assert!(extend("<Shift>End"));
+    assert_eq!(selected(&view), range(4..=399));
+    run_for(Duration::from_millis(50));
+    assert!(adjustment.value() > 0.0);
+    assert!(tiles_shown_selected(&view).contains(&399));
+    // A page up shrinks it by more than a row, and shows where it ends.
+    let bottom = adjustment.value();
+    assert!(extend("<Shift>Page_Up"));
+    let page = selected(&view);
+    assert!(page.len() < 390 && page.len() > 1);
+    assert!(extend("<Shift>Up"));
+    assert!(selected(&view).len() < page.len());
+    run_for(Duration::from_millis(50));
+    assert!(adjustment.value() < bottom);
+    assert!(extend("<Shift>Page_Down"));
+    assert!(selected(&view).len() > page.len());
+    assert!(extend("<Shift>Home"));
+    assert_eq!(selected(&view), range(0..=4));
+    run_for(Duration::from_millis(50));
+    assert_eq!(adjustment.value(), 0.0);
+    // A click moves the anchor, and the keys go on from there.
+    click(&view, 9, NONE);
+    assert!(extend("<Shift>Left"));
+    assert_eq!(selected(&view), range(8..=9));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
 fn clicks_select_one_toggle_with_ctrl_and_extend_with_shift() {
     let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(20, 7))));
     let view = shown_timeline(&root);
@@ -3593,6 +3656,19 @@ fn a_months_header_selects_the_month_and_ctrl_adds_it() {
     let mut both = [months[0].clone(), months[1].clone()].concat();
     both.sort_unstable();
     assert_eq!(selected(&view), both);
+    // The keyboard goes on from the month's end, not from the picture
+    // clicked before it.
+    let (header, month) = headers
+        .iter()
+        .zip(&months)
+        .find(|(_, month)| month.len() > 1)
+        .expect("a month of several pictures");
+    click(&view, month[0], NONE);
+    press_header(header, NONE);
+    assert!(press_own_shortcut(view.upcast_ref(), "<Shift>Left"));
+    assert_eq!(selected(&view), month[..month.len() - 1]);
+    assert!(press_own_shortcut(view.upcast_ref(), "<Shift>Right"));
+    assert_eq!(selected(&view), *month);
     window.close();
     run_for(Duration::from_millis(50));
 }

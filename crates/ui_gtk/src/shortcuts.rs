@@ -24,6 +24,8 @@ use std::rc::Rc;
 
 use gtk::{glib, prelude::*};
 
+use crate::layout::Step;
+
 /// What a shortcut does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -40,6 +42,9 @@ pub enum Command {
     Quit,
     Open,
     ContextMenu,
+    /// Shift with a key that moves: the selection grows or shrinks to
+    /// where the step lands.
+    Extend(Step),
     SelectAll,
     SelectNone,
     Copy,
@@ -81,7 +86,7 @@ impl Command {
     pub fn scope(self) -> Scope {
         match self {
             Command::Back => Scope::WindowAfterFocus,
-            Command::Open | Command::ContextMenu => Scope::Timeline,
+            Command::Open | Command::ContextMenu | Command::Extend(_) => Scope::Timeline,
             Command::Previous
             | Command::Next
             | Command::First
@@ -157,6 +162,46 @@ pub const SECTIONS: &[Section] = &[
                 Command::ContextMenu,
                 "The picture's menu",
                 &["Menu", "<Shift>F10"],
+            ),
+            row(
+                Command::Extend(Step::Left),
+                "Extend the selection to the picture before",
+                &["<Shift>Left"],
+            ),
+            row(
+                Command::Extend(Step::Right),
+                "Extend the selection to the picture after",
+                &["<Shift>Right"],
+            ),
+            row(
+                Command::Extend(Step::Up),
+                "Extend the selection by a row, upwards",
+                &["<Shift>Up"],
+            ),
+            row(
+                Command::Extend(Step::Down),
+                "Extend the selection by a row, downwards",
+                &["<Shift>Down"],
+            ),
+            row(
+                Command::Extend(Step::PageUp),
+                "Extend the selection by a page, upwards",
+                &["<Shift>Page_Up"],
+            ),
+            row(
+                Command::Extend(Step::PageDown),
+                "Extend the selection by a page, downwards",
+                &["<Shift>Page_Down"],
+            ),
+            row(
+                Command::Extend(Step::First),
+                "Extend the selection to the first picture",
+                &["<Shift>Home"],
+            ),
+            row(
+                Command::Extend(Step::Last),
+                "Extend the selection to the last picture",
+                &["<Shift>End"],
             ),
             row(Command::SelectAll, "Select all", &["<Control>a"]),
             row(Command::SelectNone, "Select none", &["<Shift><Control>a"]),
