@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! What the crop mode's Auto proposes for a photo (#116), from its pixels
-//! alone, small: one of three answers.
+//! What the crop mode's Auto proposes for a photo (#116, #121), from its
+//! pixels alone, small: one of three answers.
 //!
 //! - A scanned print: one sheet lying on a scanner's plain bed. Its
-//!   paper's edges give the crop and the angle that levels them
-//!   ([`print`]).
+//!   picture's sides give the angle that levels them and the crop, taken
+//!   a little inside them: neither the bed nor the paper's own plain
+//!   border shows ([`print`]).
 //! - Any other photo: an angle alone, when the edges of what it shows
 //!   agree on one across the picture ([`scene`]). No crop is proposed.
 //! - Nothing, when neither is clear: a wrong proposal costs more than
 //!   none.
 //!
-//! The rules and their thresholds are those of the research for #116
-//! (the issue's handoff), which measured them on synthetic prints and on
-//! the York Urban photos.
+//! The scene's rule and its thresholds are those of the research for
+//! #116 (the issue's handoff), which measured them on the York Urban
+//! photos. The print's were measured for #121 on pictures laid on
+//! synthetic beds: even or not, with the sheet's shadow, dust, a lid's
+//! shadow, a border or none, and a print running off the scan.
 
 use crate::{MAX_STRAIGHTEN, RgbImage};
 
@@ -23,8 +26,9 @@ use crate::{MAX_STRAIGHTEN, RgbImage};
 pub struct Framing {
     /// The straightening, in degrees clockwise.
     pub degrees: f64,
-    /// A scanned print's four corners, in order around, in the picture's
-    /// pixels before it is straightened; `None` for an angle alone.
+    /// The four corners of a scanned print's picture, in order around, in
+    /// the scan's pixels before it is straightened; `None` for an angle
+    /// alone.
     pub print: Option<[(f64, f64); 4]>,
 }
 
@@ -72,6 +76,14 @@ impl Grey {
         x == 0 || y == 0 || x == self.width - 1 || y == self.height - 1
     }
 
+    /// The centre of the pixel `at`.
+    fn centre(&self, at: usize) -> (f64, f64) {
+        (
+            (at % self.width) as f64 + 0.5,
+            (at / self.width) as f64 + 0.5,
+        )
+    }
+
     /// The four neighbours of the pixel `at`.
     fn neighbours(&self, at: usize) -> impl Iterator<Item = usize> {
         let (x, y) = (at % self.width, at / self.width);
@@ -86,127 +98,409 @@ impl Grey {
     }
 }
 
-/// How far from the bed's intensity most of the picture's rim may be,
-/// and how far a pixel must be not to be bed.
-const BED_SPREAD: u8 = 10;
-const NOT_BED: u8 = 12;
-/// The share of the picture a print covers at least, and the share of
-/// its fitted rectangle it fills at least.
-const PRINT_SHARE: f64 = 0.04;
-const PRINT_FILLS: f64 = 0.97;
-/// The step between the angles tried for a print's edges, in degrees:
-/// the crop mode's.
+/// The share of the rim that must be ground, and how far from the
+/// ground's intensity it may be: a lid's shadow along one side of a scan
+/// is not ground.
+const RIM_GROUND: f64 = 0.6;
+const GROUND_SPREAD: u8 = 10;
+/// How far from the ground's intensity a pixel of it may be: as far as
+/// this share of the rim is, and a margin, but no further than the last.
+/// An even bed is told from a pale sky by little.
+const RIM_SPREAD: f64 = 0.9;
+const GROUND_MARGIN: u8 = 4;
+const NOT_GROUND: u8 = 12;
+/// How far a mark reaches from its middle, in pixels, when too thin to
+/// count: a sheet's shadow on the bed, dust and scratches.
+const THIN: usize = 2;
+/// The share of the region a sheet covers at least, the share of its
+/// rectangle it fills at least, and the share of it that may lie past
+/// that rectangle.
+const SHEET_SHARE: f64 = 0.04;
+const SHEET_FILLS: f64 = 0.85;
+const SHEET_SPILLS: f64 = 0.03;
+/// The step between the angles tried for a sheet's sides, in degrees:
+/// the crop mode's. They are tried a degree apart first.
 const ANGLE_STEP: f64 = 0.1;
+const COARSE: i32 = 10;
+/// How far inside the sides found the rectangle is taken, in pixels: the
+/// pixels along a side are part ground, and a crop shows no border.
+const INSIDE: f64 = 1.5;
+/// The share of its paper a picture covers at least: a border is narrow.
+/// What covers less is a part of the picture, as a window in a dark wall.
+const PICTURE_SHARE: f64 = 0.6;
+/// How many of a sheet's sides may run off the region: a print pushed
+/// into the scanner's corner does by two. What does by three is a part
+/// of the picture, as the land under a white sky.
+const SIDES_OFF: usize = 2;
 
-/// A scanned print: the picture's rim is a plain bed, and what is not
-/// bed is one rectangle clear of the rim. Its angle is the one at which
-/// the box around its outline is smallest.
+/// The sine and cosine of `step` angle steps.
+fn turn(step: i32) -> (f64, f64) {
+    (f64::from(step) * ANGLE_STEP).to_radians().sin_cos()
+}
+
+/// A rectangle in the picture: in axes turned by `step` angle steps,
+/// from `low` to `high`, along then across.
+#[derive(Clone, Copy)]
+struct Sheet {
+    step: i32,
+    /// The sine and cosine of its angle.
+    turn: (f64, f64),
+    low: (f64, f64),
+    high: (f64, f64),
+}
+
+impl Sheet {
+    fn new(step: i32, low: (f64, f64), high: (f64, f64)) -> Self {
+        Self {
+            step,
+            turn: turn(step),
+            low,
+            high,
+        }
+    }
+
+    /// `point` of the picture, in its axes.
+    fn turned(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        let (sin, cos) = self.turn;
+        (x * cos + y * sin, y * cos - x * sin)
+    }
+
+    /// Its corners in the picture, in order around.
+    fn corners(&self) -> [(f64, f64); 4] {
+        let (sin, cos) = self.turn;
+        let corner =
+            |along: f64, across: f64| (along * cos - across * sin, along * sin + across * cos);
+        [
+            corner(self.low.0, self.low.1),
+            corner(self.high.0, self.low.1),
+            corner(self.high.0, self.high.1),
+            corner(self.low.0, self.high.1),
+        ]
+    }
+
+    /// `amount` smaller on every side.
+    fn shrunk(&self, amount: f64) -> Self {
+        Self {
+            low: (self.low.0 + amount, self.low.1 + amount),
+            high: (self.high.0 - amount, self.high.1 - amount),
+            ..*self
+        }
+    }
+
+    fn size(&self) -> f64 {
+        (self.high.0 - self.low.0) * (self.high.1 - self.low.1)
+    }
+
+    /// Whether `point`, in its axes, is in it.
+    fn holds(&self, (along, across): (f64, f64)) -> bool {
+        along >= self.low.0 && along <= self.high.0 && across >= self.low.1 && across <= self.high.1
+    }
+}
+
+/// A scanned print: a sheet on the scanner's plain bed, and the picture
+/// on that sheet when the paper has a plain border of its own. The crop
+/// is the picture, without bed or border, at the angle of its sides.
 fn print(grey: &Grey) -> Option<Framing> {
+    let scan = Sheet::new(0, (0.0, 0.0), (grey.width as f64, grey.height as f64));
+    let paper = sheet(grey, &scan)?;
+    // Clear of the marks along the paper's sides, as its shadow.
+    let picture = sheet(grey, &paper.shrunk(THIN as f64))
+        .filter(|picture| picture.size() >= PICTURE_SHARE * paper.size())
+        .unwrap_or(paper);
+    Some(Framing {
+        // The sides run at the angle found: turned back by it.
+        degrees: -f64::from(picture.step) * ANGLE_STEP,
+        print: Some(picture.corners()),
+    })
+}
+
+/// The one rectangle lying on the plain ground of `region`: the region's
+/// rim gives the ground, what the ground does not reach from the rim
+/// lies on it, and the largest such thing is a sheet when it fills a
+/// rectangle. Its angle is the one at which its rows and columns are
+/// fullest. The rectangle is taken within the region, and a little
+/// inside its sides.
+fn sheet(grey: &Grey, region: &Sheet) -> Option<Sheet> {
     let (width, height) = (grey.width, grey.height);
-    // The bed: the median of the rim, which nearly all of it is close to.
-    let rim: Vec<u8> = (0..width * height)
-        .filter(|at| grey.on_frame(*at))
-        .map(|at| grey.pixels[at])
+    let inside: Vec<bool> = (0..width * height)
+        .map(|at| region.holds(region.turned(grey.centre(at))))
         .collect();
-    let share_of = |mut values: Vec<u8>, share: f64| {
-        values.sort_unstable();
-        values[((values.len() - 1) as f64 * share) as usize]
-    };
-    let bed = share_of(rim.clone(), 0.5);
-    let spread = share_of(rim.iter().map(|value| value.abs_diff(bed)).collect(), 0.95);
-    if spread > BED_SPREAD {
+    let on_rim = |at: usize| grey.on_frame(at) || grey.neighbours(at).any(|next| !inside[next]);
+    let rim: Vec<usize> = (0..width * height)
+        .filter(|at| inside[*at] && on_rim(*at))
+        .collect();
+    if rim.is_empty() {
         return None;
     }
-    let is_bed = |at: usize| grey.pixels[at].abs_diff(bed) <= NOT_BED;
+    // The ground: the median of the rim, which most of it is close to. A
+    // pixel is ground when as close to it as nearly all of the rim, and
+    // a little more.
+    let mut tones: Vec<u8> = rim.iter().map(|at| grey.pixels[*at]).collect();
+    tones.sort_unstable();
+    let ground = tones[tones.len() / 2];
+    let mut spreads: Vec<u8> = tones.iter().map(|tone| tone.abs_diff(ground)).collect();
+    spreads.sort_unstable();
+    let spread_of = |share: f64| spreads[((spreads.len() - 1) as f64 * share) as usize];
+    if spread_of(RIM_GROUND) > GROUND_SPREAD {
+        return None;
+    }
+    let near = spread_of(RIM_SPREAD)
+        .saturating_add(GROUND_MARGIN)
+        .min(NOT_GROUND);
 
-    // The bed reached from the rim; what is left is on it, holes filled.
-    let mut outside = vec![false; width * height];
-    let mut reached: Vec<usize> = (0..width * height)
-        .filter(|at| grey.on_frame(*at) && is_bed(*at))
+    // What is not ground, without its thin marks: worn away, then grown
+    // back.
+    let marks: Vec<bool> = (0..width * height)
+        .map(|at| inside[at] && grey.pixels[at].abs_diff(ground) > near)
         .collect();
+    let marks = grown(&grown(&marks, width, false), width, true);
+
+    // The ground reached from the rim; what is left lies on it, holes
+    // filled.
+    let mut outside: Vec<bool> = inside.iter().map(|inside| !inside).collect();
+    let mut reached: Vec<usize> = rim.into_iter().filter(|at| !marks[*at]).collect();
     for at in &reached {
         outside[*at] = true;
     }
     while let Some(at) = reached.pop() {
         for next in grey.neighbours(at) {
-            if !outside[next] && is_bed(next) {
+            if !outside[next] && !marks[next] {
                 outside[next] = true;
                 reached.push(next);
             }
         }
     }
 
-    // One large thing on the bed, clear of the rim: its outline.
-    let mut seen = outside.clone();
-    let mut outline: Option<(usize, Vec<(f64, f64)>)> = None;
+    // The largest thing on the ground. Another as large makes two prints,
+    // unless it runs off the region, as a lid's shadow does.
+    let large = SHEET_SHARE * inside.iter().filter(|inside| **inside).count() as f64;
+    let mut seen = outside;
+    let mut largest: (Vec<usize>, bool) = (Vec::new(), false);
     for start in 0..width * height {
         if seen[start] {
             continue;
         }
         seen[start] = true;
-        let (mut area, mut touches, mut edge) = (0, false, Vec::new());
-        let mut stack = vec![start];
-        while let Some(at) = stack.pop() {
-            area += 1;
-            touches |= grey.on_frame(at);
-            if grey.neighbours(at).any(|next| outside[next]) {
-                edge.push(((at % width) as f64 + 0.5, (at / width) as f64 + 0.5));
-            }
+        let (mut thing, mut next_up, mut runs_off) = (vec![start], 0, false);
+        while next_up < thing.len() {
+            let at = thing[next_up];
+            next_up += 1;
+            runs_off |= on_rim(at);
             for next in grey.neighbours(at) {
                 if !seen[next] {
                     seen[next] = true;
-                    stack.push(next);
+                    thing.push(next);
                 }
             }
         }
-        if area as f64 >= PRINT_SHARE * (width * height) as f64 {
-            if touches || outline.is_some() {
-                return None;
-            }
-            outline = Some((area, edge));
+        let smaller = if thing.len() > largest.0.len() {
+            std::mem::replace(&mut largest, (thing, runs_off))
+        } else {
+            (thing, runs_off)
+        };
+        if !smaller.1 && smaller.0.len() as f64 >= large {
+            return None;
         }
     }
-    let (area, outline) = outline?;
+    let points: Vec<(f64, f64)> = largest.0.iter().map(|at| grey.centre(*at)).collect();
+    if (points.len() as f64) < large {
+        return None;
+    }
+    let mut thing = vec![false; width * height];
+    for at in largest.0 {
+        thing[at] = true;
+    }
+    let (rows, columns) = (
+        runs(height, width, |row, x| thing[row * width + x]),
+        runs(width, height, |column, y| thing[y * width + column]),
+    );
 
-    // The box around the outline, in axes turned by each angle.
+    // How full the thing's rows and columns are, in axes turned by each
+    // angle: fullest along a rectangle's sides.
     let steps = (MAX_STRAIGHTEN / ANGLE_STEP).round() as i32;
-    let boxed = |step: i32| {
-        let (sin, cos) = (f64::from(step) * ANGLE_STEP).to_radians().sin_cos();
-        let mut low = (f64::INFINITY, f64::INFINITY);
-        let mut high = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for (x, y) in &outline {
-            let (along, across) = (x * cos + y * sin, y * cos - x * sin);
-            low = (low.0.min(along), low.1.min(across));
-            high = (high.0.max(along), high.1.max(across));
-        }
-        (low, high, sin, cos)
+    let fullest = |candidates: &mut dyn Iterator<Item = i32>| {
+        candidates
+            .map(|step| {
+                let (along, across) = profiles(&rows, &columns, step);
+                (step, along.fullness() + across.fullness())
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(step, _)| step)
     };
-    let size = |step: i32| {
-        let (low, high, ..) = boxed(step);
-        (high.0 - low.0) * (high.1 - low.1)
-    };
-    let step = (-steps..=steps).min_by(|a, b| size(*a).total_cmp(&size(*b)))?;
-    // Smallest at the widest angle tried: turned further than that.
+    let coarse = fullest(&mut (-steps..=steps).step_by(COARSE as usize))?;
+    let around = (coarse - COARSE + 1).max(-steps)..=(coarse + COARSE - 1).min(steps);
+    let step = fullest(&mut around.into_iter())?;
+    // Fullest at the widest angle tried: turned further than that.
     if step.abs() == steps {
         return None;
     }
-    let (low, high, sin, cos) = boxed(step);
-    // From the outline's pixel centres to their outer edges.
-    let (low, high) = ((low.0 - 0.5, low.1 - 0.5), (high.0 + 0.5, high.1 + 0.5));
-    if (area as f64) < PRINT_FILLS * (high.0 - low.0) * (high.1 - low.1) {
+
+    // Its sides: its outermost columns, then rows, at least half as full
+    // as its fullest.
+    let (along, across) = profiles(&rows, &columns, step);
+    let (left, right) = along.sides()?;
+    let (top, bottom) = across.sides()?;
+    let mut found = Sheet::new(step, (left, top), (right, bottom));
+    let within = points
+        .iter()
+        .filter(|point| found.holds(found.turned(**point)))
+        .count() as f64;
+    let size = (right - left) * (bottom - top);
+    if size < large
+        || within < SHEET_FILLS * size
+        || points.len() as f64 - within > SHEET_SPILLS * size
+    {
         return None;
     }
-    let corner = |along: f64, across: f64| (along * cos - across * sin, along * sin + across * cos);
-    Some(Framing {
-        // The paper's edges run at the angle found: turned back by it.
-        degrees: -f64::from(step) * ANGLE_STEP,
-        print: Some([
-            corner(low.0, low.1),
-            corner(high.0, low.1),
-            corner(high.0, high.1),
-            corner(low.0, high.1),
-        ]),
-    })
+
+    // Within the region: a side with a corner at the region's edge or
+    // past it is moved in until it is not.
+    let room = region.shrunk(1.0);
+    let mut moved = [false; 4];
+    loop {
+        let mut off = [false; 4];
+        for (index, corner) in found.corners().into_iter().enumerate() {
+            let (along, across) = region.turned(corner);
+            // The corners go around from the first of each side.
+            let (side, level) = (if index % 3 == 0 { 0 } else { 1 }, 2 + index / 2);
+            off[side] |= along < room.low.0 || along > room.high.0;
+            off[level] |= across < room.low.1 || across > room.high.1;
+        }
+        if off == [false; 4] {
+            break;
+        }
+        for (index, off) in off.into_iter().enumerate() {
+            if off {
+                moved[index] = true;
+                match index {
+                    0 => found.low.0 += 0.5,
+                    1 => found.high.0 -= 0.5,
+                    2 => found.low.1 += 0.5,
+                    _ => found.high.1 -= 0.5,
+                }
+            }
+        }
+        let size = (found.high.0 - found.low.0) * (found.high.1 - found.low.1);
+        if found.high.0 <= found.low.0 || found.high.1 <= found.low.1 || size < large {
+            return None;
+        }
+    }
+    (moved.into_iter().filter(|moved| *moved).count() <= SIDES_OFF).then(|| found.shrunk(INSIDE))
+}
+
+/// `mask` with `value` grown [`THIN`] pixels each way.
+fn grown(mask: &[bool], width: usize, value: bool) -> Vec<bool> {
+    let height = mask.len() / width;
+    let grown = |near: bool| if near { value } else { !value };
+    let along: Vec<bool> = (0..mask.len())
+        .map(|at| {
+            let (x, row) = (at % width, at - at % width);
+            let near = &mask[row + x.saturating_sub(THIN)..row + (x + THIN + 1).min(width)];
+            grown(near.contains(&value))
+        })
+        .collect();
+    (0..mask.len())
+        .map(|at| {
+            let (x, y) = (at % width, at / width);
+            let mut near = y.saturating_sub(THIN)..(y + THIN + 1).min(height);
+            grown(near.any(|y| along[y * width + x] == value))
+        })
+        .collect()
+}
+
+/// The pixels `from` to `to`, the last left out, of the row or column
+/// `line` of the picture.
+struct Run {
+    line: usize,
+    from: usize,
+    to: usize,
+}
+
+/// The runs of pixels `marked` in each of `lines` rows or columns
+/// `length` long.
+fn runs(lines: usize, length: usize, marked: impl Fn(usize, usize) -> bool) -> Vec<Run> {
+    let mut runs = Vec::new();
+    for line in 0..lines {
+        let mut from = None;
+        for at in 0..=length {
+            if at < length && marked(line, at) {
+                from.get_or_insert(at);
+            } else if let Some(from) = from.take() {
+                runs.push(Run { line, from, to: at });
+            }
+        }
+    }
+    runs
+}
+
+/// How many of a thing's pixels lie in each row or column of turned
+/// axes, a pixel wide, the first starting at `start`.
+struct Profile {
+    start: f64,
+    counts: Vec<f64>,
+}
+
+impl Profile {
+    /// The profile of `spans`: each lays its pixels (the third number)
+    /// evenly from its first number to its second.
+    fn of(spans: &[(f64, f64, f64)]) -> Self {
+        let start = spans
+            .iter()
+            .map(|span| span.0)
+            .fold(f64::INFINITY, f64::min);
+        let end = spans.iter().map(|span| span.1).fold(start, f64::max);
+        let mut counts = vec![0.0; (end - start) as usize + 1];
+        for (low, high, pixels) in spans {
+            let (low, high) = (low - start, high - start);
+            let each = pixels / (high - low);
+            for row in low as usize..=(high as usize).min(counts.len() - 1) {
+                let covered = high.min(row as f64 + 1.0) - low.max(row as f64);
+                counts[row] += each * covered;
+            }
+        }
+        Self { start, counts }
+    }
+
+    /// How full its rows are: the sum of their squares, which the same
+    /// pixels in fewer rows make larger.
+    fn fullness(&self) -> f64 {
+        self.counts.iter().map(|count| count * count).sum()
+    }
+
+    /// Its first and last rows at least half as full as the fullest:
+    /// where the first starts and the last ends.
+    fn sides(&self) -> Option<(f64, f64)> {
+        let half = self.counts.iter().copied().fold(0.0, f64::max) / 2.0;
+        let full = |count: &f64| *count >= half && half > 0.0;
+        let first = self.counts.iter().position(full)?;
+        let last = self.counts.iter().rposition(full)?;
+        Some((self.start + first as f64, self.start + last as f64 + 1.0))
+    }
+}
+
+/// The profiles of a thing along, then across, axes turned by `step`
+/// angle steps, from its runs in the picture's `rows` and `columns`. A
+/// run of a row lies across the turned rows it slopes through, and is as
+/// thick as a pixel; so does a run of a column along.
+fn profiles(rows: &[Run], columns: &[Run], step: i32) -> (Profile, Profile) {
+    let (sin, cos) = turn(step);
+    let spans = |runs: &[Run], slope: f64| -> Vec<(f64, f64, f64)> {
+        runs.iter()
+            .map(|run| {
+                let level = (run.line as f64 + 0.5) * cos;
+                let (from, to) = (run.from as f64 * slope, run.to as f64 * slope);
+                (
+                    level + from.min(to) - cos / 2.0,
+                    level + from.max(to) + cos / 2.0,
+                    (run.to - run.from) as f64,
+                )
+            })
+            .collect()
+    };
+    (
+        Profile::of(&spans(columns, sin)),
+        Profile::of(&spans(rows, -sin)),
+    )
 }
 
 /// The width of a bin of edge angles, in degrees, and how many hold the
@@ -392,15 +686,26 @@ mod tests {
 
     const PAPER: (f64, f64) = (320.0, 224.0);
     const PAPER_CENTRE: (f64, f64) = (271.0, 190.0);
+    /// The paper's border around its picture.
+    const BORDER: f64 = 20.0;
 
-    /// A 320 × 224 print with a 20 px rim around its picture, off the
-    /// centre of a 512 × 384 scan, turned by `degrees`.
-    fn scan(degrees: f64, paper: f64, bed: f64) -> RgbImage {
+    /// A 320 × 224 print with a 20 px border around its picture, off the
+    /// centre of a 512 × 384 scan, turned by `degrees`; `marked` gives
+    /// the intensity of what else the scan shows at a point: of the
+    /// scan, then of the paper's own axes.
+    fn marked_scan(
+        degrees: f64,
+        paper: f64,
+        bed: f64,
+        marked: impl Fn((f64, f64), (f64, f64)) -> Option<f64>,
+    ) -> RgbImage {
         picture(512, 384, |x, y| {
             let (u, v) = turned(degrees, PAPER_CENTRE, (x, y));
-            if u.abs() > PAPER.0 / 2.0 || v.abs() > PAPER.1 / 2.0 {
+            if let Some(mark) = marked((x, y), (u, v)) {
+                mark
+            } else if u.abs() > PAPER.0 / 2.0 || v.abs() > PAPER.1 / 2.0 {
                 bed
-            } else if u.abs() > PAPER.0 / 2.0 - 20.0 || v.abs() > PAPER.1 / 2.0 - 20.0 {
+            } else if u.abs() > PAPER.0 / 2.0 - BORDER || v.abs() > PAPER.1 / 2.0 - BORDER {
                 paper
             } else {
                 85.0 + 35.0 * (0.05 * u).sin() * (0.07 * v).cos()
@@ -408,28 +713,118 @@ mod tests {
         })
     }
 
+    fn scan(degrees: f64, paper: f64, bed: f64) -> RgbImage {
+        marked_scan(degrees, paper, bed, |_, _| None)
+    }
+
+    /// Checks that `framing` levels the print turned by `degrees` and
+    /// crops it to its picture: no corner past the picture's, none more
+    /// than three pixels inside them.
+    fn assert_picture(framing: Option<Framing>, degrees: f64, case: &str) {
+        let found = framing.and_then(|framing| Some((framing.degrees, framing.print?)));
+        assert!(found.is_some(), "{case} at {degrees}: {framing:?}");
+        let (levelled, corners) = found.expect("checked above");
+        assert!(
+            (levelled + degrees).abs() < 0.25,
+            "{case} at {degrees}: {levelled}"
+        );
+        for (x, y) in corners {
+            let (u, v) = turned(degrees, PAPER_CENTRE, (x, y));
+            let inside = (
+                PAPER.0 / 2.0 - BORDER - u.abs(),
+                PAPER.1 / 2.0 - BORDER - v.abs(),
+            );
+            assert!(
+                (0.0..3.0).contains(&inside.0) && (0.0..3.0).contains(&inside.1),
+                "{case} at {degrees}: corner {x} {y}, {inside:?} inside"
+            );
+        }
+    }
+
+    const ANGLES: [f64; 7] = [-12.0, -5.0, -1.0, 0.0, 1.0, 5.0, 12.0];
+
     #[test]
-    fn a_scanned_print_is_cropped_to_its_paper_and_levelled() {
-        for (paper, bed) in [(180.0, 238.0), (180.0, 25.0)] {
-            for degrees in [-12.0, -5.0, -1.0, 0.0, 1.0, 5.0, 12.0] {
-                let framing = auto_framing(&scan(degrees, paper, bed)).expect("a print");
-                assert!(
-                    (framing.degrees + degrees).abs() < 0.11,
-                    "{degrees} on {bed}: {}",
-                    framing.degrees
+    fn a_scanned_print_is_cropped_to_its_picture_without_border_and_levelled() {
+        // A grey border on a light bed and on a dark one, a white border
+        // on a dark bed, and a border the bed's own colour.
+        for (paper, bed) in [(180.0, 238.0), (180.0, 25.0), (250.0, 25.0), (238.0, 238.0)] {
+            for degrees in ANGLES {
+                assert_picture(
+                    auto_framing(&scan(degrees, paper, bed)),
+                    degrees,
+                    &format!("{paper} on {bed}"),
                 );
-                // Each corner found is a corner of the paper, within two
-                // pixels.
-                let corners = framing.print.expect("its corners");
-                for (x, y) in corners {
-                    let (u, v) = turned(degrees, PAPER_CENTRE, (x, y));
-                    assert!(
-                        (u.abs() - PAPER.0 / 2.0).abs() < 2.0
-                            && (v.abs() - PAPER.1 / 2.0).abs() < 2.0,
-                        "{degrees} on {bed}: corner {x} {y}"
-                    );
-                }
             }
+        }
+    }
+
+    #[test]
+    fn thin_marks_on_the_bed_do_not_move_the_crop() {
+        for degrees in ANGLES {
+            // The sheet's shadow past two of its sides, a scratch across
+            // the bed, and the lid's shadow along the scan's left side.
+            let marked = marked_scan(degrees, 244.0, 238.0, |(x, y), (u, v)| {
+                let past = (u - PAPER.0 / 2.0, v - PAPER.1 / 2.0);
+                let shadow = (0.0..2.0).contains(&past.0) && past.1 < 2.0
+                    || (0.0..2.0).contains(&past.1) && past.0 < 2.0;
+                let scratch = (x + 2.0 * y - 700.0).abs() < 1.0 && y > 330.0;
+                if x < 14.0 {
+                    Some(150.0 + 6.0 * x)
+                } else {
+                    (shadow && u.abs() < 170.0 && v.abs() < 120.0 || scratch).then_some(150.0)
+                }
+            });
+            assert_picture(auto_framing(&marked), degrees, "marked");
+        }
+    }
+
+    #[test]
+    fn a_picture_as_pale_as_the_bed_along_a_side_is_still_found() {
+        for degrees in ANGLES {
+            // A sky as pale as the bed, over a third of the picture's top.
+            let pale = marked_scan(degrees, 238.0, 238.0, |_, (u, v)| {
+                (u > 20.0 && u < 20.0 + 86.0 && v < -30.0 && v > -PAPER.1 / 2.0).then_some(238.0)
+            });
+            assert_picture(auto_framing(&pale), degrees, "pale");
+        }
+    }
+
+    #[test]
+    fn a_light_part_of_a_dark_picture_is_not_taken_for_the_picture() {
+        for degrees in [-5.0, 0.0, 5.0] {
+            // A window in a dark wall, on a print without a border.
+            let window = marked_scan(degrees, 238.0, 238.0, |_, (u, v)| {
+                let wall = u.abs() < PAPER.0 / 2.0 - BORDER && v.abs() < PAPER.1 / 2.0 - BORDER;
+                wall.then_some(if u.abs() < 60.0 && v.abs() < 40.0 {
+                    200.0
+                } else {
+                    60.0
+                })
+            });
+            assert_picture(auto_framing(&window), degrees, "window");
+        }
+    }
+
+    #[test]
+    fn a_print_running_off_the_scan_is_cropped_to_what_the_scan_shows() {
+        let off = picture(512, 384, |x, y| {
+            let (u, v) = turned(4.0, (400.0, 190.0), (x, y));
+            if u.abs() < 160.0 && v.abs() < 110.0 {
+                85.0 + 35.0 * (0.05 * u).sin() * (0.07 * v).cos()
+            } else {
+                238.0
+            }
+        });
+        let framing = auto_framing(&off).expect("a print");
+        assert!((framing.degrees + 4.0).abs() < 0.25, "{}", framing.degrees);
+        for (x, y) in framing.print.expect("its corners") {
+            // In the scan, and in the print.
+            assert!((0.0..512.0).contains(&x) && (0.0..384.0).contains(&y));
+            let (u, v) = turned(4.0, (400.0, 190.0), (x, y));
+            assert!(
+                u > -160.0 && (0.0..3.0).contains(&(110.0 - v.abs())),
+                "{u} {v}"
+            );
         }
     }
 
@@ -437,15 +832,6 @@ mod tests {
     fn what_is_not_one_print_on_a_plain_bed_is_not_cropped() {
         // Turned further than a straightening goes.
         assert_eq!(auto_framing(&scan(25.0, 180.0, 238.0)), None);
-        // A print running off the scan.
-        let off = picture(512, 384, |x, y| {
-            if x > 200.0 && y > 100.0 && y < 300.0 {
-                90.0
-            } else {
-                238.0
-            }
-        });
-        assert_eq!(auto_framing(&off).and_then(|framing| framing.print), None);
         // Two prints.
         let two = picture(512, 384, |x, y| {
             let inside = |left: f64| x > left && x < left + 150.0 && y > 80.0 && y < 300.0;
@@ -470,6 +856,15 @@ mod tests {
             128.0 + 100.0 * (0.9 * x).sin() * (0.8 * y).cos()
         });
         assert_eq!(auto_framing(&busy).and_then(|framing| framing.print), None);
+        // The land under a white sky, which three sides of it run off.
+        let land = picture(512, 384, |x, y| {
+            if y > 290.0 + 8.0 * (0.02 * x).sin() {
+                80.0 + 30.0 * (0.11 * x).sin() * (0.13 * y).cos()
+            } else {
+                250.0
+            }
+        });
+        assert_eq!(auto_framing(&land).and_then(|framing| framing.print), None);
     }
 
     /// A wall of windows over a ground of uneven tone, turned by

@@ -2422,6 +2422,49 @@
   (the viewer's header hides after its second before the test reads its title), on the
   parent commit too; it passes in the gate.
 
+- 2026-12-10: Auto crops a scanned print to its picture, without border, and levels it
+  (#121, `crates/edits/src/framing.rs`, `crop_mode.rs`, `shortcuts.rs`). The print's rule of
+  #116 asked too much of a scan (a bed even to 10 levels all around, a print clear of the
+  scan's sides and filling its box to 97 %) and stopped at the paper, border included. The
+  new one (`sheet`) reads the ground from the rim of a region (60 % of it must agree, so a
+  lid's shadow along one side passes), takes as ground what is as close to it as the rim
+  itself is (an even bed is then told from a pale sky), drops marks thinner than 5 px
+  (the sheet's shadow, dust, scratches), and keeps the largest thing the ground does not
+  reach. Its angle is the one at which its rows and columns are fullest (from its runs of
+  pixels, a degree apart then by tenths); its sides are its outermost rows and columns at
+  least half full; it must fill that rectangle to 85 % with 3 % past it at most. A side
+  past the scan is moved in (two at most: three is the land under a white sky), and the
+  rectangle is taken 1.5 px inside its sides, of the 640 read: no bed shows. The same rule
+  then runs once more within the paper, whose plain border is left out the same way; when
+  the picture cannot be told from the border (a white sky against a white border), the
+  crop stays the paper's. A photo that is no scan keeps #116's rule: an angle alone, and
+  the mode's largest box inside the turned photo.
+  Shift+Ctrl+C runs Auto (`Command::AutoCrop`): in the crop mode it is the button; from
+  the viewer, or the grid with one photo selected, it opens the mode on the proposal, for
+  Enter to store as one step to undo, or Esc to drop. The pair follows the table's
+  (Ctrl+E edits, Shift+Ctrl+E exports); the Auto button's tooltip tells the key.
+  Measured on 180 synthetic scans (20 of the approved demo pictures laid on nine beds,
+  turned -7° to 5.5°, as a scanner's JPEG, read at 640 px) and on the 59 pictures
+  themselves: the rule of #116 found 135 prints and left a border on 47 of them (every
+  print with a border on a dark bed); the new one finds 175, levels them within 0.2°
+  (0.6° for one), leaves a border on 6 (the picture as pale as its border along a side)
+  and cuts into 2 pictures whose own edge is a white band. No picture of the 59 is taken
+  for a print, before or after. The detection alone takes 16 ms on a scan (median; 30 ms
+  at most) against 7 ms before; the landmark `crop auto`, which also scales the stored
+  pixels, reads 82 to 85 ms on a 12 MP scan and 195 ms on a 50 MP one (release, on AC,
+  `power-saver`, load average 5 with other jobs running: not budget numbers). Seen in the
+  release build under Xvfb with the real key (xdotool) on five scratch pictures: three
+  scans on light and dark beds, cropped to their pictures and levelled, one whose picture
+  is half as white as its border, cropped to its paper, and a tilted photo, levelled.
+  Not measured: the scene's rule, which this change leaves as it was, proposed an angle
+  for 12 of the 59 demo pictures turned 4°, and 5 of those angles are more than 2° from it.
+  Review (gpt-6.2-astra, high, one round): fixed, a light part of a dark picture (a
+  window in a wall) was taken for the picture on a print with a thin border or none: the
+  picture must now cover 60 % of its paper. Declined: of two prints, the smaller one
+  lying against the scan's side is ignored and the other cropped (as a lid's shadow is,
+  and the proposal is shown before anything is stored); Enter before the photo has
+  opened closes the mode, as it did, and the Auto asked for goes with it.
+
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
    has single 35–64 ms frames at every size: re-measure on AC, then profile the frame drops.

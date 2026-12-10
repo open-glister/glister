@@ -894,6 +894,20 @@ impl Viewer {
         true
     }
 
+    /// Runs the crop mode's Auto, opening the mode on the photo shown
+    /// first if it is not open: whether there was a photo to crop.
+    pub fn auto_crop(self: &Rc<Self>) -> bool {
+        let photo = self.crop_mode.item().is_some()
+            || self
+                .to_rotate()
+                .is_some_and(|item| item.kind == MediaKind::Photo);
+        if !photo || self.state.borrow().slideshow.is_some() || !self.crop_shown() {
+            return false;
+        }
+        self.crop_mode.auto();
+        true
+    }
+
     /// Sets what stores a photo's red-eye fixes, as the red-eye mode
     /// applies them: one step to undo.
     pub fn connect_red_eyes(&self, apply: impl Fn(ItemId, Vec<StoredEye>) + 'static) {

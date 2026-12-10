@@ -11,7 +11,8 @@
 //! photo, whose corners turn with the straightening: changing the angle,
 //! or the ratio, fits the largest box that stays within it. A
 //! rule-of-thirds grid shows while dragging. Auto shows what the editor
-//! proposes from the photo's pixels (#116). Shift + scroll over the photo
+//! proposes from the photo's pixels (#116, #121): its button, and its key,
+//! which also opens the mode on its proposal. Shift + scroll over the photo
 //! moves the straightening's slider a step a notch. Apply and Enter store the
 //! crop as one step to undo; Cancel and Esc leave the photo as it was.
 
@@ -26,6 +27,7 @@ use crate::{
     header::HEADER_HEIGHT,
     notifications::Notifications,
     picture_view::{PictureView, notch_scroller, wheel_notches, whole_notches},
+    shortcuts::{self, Command},
     source::{Crop, CropFrame, FractionRect, ItemId, LocalFuture, PhotoEditor},
 };
 
@@ -335,6 +337,8 @@ struct State {
     rendering: Option<glib::JoinHandle<()>>,
     /// Auto is working out what to propose: the controls wait for it.
     proposing: Option<glib::JoinHandle<()>>,
+    /// Auto was asked for before the photo was open: it runs once it is.
+    auto_asked: bool,
     /// The crop as the library holds it, which Cancel keeps.
     initial: Option<Crop>,
     degrees: f64,
@@ -421,9 +425,10 @@ impl CropMode {
         angle_value.add_css_class("dim-label");
 
         let auto = gtk::Button::with_label("Auto");
-        auto.set_tooltip_text(Some(
-            "Straighten the photo; a scanned print is also cropped to its paper",
-        ));
+        auto.set_tooltip_text(Some(&shortcuts::with_key(
+            "Straighten the photo; a scanned print is also cropped to its picture",
+            Command::AutoCrop,
+        )));
         let reset = gtk::Button::with_label("Reset");
         reset.set_tooltip_text(Some("The whole photo, unturned"));
         let cancel = gtk::Button::with_label("Cancel");
@@ -548,6 +553,9 @@ impl CropMode {
         }
         self.show(crop);
         self.area.grab_focus();
+        if std::mem::take(&mut self.state.borrow_mut().auto_asked) {
+            self.propose();
+        }
     }
 
     /// Shows `crop`: its angle, and its box over the photo straightened
@@ -599,6 +607,23 @@ impl CropMode {
         self.fit_picture();
         self.area.queue_draw();
         self.render();
+    }
+
+    /// Auto, as its key asks for it: now, or once the photo is open. Not
+    /// while it is working already, nor during a drag, which its proposal
+    /// would undo.
+    pub fn auto(self: &Rc<Self>) {
+        {
+            let mut state = self.state.borrow_mut();
+            if state.editor.is_none() {
+                state.auto_asked = state.item.is_some();
+                return;
+            }
+            if state.proposing.is_some() || state.drag.is_some() {
+                return;
+            }
+        }
+        self.propose();
     }
 
     /// Auto: shows what the editor proposes for the photo, for Apply to

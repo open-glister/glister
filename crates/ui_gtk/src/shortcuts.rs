@@ -56,6 +56,7 @@ pub enum Command {
     Favourite,
     AddTag,
     Edit,
+    AutoCrop,
     RotateLeft,
     RotateRight,
     Delete,
@@ -222,6 +223,11 @@ pub const SECTIONS: &[Section] = &[
                 Command::Edit,
                 "Edit the photo, or trim the video",
                 &["<Control>e"],
+            ),
+            row(
+                Command::AutoCrop,
+                "Crop and straighten the photo automatically",
+                &["<Shift><Control>c"],
             ),
             // Shotwell's too.
             row(Command::RotateRight, "Rotate right", &["<Control>r"]),

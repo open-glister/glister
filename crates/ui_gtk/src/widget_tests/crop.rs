@@ -6,7 +6,7 @@
 //! only its title. Apply stores the crop as one step to undo; Cancel, Esc
 //! and an Apply that changes nothing store nothing, and the Edit card, if
 //! open, comes back. Shift and the wheel over the photo move the
-//! straightening's slider.
+//! straightening's slider. Shift+Ctrl+C runs Auto, opening the mode first.
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -286,6 +286,74 @@ fn shift_and_the_wheel_straighten_by_the_sliders_step() {
     assert!((stored[0].1.degrees - 0.2).abs() < 1e-9);
     assert!(press_shortcut(&window, "<Control>z"));
     assert!(label_shown(&root, "Undid: cropped a photo."));
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn the_auto_key_opens_the_mode_on_its_proposal_and_runs_auto_in_it() {
+    const KEY: &str = "<Shift><Control>c";
+    let library = Rc::new(SmallLibrary::new(photos()));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let shown = view.items();
+
+    // Nothing to crop without a selection, nor with several photos.
+    assert!(!press_shortcut(&window, KEY));
+    click(&view, 0, NONE);
+    click(&view, 1, CTRL);
+    assert!(!press_shortcut(&window, KEY));
+    assert!(!viewer_shown(&root));
+
+    // The one photo selected opens in the mode, on what Auto proposes.
+    // Nothing is stored until Apply.
+    click(&view, 1, NONE);
+    assert!(press_shortcut(&window, KEY));
+    run_for(Duration::from_millis(100));
+    assert!(viewer_shown(&root));
+    assert!(label_shown(&root, TITLE));
+    assert_eq!(*library.editors.borrow(), [shown[1].id]);
+    assert_eq!(control::<gtk::Scale>(&root).value(), AUTO_CROP.degrees);
+    assert!(library.crops_stored.borrow().is_empty());
+    assert!(
+        button_labelled(&root, "Auto")
+            .expect("Auto")
+            .tooltip_text()
+            .is_some_and(|text| text.ends_with("(Shift+Ctrl+C)"))
+    );
+
+    // In the mode, the key is its Auto.
+    button_labelled(&root, "Reset")
+        .expect("Reset")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    assert_eq!(control::<gtk::Scale>(&root).value(), 0.0);
+    assert!(press_shortcut(&window, KEY));
+    run_for(Duration::from_millis(100));
+    assert_eq!(control::<gtk::Scale>(&root).value(), AUTO_CROP.degrees);
+    button_labelled(&root, "Apply")
+        .expect("Apply")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    let stored = library.crops_stored.borrow().clone();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].1.degrees, AUTO_CROP.degrees);
+    assert_eq!(
+        stored[0].1.rect.map(|rect| rect.x),
+        AUTO_CROP.rect.map(|rect| rect.x)
+    );
+
+    // From the viewer too; not during a slideshow.
+    assert!(viewer_shown(&root));
+    assert!(press_shortcut(&window, KEY));
+    run_for(Duration::from_millis(100));
+    assert!(label_shown(&root, TITLE));
+    assert_eq!(control::<gtk::Scale>(&root).value(), AUTO_CROP.degrees);
+    press_escape(&window);
+    assert!(!label_shown(&root, TITLE));
+    assert!(press_shortcut(&window, "F5"));
+    assert!(!press_shortcut(&window, KEY));
+    assert!(!label_shown(&root, TITLE));
     window.close();
     run_for(Duration::from_millis(50));
 }

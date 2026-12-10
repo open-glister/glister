@@ -705,9 +705,10 @@ pub trait PhotoEditor {
     /// rendered, as with [`PhotoEditor::preview`].
     fn straightened(&self, degrees: f64) -> LocalFuture<Option<gdk::Texture>>;
     /// What the crop mode's Auto proposes, from the photo's pixels: for a
-    /// scanned print, the angle that levels its paper and the crop to
-    /// it; for another photo, an angle alone (`rect` is `None`) when its
-    /// edges agree on one. `None` when there is nothing to propose.
+    /// scanned print, the angle that levels its picture and the crop to
+    /// it, without the bed or the paper's border; for another photo, an
+    /// angle alone (`rect` is `None`) when its edges agree on one. `None`
+    /// when there is nothing to propose.
     fn auto_crop(&self) -> LocalFuture<Option<Crop>>;
     /// The photo's red-eye fixes, as the library holds them now.
     fn red_eyes(&self) -> Vec<StoredEye>;

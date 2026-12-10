@@ -444,7 +444,7 @@ fn crop_of_framing(
             f64::from(stored.0) / f64::from(read.0.max(1)),
             f64::from(stored.1) / f64::from(read.1.max(1)),
         );
-        // Levelled, the paper's corners pair up along each side.
+        // Levelled, the picture's corners pair up along each side.
         let mut xs = [0.0; 4];
         let mut ys = [0.0; 4];
         for (index, (x, y)) in corners.into_iter().enumerate() {
@@ -854,8 +854,8 @@ mod tests {
                     assert!((got - wanted).abs() <= 1, "{orientation:?} {degrees}");
                 }
             }
-            // On the scan itself, the crop keeps the paper and nothing
-            // of the bed but a sliver along its edges.
+            // On the scan itself, the crop keeps the print, but a sliver
+            // along its sides, and nothing of the bed.
             let half = CropBox::new(
                 (crop.left + 1) / 2,
                 (crop.top + 1) / 2,
@@ -868,14 +868,22 @@ mod tests {
                 ..Edits::default()
             }
             .apply_geometry(scan);
-            assert!(kept.width.abs_diff(400) <= 3, "{degrees}: {}", kept.width);
-            assert!(kept.height.abs_diff(280) <= 3, "{degrees}: {}", kept.height);
+            assert!(
+                (394..=400).contains(&kept.width),
+                "{degrees}: {}",
+                kept.width
+            );
+            assert!(
+                (274..=280).contains(&kept.height),
+                "{degrees}: {}",
+                kept.height
+            );
             let bed = kept
                 .pixels
                 .chunks_exact(3)
                 .filter(|pixel| pixel[0] > 200 || pixel[0] < 20)
                 .count();
-            assert!(bed * 100 < kept.pixels.len() / 3, "{degrees}: {bed}");
+            assert_eq!(bed, 0, "{degrees}");
         }
     }
 

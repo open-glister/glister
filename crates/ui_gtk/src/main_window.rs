@@ -2546,6 +2546,12 @@ impl Navigation {
         }
     }
 
+    /// Opens the crop mode, as [`Self::crop_shown`], with what its Auto
+    /// proposes; in the mode, runs its Auto. Whether there was a photo.
+    fn auto_crop_shown(self: &Rc<Self>) -> bool {
+        (self.viewer.is_open() || self.open_selected(false)) && self.viewer.auto_crop()
+    }
+
     /// Opens the Edit card on the photo the viewer shows, or the trim row
     /// under its video, or closes it; else on the one item selected in
     /// the timeline shown, in the viewer. Whether the item may be edited.
@@ -2864,6 +2870,7 @@ impl Navigation {
                     || self.selection.activate(Action::RemoveFavourite)
             }
             Command::Edit => self.edit_shown(),
+            Command::AutoCrop => self.auto_crop_shown(),
             Command::RotateLeft => self.rotate_shown(Turn::Left),
             Command::RotateRight => self.rotate_shown(Turn::Right),
             Command::AddTag => match viewed {
