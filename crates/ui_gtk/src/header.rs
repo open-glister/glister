@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// The header's height.
-pub const HEADER_HEIGHT: i32 = 50;
+pub const HEADER_HEIGHT: i32 = 56;
 
 /// The tile sizes the slider spans, and its steps.
 pub const TILE_SIZE_MIN: f64 = 72.0;

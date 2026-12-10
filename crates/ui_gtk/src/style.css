@@ -109,6 +109,11 @@ scrubber {
     background-color: @glister_accent_bg_color;
 }
 
+/* Dimmed while it cannot be used: the accent alone would say it can. */
+.glass-header button.suggested-action:disabled {
+    opacity: 0.5;
+}
+
 /* An action that deletes for good, in the theme's error colour. */
 .glass-header button.destructive-action,
 .small-dialog button.destructive-action,
@@ -149,10 +154,11 @@ scrubber {
 }
 
 /* The style switch: a translucent track holding the chosen style as a
-   softer pill of the accent. */
+   softer pill of the accent, with a gap around it that shows it sits in
+   the track. */
 .glass-header .style-switch {
-    padding: 2px;
-    border-radius: 10px;
+    padding: 4px;
+    border-radius: 12px;
     background-color: alpha(@theme_fg_color, 0.08);
 }
 
@@ -165,18 +171,18 @@ scrubber {
 
 /* A view's actions, centred in the header (header_actions.rs), and its
    controls at the right (header.rs): every button exactly as tall as the
-   toggle groups, whose track adds 2px above and below their buttons. Only
+   toggle groups, whose track adds 4px above and below their buttons. Only
    the elements at the left and the menu and window buttons at the right
    keep the theme's size. */
 .header-actions button,
 .view-controls button {
-    min-height: 28px;
+    min-height: 34px;
     padding-top: 0;
     padding-bottom: 0;
 }
 
 .view-controls .style-switch > button {
-    min-height: 24px;
+    min-height: 26px;
     padding-top: 0;
     padding-bottom: 0;
 }
@@ -206,7 +212,7 @@ scrubber {
 /* The search field: glass like the buttons, as tall as the toggle
    groups. */
 .glass-header entry.search {
-    min-height: 28px;
+    min-height: 34px;
     background-image: none;
     background-color: alpha(@theme_fg_color, 0.08);
     border: none;
@@ -651,7 +657,7 @@ faceavatar {
    inside the scrolled content, is the header's inset, top_inset in
    main_window.rs (HEADER_HEIGHT + HEADER_CLEARANCE). */
 .face-grid {
-    padding: 58px 24px 24px 24px;
+    padding: 64px 24px 24px 24px;
 }
 
 .face-grid > child {
@@ -662,7 +668,7 @@ faceavatar {
    header too, as a grid of faces. The rows are only a layout: no hover or
    selection of their own. */
 .events-list {
-    padding: 58px 24px 24px 24px;
+    padding: 64px 24px 24px 24px;
 }
 
 .events-list > row,
