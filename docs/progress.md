@@ -2279,6 +2279,19 @@
   `sidebar_drop_window` with a tag and an album in folders. No landmark: no new path.
   Review (gpt-6.2-sol, one round over the four changes of the day): one finding, fixed:
   with the sidebar scrolled, files held over the header above it were refused too.
+- 2026-12-10: the first person named gets a card laid out on the People page (#150;
+  `people_pages.rs` `OverviewPage::show`). The overview hid the box of the people's cards
+  while it was empty and filled it before showing it again. GTK forgets a box's size when
+  its children change only while it shows: when the page had been laid out before its
+  first read came (a read slower than a frame), the box had been measured empty, and the
+  first card put in it hidden got no height and no width, its count drawn over the first
+  unnamed face. The headings and boxes are now shown or hidden before the cards go in.
+  Reproduced only with a slow first read: `the_first_person_named_gets_a_card_laid_out`
+  (the fake source's overview takes 150 ms) fails before the fix, with GTK's warning of a
+  button allocated -6 px high. In the application, on a scratch library of the NASA face
+  photos under a headless Wayland shell, naming the first group showed the card well
+  before and after (the read took under 3 ms there). No landmark: no new path.
+  Review (gpt-6.2-sol, the same round): nothing found.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

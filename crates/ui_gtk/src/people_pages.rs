@@ -492,6 +492,20 @@ impl OverviewPage {
         for flow in [&self.people, &self.groups, &self.hidden_people] {
             flow.remove_all();
         }
+        // Shown before they are filled: GTK forgets a box's size when its
+        // children change only while it shows, and one that was laid out
+        // empty, then filled hidden, would keep no height for its cards.
+        let hidden = overview
+            .people
+            .iter()
+            .filter(|person| person.hidden)
+            .count();
+        let shown = overview.people.len() - hidden;
+        self.people_heading.set_visible(shown > 0);
+        self.people.set_visible(shown > 0);
+        self.groups_heading.set_visible(!overview.groups.is_empty());
+        self.groups.set_visible(!overview.groups.is_empty());
+        self.hidden.set_visible(hidden > 0);
         let mut cards = HashMap::with_capacity(overview.people.len() + overview.groups.len());
         let mut place = |key: CardKey,
                          flow: &gtk::FlowBox,
@@ -505,10 +519,8 @@ impl OverviewPage {
             flow.append(&card.button);
             cards.insert(key, card);
         };
-        let mut hidden = 0;
         for person in &overview.people {
             let flow = if person.hidden {
-                hidden += 1;
                 &self.hidden_people
             } else {
                 &self.people
@@ -544,12 +556,6 @@ impl OverviewPage {
                 Some(group.cover),
             );
         }
-        let shown = overview.people.len() - hidden;
-        self.people_heading.set_visible(shown > 0);
-        self.people.set_visible(shown > 0);
-        self.groups_heading.set_visible(!overview.groups.is_empty());
-        self.groups.set_visible(!overview.groups.is_empty());
-        self.hidden.set_visible(hidden > 0);
         self.hidden.set_label(Some(&count(
             hidden as u64,
             "hidden person",

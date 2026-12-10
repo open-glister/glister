@@ -31,14 +31,16 @@ const PERSON: PersonId = PersonId(1);
 /// One person with many faces the machine gave them, many unnamed groups,
 /// and a recompute that lands `recompute` after each change is stored.
 struct ManyFaces {
-    people: Vec<Person>,
-    groups: Vec<Group>,
+    people: RefCell<Vec<Person>>,
+    groups: RefCell<Vec<Group>>,
     faces: Rc<RefCell<Vec<FaceInfo>>>,
     changes: Rc<RefCell<Vec<PeopleChange>>>,
     recompute: Duration,
     /// Recomputes started and not landed yet.
     recomputing: Rc<Cell<u32>>,
     changed: (async_channel::Sender<()>, async_channel::Receiver<()>),
+    /// How long the overview takes to read.
+    slow_overview: Cell<Duration>,
 }
 
 impl ManyFaces {
@@ -77,13 +79,14 @@ impl ManyFaces {
             })
             .collect();
         Self {
-            people,
-            groups,
+            people: RefCell::new(people),
+            groups: RefCell::new(groups),
             faces: Rc::new(RefCell::new(infos)),
             changes: Rc::default(),
             recompute,
             recomputing: Rc::default(),
             changed: async_channel::unbounded(),
+            slow_overview: Cell::new(Duration::ZERO),
         }
     }
 }
@@ -119,10 +122,17 @@ impl PeopleSource for ManyFaces {
     }
 
     fn overview(&self) -> LocalFuture<Result<PeopleOverview, String>> {
-        ready(Ok(PeopleOverview {
-            people: self.people.clone(),
-            groups: self.groups.clone(),
-        }))
+        let overview = PeopleOverview {
+            people: self.people.borrow().clone(),
+            groups: self.groups.borrow().clone(),
+        };
+        let slow = self.slow_overview.get();
+        Box::pin(async move {
+            if !slow.is_zero() {
+                glib::timeout_future(slow).await;
+            }
+            Ok(overview)
+        })
     }
 
     fn person_items(&self, _person: PersonId) -> LocalFuture<Result<Vec<ItemId>, String>> {
@@ -352,6 +362,62 @@ fn main_loop_while_confirming_at_scale() {
         "longest main loop stall after each confirm, then the recomputes (ms): {}",
         shown.join(", ")
     );
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// The first person named shows as a card under a "People" heading, laid
+/// out as the groups' cards are, even when the page showed before its
+/// first read came: empty, with the box for the people's cards in it
+/// (issue #150).
+#[gtk::test]
+fn the_first_person_named_gets_a_card_laid_out() {
+    let items = generate_items(20, 7);
+    let people = Rc::new(ManyFaces::new(&items, 6, 6, Duration::ZERO));
+    let ada = people.people.borrow_mut().remove(0);
+    people.slow_overview.set(Duration::from_millis(150));
+    let (window, root) = window_of(items, Rc::clone(&people));
+    open_people(&root);
+    let cards = || -> Vec<gtk::Button> {
+        descendants::<gtk::Button>(&root)
+            .into_iter()
+            .filter(|button| button.is_drawable() && button.has_css_class("person-card"))
+            .collect()
+    };
+    run_for(Duration::from_millis(600));
+    people.slow_overview.set(Duration::ZERO);
+    assert!(button_labelled(&root, "Ada").is_none());
+    let size = cards().pop().map(|group| (group.width(), group.height()));
+    let size = size.expect("a group's card");
+    assert!(size.0 >= 128 && size.1 >= 128, "{size:?}");
+
+    // A group is named: it is a person now.
+    people.groups.borrow_mut().remove(0);
+    people.people.borrow_mut().push(ada);
+    people.changed.0.send_blocking(()).expect("People changed");
+    run_for(Duration::from_millis(700));
+    assert_eq!(cards().len(), 6);
+    let card = button_labelled(&root, "Ada").expect("Ada's card");
+    assert_eq!((card.width(), card.height()), size);
+    // In the page, above the groups, not over them.
+    let page = card
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .expect("the page");
+    let bounds = |card: &gtk::Button| card.compute_bounds(&page).expect("the card's place");
+    let named = bounds(&card);
+    assert!(named.x() >= 24.0, "{named:?}");
+    for group in cards().iter().filter(|group| **group != card) {
+        let unnamed = bounds(group);
+        assert!(
+            named.y() + named.height() <= unnamed.y(),
+            "{named:?} {unnamed:?}"
+        );
+    }
+    let title = descendants::<gtk::Label>(card.upcast_ref())
+        .into_iter()
+        .find(|label| label.label() == "Ada")
+        .expect("the name");
+    assert!(!title.layout().is_ellipsized());
     window.close();
     run_for(Duration::from_millis(50));
 }
