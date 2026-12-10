@@ -252,7 +252,11 @@ impl CollectionPage {
                 notice.set_tooltip_text(Some(SUGGESTIONS_OFF));
                 notice
             },
-            accept_suggestions: gtk::Button::with_label("Add to tag"),
+            accept_suggestions: {
+                let add = gtk::Button::with_label("Add to tag");
+                add.add_css_class("suggested-action");
+                add
+            },
             empty_trash: destructive_button(None, "Empty Trash…"),
             save_search: gtk::Button::with_label("Save as smart album…"),
             shrinking,
