@@ -1064,6 +1064,18 @@ pub trait LibrarySource {
     /// photo or an item that is gone.
     fn video(&self, id: ItemId) -> LocalFuture<Option<PathBuf>>;
 
+    /// Gives `frame` the video `id` from end to end, for the strip it is
+    /// trimmed on: `count` equal stretches of it, each with its number
+    /// (from 0) and a small frame from its middle, in the video's order,
+    /// as they are decoded. A stretch that would repeat the frame before
+    /// it is left out. Dropping the future stops the decoding.
+    fn video_strip(
+        &self,
+        id: ItemId,
+        count: u32,
+        frame: Box<dyn Fn(u32, gdk::Texture)>,
+    ) -> LocalFuture<()>;
+
     /// Where the clip of the Motion Photo `id` lies in its file, for the
     /// viewer to play in place; `None` for another item, or one whose file
     /// is missing or whose clip is not where its metadata says.

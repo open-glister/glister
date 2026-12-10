@@ -146,7 +146,7 @@ impl Drop for Pictures {
 }
 
 /// Cancels a request whose future was dropped.
-struct CancelOnDrop(gio::Cancellable);
+pub(crate) struct CancelOnDrop(pub(crate) gio::Cancellable);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {

@@ -63,6 +63,7 @@ pub mod thumbnails;
 mod tile;
 mod timeline_view;
 mod trash;
+mod trim_strip;
 mod undo;
 mod video_player;
 mod video_rescaling_settings;

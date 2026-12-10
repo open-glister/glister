@@ -433,7 +433,7 @@ impl Viewer {
         hint.set_can_target(false);
         hint.set_visible(false);
 
-        let video = VideoPlayback::new(&picture, notifications);
+        let video = VideoPlayback::new(Rc::clone(&source), &picture, notifications);
         video.widget.set_margin_bottom(VIDEO_CONTROLS_MARGIN);
         // Where a video's controls would be: a photo has none.
         let motion = MotionPhoto::new(Rc::clone(&source), &picture, notifications);

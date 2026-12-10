@@ -15,7 +15,8 @@
 //! not yet imported, read where it is ([`decode_video_thumbnail`]).
 //!
 //! Tag suggestions look at more of a video than its poster
-//! ([`video_frames`]): a clip moves on from what it opened on.
+//! ([`video_frames`]): a clip moves on from what it opened on. The strip
+//! a video is trimmed on shows it from end to end ([`video_strip`]).
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -81,17 +82,57 @@ pub fn video_frames(
     cancellable: &gio::Cancellable,
     mut frame: impl FnMut(Thumbnail),
 ) -> Result<(), ThumbnailError> {
-    let (playbin, sink) = pipeline_for(&uri_of(path)?)?;
+    let (playbin, sink) = pipeline_for(&uri_of(path)?, None)?;
     run(&playbin, cancellable, |bus| {
-        frames_from(&playbin, bus, &sink, &mut frame)
+        frames_from(&playbin, bus, &sink, &frame_count, &mut |_, sample| {
+            frame(reduced(sample)?);
+            Ok(())
+        })
     })
 }
 
+/// Gives `frame` the video at `path` from end to end, for the strip it
+/// is trimmed on: `count` equal stretches of it, each with its number
+/// (from 0) and the keyframe at its middle, oriented, `height` pixels
+/// high, in the video's order. Where keyframes are further apart than
+/// the stretches, a stretch that would repeat the frame before it is
+/// left out: the frame before it stands for it. A video that cannot seek
+/// gives the frame it opens on, as stretch 0.
+///
+/// The pipeline makes the frames small before it converts them, which
+/// is what a frame costs beyond its decoding: 12 frames of a minute of
+/// 4K HEVC take 0.8 s, against 3.3 s reduced from the video's own size.
+pub fn video_strip(
+    path: &Path,
+    count: u32,
+    height: u32,
+    cancellable: &gio::Cancellable,
+    mut frame: impl FnMut(u32, Thumbnail),
+) -> Result<(), ThumbnailError> {
+    let (playbin, sink) = pipeline_for(&uri_of(path)?, Some(height))?;
+    run(&playbin, cancellable, |bus| {
+        frames_from(
+            &playbin,
+            bus,
+            &sink,
+            &|_| u64::from(count),
+            &mut |index, sample| {
+                frame(index as u32, packed(sample)?);
+                Ok(())
+            },
+        )
+    })
+}
+
+/// Gives `frame` the keyframe at the middle of each of the `count` equal
+/// stretches of the video `playbin` plays, with the stretch's number,
+/// leaving out a stretch that falls on the keyframe of the one before.
 fn frames_from(
     playbin: &gst::Element,
     bus: &gst::Bus,
     sink: &gst_app::AppSink,
-    frame: &mut dyn FnMut(Thumbnail),
+    count: &dyn Fn(gst::ClockTime) -> u64,
+    frame: &mut dyn FnMut(usize, &gst::Sample) -> Result<(), ThumbnailError>,
 ) -> Result<(), ThumbnailError> {
     open(playbin, bus)?;
     let pull = || {
@@ -100,10 +141,10 @@ fn frames_from(
     };
     let times = playbin
         .query_duration::<gst::ClockTime>()
-        .map(frame_times)
+        .map(|duration| frame_times(duration, count(duration)))
         .unwrap_or_default();
     let mut shown = None;
-    for time in times {
+    for (index, time) in times.into_iter().enumerate() {
         if playbin
             .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, time)
             .is_err()
@@ -118,18 +159,23 @@ fn frames_from(
             continue;
         }
         shown = keyframe.or(Some(time));
-        frame(reduced(&sample)?);
+        frame(index, &sample)?;
     }
     if shown.is_none() {
-        frame(reduced(&pull()?)?);
+        frame(0, &pull()?)?;
     }
     Ok(())
 }
 
-/// The times [`video_frames`] looks at in a video that lasts `duration`:
-/// the middle of each of its equal stretches.
-fn frame_times(duration: gst::ClockTime) -> Vec<gst::ClockTime> {
-    let count = (duration.nseconds() / FRAME_INTERVAL.nseconds()).clamp(1, MAX_FRAMES);
+/// How many frames [`video_frames`] takes of a video that lasts
+/// `duration`.
+fn frame_count(duration: gst::ClockTime) -> u64 {
+    (duration.nseconds() / FRAME_INTERVAL.nseconds()).clamp(1, MAX_FRAMES)
+}
+
+/// The middle of each of the `count` equal stretches of a video that
+/// lasts `duration`.
+fn frame_times(duration: gst::ClockTime, count: u64) -> Vec<gst::ClockTime> {
     (0..count)
         .map(|index| {
             gst::ClockTime::from_nseconds(duration.nseconds() * (2 * index + 1) / (2 * count))
@@ -207,20 +253,25 @@ fn poster_sample_at(
     uri: &str,
     cancellable: &gio::Cancellable,
 ) -> Result<gst::Sample, ThumbnailError> {
-    let (playbin, sink) = pipeline_for(uri)?;
+    let (playbin, sink) = pipeline_for(uri, None)?;
     poster(&playbin, &sink, cancellable)
 }
 
 /// A pipeline, not started, that plays the video at `uri` into the sink
-/// returned: RGB frames, oriented.
-fn pipeline_for(uri: &str) -> Result<(gst::Element, gst_app::AppSink), ThumbnailError> {
+/// returned: RGB frames, oriented, at the video's own size or, given a
+/// `height`, that high at the video's proportions.
+fn pipeline_for(
+    uri: &str,
+    height: Option<u32>,
+) -> Result<(gst::Element, gst_app::AppSink), ThumbnailError> {
+    let mut caps = gst::Caps::builder("video/x-raw")
+        .field("format", "RGB")
+        .field("pixel-aspect-ratio", gst::Fraction::new(1, 1));
+    if let Some(height) = height {
+        caps = caps.field("height", i32::try_from(height).map_err(error)?);
+    }
     let sink = gst_app::AppSink::builder()
-        .caps(
-            &gst::Caps::builder("video/x-raw")
-                .field("format", "RGB")
-                .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
-                .build(),
-        )
+        .caps(&caps.build())
         .sync(false)
         .build();
     let video_sink = gst::Bin::new();
@@ -235,9 +286,10 @@ fn pipeline_for(uri: &str) -> Result<(gst::Element, gst_app::AppSink), Thumbnail
         .build()
         .map_err(error)?;
     video_sink
-        .add_many([&flip, &convert, &scale, sink.upcast_ref()])
+        .add_many([&flip, &scale, &convert, sink.upcast_ref()])
         .map_err(error)?;
-    gst::Element::link_many([&flip, &convert, &scale, sink.upcast_ref()]).map_err(error)?;
+    // Scaled first: a frame made small costs little to convert.
+    gst::Element::link_many([&flip, &scale, &convert, sink.upcast_ref()]).map_err(error)?;
     let pad = flip
         .static_pad("sink")
         .ok_or_else(|| error("videoflip without sink pad"))?;
@@ -558,23 +610,20 @@ mod tests {
 
     #[test]
     fn a_video_is_looked_at_every_few_seconds_along_it() {
-        let seconds = |times: Vec<gst::ClockTime>| -> Vec<f64> {
-            times
+        let seconds = |duration: gst::ClockTime| -> Vec<f64> {
+            frame_times(duration, frame_count(duration))
                 .iter()
                 .map(|time| time.mseconds() as f64 / 1000.0)
                 .collect()
         };
         // A short clip: its middle. Then the middle of each 5 s or so.
-        assert_eq!(seconds(frame_times(gst::ClockTime::from_seconds(3))), [1.5]);
-        assert_eq!(
-            seconds(frame_times(gst::ClockTime::from_seconds(12))),
-            [3.0, 9.0]
-        );
+        assert_eq!(seconds(gst::ClockTime::from_seconds(3)), [1.5]);
+        assert_eq!(seconds(gst::ClockTime::from_seconds(12)), [3.0, 9.0]);
         // A long one: 24 frames, evenly spread.
-        let hour = seconds(frame_times(gst::ClockTime::from_seconds(3600)));
+        let hour = seconds(gst::ClockTime::from_seconds(3600));
         assert_eq!(hour.len(), 24);
         assert_eq!((hour[0], hour[1], hour[23]), (75.0, 225.0, 3525.0));
-        assert_eq!(seconds(frame_times(gst::ClockTime::ZERO)), [0.0]);
+        assert_eq!(seconds(gst::ClockTime::ZERO), [0.0]);
     }
 
     #[test]
@@ -615,6 +664,17 @@ mod tests {
                 .all(|frame| (frame.width, frame.height) == (240, 320))
         );
         assert_ne!(frames[0].pixels, frames[1].pixels);
+
+        // The strip it is trimmed on: six stretches, numbered, small.
+        let mut strip = Vec::new();
+        video_strip(&path, 6, 64, &gio::Cancellable::new(), |index, frame| {
+            strip.push((index, frame.width, frame.height));
+        })
+        .expect("strip");
+        assert_eq!(
+            strip,
+            (0..6).map(|index| (index, 48, 64)).collect::<Vec<_>>()
+        );
     }
 
     #[test]

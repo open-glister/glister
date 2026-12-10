@@ -749,6 +749,11 @@ fn padded_texture(thumbnail: PaddedThumbnail) -> gdk::Texture {
     .upcast()
 }
 
+/// The height of the frames on the strip a video is trimmed on: three
+/// times the strip's, so that an upright video still covers its stretch
+/// on a display at twice the scale.
+const STRIP_FRAME_HEIGHT: u32 = 144;
+
 /// A three-byte RGB thumbnail (a face crop) as a texture.
 pub(crate) fn texture(thumbnail: Thumbnail) -> gdk::Texture {
     let Thumbnail {
@@ -1501,6 +1506,48 @@ impl LibrarySource for StoreSource {
 
     /// A photo edited in Shotwell (cropped, turned) has none to offer:
     /// its clip would not match it.
+    fn video_strip(
+        &self,
+        id: ItemId,
+        count: u32,
+        frame: Box<dyn Fn(u32, gdk::Texture)>,
+    ) -> LocalFuture<()> {
+        let path = self
+            .files
+            .borrow()
+            .get(&id)
+            .filter(|file| file.kind == glister_media::MediaKind::Video)
+            .map(|file| file.path.clone());
+        let Some(path) = path else {
+            return Box::pin(std::future::ready(()));
+        };
+        let (decoded, frames) = async_channel::unbounded();
+        let cancellable = gio::Cancellable::new();
+        let stop = crate::pictures::CancelOnDrop(cancellable.clone());
+        let _ = on_thread("glister-video-strip", move || {
+            let read = glister_media::video_strip(
+                &path,
+                count,
+                STRIP_FRAME_HEIGHT,
+                &cancellable,
+                |index, frame| {
+                    let _ = decoded.send_blocking((index, frame));
+                },
+            );
+            if let Err(error) = read
+                && !cancellable.is_cancelled()
+            {
+                eprintln!("glister: cannot show a video's frames: {error}");
+            }
+        });
+        Box::pin(async move {
+            let _stop = stop;
+            while let Ok((index, thumbnail)) = frames.recv().await {
+                frame(index, texture(thumbnail));
+            }
+        })
+    }
+
     fn motion_video(&self, id: ItemId) -> LocalFuture<Option<EmbeddedVideo>> {
         let file = self
             .files

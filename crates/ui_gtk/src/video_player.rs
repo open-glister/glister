@@ -27,11 +27,12 @@
 //! pipeline has no audio sink (`playbin` still decodes the audio stream
 //! it finds, then drops it).
 //!
-//! Edit, on a video, trims it: a row under the controls sets the start
-//! and the end at the position shown, which marks on the seek bar show,
-//! and Trim… hands them over ([`VideoPlayback::connect_trim`]); the main
-//! window asks before the file is written again
-//! ([`crate::source::VideoEdit::Trim`]).
+//! Edit, on a video, trims it, under the controls: a strip of the video's
+//! frames from end to end ([`TrimStrip`]), whose two handles are dragged
+//! to the start and the end while the video follows them, and a row that
+//! sets either at the position shown. Trim… hands them over
+//! ([`VideoPlayback::connect_trim`]); the main window asks before the file
+//! is written again ([`crate::source::VideoEdit::Trim`]).
 //!
 //! A Motion Photo's clip plays through it too ([`clip`]), once, with its
 //! sound, from its bytes inside the photo: `playbin` reads them from an
@@ -61,7 +62,8 @@ use crate::{
     hover_preview::Playing,
     notifications::Notifications,
     picture_view::PictureView,
-    source::{EmbeddedVideo, LocalFuture},
+    source::{EmbeddedVideo, LibrarySource, LocalFuture},
+    trim_strip::{self, TrimStrip},
 };
 
 /// How often the elapsed time and the seek bar follow the video.
@@ -474,12 +476,30 @@ fn run(
     let time =
         |value: Option<gst::ClockTime>| value.map(|time| Duration::from_nanos(time.nseconds()));
     let mut decoder_told = !glister_profiler::enabled();
+    // A step received while looking for a later seek.
+    let mut ahead = None;
     loop {
-        match received.recv_timeout(TICK) {
+        let step = match ahead.take() {
+            Some(step) => Ok(step),
+            None => received.recv_timeout(TICK),
+        };
+        match step {
             Ok(Step::State(state)) => {
                 let _ = pipeline.set_state(state);
             }
-            Ok(Step::Seek(position)) => {
+            Ok(Step::Seek(mut position)) => {
+                // Of seeks that came faster than they are made (a handle
+                // dragged), only the last one is.
+                loop {
+                    match received.try_recv() {
+                        Ok(Step::Seek(later)) => position = later,
+                        Ok(other) => {
+                            ahead = Some(other);
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
                 let _ = pipeline
                     .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, position);
             }
@@ -541,15 +561,18 @@ struct Open {
     file: Option<PathBuf>,
     /// What a trim keeps, while the trim row is shown.
     trim: Option<ops::Range<Duration>>,
+    /// Filling the trim strip with its frames, while the row is shown.
+    strip: Option<glib::JoinHandle<()>>,
 }
 
 /// What hears a video trimmed: the video, the file it was trimmed on and
 /// what it keeps.
 type Trimmed = Rc<dyn Fn(crate::source::ItemId, PathBuf, ops::Range<Duration>)>;
 
-/// The row a video is trimmed with.
+/// What a video is trimmed with: the strip of its frames, over a row.
 struct TrimRow {
     widget: gtk::Box,
+    strip: TrimStrip,
     start: gtk::Button,
     end: gtk::Button,
     cancel: gtk::Button,
@@ -576,8 +599,7 @@ impl TrimRow {
         trim.add_css_class("suggested-action");
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
-        let widget = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        widget.add_css_class("video-trim");
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         for part in [
             start.upcast_ref::<gtk::Widget>(),
             end.upcast_ref(),
@@ -585,11 +607,17 @@ impl TrimRow {
             cancel.upcast_ref(),
             trim.upcast_ref(),
         ] {
-            widget.append(part);
+            row.append(part);
         }
+        let strip = TrimStrip::default();
+        let widget = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        widget.add_css_class("video-trim");
+        widget.append(&strip);
+        widget.append(&row);
         widget.set_visible(false);
         Self {
             widget,
+            strip,
             start,
             end,
             cancel,
@@ -610,6 +638,7 @@ pub struct VideoPlayback {
     trim_row: TrimRow,
     /// Hears what a trim keeps of which video.
     trimmed: RefCell<Option<Trimmed>>,
+    source: Rc<dyn LibrarySource>,
     picture: PictureView,
     notifications: Notifications,
     open: RefCell<Option<Open>>,
@@ -636,9 +665,13 @@ fn time_label() -> gtk::Label {
 }
 
 impl VideoPlayback {
-    /// Controls that play videos over `picture`, telling failures through
-    /// `notifications`.
-    pub fn new(picture: &PictureView, notifications: &Notifications) -> Rc<Self> {
+    /// Controls that play the videos of `source` over `picture`, telling
+    /// failures through `notifications`.
+    pub fn new(
+        source: Rc<dyn LibrarySource>,
+        picture: &PictureView,
+        notifications: &Notifications,
+    ) -> Rc<Self> {
         let play = control("media-playback-pause-symbolic", "Pause (Space)");
         let elapsed = time_label();
         let seek = gtk::Scale::new(gtk::Orientation::Horizontal, None::<&gtk::Adjustment>);
@@ -683,6 +716,7 @@ impl VideoPlayback {
             mute,
             trim_row,
             trimmed: RefCell::default(),
+            source,
             picture: picture.clone(),
             notifications: notifications.clone(),
             open: RefCell::default(),
@@ -759,6 +793,7 @@ impl VideoPlayback {
             opened: Instant::now(),
             file: None,
             trim: None,
+            strip: None,
         }));
         self.show_state();
         self.show_times(Duration::ZERO, duration);
@@ -900,8 +935,8 @@ impl VideoPlayback {
         let Some(open) = open else {
             return;
         };
-        if let Some(finding) = open.finding {
-            finding.abort();
+        for filling in [open.finding, open.strip].into_iter().flatten() {
+            filling.abort();
         }
         if open.shown {
             self.picture.set_video(None);
@@ -972,19 +1007,61 @@ impl VideoPlayback {
 
     /// Shows the trim row under the video open, keeping it whole, or
     /// closes it. Whether a video is open.
-    pub fn toggle_trim(&self) -> bool {
-        {
+    pub fn toggle_trim(self: &Rc<Self>) -> bool {
+        let item = {
             let mut open = self.open.borrow_mut();
             let Some(open) = open.as_mut() else {
                 return false;
             };
-            open.trim = match open.trim {
-                Some(_) => None,
-                None => Some(Duration::ZERO..open.duration),
-            };
+            if open.trim.is_some() {
+                None
+            } else {
+                open.trim = Some(Duration::ZERO..open.duration);
+                Some(open.item)
+            }
+        };
+        match item {
+            Some(item) => self.fill_strip(item),
+            None => self.end_trim(),
         }
         self.show_trim();
         true
+    }
+
+    /// Fills the trim strip with the frames of `item`, the video open,
+    /// as the library decodes them.
+    fn fill_strip(self: &Rc<Self>, item: crate::source::ItemId) {
+        let strip = &self.trim_row.strip;
+        strip.clear();
+        let asked = Instant::now();
+        let (shown, first) = (strip.downgrade(), Cell::new(true));
+        let frames = self.source.video_strip(
+            item,
+            trim_strip::FRAMES,
+            Box::new(move |index, frame| {
+                let Some(strip) = shown.upgrade() else {
+                    return;
+                };
+                strip.set_frame(index, &frame);
+                if first.replace(false) {
+                    frame_profile::next_paint(
+                        &strip,
+                        asked,
+                        "viewer: trim strip, first frame".to_owned(),
+                    );
+                }
+            }),
+        );
+        let filling = glib::spawn_future_local(async move {
+            frames.await;
+            glister_profiler::profile!(
+                "viewer: trim strip filled in {:.1}ms",
+                asked.elapsed().as_secs_f64() * 1000.0
+            );
+        });
+        if let Some(open) = self.open.borrow_mut().as_mut() {
+            open.strip = Some(filling);
+        }
     }
 
     /// Whether the trim row is shown.
@@ -999,6 +1076,10 @@ impl VideoPlayback {
     pub fn end_trim(&self) {
         if let Some(open) = self.open.borrow_mut().as_mut() {
             open.trim = None;
+            // Frames still to come are not decoded.
+            if let Some(filling) = open.strip.take() {
+                filling.abort();
+            }
         }
         self.show_trim();
     }
@@ -1028,19 +1109,45 @@ impl VideoPlayback {
                 });
             }
         });
+        // A handle dragged takes its end along, and the video with it,
+        // to show where it cuts; the other end stays where it is.
+        let weak = Rc::downgrade(self);
+        self.trim_row.strip.connect_moved(move |end, along| {
+            let Some(playback) = weak.upgrade() else {
+                return;
+            };
+            let at = {
+                let mut open = playback.open.borrow_mut();
+                let Some(open) = open.as_mut() else {
+                    return;
+                };
+                let Some(kept) = &mut open.trim else {
+                    return;
+                };
+                let at = open.duration.mul_f64(along);
+                match end {
+                    trim_strip::End::Start => kept.start = at.min(kept.end),
+                    trim_strip::End::End => kept.end = at.max(kept.start),
+                }
+                match end {
+                    trim_strip::End::Start => kept.start,
+                    trim_strip::End::End => kept.end,
+                }
+            };
+            playback.seek_to(at);
+            playback.show_trim();
+        });
         let weak = Rc::downgrade(self);
         self.trim_row.trim.connect_clicked(move |_| {
             let Some(playback) = weak.upgrade() else {
                 return;
             };
             let trim = {
-                let mut open = playback.open.borrow_mut();
-                open.as_mut().and_then(|open| {
-                    let kept = open.trim.take()?;
-                    Some((open.item, open.file.clone()?, kept))
-                })
+                let open = playback.open.borrow();
+                open.as_ref()
+                    .and_then(|open| Some((open.item, open.file.clone()?, open.trim.clone()?)))
             };
-            playback.show_trim();
+            playback.end_trim();
             let trimmed = playback.trimmed.borrow().clone();
             if let (Some((item, file, kept)), Some(trimmed)) = (trim, trimmed) {
                 trimmed(item, file, kept);
@@ -1070,22 +1177,21 @@ impl VideoPlayback {
     }
 
     /// Shows the trim row as the video open has it: what it keeps, on its
-    /// buttons and as marks on the seek bar; Trim… only once it keeps
-    /// less than the whole.
+    /// strip and its buttons; Trim… only once it keeps less than the
+    /// whole.
     fn show_trim(&self) {
         let open = self.open.borrow();
         let trim = open
             .as_ref()
             .and_then(|open| open.trim.clone().map(|kept| (kept, open.duration)));
-        self.seek.clear_marks();
         self.trim_row.widget.set_visible(trim.is_some());
         let Some((kept, whole)) = trim else {
             return;
         };
-        for at in [kept.start, kept.end] {
-            self.seek
-                .add_mark(at.as_secs_f64(), gtk::PositionType::Bottom, None);
-        }
+        let along = |at: Duration| at.as_secs_f64() / whole.as_secs_f64().max(0.001);
+        self.trim_row
+            .strip
+            .set_kept(along(kept.start), along(kept.end).min(1.0));
         self.trim_row
             .start
             .set_label(&format!("Start {}", format::duration(kept.start)));

@@ -619,6 +619,19 @@ impl LibrarySource for SmallLibrary {
         ready(self.video_files.borrow().get(&id).cloned())
     }
 
+    /// A frame for every other stretch, as where keyframes are far apart.
+    fn video_strip(
+        &self,
+        _id: ItemId,
+        count: u32,
+        frame: Box<dyn Fn(u32, gdk::Texture)>,
+    ) -> LocalFuture<()> {
+        for index in (0..count).step_by(2) {
+            frame(index, plain_texture(128));
+        }
+        ready(())
+    }
+
     fn motion_video(&self, id: ItemId) -> LocalFuture<Option<EmbeddedVideo>> {
         ready(self.motion_videos.borrow().get(&id).cloned())
     }

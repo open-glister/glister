@@ -1938,6 +1938,25 @@
   Not animated: the pill takes its new width at once (GTK's size interpolation measured the
   rows narrower than they can be, with a warning each time). In the headless shell only
   scrolling reached the window, not clicks or keys, so the pill was put there by the build.
+- 2026-12-10: the trim strip (#127, `trim_strip.rs`). Edit on a video shows, under the
+  controls, 12 frames of it from end to end with no gap, under a frame in the accent whose
+  two sides are handles: dragging one sets that end and takes the video there, what is cut
+  is dimmed. "Start here" and "End here" stay, for the keyboard and the exact position; the
+  marks on the seek bar are gone. The frames come from `video_strip` (media) through
+  `LibrarySource::video_strip`, on a thread of their own, each stretch filled as its frame
+  arrives; a stretch that would repeat a keyframe shows the one before it. Closing the row
+  stops the decoding. The player's thread now makes only the last of the seeks that came
+  faster than it makes them (a handle or the seek bar dragged).
+  Measured (release; two synthetic one-minute clips, a keyframe each second, in memory; AC,
+  balanced, load average 4.7-5.8 from this session's own gate): 12 frames reduced from the
+  video's own size took 1.70-1.86 s (1080p H.264) and 3.13-3.42 s (4K HEVC), of which the
+  conversion of full frames was most at 4K. The strip's pipeline now makes its frames small
+  before converting them: 1.40-1.61 s and 0.82-0.90 s, first frame after 0.20-0.29 s.
+  Posters, which share the pipeline at the video's own size, did not move: 283-445 ms and
+  475-685 ms before, 287-431 ms and 475-685 ms after. Landmarks, under Xvfb: "viewer: trim
+  strip, first frame after" 254-413 ms, "viewer: trim strip filled in" 810-1381 ms.
+  Reviewed by gpt-6.2-sol: 2 fixed (where the two handles met, the end one could not be taken
+  again; a press on a handle moved it before any drag).
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

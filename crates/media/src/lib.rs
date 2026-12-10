@@ -55,4 +55,5 @@ pub use thumbnail::{
 };
 pub use video::{
     VideoMetadata, decode_video_poster, decode_video_thumbnail, read_video_metadata, video_frames,
+    video_strip,
 };

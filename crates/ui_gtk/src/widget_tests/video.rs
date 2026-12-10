@@ -21,6 +21,7 @@ use crate::{
     picture_view::PictureView,
     source::{ItemId, MediaKind, TimelineItem, VideoEdit},
     tile::Tile,
+    trim_strip::{self, TrimStrip},
     video_player,
 };
 
@@ -319,6 +320,25 @@ fn edit_trims_a_video_from_where_it_shows_once_agreed() {
     assert!(!trim.is_sensitive());
     assert_eq!(label_of("Start here").as_deref(), Some("Start 0:00"));
     assert_eq!(label_of("End here").as_deref(), Some("End 0:04"));
+    // Over it, the strip of the video's frames: a stretch without a
+    // frame of its own repeats the one before it.
+    let strip = descendants::<TrimStrip>(controls.upcast_ref())
+        .pop()
+        .expect("the strip");
+    assert!(strip.is_drawable());
+    assert!((0..trim_strip::FRAMES).all(|index| strip.has_frame(index)));
+
+    // A handle dragged sets its end, and takes the video there.
+    strip.drag(trim_strip::End::End, 0.5);
+    assert_eq!(label_of("End here").as_deref(), Some("End 0:02"));
+    assert!(trim.is_sensitive());
+    run_for(Duration::from_millis(300));
+    assert_eq!(seek.value(), 2.0);
+    strip.drag(trim_strip::End::Start, 0.75);
+    assert_eq!(label_of("Start here").as_deref(), Some("Start 0:02"));
+    strip.drag(trim_strip::End::Start, 0.0);
+    strip.drag(trim_strip::End::End, 1.0);
+    assert!(!trim.is_sensitive());
 
     // Each end is set where the video is; Esc closes the row only.
     seek_to(1.2);

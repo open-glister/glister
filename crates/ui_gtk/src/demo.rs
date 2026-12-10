@@ -866,6 +866,16 @@ impl LibrarySource for DemoSource {
     }
 
     /// The demo's photos have no file, so no Motion Photo clip.
+    /// The demo's videos have no file, so no frame either.
+    fn video_strip(
+        &self,
+        _id: ItemId,
+        _count: u32,
+        _frame: Box<dyn Fn(u32, gdk::Texture)>,
+    ) -> LocalFuture<()> {
+        Box::pin(std::future::ready(()))
+    }
+
     fn motion_video(&self, _id: ItemId) -> LocalFuture<Option<EmbeddedVideo>> {
         Box::pin(std::future::ready(None))
     }
