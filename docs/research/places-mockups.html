@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glister: places, mockups (issue #135)</title>
+<style>
+:root{
+  --bg:#fafafa; --fg:#1d1d20; --muted:#6b6b72; --card:#fff; --line:#dcdce0;
+  --win:#ffffff; --side:#f2f2f4; --head:#ebebed; --accent:#3584e4; --accent-fg:#fff;
+  --tile-l:72%; --rec:#2a7a3b; --glass:rgba(250,250,252,.62); --glass-line:rgba(0,0,0,.10);
+  --land:#d9d9de; --sea:#f4f5f7;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#1b1b1e; --fg:#ececef; --muted:#9a9aa3; --card:#242428; --line:#38383e;
+    --win:#1e1e21; --side:#262629; --head:#2c2c30; --tile-l:42%;
+    --rec:#62c27a; --glass:rgba(36,36,40,.58); --glass-line:rgba(255,255,255,.10);
+    --land:#3a3a41; --sea:#1e1e21;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,"Cantarell","Inter",sans-serif}
+main{max-width:1180px;margin:0 auto;padding:32px 24px 80px}
+h1{font-size:28px;margin:0 0 4px}
+h2{font-size:21px;margin:44px 0 12px;padding-top:12px;border-top:1px solid var(--line)}
+h3{font-size:16px;margin:26px 0 8px}
+p,li{max-width:84ch}
+.muted{color:var(--muted)}
+.tag{display:inline-block;font-size:12px;padding:1px 8px;border-radius:99px;border:1px solid var(--line);color:var(--muted);margin-right:4px}
+.tag.rec{color:var(--rec);border-color:var(--rec)}
+.caption{margin:10px 0 0;color:var(--muted);font-size:14px}
+
+/* window + glass, as in docs/plan.html */
+.win{position:relative;height:560px;background:var(--win);border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:0 8px 30px rgba(0,0,0,.18);font-size:13px;user-select:none}
+.glass{background:var(--glass);backdrop-filter:blur(24px) saturate(180%);-webkit-backdrop-filter:blur(24px) saturate(180%)}
+.hb{position:absolute;z-index:5;top:0;left:0;right:0;display:flex;align-items:center;gap:10px;height:50px;padding:0 10px 0 12px;border-bottom:1px solid var(--glass-line)}
+.hb .title{font-weight:700;font-size:14px}
+.hb .title a{font-weight:400;color:var(--muted)}
+.hb .sp{flex:1}
+.btn{padding:5px 11px;border-radius:7px;background:rgba(127,127,127,.18);white-space:nowrap}
+.seg{display:flex;border-radius:7px;overflow:hidden;background:rgba(127,127,127,.18)}
+.seg span{padding:5px 10px}
+.seg span.on{background:var(--accent);color:var(--accent-fg)}
+.search{width:190px;padding:5px 10px;border-radius:7px;background:rgba(127,127,127,.16);color:var(--muted)}
+.close{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:rgba(127,127,127,.22);font-size:11px;margin-left:4px}
+.side{position:absolute;top:0;bottom:0;left:0;width:205px;z-index:3;padding:58px 8px 10px;border-right:1px solid var(--glass-line)}
+.side .sec{font-size:11px;font-weight:700;color:var(--muted);letter-spacing:.06em;margin:12px 8px 4px}
+.side .it{display:flex;justify-content:space-between;padding:5px 8px;border-radius:6px}
+.side .it.sel{background:var(--accent);color:var(--accent-fg)}
+.side .it small{opacity:.7}
+.scroll{position:absolute;inset:0 0 0 205px;overflow:hidden;padding:58px 16px 0 12px}
+.sechead{display:flex;justify-content:space-between;align-items:baseline;padding:10px 2px 7px;font-weight:700;font-size:15px}
+.sechead small{font-weight:400;color:var(--muted);font-size:12px}
+
+/* placeholder photos: colour blocks */
+.tiles{display:flex;flex-wrap:wrap;gap:3px;margin-bottom:6px}
+.tiles i,.key,.pic,.strip i{background:linear-gradient(135deg,hsl(var(--h,210) 38% var(--tile-l)),hsl(calc(var(--h,210) + 45) 48% calc(var(--tile-l) - 20%)))}
+.tiles i{height:104px;width:138px;flex:1 1 138px;border-radius:2px}
+.tiles i:nth-child(4n+2){width:78px;flex-basis:78px}
+.tiles i:nth-child(7n+3){width:184px;flex-basis:184px}
+.tiles i.sel{outline:3px solid var(--accent);outline-offset:-3px}
+.tiles::after{content:"";flex-grow:999}
+i:nth-child(9n+1),.ev:nth-child(9n+1) .key{--h:205}
+i:nth-child(9n+2),.ev:nth-child(9n+2) .key{--h:28}
+i:nth-child(9n+3),.ev:nth-child(9n+3) .key{--h:140}
+i:nth-child(9n+4),.ev:nth-child(9n+4) .key{--h:330}
+i:nth-child(9n+5),.ev:nth-child(9n+5) .key{--h:185}
+i:nth-child(9n+6),.ev:nth-child(9n+6) .key{--h:55}
+i:nth-child(9n+7),.ev:nth-child(9n+7) .key{--h:265}
+i:nth-child(9n+8),.ev:nth-child(9n+8) .key{--h:95}
+i:nth-child(9n+9),.ev:nth-child(9n+9) .key{--h:355}
+
+/* place cards, as the Events page's */
+.events{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:14px;padding-bottom:12px}
+.ev .key{aspect-ratio:4/3;border-radius:8px;margin-bottom:6px}
+.ev b{display:block}.ev small{color:var(--muted)}
+.more{color:var(--muted);padding:2px 2px 10px}
+
+/* viewer + inspector */
+.viewer{position:absolute;inset:0;background:#0b0b0c}
+.viewer .pic{position:absolute;inset:0;--h:200}
+.insp{position:absolute;z-index:6;top:58px;right:8px;bottom:8px;width:290px;padding:14px;border-radius:14px;border:1px solid var(--glass-line)}
+.insp dl{display:grid;grid-template-columns:84px 1fr;gap:4px 8px;margin:0 0 14px}
+.insp dt{color:var(--muted)}.insp dd{margin:0}
+.lnk{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.mark{outline:2px dashed var(--accent);outline-offset:4px;border-radius:6px}
+
+/* outline map */
+.map{position:absolute;inset:50px 0 0 205px;background:var(--sea)}
+.map svg{position:absolute;inset:0;width:100%;height:100%}
+.map polygon{fill:var(--land);stroke:var(--line);stroke-width:1}
+.map circle{fill:var(--accent);fill-opacity:.85;stroke:var(--win);stroke-width:1.5}
+.map circle.on{stroke:var(--fg);stroke-width:2.5}
+.map text{font:700 10px system-ui,sans-serif;fill:var(--accent-fg);text-anchor:middle}
+.pop{position:absolute;z-index:6;left:430px;top:215px;width:250px;padding:12px 14px;border-radius:14px;border:1px solid var(--glass-line);box-shadow:0 10px 30px rgba(0,0,0,.28);font-size:12px}
+.pop b{font-size:15px}
+.pop .tiles i{height:50px;width:50px;flex:1 1 50px}
+.legend{position:absolute;z-index:6;left:217px;bottom:12px;padding:6px 10px;border-radius:9px;border:1px solid var(--glass-line);font-size:12px}
+</style>
+</head>
+<body>
+<main>
+
+<h1>Places: mockups</h1>
+<p class="muted">Issue #135 · 2026-12-10 · <span class="tag">research</span> Nothing is built.
+The reasons, the costs and the questions are in <code>docs/research/places.md</code>.
+Colour blocks stand in for photos. Place names and counts are invented. Since these were drawn, #145 decided an offline outline map for setting a place: mockup C would be drawn by that same map (see section 7 of the research).</p>
+
+<!-- ================= A ================= -->
+<h2>A. Links, no new view <span class="tag">small</span></h2>
+<p>The place of a photo becomes three links. A link opens the photos of that town, region or country.
+"Photos nearby" opens the photos taken around this one. There is no list of places.</p>
+
+<h3>A1 · The inspector's place line</h3>
+<div class="win" style="border-color:#000;height:470px">
+  <div class="viewer">
+    <div class="pic"></div>
+    <div class="hb glass"><span class="btn">‹ Back</span><span class="title">Sat 16 May 2026 · 18:42</span><span class="sp"></span>
+      <span class="btn">⟲</span><span class="btn">⟳</span><span class="btn">Crop</span><span class="btn">♡</span><span class="sp"></span>
+      <span class="btn" style="background:var(--accent);color:var(--accent-fg)">ⓘ</span><span class="btn">☰</span><span class="close">✕</span></div>
+    <aside class="insp glass">
+      <b>Saturday 16 May 2026, 18:42</b><p class="muted" style="margin:2px 0 12px">7 months ago</p>
+      <dl>
+        <dt>Camera</dt><dd>Google Pixel 9 Pro</dd>
+        <dt>Exposure</dt><dd>ƒ/1.68 · 1/640 s · ISO 50</dd>
+        <dt>Size</dt><dd>4080 × 3072 · 3.4 MB</dd>
+        <dt>Place</dt><dd><div class="mark"><span class="lnk">Lisbon</span>, <span class="lnk">Lisbon</span>, <span class="lnk">Portugal</span><br>
+          <span class="muted">38.7139° N, 9.1394° W</span><br><span class="lnk">Photos nearby</span></div></dd>
+      </dl>
+      <b>Tags</b><p><span class="btn">holidays</span> <span class="btn">＋</span></p>
+    </aside>
+  </div>
+</div>
+<p class="caption">The dashed frame marks what is new. Town, region and country are separate links.
+Today this line is plain text.</p>
+
+<h3>A2 · "Photos nearby"</h3>
+<div class="win" style="height:470px">
+  <div class="hb glass"><span class="btn">‹ Back</span><span class="title">Near this photo <a>· Lisbon, Portugal</a></span><span class="sp"></span>
+    <span class="btn">⟲</span><span class="btn">⟳</span><span class="btn">♡</span><span class="sp"></span>
+    <div class="seg"><span class="on">1 km</span><span>10 km</span><span>100 km</span></div>
+    <div class="seg"><span>▢</span><span>▭</span><span class="on">▦</span></div><span class="btn">☰</span><span class="close">✕</span></div>
+  <nav class="side glass">
+    <div class="sec">LIBRARY</div>
+    <div class="it">Photos</div><div class="it">Events</div><div class="it">Favourites</div><div class="it">On this day</div><div class="it">Videos</div>
+    <div class="sec">ALBUMS</div><div class="it">Album one</div>
+    <div class="sec">TAGS</div><div class="it">holidays</div>
+  </nav>
+  <div class="scroll">
+    <div class="sechead">May 2026 <small>38 photos</small></div>
+    <div class="tiles"><i class="sel"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <div class="sechead">August 2021 <small>12 photos</small></div>
+    <div class="tiles"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <div class="sechead">April 2014 <small>5 photos</small></div>
+    <div class="tiles"><i></i><i></i><i></i><i></i><i></i></div>
+  </div>
+</div>
+<p class="caption">An ordinary grid, by date: every photo taken within the chosen distance of the photo you came from, over all the years.
+The distance is a view control, at the right of the header. Esc goes back to the photo.
+A click on "Lisbon" gives the same grid, titled "Lisbon, Portugal", without the distance control.</p>
+
+<!-- ================= B ================= -->
+<h2>B. A Places page: a list, no map <span class="tag">medium</span> <span class="tag rec">recommended</span></h2>
+<p>"Places" is one row of the sidebar's Library section. Countries, then the towns of a country under its regions.
+It includes A: the links of a photo land on these pages.</p>
+
+<h3>B1 · Countries</h3>
+<div class="win" style="height:500px">
+  <div class="hb glass"><span class="btn">☰</span><span class="title">Places</span><span class="sp"></span>
+    <span class="search">Search…</span><span class="btn">☰</span><span class="close">✕</span></div>
+  <nav class="side glass">
+    <div class="sec">LIBRARY</div>
+    <div class="it">Photos</div><div class="it">Events</div><div class="it sel">Places</div><div class="it">Favourites</div><div class="it">On this day</div><div class="it">Videos</div><div class="it">Recently imported</div>
+    <div class="sec">DEVICES</div><div class="it">Pixel 9 Pro</div>
+    <div class="sec">ALBUMS</div><div class="it">Album one</div>
+    <div class="sec">TAGS</div><div class="it">holidays</div>
+    <div class="sec">PEOPLE</div><div class="it">Faces</div>
+  </nav>
+  <div class="scroll">
+    <div class="sechead">9 countries <small>41,200 photos with a place</small></div>
+    <div class="events">
+      <div class="ev"><div class="key"></div><b>France</b><small>31,480 photos · 214 towns</small></div>
+      <div class="ev"><div class="key"></div><b>Portugal</b><small>2,310 photos · 18 towns</small></div>
+      <div class="ev"><div class="key"></div><b>Italy</b><small>1,905 photos · 23 towns</small></div>
+      <div class="ev"><div class="key"></div><b>Japan</b><small>1,640 photos · 11 towns</small></div>
+      <div class="ev"><div class="key"></div><b>United States</b><small>1,422 photos · 9 towns</small></div>
+      <div class="ev"><div class="key"></div><b>Iceland</b><small>980 photos · 14 towns</small></div>
+      <div class="ev"><div class="key"></div><b>Morocco</b><small>760 photos · 6 towns</small></div>
+      <div class="ev"><div class="key"></div><b>Canada</b><small>512 photos · 4 towns</small></div>
+      <div class="ev"><div class="key"></div><b>Australia</b><small>191 photos · 3 towns</small></div>
+    </div>
+    <div class="more">Far from any town: 64 photos · No position: 8,518 photos</div>
+  </div>
+</div>
+<p class="caption">One card per country, the most photographed first. The last line is optional (question 6):
+it is where "set the place" (#132) would find the photos that have none.</p>
+
+<h3>B2 · A country</h3>
+<div class="win" style="height:540px">
+  <div class="hb glass"><span class="btn">‹ Back</span><span class="title"><a>Places ›</a> Portugal</span><span class="sp"></span>
+    <span class="btn">All 2,310 photos</span><span class="sp"></span>
+    <span class="search">Search…</span><span class="btn">☰</span><span class="close">✕</span></div>
+  <nav class="side glass">
+    <div class="sec">LIBRARY</div>
+    <div class="it">Photos</div><div class="it">Events</div><div class="it sel">Places</div><div class="it">Favourites</div><div class="it">On this day</div><div class="it">Videos</div>
+    <div class="sec">ALBUMS</div><div class="it">Album one</div>
+    <div class="sec">TAGS</div><div class="it">holidays</div>
+  </nav>
+  <div class="scroll">
+    <div class="sechead">Lisbon <small>1,204 photos ›</small></div>
+    <div class="events">
+      <div class="ev"><div class="key"></div><b>Lisbon</b><small>912 photos · 2014–2026</small></div>
+      <div class="ev"><div class="key"></div><b>Sintra</b><small>188 photos · 2021</small></div>
+      <div class="ev"><div class="key"></div><b>Cascais</b><small>104 photos · 2021–2026</small></div>
+    </div>
+    <div class="sechead">Porto <small>731 photos ›</small></div>
+    <div class="events">
+      <div class="ev"><div class="key"></div><b>Porto</b><small>655 photos · 2019</small></div>
+      <div class="ev"><div class="key"></div><b>Vila Nova de Gaia</b><small>76 photos · 2019</small></div>
+    </div>
+    <div class="sechead">Faro <small>375 photos ›</small></div>
+  </div>
+</div>
+<p class="caption">Regions are the headings, towns are the cards. A town, a region heading or "All photos" opens the ordinary grid (as A2, without the distance control).
+The title is the path, and "Places" in it is a way back, as are Esc and the back button.</p>
+
+<!-- ================= C ================= -->
+<h2>C. An outline map as the browser <span class="tag">large</span></h2>
+<p>The Places page drawn as the world, from outlines shipped with Glister (no tiles, no network).
+One dot per town, merged when zoomed out. It still needs B's list to browse by name.</p>
+
+<div class="win" style="height:520px">
+  <div class="hb glass"><span class="btn">☰</span><span class="title">Places</span><span class="sp"></span>
+    <div class="seg"><span>List</span><span class="on">Map</span></div>
+    <span class="btn">− ━━●━━ +</span><span class="search">Search…</span><span class="btn">☰</span><span class="close">✕</span></div>
+  <nav class="side glass">
+    <div class="sec">LIBRARY</div>
+    <div class="it">Photos</div><div class="it">Events</div><div class="it sel">Places</div><div class="it">Favourites</div><div class="it">On this day</div><div class="it">Videos</div>
+    <div class="sec">ALBUMS</div><div class="it">Album one</div>
+    <div class="sec">TAGS</div><div class="it">holidays</div>
+  </nav>
+  <div class="map">
+    <svg viewBox="0 0 1000 400" preserveAspectRatio="xMidYMid meet" aria-label="Sketch of the world with photo dots">
+      <polygon points="33,52 67,39 194,36 272,33 322,69 344,91 317,113 289,138 275,166 250,154 231,163 231,185 256,177 258,193 269,210 283,212 264,204 236,190 208,179 194,171 181,149 156,124 156,102 125,74 78,74 42,86 56,69 39,63"/>
+      <polygon points="347,8 431,6 444,30 389,58 375,69 353,52 339,28 306,19"/>
+      <polygon points="283,212 300,201 328,207 356,221 361,234 403,251 392,276 367,306 339,339 319,350 311,381 294,378 297,339 306,284 286,268 275,248 278,232"/>
+      <polygon points="453,177 464,157 483,138 528,132 531,143 556,149 589,149 597,168 619,201 642,201 614,240 611,276 597,301 575,328 550,328 533,281 525,237 525,223 478,223 453,201"/>
+      <polygon points="475,132 475,116 497,113 489,102 506,94 522,86 522,77 533,80 531,72 514,72 514,63 539,47 572,39 611,50 622,47 689,44 722,33 792,19 814,30 889,33 944,41 1000,44 1000,55 972,69 953,69 933,94 931,74 894,72 875,83 892,91 889,105 861,119 853,127 858,138 850,141 836,127 828,130 839,149 833,163 806,177 800,190 803,201 792,210 778,199 775,212 786,232 772,212 769,190 753,174 739,179 722,193 714,212 700,179 686,168 658,166 644,160 633,152 642,168 656,166 664,174 644,190 622,201 608,177 597,157 600,135 575,132 572,124 564,132 556,124 553,119 539,110 533,113 550,124 544,130 533,119 525,113 508,116 500,127 494,132 483,135"/>
+      <polygon points="486,97 503,94 500,88 494,80 492,74 483,77 486,86 489,91"/>
+      <polygon points="861,146 875,141 889,138 894,124 892,110 903,113 892,119 886,130 869,138"/>
+      <polygon points="817,295 839,281 861,268 881,268 878,276 892,281 894,265 906,287 925,306 917,337 900,339 883,331 864,320 844,326 819,328"/>
+      <polygon points="622,279 636,268 639,279 631,303 622,298"/>
+      <polygon points="764,221 789,243 794,251 781,243"/>
+      <polygon points="803,232 825,215 828,232 817,246 806,240"/>
+      <polygon points="864,237 892,243 908,251 917,262 892,259 883,254 869,246"/>
+      <polygon points="433,55 461,52 461,58 439,61"/>
+      <polygon points="981,331 994,339 983,348 975,356 964,361 972,350 983,342"/>
+      <circle cx="507" cy="100" r="17"/><text x="507" y="103">31k</text>
+      <circle cx="475" cy="128" r="10" class="on"/><text x="475" y="131">2.3k</text>
+      <circle cx="535" cy="119" r="9"/><text x="535" y="122">1.9k</text>
+      <circle cx="877" cy="138" r="9"/><text x="877" y="141">1.6k</text>
+      <circle cx="294" cy="122" r="8"/><text x="294" y="125">1.4k</text>
+      <circle cx="439" cy="58" r="7"/><text x="439" y="61">980</text>
+      <circle cx="478" cy="150" r="7"/><text x="478" y="153">760</text>
+      <circle cx="296" cy="104" r="6"/>
+      <circle cx="920" cy="328" r="5"/>
+    </svg>
+  </div>
+  <div class="pop glass"><b>Portugal</b><div class="muted">2,310 photos · 18 towns</div>
+    <div class="tiles" style="margin:8px 0"><i></i><i></i><i></i><i></i></div>
+    <span class="lnk">Show the photos</span> · <span class="lnk">Zoom in</span></div>
+  <div class="legend glass">Outline: Natural Earth, public domain · no tiles, no network</div>
+</div>
+<p class="caption">The outline here is a rough sketch, not the real data. Dots are sized by their number of photos; a click shows a card.
+A List / Map control at the right of the header switches to B's cards: with tiles from a source the user configures, this is also where #41 would live.
+Zoomed on a town, an outline has nothing more to show: no streets, no relief.</p>
+
+<h2>Recommendation</h2>
+<p><b>B, in two steps:</b> first A's links and "Photos nearby", then the Places page. Not C: a map stays in #41,
+as a Map view of the Places page, later. Reasons and open questions: <code>docs/research/places.md</code>, §5 and §6.</p>
+
+</main>
+</body>
+</html>

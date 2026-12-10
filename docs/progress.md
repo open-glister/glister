@@ -2400,6 +2400,14 @@
   tile is bound again (#153); the wider header, a cost stated above; a toggle clicked
   before the library has answered at start-up is put back to the stored choice; in
   Whole, a selected panorama under 40 px high has its tags over the selection mark.
+- 2026-12-10: the research for browsing by place is in (#135; `docs/research/places.md`,
+  mockups in `docs/research/places-mockups.html`). Nothing is built. Three concepts: A,
+  the place of a photo as links plus "Photos nearby"; B, a Places page listing countries,
+  regions and towns; C, an outline map as the browser. Recommended: A, then B, then C as
+  the Map side of B's page once #145's offline map exists and has passed the maintainer's
+  gate, drawn by that same widget (section 7 reconciles the research with #133 and
+  #145). The maintainer read the mockups and finds the direction sensible; the eight
+  questions at the end of the research stay open on the issue.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and
