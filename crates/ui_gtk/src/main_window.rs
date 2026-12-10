@@ -36,7 +36,7 @@
 //!
 //! Heavy pictures and Heavy videos list the photos and the videos worth
 //! shrinking, largest first; "Shrink…" makes the selected ones smaller
-//! there, once confirmed (`heavy` here).
+//! there, once confirmed in the window's card (`heavy` here).
 //!
 //! "Hide" in the pictures' menu takes them off the timeline and the views
 //! made from it ([`crate::collection_page`]) into Hidden, where "Unhide"
@@ -90,7 +90,7 @@ mod share;
 mod video_edits;
 
 #[cfg(test)]
-pub(crate) use heavy::confirmation_text as shrink_confirmation;
+pub(crate) use heavy::shrink_estimate;
 #[cfg(test)]
 pub(crate) use video_edits::confirmation_text as video_confirmation;
 
@@ -131,6 +131,7 @@ use crate::{
     undo::{Direction, Entry, EntryId, History, Step, Taken, Writes},
     video_player,
     viewer::{Opening, Viewer},
+    window_card::{self, WindowCard},
 };
 
 /// Space between the header and the first row beneath it.
@@ -367,8 +368,10 @@ struct Navigation {
     notifications: Notifications,
     /// How "Change date…" opens: as last used.
     date_mode: Rc<Cell<date_dialog::Mode>>,
-    /// The size, quality and folder "Export…" last used.
-    /// "Export…", over everything else in the window.
+    /// The frosted card in the middle of the window, over everything
+    /// else in it, which "Export…" and "Shrink…" show in.
+    card: Rc<WindowCard>,
+    /// "Export…", with the size, quality and folder it last used.
     export_panel: Rc<ExportPanel>,
     /// Whether exports, e-mail and "Open with…" leave without the
     /// location, as Settings say; on until read.
@@ -2721,10 +2724,10 @@ impl Navigation {
     /// The picture's shortcuts act on the picture the viewer shows, else
     /// on the selection.
     fn shortcut(self: &Rc<Self>, command: Command) -> bool {
-        // "Export…" shows over the pictures: Esc closes it, and no other
-        // shortcut acts on what lies under it.
-        if self.export_panel.is_open() {
-            return command == Command::Back && self.export_panel.close();
+        // The card ("Export…", "Shrink…") shows over the pictures: Esc
+        // closes it, and no other shortcut acts on what lies under it.
+        if self.card.is_open() {
+            return command == Command::Back && self.card.close();
         }
         let viewing = self.viewer.is_open();
         let viewed = self.viewer.current().filter(|_| viewing);
@@ -3839,15 +3842,16 @@ pub fn build_with(
             corner_radius: NOTE_RADIUS,
         },
     );
-    // "Export…", over everything else.
-    let export_panel = ExportPanel::new(source.clone(), &notifications);
-    frame.add_pane(&export_panel.scrim, Pane::Clear);
+    // The card of "Export…" and "Shrink…", over everything else.
+    let card = WindowCard::new();
+    frame.add_pane(&card.scrim, Pane::Clear);
     frame.add_pane(
-        &export_panel.card,
+        &card.card,
         Pane::Frosted {
-            corner_radius: export_dialog::PANEL_RADIUS,
+            corner_radius: window_card::CARD_RADIUS,
         },
     );
+    let export_panel = ExportPanel::new(&card, source.clone(), &notifications);
     window.set_child(Some(&frame));
 
     // The timeline's items, which the other pages take theirs from.
@@ -3929,7 +3933,8 @@ pub fn build_with(
         source: source.clone(),
         notifications: notifications.clone(),
         date_mode: Rc::default(),
-        export_panel: Rc::clone(&export_panel),
+        card,
+        export_panel,
         remove_location: Cell::new(true),
         remove_all_metadata: Cell::new(false),
         print_choices: Rc::default(),

@@ -7,13 +7,21 @@
 //! startup, when items come or go, when either is opened and when the
 //! settings change.
 //!
-//! "Shrink…" there, once confirmed with their count, the saving expected
-//! and where the originals go, makes the selected items smaller in the
-//! background, one at a time; videos are re-encoded, their sound copied
-//! as it is. One job runs at a time: the header of both lists shows how
-//! far it is, with a button to stop. Each shrunk item's original goes to
-//! the Trash, and undo puts them all back ([`LibraryChange::PutBack`]). A
-//! note says what was shrunk and what was kept, and why.
+//! "Shrink…" there asks first, in the window's frosted card
+//! ([`crate::window_card`]), as "Export…" does. One bar says the saving
+//! before starting: the selected items' size now and, inside it, about
+//! what they will take, from the guesses that made them heavy
+//! ([`HeavyItem::saving`]); each file's real size is known only once it
+//! is made, as the bar's tooltip says. A badge says the rescaling
+//! Settings give them ([`rescaling_text`]), a line where the originals
+//! go, and the button what it does ("Shrink 12 Videos").
+//!
+//! Confirmed, it makes the selected items smaller in the background, one
+//! at a time; videos are re-encoded, their sound copied as it is. One job
+//! runs at a time: the notifications show how far it is, with a button to
+//! stop. Each shrunk item's original goes to the Trash, and undo puts
+//! them all back ([`LibraryChange::PutBack`]). A note says what was
+//! shrunk and what was kept, and why.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -29,14 +37,16 @@ use gtk::{glib, prelude::*};
 
 use super::Navigation;
 use crate::{
-    albums::items_text,
-    format,
+    format, import_page,
+    rescaling_settings::edge_text,
     source::{
-        HeavyItem, HeavyKind, ItemId, LibraryChange, LocalFuture, ShrinkProgress, ShrinkReport,
-        TimelineItem,
+        ExportSize, HeavyItem, HeavyKind, ItemId, LibraryChange, PhotoRescaling, ShrinkProgress,
+        ShrinkReport, TimelineItem, VideoRescaling,
     },
     timeline_view::TimelineView,
     undo::{Entry, Step},
+    video_rescaling_settings::cap_text,
+    window_card::{self, SizeBar, WindowCard},
 };
 
 /// The photos and the videos worth shrinking, largest first, as last
@@ -56,45 +66,112 @@ impl HeavyLists {
     }
 }
 
-/// The confirmation's message and detail, for `items`, of `kind`,
-/// expected to save `saving` bytes.
-pub(crate) fn confirmation_text(
-    kind: HeavyKind,
-    items: &[TimelineItem],
-    saving: u64,
-) -> (String, String) {
-    let how = match kind {
-        HeavyKind::Pictures => "",
-        HeavyKind::Videos => " Their picture is re-encoded; their sound is kept as it is.",
+/// How Settings → Rescaling shrink the items of a kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rescaling {
+    Pictures(PhotoRescaling),
+    Videos(VideoRescaling),
+}
+
+/// What the card's badge says when the items keep their size.
+pub(crate) const NO_RESCALING: &str = "no rescaling";
+
+/// What the card's badge says of the rescaling `rescaling` gives items of
+/// these `sizes`: the size they are brought down to, as Settings name it
+/// ("4,096 px" on the long edge of photos, "1080p" for videos), when any
+/// of them is larger; [`NO_RESCALING`] when all keep their size. Without
+/// the `sizes`, which the library could not say, what Settings say.
+pub(crate) fn rescaling_text(rescaling: Rescaling, sizes: Option<&[ExportSize]>) -> String {
+    let any_smaller = |target: &dyn Fn(u32, u32) -> (u32, u32)| {
+        sizes.is_none_or(|sizes| {
+            sizes
+                .iter()
+                .any(|item| target(item.width, item.height) != (item.width, item.height))
+        })
     };
-    (
-        format!("Shrink {}?", items_text(items)),
-        format!(
-            "About {} would be saved, as Settings → Rescaling says.{how} The originals go to \
-             the Trash and can be restored for 30 days.",
-            format::file_size(saving)
-        ),
+    match rescaling {
+        Rescaling::Pictures(photos)
+            if photos.encoding.downscales()
+                && any_smaller(&|width, height| photos.target_size(width, height)) =>
+        {
+            edge_text(photos.long_edge)
+        }
+        Rescaling::Videos(videos)
+            if videos.max_short_side.is_some()
+                && any_smaller(&|width, height| videos.target_size(width, height)) =>
+        {
+            cap_text(videos.max_short_side).to_owned()
+        }
+        _ => NO_RESCALING.to_owned(),
+    }
+}
+
+/// "Shrink 12 Videos", the card's button, for `count` items of `kind`.
+pub(crate) fn shrink_label(kind: HeavyKind, count: u32) -> String {
+    let (one, many) = match kind {
+        HeavyKind::Pictures => ("Photo", "Photos"),
+        HeavyKind::Videos => ("Video", "Videos"),
+    };
+    format!("Shrink {}", import_page::counted(count, one, many))
+}
+
+/// What the card says under its bar of shrinking items of `kind`: how,
+/// for videos, and where the originals go.
+pub(crate) fn shrink_note(kind: HeavyKind) -> &'static str {
+    match kind {
+        HeavyKind::Pictures => "The originals go to the Trash and can be restored for 30 days.",
+        HeavyKind::Videos => {
+            "Their picture is re-encoded; their sound is kept as it is. The originals go to \
+             the Trash and can be restored for 30 days."
+        }
+    }
+}
+
+/// What the bar's tooltip says of its two sizes, `now` and `after`
+/// shrinking: the second is a guess.
+pub(crate) fn shrink_estimate(now: &str, after: &str) -> String {
+    format!(
+        "About {after} once shrunk, an estimate: each file's real size is known only once it \
+         is made. {now} now."
     )
 }
 
-/// Asks, over `parent`, whether to shrink `items`, of `kind`, expected to
-/// save `saving` bytes. Cancel is the default. Completes with the answer.
-fn confirm_shrink(
-    parent: Option<gtk::Window>,
+/// The card's content for shrinking `count` items of `kind`, `now` bytes
+/// together and about `after` once shrunk, with what its badge says:
+/// the content, its Cancel button and the one that shrinks.
+fn shrink_form(
     kind: HeavyKind,
-    items: &[TimelineItem],
-    saving: u64,
-) -> LocalFuture<bool> {
-    let (message, detail) = confirmation_text(kind, items, saving);
-    let dialog = gtk::AlertDialog::builder()
-        .message(message)
-        .detail(detail)
-        .buttons(["Cancel", "Shrink"])
-        .cancel_button(0)
-        .default_button(0)
-        .modal(true)
-        .build();
-    Box::pin(async move { dialog.choose_future(parent.as_ref()).await == Ok(1) })
+    count: u32,
+    (now, after): (u64, u64),
+    rescaling: &str,
+) -> (gtk::Box, gtk::Button, gtk::Button) {
+    let content = WindowCard::content();
+    let (now_size, after_size) = (format::file_size(now), format::file_size(after));
+    let bar = SizeBar::new(&format!("Now {now_size}"));
+    bar.show_part(
+        &after_size,
+        after as f64 / now.max(1) as f64,
+        &shrink_estimate(&now_size, &after_size),
+    );
+    content.append(&bar.widget);
+
+    let badge = gtk::Label::new(Some(rescaling));
+    badge.add_css_class("outline-badge");
+    badge.set_valign(gtk::Align::Center);
+    badge.set_tooltip_text(Some("As Settings → Rescaling says"));
+    let note = gtk::Label::new(Some(shrink_note(kind)));
+    note.add_css_class("dim-label");
+    note.set_wrap(true);
+    note.set_max_width_chars(44);
+    note.set_xalign(0.0);
+    let said = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    said.append(&badge);
+    said.append(&note);
+    content.append(&said);
+
+    let (buttons, cancel, shrink) = window_card::buttons(&shrink_label(kind, count));
+    content.append(&buttons);
+    (content, cancel, shrink)
 }
 
 /// `count` items of `kind`: "2 photos", "1 video".
@@ -241,8 +318,6 @@ impl Navigation {
         }
     }
 
-    /// Shrinks `items`, of `kind`, once confirmed, one at a time in the
-    /// background, then says what it did and offers to undo it.
     /// What "Shrink…" would shrink of the selection of `view`, a timeline
     /// other than the two lists: the kind most of its heavy items are, and
     /// those. `None` when it holds no heavy item.
@@ -270,8 +345,7 @@ impl Navigation {
     }
 
     /// "Shrink…" on the selection of `view`, outside the two lists: its
-    /// heavy items of one kind, the others left as they are. The progress
-    /// shows in the lists' header.
+    /// heavy items of one kind, the others left as they are.
     pub(super) fn shrink_selected(self: &Rc<Self>, view: &TimelineView) {
         let Some((kind, ids)) = self.heavy_selected(view) else {
             return;
@@ -284,28 +358,70 @@ impl Navigation {
         self.shrink(kind, items);
     }
 
+    /// Asks, in the window's card, whether to shrink `items`, of `kind`,
+    /// then shrinks them, one at a time in the background.
     pub(super) fn shrink(self: &Rc<Self>, kind: HeavyKind, items: Vec<TimelineItem>) {
         if items.is_empty() || self.shrinking.borrow().is_some() {
             return;
         }
-        let saving: u64 = {
+        let started = Instant::now();
+        let ids: Vec<ItemId> = items.iter().map(|item| item.id).collect();
+        // What the items take now, and about what shrinking them saves.
+        let (now, saving) = {
+            let asked: HashSet<ItemId> = ids.iter().copied().collect();
             let heavy = self.heavy.borrow();
-            let savings: HashMap<ItemId, u64> = heavy
+            heavy
                 .of(kind)
                 .iter()
-                .map(|heavy| (heavy.id, heavy.saving))
-                .collect();
-            items.iter().filter_map(|item| savings.get(&item.id)).sum()
+                .filter(|heavy| asked.contains(&heavy.id))
+                .fold((0, 0), |(now, saving), heavy| {
+                    (now + heavy.size, saving + heavy.saving)
+                })
         };
-        let parent = self.stack.root().and_downcast::<gtk::Window>();
+        // Settings as the library holds them, and the items' sizes in
+        // pixels, for the badge.
+        let source = Rc::clone(&self.source);
+        let sizes = source.export_sizes(ids.clone());
         let navigation = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            if !confirm_shrink(parent, kind, &items, saving).await {
+            let rescaling = match kind {
+                HeavyKind::Pictures => source.photo_rescaling().await.map(Rescaling::Pictures),
+                HeavyKind::Videos => source.video_rescaling().await.map(Rescaling::Videos),
+            };
+            let sizes = sizes.await.ok();
+            let Some(navigation) = navigation.upgrade() else {
                 return;
-            }
-            if let Some(navigation) = navigation.upgrade() {
-                navigation.start_shrinking(kind, items.iter().map(|item| item.id).collect());
-            }
+            };
+            let rescaling = match rescaling {
+                Ok(rescaling) => rescaling,
+                Err(error) => return navigation.notifications.show(&error),
+            };
+            let count = ids.len();
+            let (content, cancel, shrink) = shrink_form(
+                kind,
+                count as u32,
+                (now, now.saturating_sub(saving)),
+                &rescaling_text(rescaling, sizes.as_deref()),
+            );
+            let card = Rc::downgrade(&navigation.card);
+            cancel.connect_clicked(move |_| {
+                if let Some(card) = card.upgrade() {
+                    card.close();
+                }
+            });
+            let weak = Rc::downgrade(&navigation);
+            shrink.connect_clicked(move |_| {
+                if let Some(navigation) = weak.upgrade() {
+                    navigation.card.close();
+                    navigation.start_shrinking(kind, ids.clone());
+                }
+            });
+            // Cancel has the focus: Enter does not replace files.
+            navigation.card.open(&content, &cancel, Rc::new(()));
+            glister_profiler::profile!(
+                "heavy {kind:?}: card opened for {count} items in {:.1}ms",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
         });
     }
 
@@ -447,6 +563,63 @@ mod tests {
         assert_eq!(
             report_note(HeavyKind::Videos, &none).as_deref(),
             Some("No video was shrunk. Stopped before the rest.")
+        );
+    }
+
+    #[test]
+    fn the_badge_says_the_size_items_are_brought_down_to() {
+        use crate::source::PhotoEncoding;
+        let item = |width, height| ExportSize {
+            video: false,
+            bytes: 1,
+            width,
+            height,
+        };
+        let photos = |encoding| {
+            Rescaling::Pictures(PhotoRescaling {
+                encoding,
+                long_edge: 4096,
+            })
+        };
+        let large = [item(3000, 2000), item(4000, 6000)];
+        let small = [item(3000, 2000), item(4096, 100), item(0, 0)];
+        for encoding in [PhotoEncoding::Jpeg, PhotoEncoding::JpegXl] {
+            assert_eq!(rescaling_text(photos(encoding), Some(&large)), "4,096 px");
+            // None is larger than the long edge: all keep their size.
+            assert_eq!(rescaling_text(photos(encoding), Some(&small)), NO_RESCALING);
+            // Sizes unknown: what Settings say.
+            assert_eq!(rescaling_text(photos(encoding), None), "4,096 px");
+        }
+        let lossless = photos(PhotoEncoding::JpegXlLossless);
+        assert_eq!(rescaling_text(lossless, Some(&large)), NO_RESCALING);
+        assert_eq!(rescaling_text(lossless, None), NO_RESCALING);
+
+        let videos = |max_short_side| {
+            Rescaling::Videos(VideoRescaling {
+                max_short_side,
+                ..VideoRescaling::default()
+            })
+        };
+        // A portrait 4K clip is 2160 on its short side.
+        let clips = [item(1920, 1080), item(2160, 3840)];
+        assert_eq!(rescaling_text(videos(Some(1080)), Some(&clips)), "1080p");
+        assert_eq!(rescaling_text(videos(Some(1440)), Some(&clips)), "1440p");
+        assert_eq!(
+            rescaling_text(videos(Some(2160)), Some(&clips)),
+            NO_RESCALING
+        );
+        assert_eq!(rescaling_text(videos(Some(2160)), None), "4K");
+        assert_eq!(rescaling_text(videos(None), Some(&clips)), NO_RESCALING);
+        assert_eq!(rescaling_text(videos(None), None), NO_RESCALING);
+    }
+
+    #[test]
+    fn the_button_says_what_it_shrinks() {
+        assert_eq!(shrink_label(HeavyKind::Pictures, 1), "Shrink 1 Photo");
+        assert_eq!(shrink_label(HeavyKind::Videos, 12), "Shrink 12 Videos");
+        assert_eq!(
+            shrink_label(HeavyKind::Pictures, 1_200),
+            "Shrink 1,200 Photos"
         );
     }
 

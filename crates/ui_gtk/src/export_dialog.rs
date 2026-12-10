@@ -2,12 +2,10 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! "Export…": copies of the selection, or of the picture viewed, in a
-//! folder, for sharing. One frosted panel in the middle of the window, a
-//! pane of its glass frame ([`crate::glass`]) as a window of its own could
-//! not be frosted: no title, the Export button says what it will do
-//! ("Export 12 Photos and 3 Videos"). Esc, Cancel and a click beside the
-//! panel close it; while it shows, the rest of the window takes neither
-//! the keys nor the focus.
+//! folder, for sharing. It shows in the window's frosted card
+//! ([`crate::window_card`]): no title, the Export button says what it
+//! will do ("Export 12 Photos and 3 Videos"). Esc, Cancel and a click
+//! beside the card close it.
 //!
 //! Photos leave as JPEG copies: their size (the original's, or a long edge
 //! of 2048, 3840 or a custom number of pixels, never larger than the
@@ -19,7 +17,8 @@
 //! One bar says what the choices give before exporting: the size of the
 //! originals, read from the library in one query before the panel shows,
 //! and, inside it, about what the copies will take ([`estimated_size`]),
-//! which follows the choices.
+//! which follows the choices: a size alone, which the bar's tooltip says
+//! is an estimate.
 //!
 //! The metadata goes as Settings say ("Remove location", on until turned
 //! off, and "Remove all metadata"): the panel has no row for it. The sizes,
@@ -32,7 +31,7 @@
 use std::{
     cell::{Cell, RefCell},
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -50,10 +49,8 @@ use crate::{
         ExportMetadata, ExportProgress, ExportReport, ExportSettings, ExportSize, ItemId,
         LibrarySource, MediaKind, TimelineItem,
     },
+    window_card::{self, SizeBar, WindowCard},
 };
-
-/// The radius of the panel's corners, which its CSS rounds.
-pub const PANEL_RADIUS: f32 = 16.0;
 
 /// The photos' sizes offered, as the list shows them, with their long
 /// edge.
@@ -296,22 +293,15 @@ fn folder_label(folder: &Path) -> String {
     )
 }
 
-/// "Export…", in the window: hidden until [`ExportPanel::open`].
+/// "Export…", in the window's card.
 pub struct ExportPanel {
-    /// Covers the window under the card, and closes the panel when
-    /// clicked: a clear pane of the window's glass frame.
-    pub scrim: gtk::Box,
-    /// The panel itself, in the middle of the window: a frosted pane,
-    /// rounded by [`PANEL_RADIUS`].
-    pub card: gtk::Box,
+    card: Rc<WindowCard>,
     source: Rc<dyn LibrarySource>,
     notifications: Notifications,
     /// The session's choices.
     choices: Rc<RefCell<Choices>>,
-    /// The form shown, while the panel is open.
-    form: RefCell<Option<Rc<Form>>>,
-    /// What had the focus when the panel opened: it gets it back.
-    return_focus: RefCell<Option<glib::WeakRef<gtk::Widget>>>,
+    /// The form shown, which the card keeps while it shows it.
+    form: RefCell<Weak<Form>>,
 }
 
 /// The widgets of the panel while it is open, made anew each time.
@@ -324,7 +314,7 @@ struct Form {
     /// The sizes' bar, with what it says of the copies and of the
     /// originals, and the originals' sizes; `None` when the library could
     /// not say them.
-    bar: Option<SizeBar>,
+    bar: Option<Sizes>,
     folder: gtk::Button,
     cancel: gtk::Button,
     export: gtk::Button,
@@ -336,49 +326,28 @@ struct PhotoRows {
     quality: gtk::Scale,
 }
 
-struct SizeBar {
-    bar: gtk::ProgressBar,
-    copies: gtk::Label,
+struct Sizes {
+    bar: SizeBar,
     sizes: Vec<ExportSize>,
     /// The originals' size, in bytes.
     originals: u64,
 }
 
 impl ExportPanel {
-    /// The panel, exporting through `source` and saying how it goes in
-    /// `notifications`. Its two widgets are for the window's glass frame,
-    /// the scrim under the card.
-    pub fn new(source: Rc<dyn LibrarySource>, notifications: &Notifications) -> Rc<Self> {
-        let scrim = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        scrim.set_visible(false);
-        let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        card.add_css_class("export-panel");
-        card.add_css_class("small-dialog");
-        card.set_halign(gtk::Align::Center);
-        card.set_valign(gtk::Align::Center);
-        card.set_visible(false);
-        let panel = Rc::new(Self {
-            scrim,
-            card,
+    /// The panel, shown in `card`, exporting through `source` and saying
+    /// how it goes in `notifications`.
+    pub fn new(
+        card: &Rc<WindowCard>,
+        source: Rc<dyn LibrarySource>,
+        notifications: &Notifications,
+    ) -> Rc<Self> {
+        Rc::new(Self {
+            card: Rc::clone(card),
             source,
             notifications: notifications.clone(),
             choices: Rc::default(),
             form: RefCell::default(),
-            return_focus: RefCell::default(),
-        });
-        let click = gtk::GestureClick::new();
-        let weak = Rc::downgrade(&panel);
-        click.connect_released(move |_, _, _, _| {
-            if let Some(panel) = weak.upgrade() {
-                panel.close();
-            }
-        });
-        panel.scrim.add_controller(click);
-        panel
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.form.borrow().is_some()
+        })
     }
 
     /// Opens the panel for `items`, in timeline order, whose `sizes` the
@@ -391,22 +360,13 @@ impl ExportPanel {
         metadata: ExportMetadata,
         show_in_files: Rc<dyn Fn(PathBuf)>,
     ) {
-        self.close();
         let photos = items
             .iter()
             .filter(|item| item.kind == MediaKind::Photo)
             .count() as u32;
         let videos = items.len() as u32 - photos;
         let ids: Vec<ItemId> = items.iter().map(|item| item.id).collect();
-        // In a window too short for the panel, its content scrolls.
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_width(true)
-            .propagate_natural_height(true)
-            .child(&content)
-            .build();
-        self.card.append(&scroller);
+        let content = WindowCard::content();
         let form = Rc::new(Form::new(
             &content,
             (photos, videos),
@@ -464,10 +424,10 @@ impl ExportPanel {
                 panel.choose_folder();
             }
         });
-        let weak = Rc::downgrade(self);
+        let card = Rc::downgrade(&self.card);
         form.cancel.connect_clicked(move |_| {
-            if let Some(panel) = weak.upgrade() {
-                panel.close();
+            if let Some(card) = card.upgrade() {
+                card.close();
             }
         });
         let weak = Rc::downgrade(self);
@@ -480,9 +440,9 @@ impl ExportPanel {
             let video_height = panel
                 .form
                 .borrow()
-                .as_ref()
+                .upgrade()
                 .and_then(|form| form.video_height());
-            panel.close();
+            panel.card.close();
             let choices = panel.choices.borrow().clone();
             export(
                 Rc::clone(&panel.source),
@@ -499,49 +459,8 @@ impl ExportPanel {
             );
         });
 
-        let focus = self.card.root().and_then(|root| root.focus());
-        self.return_focus
-            .replace(focus.map(|widget| widget.downgrade()));
-        self.rest_can_focus(false);
-        self.scrim.set_visible(true);
-        self.card.set_visible(true);
-        form.export.grab_focus();
-        self.form.replace(Some(form));
-    }
-
-    /// Closes the panel, if it is open: whether it was. The focus returns
-    /// where it was.
-    pub fn close(&self) -> bool {
-        if self.form.take().is_none() {
-            return false;
-        }
-        self.card.set_visible(false);
-        self.scrim.set_visible(false);
-        while let Some(child) = self.card.first_child() {
-            self.card.remove(&child);
-        }
-        self.rest_can_focus(true);
-        if let Some(widget) = self
-            .return_focus
-            .take()
-            .and_then(|widget| widget.upgrade())
-            .filter(WidgetExt::is_drawable)
-        {
-            widget.grab_focus();
-        }
-        true
-    }
-
-    /// Lets the rest of the window, the other children of the frame the
-    /// panel floats in, take the focus, or not: not while the panel shows.
-    fn rest_can_focus(&self, can_focus: bool) {
-        let mut sibling = self.card.parent().and_then(|frame| frame.first_child());
-        while let Some(widget) = sibling {
-            sibling = widget.next_sibling();
-            if widget != self.card && widget != self.scrim {
-                widget.set_can_focus(can_focus);
-            }
-        }
+        self.form.replace(Rc::downgrade(&form));
+        self.card.open(&content, &form.export.clone(), form);
     }
 
     /// Asks for the folder, starting from the one chosen, and keeps it.
@@ -553,7 +472,7 @@ impl ExportPanel {
             .initial_folder(&gio::File::for_path(self.choices.borrow().folder()))
             .build();
         let panel = Rc::downgrade(self);
-        let window = self.card.root().and_downcast::<gtk::Window>();
+        let window = self.card.card.root().and_downcast::<gtk::Window>();
         glib::spawn_future_local(async move {
             let Some(folder) = chooser
                 .select_folder_future(window.as_ref())
@@ -566,7 +485,7 @@ impl ExportPanel {
             let Some(panel) = panel.upgrade() else {
                 return;
             };
-            if let Some(form) = panel.form.borrow().as_ref() {
+            if let Some(form) = panel.form.borrow().upgrade() {
                 form.show_folder(&folder);
             }
             panel.choices.borrow_mut().folder = Some(folder);
@@ -744,43 +663,17 @@ impl Form {
         content.append(&form);
 
         let bar = sizes.map(|sizes| {
-            let bar = gtk::ProgressBar::new();
-            bar.add_css_class("export-size");
-            bar.update_property(&[gtk::accessible::Property::Label(
-                "The copies' size, of the originals'",
-            )]);
             let originals = sizes.iter().map(|item| item.bytes).sum();
-            let copies = gtk::Label::new(None);
-            copies.set_margin_start(10);
-            let total = gtk::Label::new(Some(&format!("Originals {}", file_size(originals))));
-            total.set_hexpand(true);
-            total.set_halign(gtk::Align::End);
-            total.set_margin_end(10);
-            // The panel is at least as wide as the two say, side by side.
-            let texts = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-            texts.append(&copies);
-            texts.append(&total);
-            let written = gtk::Overlay::new();
-            written.set_child(Some(&bar));
-            written.add_overlay(&texts);
-            written.set_measure_overlay(&texts, true);
-            content.append(&written);
-            SizeBar {
+            let bar = SizeBar::new(&format!("Originals {}", file_size(originals)));
+            content.append(&bar.widget);
+            Sizes {
                 bar,
-                copies,
                 sizes,
                 originals,
             }
         });
 
-        let cancel = gtk::Button::with_label("Cancel");
-        let export = gtk::Button::with_label(&export_label(photos, videos));
-        export.add_css_class("suggested-action");
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        buttons.set_homogeneous(true);
-        buttons.add_css_class("dialog-buttons");
-        buttons.append(&cancel);
-        buttons.append(&export);
+        let (buttons, cancel, export) = window_card::buttons(&export_label(photos, videos));
         content.append(&buttons);
 
         Self {
@@ -800,8 +693,8 @@ impl Form {
         offered.get(chosen).copied()
     }
 
-    /// Says in the bar about what the copies will take with `choices`, of
-    /// what the originals take.
+    /// Writes in the bar about what the copies will take with `choices`,
+    /// of what the originals take.
     fn show_sizes(&self, choices: &Choices) {
         let Some(bar) = &self.bar else {
             return;
@@ -812,10 +705,15 @@ impl Form {
             choices.quality,
             self.video_height(),
         );
-        bar.bar
-            .set_fraction((copies as f64 / bar.originals.max(1) as f64).min(1.0));
-        bar.copies
-            .set_label(&format!("Copies about {}", file_size(copies)));
+        let copies_size = file_size(copies);
+        bar.bar.show_part(
+            &copies_size,
+            copies as f64 / bar.originals.max(1) as f64,
+            &format!(
+                "The copies will take about {copies_size}, an estimate; the originals take {}.",
+                file_size(bar.originals)
+            ),
+        );
     }
 
     fn show_folder(&self, folder: &Path) {

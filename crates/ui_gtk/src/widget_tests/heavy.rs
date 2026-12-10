@@ -3,8 +3,9 @@
 
 //! Heavy pictures and Heavy videos: each in the sidebar only while it
 //! holds any, they list the items worth shrinking largest first, and
-//! shrink only those selected, once confirmed, saying where the originals
-//! go; the job, one at a time, shows its progress and stops when asked.
+//! shrink only those selected, once confirmed in the window's card, which
+//! says the saving expected, the rescaling and where the originals go;
+//! the job, one at a time, shows its progress and stops when asked.
 //! Settings → Rescaling stores how.
 
 use std::{rc::Rc, time::Duration};
@@ -12,14 +13,15 @@ use std::{rc::Rc, time::Duration};
 use gtk::prelude::*;
 
 use super::{
-    CTRL, NONE, SHRUNK_FILES, SmallLibrary, choose_in_sidebar, click, descendants, dialog_button,
-    generate_items, header_button, header_title, ids_of, label_shown, open_settings, pill_button,
-    pill_says, press_shortcut, run_for, shown_timeline, sidebar_count, small_window,
+    CTRL, NONE, SHRUNK_FILES, SmallLibrary, button_labelled, choose_in_sidebar, click,
+    click_button, descendants, generate_items, header_button, header_title, ids_of, label_shown,
+    open_settings, pill_button, pill_says, press_shortcut, run_for, shown_timeline, sidebar_count,
+    size_bar, small_window, window_card,
 };
 use crate::settings_window::Tab;
 use crate::source::{
-    HeavyItem, HeavyKind, ItemId, LibraryChange, MediaKind, PhotoEncoding, PhotoRescaling,
-    TimelineItem, VideoCodec, VideoRescaling,
+    HeavyItem, ItemId, LibraryChange, MediaKind, PhotoEncoding, PhotoRescaling, TimelineItem,
+    VideoCodec, VideoRescaling,
 };
 
 /// Whether the sidebar shows a row named `name`.
@@ -48,6 +50,26 @@ fn mode_toggle(root: &gtk::Widget, text: &str) -> gtk::ToggleButton {
                 })
         })
         .expect(text)
+}
+
+/// Asks to shrink the selection, with the header's button: the card that
+/// asks first.
+fn ask_to_shrink(window: &gtk::ApplicationWindow, root: &gtk::Widget) -> gtk::Widget {
+    header_button(root, "Shrink…")
+        .expect("Shrink")
+        .emit_clicked();
+    run_for(Duration::from_millis(100));
+    window_card(window).expect("the card")
+}
+
+/// What the card's badge says.
+fn badge(card: &gtk::Widget) -> String {
+    descendants::<gtk::Label>(card)
+        .into_iter()
+        .find(|label| label.has_css_class("outline-badge") && label.is_drawable())
+        .expect("the badge")
+        .label()
+        .to_string()
 }
 
 /// Three photos of `library`, out of the timeline's order, made heavy
@@ -111,36 +133,64 @@ fn heavy_pictures_shrinks_only_those_selected_once_confirmed() {
     let view = shown_timeline(&root);
     assert_eq!(ids_of(&view), heavy, "largest first");
 
-    // The two largest are selected; the confirmation says how many, the
-    // saving expected, and where the originals go. Cancel shrinks none.
+    // The two largest are selected; the card says their size and, in the
+    // same bar, about what they will take, that lossless keeps their
+    // size, and where the originals go. No window opens for it.
     click(&view, 0, NONE);
     click(&view, 1, CTRL);
-    let selected = view.selected_items();
-    let (message, detail) =
-        crate::main_window::shrink_confirmation(HeavyKind::Pictures, &selected, 25_000_000);
-    assert_eq!(message, "Shrink 2 photos?");
-    assert!(detail.contains("The originals go to the Trash and can be restored for 30 days."));
-    assert!(detail.contains(&crate::format::file_size(25_000_000)));
-    header_button(&root, "Shrink…")
-        .expect("Shrink")
-        .emit_clicked();
-    run_for(Duration::from_millis(100));
-    let (dialog, cancel) = dialog_button(&message, "Cancel");
-    assert!(label_shown(dialog.upcast_ref(), &detail));
+    let windows = gtk::Window::list_toplevels().len();
+    let card = ask_to_shrink(&window, &root);
+    assert_eq!(gtk::Window::list_toplevels().len(), windows);
+    let size = crate::format::file_size;
+    assert!(label_shown(&card, &format!("Now {}", size(50_000_000))));
+    // The size expected is written alone; the tooltip says it is a guess.
+    assert_eq!(
+        size_bar(&card),
+        (
+            size(25_000_000),
+            0.5,
+            crate::main_window::shrink_estimate(&size(50_000_000), &size(25_000_000))
+        )
+    );
+    assert_eq!(badge(&card), "no rescaling");
+    assert!(label_shown(
+        &card,
+        "The originals go to the Trash and can be restored for 30 days."
+    ));
+    // Cancel has the focus, and shrinks none.
+    let cancel = button_labelled(&card, "Cancel").expect("Cancel");
+    assert!(cancel.has_focus());
+    assert!(button_labelled(&card, "Shrink 2 Photos").is_some());
     cancel.emit_clicked();
     run_for(Duration::from_millis(100));
+    assert!(window_card(&window).is_none());
     assert!(library.shrinks.borrow().is_empty());
+
+    // Esc closes it too, and nothing under it takes the keys meanwhile.
+    ask_to_shrink(&window, &root);
+    assert!(!press_shortcut(&window, "Delete"));
+    assert!(press_shortcut(&window, "Escape"));
+    assert!(window_card(&window).is_none());
+    assert_eq!(view.selected_items().len(), 2, "the selection is kept");
+    assert!(library.shrinks.borrow().is_empty());
+
+    // Under a mode that downscales, the badge says the long edge, as
+    // Settings do: the photos are larger.
+    library.photo_rescaling.set(PhotoRescaling {
+        encoding: PhotoEncoding::Jpeg,
+        long_edge: 3072,
+    });
+    let card = ask_to_shrink(&window, &root);
+    assert_eq!(badge(&card), "3,072 px");
+    click_button(&card, "Cancel");
 
     // Confirmed, it runs in the background, its progress in the header,
     // and cannot be asked for twice.
     let (open_gate, gate) = async_channel::bounded(1);
     library.shrink_gate.replace(Some(gate));
-    header_button(&root, "Shrink…")
-        .expect("Shrink")
-        .emit_clicked();
-    run_for(Duration::from_millis(100));
-    dialog_button(&message, "Shrink").1.emit_clicked();
-    run_for(Duration::from_millis(100));
+    let card = ask_to_shrink(&window, &root);
+    click_button(&card, "Shrink 2 Photos");
+    assert!(window_card(&window).is_none());
     assert_eq!(*library.shrinks.borrow(), [vec![heavy[0], heavy[1]]]);
     assert!(pill_says(&root, "Shrinking photos: 0 of 2"));
     assert!(header_button(&root, "Shrink…").is_none_or(|button| !button.is_sensitive()));
@@ -184,12 +234,8 @@ fn stopped_shrinking_keeps_the_photos_and_says_so() {
     click(&view, 2, NONE);
     let (open_gate, gate) = async_channel::bounded(1);
     library.shrink_gate.replace(Some(gate));
-    header_button(&root, "Shrink…")
-        .expect("Shrink")
-        .emit_clicked();
-    run_for(Duration::from_millis(100));
-    dialog_button("Shrink 1 photo?", "Shrink").1.emit_clicked();
-    run_for(Duration::from_millis(100));
+    let card = ask_to_shrink(&window, &root);
+    click_button(&card, "Shrink 1 Photo");
 
     pill_button(&root, "Cancel").expect("Cancel").emit_clicked();
     open_gate.send_blocking(()).expect("gate");
@@ -322,35 +368,46 @@ fn heavy_videos_shrinks_only_those_selected_one_job_at_a_time() {
     choose_in_sidebar(&root, "Heavy videos");
     let view = shown_timeline(&root);
 
-    // The confirmation says how many, the saving expected, that the
-    // sound is kept, and where the originals go.
+    // The card says their size and about what they will take, the
+    // resolution Settings bring them down to, that the sound is kept, and
+    // where the originals go.
+    library.video_rescaling.set(VideoRescaling {
+        max_short_side: Some(720),
+        ..VideoRescaling::default()
+    });
     click(&view, 0, NONE);
     click(&view, 2, CTRL);
-    let selected = view.selected_items();
-    let (message, detail) =
-        crate::main_window::shrink_confirmation(HeavyKind::Videos, &selected, 600_000_000);
-    assert_eq!(message, "Shrink 2 videos?");
-    assert!(detail.contains(&crate::format::file_size(600_000_000)));
-    assert!(detail.contains("their sound is kept as it is"));
-    assert!(detail.contains("The originals go to the Trash and can be restored for 30 days."));
-    header_button(&root, "Shrink…")
-        .expect("Shrink")
-        .emit_clicked();
-    run_for(Duration::from_millis(100));
-    let (dialog, cancel) = dialog_button(&message, "Cancel");
-    assert!(label_shown(dialog.upcast_ref(), &detail));
-    cancel.emit_clicked();
-    run_for(Duration::from_millis(100));
+    let card = ask_to_shrink(&window, &root);
+    let size = crate::format::file_size;
+    assert!(label_shown(&card, &format!("Now {}", size(1_200_000_000))));
+    let (after, fraction, tooltip) = size_bar(&card);
+    assert_eq!((after, fraction), (size(600_000_000), 0.5));
+    assert!(tooltip.contains("an estimate: each file's real size is known only once it is made"));
+    assert_eq!(badge(&card), "720p");
+    assert!(label_shown(
+        &card,
+        "Their picture is re-encoded; their sound is kept as it is. The originals go to the \
+         Trash and can be restored for 30 days."
+    ));
+    click_button(&card, "Cancel");
     assert!(library.video_shrinks.borrow().is_empty());
+
+    // Videos within the resolution keep their size, and so do all when
+    // Settings keep it.
+    for cap in [Some(1080), None] {
+        library.video_rescaling.set(VideoRescaling {
+            max_short_side: cap,
+            ..VideoRescaling::default()
+        });
+        let card = ask_to_shrink(&window, &root);
+        assert_eq!(badge(&card), "no rescaling", "{cap:?}");
+        click_button(&card, "Cancel");
+    }
 
     let (open_gate, gate) = async_channel::bounded(1);
     library.shrink_gate.replace(Some(gate));
-    header_button(&root, "Shrink…")
-        .expect("Shrink")
-        .emit_clicked();
-    run_for(Duration::from_millis(100));
-    dialog_button(&message, "Shrink").1.emit_clicked();
-    run_for(Duration::from_millis(100));
+    let card = ask_to_shrink(&window, &root);
+    click_button(&card, "Shrink 2 Videos");
     assert_eq!(
         *library.video_shrinks.borrow(),
         [vec![videos[0], videos[2]]]
@@ -444,6 +501,43 @@ fn video_rescaling_settings_are_stored_and_shown() {
             max_short_side: None,
         }
     );
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn the_card_takes_the_size_of_what_it_shows_each_time() {
+    let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
+    three_heavy(&library);
+    let (window, root) = small_window(Rc::clone(&library));
+    run_for(Duration::from_millis(100));
+    choose_in_sidebar(&root, "Heavy pictures");
+    click(&shown_timeline(&root), 0, NONE);
+    // How high the card's content is, and how high it would be.
+    let heights = |card: &gtk::Widget| {
+        let content = descendants::<gtk::ScrolledWindow>(card)
+            .into_iter()
+            .next()
+            .and_then(|scroller| scroller.child())
+            .expect("the content");
+        let (_, natural, _, _) = content.measure(gtk::Orientation::Vertical, content.width());
+        (content.height(), natural)
+    };
+    let card = ask_to_shrink(&window, &root);
+    let (shrink, natural) = heights(&card);
+    assert_eq!(shrink, natural);
+    assert!(press_shortcut(&window, "Escape"));
+
+    // "Export…" holds more: the card grows to it, nothing scrolls.
+    assert!(press_shortcut(&window, "<Shift><Control>e"));
+    run_for(Duration::from_millis(200));
+    let (export, natural) = heights(&window_card(&window).expect("Export"));
+    assert_eq!(export, natural);
+    assert!(export > shrink);
+    assert!(press_shortcut(&window, "Escape"));
+
+    let (again, _) = heights(&ask_to_shrink(&window, &root));
+    assert_eq!(again, shrink);
     window.close();
     run_for(Duration::from_millis(50));
 }

@@ -57,6 +57,11 @@ fn cap_position(cap: Option<u32>) -> u32 {
     .map_or(0, |index| index as u32 + 1)
 }
 
+/// `cap` as the list names it: "1080p", "4K".
+pub(crate) fn cap_text(cap: Option<u32>) -> &'static str {
+    CAPS[cap_position(cap) as usize]
+}
+
 /// The cap at `position` in [`CAPS`].
 fn cap_at(position: u32) -> Option<u32> {
     position
@@ -324,5 +329,8 @@ mod tests {
         // Not one the list offers: kept at full size.
         assert_eq!(cap_position(Some(1000)), 0);
         assert_eq!(cap_at(9), None);
+        assert_eq!(cap_text(Some(1080)), "1080p");
+        assert_eq!(cap_text(Some(2160)), "4K");
+        assert_eq!(cap_text(None), "Keep the size");
     }
 }

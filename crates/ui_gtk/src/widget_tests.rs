@@ -6116,23 +6116,40 @@ fn an_undone_move_to_the_trash_comes_back_to_recently_imported() {
     run_for(Duration::from_millis(50));
 }
 
-/// The "Export…" panel, while `window` shows it.
-fn export_dialog(window: &gtk::ApplicationWindow) -> Option<gtk::Widget> {
+/// The window's card, of "Export…" or "Shrink…", while `window` shows
+/// it.
+fn window_card(window: &gtk::ApplicationWindow) -> Option<gtk::Widget> {
     descendants::<gtk::Box>(window.upcast_ref())
         .into_iter()
-        .find(|card| card.has_css_class("export-panel") && card.is_visible())
+        .find(|card| card.has_css_class("window-card") && card.is_visible())
         .map(Cast::upcast)
 }
 
-/// What the panel's bar says of the copies, and how full it is.
+/// The size written in the part of the card's bar, and how full the bar
+/// is.
 fn export_bar(dialog: &gtk::Widget) -> (String, f64) {
-    let bar = descendants::<gtk::ProgressBar>(dialog)
+    let (size, fraction, _) = size_bar(dialog);
+    (size, fraction)
+}
+
+/// The size written in the part of the card's bar, how full the bar is,
+/// and its tooltip.
+fn size_bar(card: &gtk::Widget) -> (String, f64, String) {
+    let bar = descendants::<gtk::ProgressBar>(card)
         .into_iter()
         .next()
         .expect("the bar");
+    let written = bar.parent().expect("the bar's texts");
+    // The part's size is written first, at the left.
+    let part = descendants::<gtk::Label>(&written)
+        .into_iter()
+        .find(|label| label.prev_sibling().is_none())
+        .expect("the part's size");
+    assert!(part.is_drawable());
     (
-        label_starting(dialog, "Copies about").expect("the copies' size"),
+        part.label().to_string(),
         bar.fraction(),
+        written.tooltip_text().unwrap_or_default().to_string(),
     )
 }
 
@@ -6218,7 +6235,7 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
 
     // It opens with the private defaults, and the folder is Pictures.
     assert!(press_shortcut(&window, "<Shift><Control>e"));
-    let dialog = export_dialog(&window).expect("the dialog");
+    let dialog = window_card(&window).expect("the dialog");
     // No title: the button says what it will do. No row for videos.
     assert!(button_labelled(&dialog, "Export 2 Photos").is_some());
     assert!(
@@ -6233,8 +6250,13 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
     assert_eq!(form.quality.value(), 90.0);
     // The bar: the originals' size, and about the copies' in it.
     assert!(label_shown(&dialog, "Originals 12.0\u{a0}MB"));
-    let (copies, fraction) = export_bar(&dialog);
-    assert_eq!(copies, "Copies about 1.6\u{a0}MB");
+    let (copies, fraction, tooltip) = size_bar(&dialog);
+    assert_eq!(copies, "1.6\u{a0}MB");
+    // That it is an estimate, the tooltip says.
+    assert_eq!(
+        tooltip,
+        "The copies will take about 1.6\u{a0}MB, an estimate; the originals take 12.0\u{a0}MB."
+    );
     assert!((fraction - 2.0 * 2048.0 * 1536.0 * 0.25 / 12e6).abs() < 1e-6);
     // What a size means, beside the list. What the copies keep is set in
     // Settings: the panel has neither a row nor a note for it.
@@ -6257,10 +6279,10 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
     form.quality.set_value(80.0);
     // The bar follows: 1000 × 750 pixels a photo, at quality 80.
     let (copies, fraction) = export_bar(&dialog);
-    assert_eq!(copies, "Copies about 235.0\u{a0}kB");
+    assert_eq!(copies, "235.0\u{a0}kB");
     assert!((fraction - 2.0 * 750_000.0 * (0.11 + 0.14 / 3.0) / 12e6).abs() < 1e-6);
     click_button(&dialog, "Export 2 Photos");
-    assert!(export_dialog(&window).is_none(), "Export closes the dialog");
+    assert!(window_card(&window).is_none(), "Export closes the dialog");
     assert_eq!(
         *library.exports.borrow(),
         [(
@@ -6286,7 +6308,7 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
     // One export at a time.
     assert!(press_shortcut(&window, "<Shift><Control>e"));
     click_button(
-        &export_dialog(&window).expect("the dialog"),
+        &window_card(&window).expect("the dialog"),
         "Export 2 Photos",
     );
     assert!(label_shown(
@@ -6320,13 +6342,13 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
     switch_setting(&window, "Remove location", false);
     WidgetExt::activate_action(&window, "selection.export", None).expect("export");
     run_for(Duration::from_millis(50));
-    let dialog = export_dialog(&window).expect("the dialog");
+    let dialog = window_card(&window).expect("the dialog");
     let form = export_form(&dialog);
     assert_eq!(form.sizes.selected(), 3);
     assert_eq!(form.custom_edge.value(), 1000.0);
     assert_eq!(form.quality.value(), 80.0);
     click_button(&dialog, "Cancel");
-    assert!(export_dialog(&window).is_none());
+    assert!(window_card(&window).is_none());
     assert_eq!(library.exports.borrow().len(), 1);
     window.close();
     run_for(Duration::from_millis(50));
@@ -6346,7 +6368,7 @@ fn the_viewer_exports_its_picture_and_videos_are_exported_too() {
 
     // Ctrl+Shift+E opens the dialog there too; Esc closes it.
     assert!(press_shortcut(&window, "<Shift><Control>e"));
-    let dialog = export_dialog(&window).expect("the dialog");
+    let dialog = window_card(&window).expect("the dialog");
     assert!(button_labelled(&dialog, "Export 1 Photo").is_some());
     // While it shows, the window's other shortcuts wait: the picture is
     // not trashed under it.
@@ -6354,7 +6376,7 @@ fn the_viewer_exports_its_picture_and_videos_are_exported_too() {
     assert_eq!(sidebar_count(&root, "Trash"), "");
     activate_escape(window.upcast_ref());
     run_for(Duration::from_millis(50));
-    assert!(export_dialog(&window).is_none());
+    assert!(window_card(&window).is_none());
     assert!(viewer_shown(&root), "Esc closed the panel alone");
 
     // Its Share menu's "Export to a folder…" exports the picture without
@@ -6369,7 +6391,7 @@ fn the_viewer_exports_its_picture_and_videos_are_exported_too() {
         WidgetExt::activate_action(&menu, "viewer-share.export", None).expect("export");
         menu.popdown();
         run_for(Duration::from_millis(50));
-        export_dialog(&window).expect("the dialog")
+        window_card(&window).expect("the dialog")
     };
     switch_setting(&window, "Remove all metadata from exported copies", true);
     let dialog = export_from_menu();
@@ -6400,7 +6422,7 @@ fn the_viewer_exports_its_picture_and_videos_are_exported_too() {
         .expect("a video");
     click(&view, video, NONE);
     assert!(press_shortcut(&window, "<Shift><Control>e"));
-    let dialog = export_dialog(&window).expect("the dialog");
+    let dialog = window_card(&window).expect("the dialog");
     assert!(export_list(&dialog, "Original size").is_none());
     assert!(descendants::<gtk::Scale>(&dialog).is_empty());
     let heights = export_list(&dialog, "Original").expect("the videos' sizes");
@@ -6408,13 +6430,10 @@ fn the_viewer_exports_its_picture_and_videos_are_exported_too() {
     assert_eq!(heights.selected(), 0);
     assert!(!label_shown(&dialog, "on the long edge,\nnever enlarged"));
     assert!(label_shown(&dialog, "Originals 100.0\u{a0}MB"));
-    assert_eq!(
-        export_bar(&dialog),
-        ("Copies about 100.0\u{a0}MB".to_owned(), 1.0)
-    );
+    assert_eq!(export_bar(&dialog), ("100.0\u{a0}MB".to_owned(), 1.0));
     heights.set_selected(1);
     let (copies, fraction) = export_bar(&dialog);
-    assert_eq!(copies, "Copies about 44.4\u{a0}MB");
+    assert_eq!(copies, "44.4\u{a0}MB");
     assert!((fraction - 4.0 / 9.0).abs() < 1e-6);
     click_button(&dialog, "Export 1 Video");
     run_for(Duration::from_millis(400));
@@ -6430,15 +6449,15 @@ fn the_viewer_exports_its_picture_and_videos_are_exported_too() {
     // one bar for both.
     click(&view, photos(&view)[0] as usize, CTRL);
     assert!(press_shortcut(&window, "<Shift><Control>e"));
-    let dialog = export_dialog(&window).expect("the dialog");
+    let dialog = window_card(&window).expect("the dialog");
     assert!(button_labelled(&dialog, "Export 1 Photo and 1 Video").is_some());
     assert!(label_shown(&dialog, "Photo size"));
     let heights = export_list(&dialog, "Original").expect("the videos' sizes");
     assert_eq!(heights.selected(), 1, "720p, as last chosen");
     assert!(label_shown(&dialog, "Originals 106.0\u{a0}MB"));
-    assert_eq!(export_bar(&dialog).0, "Copies about 45.2\u{a0}MB");
+    assert_eq!(export_bar(&dialog).0, "45.2\u{a0}MB");
     click_button(&dialog, "Cancel");
-    assert!(export_dialog(&window).is_none());
+    assert!(window_card(&window).is_none());
     assert_eq!(library.exports.borrow().len(), 3);
     window.close();
     run_for(Duration::from_millis(50));
@@ -6453,7 +6472,7 @@ fn a_closed_export_panels_form_is_freed() {
     // Closed by Cancel, then after exporting.
     for export in [false, true] {
         assert!(press_shortcut(&window, "<Shift><Control>e"));
-        let dialog = export_dialog(&window).expect("the dialog");
+        let dialog = window_card(&window).expect("the dialog");
         let form = export_form(&dialog);
         let button = button_labelled(&dialog, "Cancel").expect("Cancel");
         let (button_ref, sizes_ref) = (button.downgrade(), form.sizes.downgrade());

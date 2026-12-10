@@ -2218,6 +2218,37 @@
   angle growing clockwise) and the two thresholds are to be felt on hardware.
   Review (astra, one round): 1 finding, declined (in a slideshow, a gesture held across a
   change of slide and turned past 120° turns the next photo too).
+- 2026-12-10: "Shrink…" asks in the same frosted card as "Export…", no longer in a dialog
+  of its own (#148, new `window_card.rs`; `export_dialog.rs`, `main_window/heavy.rs`). The
+  window has one card (`WindowCard`: the scrim, the card, what closes it, the focus kept
+  out of the rest of the window), which both fill in turn, with its parts: the bar that
+  says a size and a smaller one in it (`SizeBar`) and the Cancel and action buttons. One
+  check gates the window's shortcuts while it shows, whichever filled it. The Shrink card:
+  the bar ("Now 213.1 MB", and in its accent part the size expected), a border-only badge
+  for the rescaling Settings give (`rescaling_text`: "4,096 px" or "1080p" as Settings name
+  them when one item at least is larger, "no rescaling" when all keep their size, the
+  items' pixel sizes read by Export's query), the line that says the originals go to the
+  Trash (and, for videos, that the sound is kept), Cancel and "Shrink 12 Videos". The size
+  expected is the sum of the guesses that made the items heavy (`HeavyItem::saving`), no
+  new estimate. Cancel has the focus, as in the dialog it replaces: Enter does not replace
+  files. What shrinks, replaces and trashes is untouched.
+  Wording, for Export too (maintainer, same day): the accent part of the bar says the new
+  size alone ("52.2 MB"), without "Copies about"; that it is an estimate is in the bar's
+  tooltip and its accessible name ("The copies will take about …, an estimate; the
+  originals take …"; for Shrink, "… each file's real size is known only once it is made").
+  Found on the way: GTK keeps a hidden widget's measured size when its children change, so
+  the card opened for Export after Shrink kept Shrink's height and scrolled; the card now
+  asks for a new size each time it is filled (test
+  `the_card_takes_the_size_of_what_it_shows_each_time`).
+  New landmark `heavy <kind>: card opened for N items`: 4.5 ms for 6 photos, 10 to 31 ms
+  for 1 video as the session's first card, two queries included (release, Xvfb, synthetic
+  library of 7 items, AC, `balanced`, load average 2 to 6: not idle). Export's panel
+  opens as before (0.7 to 1.5 ms there).
+  Review (astra, one round): 3 findings, none fixed. Declined: a selection changed in the
+  few milliseconds between "Shrink…" and the card leaves the card on the items first asked
+  (it says their count and size, and shrinks those; Export's panel waits the same way);
+  files dropped on the window open the import page under the card, as under Export's. Filed
+  as #151: the card has no accessible role or name, for Export as for Shrink.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

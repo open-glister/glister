@@ -71,6 +71,7 @@ mod video_rescaling_settings;
 mod viewer;
 #[cfg(test)]
 mod widget_tests;
+mod window_card;
 
 use std::rc::Rc;
 

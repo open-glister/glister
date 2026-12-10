@@ -53,7 +53,7 @@ fn mode_text(encoding: PhotoEncoding) -> &'static str {
 }
 
 /// "4,096 px".
-fn edge_text(edge: u32) -> String {
+pub(crate) fn edge_text(edge: u32) -> String {
     format!("{} px", thousands(edge as usize))
 }
 
