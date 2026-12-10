@@ -72,6 +72,7 @@ mod viewer;
 #[cfg(test)]
 mod widget_tests;
 mod window_card;
+mod world_map;
 
 use std::rc::Rc;
 

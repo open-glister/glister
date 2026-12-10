@@ -4,7 +4,7 @@ https://github.com/open-glister/glister, each release at its tag; the
 sources of the crates it is built with are on crates.io (CRATE-NOTICES).
 
 It includes work that is not its own: the Rust crates it is built with,
-place names and three machine-learning models.
+place names, an outline of the world and three machine-learning models.
 
 Rust crates (/usr/share/doc/glister/CRATE-NOTICES)
 
@@ -25,6 +25,12 @@ Place names (/usr/share/glister/places.bin)
     regions and countries and converted to Glister's index.
     https://www.geonames.org/
     https://creativecommons.org/licenses/by/4.0/
+
+Outline of the world (built into the executable)
+
+    Made with Natural Earth (https://www.naturalearthdata.com/), whose
+    data is in the public domain. Its 1:110m land, converted to Glister's
+    own format.
 
 Face models (/usr/share/glister/models/)
 

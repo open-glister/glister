@@ -8,7 +8,7 @@ use glister_domain::{CaptureModes, MediaItem, MediaKind};
 use glister_library_store::TimelineEntry;
 use glister_ui_gtk::source::{
     BadgeKind, CaptureBadge, ImportBatch, ItemDetails, ItemId, LocalDateTime, MediaKind as UiKind,
-    TimelineItem,
+    Position, TimelineItem,
 };
 
 pub fn timeline_item(entry: &TimelineEntry) -> TimelineItem {
@@ -57,14 +57,9 @@ pub fn item_details(item: &MediaItem) -> ItemDetails {
         exposure_time: facts.exposure_time_seconds,
         iso: facts.iso,
         focal_length_35mm: facts.focal_length_35mm,
-        place: facts.location.map(|location| {
-            format!(
-                "{:.4}° {}, {:.4}° {}",
-                location.latitude.abs(),
-                if location.latitude < 0.0 { 'S' } else { 'N' },
-                location.longitude.abs(),
-                if location.longitude < 0.0 { 'W' } else { 'E' },
-            )
+        position: facts.location.map(|location| Position {
+            latitude: location.latitude,
+            longitude: location.longitude,
         }),
         // The library reads them apart: see `StoreSource::details`.
         place_name: None,
@@ -163,7 +158,13 @@ mod tests {
         );
         assert_eq!(details.camera.as_deref(), Some("Google Pixel 8"));
         assert_eq!(details.pixel_size, Some((3072, 4080)));
-        assert_eq!(details.place.as_deref(), Some("48.8500° N, 2.3500° W"));
+        assert_eq!(
+            details.position,
+            Some(Position {
+                latitude: 48.85,
+                longitude: -2.35
+            })
+        );
         assert_eq!(details.format, "JPEG");
         let labels: Vec<&str> = details
             .badges

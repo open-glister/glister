@@ -207,15 +207,15 @@ fn camera_for(year: i32) -> (&'static str, u32, bool) {
 }
 
 /// Made-up places, with where each is, as the hover card shows them.
-const PLACES: [(&str, &str); 8] = [
-    ("Riverside, Lowmark, Demoland", "45.7640° N, 4.8357° E"),
-    ("Old Harbour, Westmark, Demoland", "47.2184° N, 1.5536° W"),
-    ("Highpass, Upland, Demoland", "45.9237° N, 6.8694° E"),
-    ("Townsend, Lowmark, Demoland", "48.8566° N, 2.3522° E"),
-    ("Pinewood, Upland, Demoland", "44.6333° N, 1.0833° W"),
-    ("Lakeshore, Eastmark, Demoland", "46.2044° N, 6.1432° E"),
-    ("Greenvale, Eastmark, Demoland", "43.2965° N, 5.3698° E"),
-    ("Cliffside, Westmark, Demoland", "48.6493° N, 2.0257° W"),
+const PLACES: [(&str, (f64, f64)); 8] = [
+    ("Riverside, Lowmark, Demoland", (45.7640, 4.8357)),
+    ("Old Harbour, Westmark, Demoland", (47.2184, -1.5536)),
+    ("Highpass, Upland, Demoland", (45.9237, 6.8694)),
+    ("Townsend, Lowmark, Demoland", (48.8566, 2.3522)),
+    ("Pinewood, Upland, Demoland", (44.6333, -1.0833)),
+    ("Lakeshore, Eastmark, Demoland", (46.2044, 6.1432)),
+    ("Greenvale, Eastmark, Demoland", (43.2965, 5.3698)),
+    ("Cliffside, Westmark, Demoland", (48.6493, -2.0257)),
 ];
 
 /// The hover card's facts about a synthetic item, derived from its id.
@@ -297,7 +297,10 @@ pub fn details_for(item: &TimelineItem) -> ItemDetails {
         exposure_time: Some(exposure_time),
         iso: Some(iso),
         focal_length_35mm: Some(focal_length_35mm),
-        place: place.map(|(_, at)| at.to_owned()),
+        position: place.map(|(_, (latitude, longitude))| Position {
+            latitude,
+            longitude,
+        }),
         place_name: place.map(|(name, _)| name.to_owned()),
         tags: Vec::new(),
         pixel_size: Some((width, height)),

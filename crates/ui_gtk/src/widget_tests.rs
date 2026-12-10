@@ -3812,6 +3812,8 @@ fn place_named(root: &gtk::Widget) -> bool {
 
 #[gtk::test]
 fn the_card_and_the_inspector_name_the_place_when_there_is_one() {
+    use crate::world_map::{ASPECT, WorldMap, map_point};
+
     let (window, root) = small_window(Rc::new(SmallLibrary::new(generate_items(20, 7))));
     // As wide as the selection's actions need: see above.
     window.set_default_size(1100, 700);
@@ -3826,12 +3828,28 @@ fn the_card_and_the_inspector_name_the_place_when_there_is_one() {
     };
     let (placed, unplaced) = (with_place(true), with_place(false));
     let details = details_for(&items[placed as usize]);
+    let position = details.position.expect("a position");
     // The place's name, over its coordinates.
     let expected = format!(
         "{}\n{}",
         details.place_name.expect("a name"),
-        details.place.expect("coordinates")
+        crate::format::coordinates(position)
     );
+    // The map of the world under `root`, when it shows, with its dot
+    // where the place is on a map of that width.
+    let map_shown = |root: &gtk::Widget| {
+        let map = descendants::<WorldMap>(root)
+            .into_iter()
+            .find(|map| map.is_drawable())?;
+        let (x, y) = map_point(position.latitude, position.longitude);
+        let (dot_x, dot_y) = map.dot_centre().expect("the dot");
+        let width = map.width() as f32;
+        assert!(width > 200.0, "the map takes the card's width: {width}");
+        assert_eq!(map.height(), (f64::from(width) / ASPECT).ceil() as i32);
+        assert!((dot_x - x * width).abs() < 0.01, "{dot_x} for {x}");
+        assert!((dot_y - y * width).abs() < 0.01, "{dot_y} for {y}");
+        Some(())
+    };
 
     // The hover card.
     let card = descendants::<gtk::Popover>(view.upcast_ref())
@@ -3848,8 +3866,10 @@ fn the_card_and_the_inspector_name_the_place_when_there_is_one() {
     };
     hover(placed);
     assert!(label_shown(card.upcast_ref(), &expected));
+    assert!(map_shown(card.upcast_ref()).is_some());
     hover(unplaced);
     assert!(!place_named(card.upcast_ref()));
+    assert!(map_shown(card.upcast_ref()).is_none());
 
     // The viewer's inspector.
     view.emit_by_name::<()>("item-activated", &[&placed]);
@@ -3861,9 +3881,11 @@ fn the_card_and_the_inspector_name_the_place_when_there_is_one() {
         .set_active(true);
     run_for(Duration::from_millis(100));
     assert!(label_shown(&root, &expected));
+    assert!(map_shown(&root).is_some());
     view.emit_by_name::<()>("item-activated", &[&unplaced]);
     run_for(Duration::from_millis(100));
     assert!(!place_named(&root));
+    assert!(map_shown(&root).is_none());
     window.close();
     run_for(Duration::from_millis(50));
 }

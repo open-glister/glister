@@ -163,6 +163,38 @@ then "s" (7,817 towns) 0.28 ms median, "sa" 0.08 ms, "saint" 7 µs, "paris" unde
 The search runs on the library thread, never the window's. `--profile` gives
 `places: N found for L letters in T ms` and `places: N items placed`, no name.
 
+## The world's outline
+
+Issue #133. Among a picture's facts (the hover card and the viewer's inspector), under
+the place's name and coordinates, a small map of the world shows where it was taken: the
+land in the text's colour, faint, and a dot in the accent colour. No tiles, no network.
+
+The outline is Natural Earth's 1:110m land (`ne_110m_land`, release 5.1.2), which is in
+the public domain: 127 polygons, 5,015 points once each ring's closing point is dropped.
+`cargo xtask fetch-outline` downloads the pinned file into `places/`, checks its SHA-256
+and writes `crates/places/data/land-110m.bin`, 20,318 bytes (layout in
+`crates/places/src/outline.rs`: 16-bit longitudes and latitudes, a step of about 600 m).
+Unlike the place index, that file is committed and built into the executable, so there
+is no file to find or read while the application runs, and the command only serves to
+make it again. The same file gives the same bytes.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `ne_110m_land.geojson` | 138,160 B | `9e0729ee253ca7d7a5c4ae9395fb1902264c5377c52e224d13dd85010e2835d9` |
+
+From `https://github.com/nvkelso/natural-earth-vector` at the commit of its tag `v5.1.2`
+(`f1890d9f152c896d250a77557a5751a93d494776`), `geojson/ne_110m_land.geojson`.
+
+Two parts, so that a larger map (#145) can use them without the facts' card:
+
+- `glister_places::outline`: the outline as rings of positions (`Outline::world`), and
+  the Equal Earth projection (`equal_earth`), which keeps areas true and fits the world
+  in a rectangle about twice as wide as high. No toolkit.
+- `crates/ui_gtk/src/world_map.rs`: the outline as a GTK path in "map units" that any
+  size of map scales (`land`, `ground`, `map_point`), and the small widget that draws
+  it with its dot (`WorldMap`). The path is made once, by the first map drawn (about
+  0.5 ms), and filled as vectors: it is as sharp at any scale factor.
+
 ## Licence and attribution
 
 GeoNames data is licensed under the Creative Commons Attribution 4.0 License
@@ -180,6 +212,9 @@ of their own so that GTK links them without the punctuation:
 
 The second sentence is the indication of changes CC BY 4.0 requires. The same notice
 is installed with the Debian package (`data/NOTICE`).
+
+Natural Earth's data is in the public domain and asks for no credit; `data/NOTICE` names
+it all the same.
 
 ## Known limits
 

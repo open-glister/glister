@@ -4,14 +4,16 @@
 //! The facts about one item, as the hover card and the viewer's inspector
 //! show them: the capture date in large type, the time and how long ago,
 //! the capture-mode badges, the camera and its exposure, the place (its
-//! name over its coordinates), the tags (in the inspector only: the hover card stays short), and the
-//! picture's size.
+//! name over its coordinates, and a dot on a map of the world), the tags
+//! (in the inspector only: the hover card stays short), and the picture's
+//! size.
 
 use gtk::prelude::*;
 
 use crate::{
     days, format,
     source::{BadgeKind, ItemDetails, MediaKind, TimelineItem},
+    world_map::WorldMap,
 };
 
 /// One value of the exposure row, over its caption.
@@ -65,6 +67,7 @@ pub struct ItemFacts {
     focal_length: ExposureCell,
     place_row: gtk::Box,
     place: gtk::Label,
+    map: WorldMap,
     tags_row: gtk::Box,
     tags: gtk::Label,
     /// Whether the tags show.
@@ -104,6 +107,8 @@ impl ItemFacts {
 
         let place = gtk::Label::new(None);
         let place_row = icon_row("mark-location-symbolic", &place);
+        let map = WorldMap::default();
+        map.set_visible(false);
         let tags = gtk::Label::new(None);
         let tags_row = icon_row("user-bookmarks-symbolic", &tags);
         // Every tag shows, on as many lines as they need.
@@ -122,6 +127,7 @@ impl ItemFacts {
             camera_row.upcast_ref(),
             exposure_row.upcast_ref(),
             place_row.upcast_ref(),
+            map.upcast_ref(),
             tags_row.upcast_ref(),
             footer_row.upcast_ref(),
         ] {
@@ -141,6 +147,7 @@ impl ItemFacts {
             focal_length,
             place_row,
             place,
+            map,
             tags_row,
             tags,
             with_tags,
@@ -194,13 +201,16 @@ impl ItemFacts {
                 || details.focal_length_35mm.is_some(),
         );
         // One line each: an ellipsized label ellipsizes each line apart.
-        let place: Vec<&str> = [&details.place_name, &details.place]
+        let place: Vec<String> = details
+            .place_name
+            .clone()
             .into_iter()
-            .flatten()
-            .map(String::as_str)
+            .chain(details.position.map(format::coordinates))
             .collect();
         self.place_row.set_visible(!place.is_empty());
         self.place.set_label(&place.join("\n"));
+        self.map.set_visible(details.position.is_some());
+        self.map.set_position(details.position);
         self.tags_row
             .set_visible(self.with_tags && !details.tags.is_empty());
         self.tags.set_label(&details.tags.join(", "));

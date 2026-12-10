@@ -786,8 +786,8 @@ pub struct ItemDetails {
     pub iso: Option<u32>,
     /// Focal length in millimetres, as its 35 mm film equivalent.
     pub focal_length_35mm: Option<u32>,
-    /// Where it was taken, as coordinates.
-    pub place: Option<String>,
+    /// Where it was taken.
+    pub position: Option<Position>,
     /// The place nearest to where it was taken, "Place, Region,
     /// Country", once the library has named it.
     pub place_name: Option<String>,

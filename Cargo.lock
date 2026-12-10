@@ -1118,6 +1118,7 @@ dependencies = [
  "gio-unix",
  "glib-build-tools",
  "glister-domain",
+ "glister-places",
  "glister-profiler",
  "gstreamer",
  "gstreamer-app",

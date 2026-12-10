@@ -4141,7 +4141,7 @@ mod tests {
                     .expect("restored");
                 assert_eq!(restored, [a]);
                 let details = context.block_on(source.details(a)).expect("details");
-                assert_eq!((details.place, details.place_name), (None, None));
+                assert_eq!((details.position, details.place_name), (None, None));
                 let waiting = Instant::now();
                 while stated().is_some() && waiting.elapsed() < Duration::from_secs(10) {
                     std::thread::sleep(Duration::from_millis(10));

@@ -2330,6 +2330,28 @@
   the clipboard answered, not when asked; a smart album was offered though it takes
   nothing by hand; the tag's suggestions page counted as the tag; a drop over the sidebar
   outside the albums and tags (the Photos row) took the tag shown.
+- 2026-12-10: a picture's facts show where it was taken on a small map of the world
+  (#133; `docs/places.md`, "The world's outline"). Under the place's name and
+  coordinates, in the hover card and the viewer's inspector: the land faint in the text's
+  colour on a fainter ground the shape of the world, and a dot in the accent colour with
+  a rim; hidden without a position. The outline is Natural Earth's 1:110m land (public
+  domain), 20,318 bytes committed as `crates/places/data/land-110m.bin` and built into
+  the executable; `cargo xtask fetch-outline` makes it again from the pinned,
+  checksummed file. For the larger map of #145 the parts stand apart from the card:
+  `glister_places::outline` (the rings, the Equal Earth projection; no toolkit) and
+  `world_map.rs` (the path in map units, the widget). `ItemDetails` now carries the
+  position as numbers (`position`), which the facts format, instead of its text.
+  Measured under Xvfb, `--demo`, power-saver on AC, load average 3.7–4.6 from other
+  jobs, parent commit against this one, three runs of seven cards each: the first card
+  shown 384–511 ms after the pointer came to rest before and 382–384 ms after, the
+  others 355–360 ms before and 355–358 ms after (the delay is 350 ms). New landmark:
+  `world map: outline laid out`, once, by the first map drawn: 0.41–0.60 ms. Looked at
+  enlarged, light and dark, at 1× and 2×, on the demo library and the approved pictures.
+  Tests: `the_card_and_the_inspector_name_the_place_when_there_is_one` (the map and its
+  dot), the outline's format, land and sea at known positions, the projection.
+  Review (gpt-6.2-sol, one round): two findings, both declined: in a window about 300 px
+  high, the inspector's last rows and a hover card that fits neither above nor below its
+  thumbnail run past the edge, as any taller card would.
 
 ## Next (M0)
 1. Scrolling misses 90 fps when maximised and at scale 2 (idle figures above, on battery), and

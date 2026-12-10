@@ -17,6 +17,8 @@ fast_image_resize = "6.2"
 # Reads the day watch's timer on the main loop.
 gio-unix = "0.22"
 glister-domain = { path = "../domain" }
+# The outline of the world's land, for the map among a picture's facts.
+glister-places = { path = "../places" }
 glister-profiler = { path = "../profiler" }
 # Video playback in the viewer: playbin into gtk4paintablesink
 # (gstreamer1.0-gtk4), found at run time.

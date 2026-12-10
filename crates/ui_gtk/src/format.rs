@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use gtk::glib;
 
-use crate::source::{CivilDateTime, ImportBatch};
+use crate::source::{CivilDateTime, ImportBatch, Position};
 
 /// A calendar date through GLib, for its locale-aware names.
 fn glib_date(year: i32, month: u32, day: u32) -> Option<glib::DateTime> {
@@ -148,6 +148,17 @@ pub fn exposure_time(seconds: f64) -> String {
     }
 }
 
+/// "48.8566° N, 2.3522° E".
+pub fn coordinates(position: Position) -> String {
+    format!(
+        "{:.4}° {}, {:.4}° {}",
+        position.latitude.abs(),
+        if position.latitude < 0.0 { 'S' } else { 'N' },
+        position.longitude.abs(),
+        if position.longitude < 0.0 { 'W' } else { 'E' },
+    )
+}
+
 /// "4080 × 3072 · 12.5 MP".
 pub fn pixel_size(width: u32, height: u32) -> String {
     let megapixels = f64::from(width) * f64::from(height) / 1e6;
@@ -220,6 +231,18 @@ mod tests {
         assert_eq!(exposure_time(1.0 / 250.0), "1/250");
         assert_eq!(exposure_time(0.8), "0.8 s");
         assert_eq!(exposure_time(0.0031), "0.0031 s");
+    }
+
+    #[test]
+    fn coordinates_name_their_hemispheres() {
+        let at = |latitude, longitude| {
+            coordinates(Position {
+                latitude,
+                longitude,
+            })
+        };
+        assert_eq!(at(48.85, -2.35), "48.8500° N, 2.3500° W");
+        assert_eq!(at(-33.8688, 151.2093), "33.8688° S, 151.2093° E");
     }
 
     #[test]

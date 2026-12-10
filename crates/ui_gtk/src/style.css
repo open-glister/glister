@@ -564,6 +564,23 @@ popover.hover-card-popover > arrow {
     color: alpha(@theme_fg_color, 0.8);
 }
 
+/* Where the picture was taken (world_map.rs): the land in the map's
+   colour, on a fainter ground, and the place as a dot in the accent with
+   a rim that sets it off the land. */
+worldmap {
+    margin: 6px 0 4px;
+    color: alpha(@theme_fg_color, 0.30);
+}
+
+worldmap > .place {
+    min-width: 7px;
+    min-height: 7px;
+    border-radius: 99px;
+    background-color: @glister_accent_bg_color;
+    border: 1.5px solid @glister_accent_fg_color;
+    box-shadow: 0 0 0 3px alpha(@glister_accent_bg_color, 0.35);
+}
+
 .card-footer {
     margin-top: 6px;
     color: alpha(@theme_fg_color, 0.8);
