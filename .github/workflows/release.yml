@@ -196,5 +196,8 @@ jobs:
             Source: the tag ${{ github.ref_name }} (the "Source code" archives below). The Rust crates the packages are built with are pinned by its `Cargo.lock` and published on crates.io: `cargo vendor`, run in that source, fetches them. Each package lists them, with their licences and notices, in `/usr/share/doc/glister/CRATE-NOTICES`.
           generate_release_notes: true
           tag_name: ${{ github.ref_name }}
-          # An alpha or beta (vX.Y.Z-alpha.N) is a pre-release.
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          # Every release, an alpha or a beta too, is the latest: GitHub
+          # never offers a pre-release in the repository's Releases card.
+          # The version says what it is.
+          prerelease: false
+          make_latest: true

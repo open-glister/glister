@@ -2618,6 +2618,10 @@
     declined (a TIFF over 512 MiB, whose EXIF is not read, refused with edits; a shrink made
     under alpha.13 of a photo both stored turned and rotated, put back after the upgrade;
     "Replace with…" a file whose orientation tag was stripped without turning its pixels).
+- 2026-12-11: `v0.1.0-alpha.14` released with the above. Releases are now published as the
+  latest, not as pre-releases, so the repository's Releases card offers them (GitHub never
+  shows a pre-release there). #156 fixed: the test reads the viewer's title whether or not
+  the header has hidden itself.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

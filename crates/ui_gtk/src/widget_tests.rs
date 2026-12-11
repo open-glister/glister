@@ -5054,11 +5054,8 @@ fn the_viewer_sets_the_date_and_time_of_its_picture() {
     );
     // The viewer shows the new date, and stays on the picture.
     assert!(viewer_shown(&root));
-    let title = descendants::<gtk::Label>(&root)
-        .into_iter()
-        .find(|label| label.has_css_class("header-title") && label.is_drawable())
-        .expect("the viewer's title")
-        .label();
+    // Read whether or not the header has hidden itself meanwhile.
+    let title = viewer_title(&root);
     assert!(title.contains("1990"), "{title}");
     assert!(label_shown(&root, "Changed the date of 1 photo."));
 
