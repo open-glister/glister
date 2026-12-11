@@ -101,6 +101,8 @@ pub struct FolderImportPage {
     notifications: Notifications,
     /// The folder's or the device's name, as the title shows it.
     name: RefCell<String>,
+    /// Turns while the folder or the device is read.
+    spinner: gtk::Spinner,
     /// What is under way, or what the folder holds.
     summary: gtk::Label,
     details: gtk::Label,
@@ -354,19 +356,14 @@ fn elapsed_text(report: &FolderReport) -> String {
     format!("Copied in {:.1} s.", report.elapsed.as_secs_f64())
 }
 
-/// "2,666 of 4,303" files compared, or "2,169 photos and videos found".
-fn step_text(step: FolderScanStep) -> String {
-    match step {
-        FolderScanStep::Listing { found } => format!(
-            "Reading: {} found",
-            counted(found, "photo or video", "photos and videos")
-        ),
-        FolderScanStep::Comparing { done, total } => format!(
-            "Comparing with the library: {} of {}",
-            thousands(done as usize),
-            thousands(total as usize)
-        ),
-    }
+/// "Comparing with the library: 2,666 of 4,303" files. Listing has no
+/// such text: how many files there are is known only once it ends.
+fn comparing_text(done: u32, total: u32) -> String {
+    format!(
+        "Comparing with the library: {} of {}",
+        thousands(done as usize),
+        thousands(total as usize)
+    )
 }
 
 /// What an import did, as the notifications say it: from a `device`, or a
@@ -397,6 +394,10 @@ impl FolderImportPage {
         content.set_size_request(560, -1);
         content.set_halign(gtk::Align::Center);
         content.set_valign(gtk::Align::Center);
+        let spinner = gtk::Spinner::new();
+        spinner.set_size_request(32, 32);
+        spinner.set_halign(gtk::Align::Center);
+        content.append(&spinner);
         content.append(&summary);
         content.append(&details);
         let info = gtk::ScrolledWindow::new();
@@ -449,6 +450,7 @@ impl FolderImportPage {
             source,
             notifications: notifications.clone(),
             name: RefCell::default(),
+            spinner,
             summary,
             details,
             job: RefCell::default(),
@@ -563,8 +565,12 @@ impl FolderImportPage {
         if !self.busy() {
             self.job.replace(None);
         }
+        let scanning = state == State::Scanning;
+        // It turns only while it shows.
+        self.spinner.set_visible(scanning);
+        self.spinner.set_spinning(scanning);
         self.details
-            .set_visible(ready && !self.details.label().is_empty());
+            .set_visible((ready || scanning) && !self.details.label().is_empty());
         // Photos first: the new ones alone, else the text.
         let grid = new && matches!(state, State::Ready | State::Importing | State::Done);
         self.grid.set_visible(grid);
@@ -643,35 +649,40 @@ impl FolderImportPage {
             ImportFrom::Files(files) => (files_name(files), None),
             ImportFrom::Device { name, .. } => (name.clone(), Some(name.clone())),
         };
-        let reading = match &from {
-            ImportFrom::Folder(_) => "Reading the folder…",
-            ImportFrom::Files(_) => "Reading the files…",
-            ImportFrom::Device { .. } => "Reading the device…",
+        // A device sends its list of files slowly, and nothing can tell
+        // how many there are before it ends: no number until then.
+        let (reading, wait) = match &from {
+            ImportFrom::Folder(_) => ("Reading the folder…".to_owned(), ""),
+            ImportFrom::Files(_) => ("Reading the files…".to_owned(), ""),
+            ImportFrom::Device { name, .. } => (
+                format!("Listing the photos and videos on {name}…"),
+                "This can take a few minutes.",
+            ),
         };
-        self.summary.set_label(reading);
+        self.summary.set_label(&reading);
         self.device.replace(device);
         self.from.replace(Some(from.clone()));
         self.name.replace(name);
-        self.details.set_label("");
+        self.details.set_label(wait);
         self.delete.set_active(false);
         self.scan.replace(FolderScan::default());
         self.files.set_items(Vec::new());
         self.show_state(State::Scanning);
         let stop = self.new_stop();
-        let job = self.start_job(reading);
+        let job = self.start_job(format!("{reading} {wait}").trim_end());
         let summary = self.summary.clone();
-        // Listing a folder says how many files it found so far; only
-        // comparing them knows how far it is.
+        // While listing, the spinner turns; comparing knows how far it is.
         let scan = self.source.scan_folder(
             from,
             Box::new(move |step| {
-                let mut fraction = 0.0;
                 if let FolderScanStep::Comparing { done, total } = step {
                     summary.set_label("Comparing with the library…");
-                    fraction = f64::from(done) / f64::from(total.max(1));
-                }
-                if let Some(job) = job.upgrade() {
-                    job.progress(fraction, &step_text(step));
+                    if let Some(job) = job.upgrade() {
+                        job.progress(
+                            f64::from(done) / f64::from(total.max(1)),
+                            &comparing_text(done, total),
+                        );
+                    }
                 }
             }),
             stop,
@@ -943,15 +954,8 @@ mod tests {
             "Nothing new to import."
         );
         assert_eq!(
-            step_text(FolderScanStep::Comparing {
-                done: 2_666,
-                total: 4_303
-            }),
+            comparing_text(2_666, 4_303),
             "Comparing with the library: 2,666 of 4,303"
-        );
-        assert_eq!(
-            step_text(FolderScanStep::Listing { found: 1 }),
-            "Reading: 1 photo or video found"
         );
 
         let report = FolderReport {

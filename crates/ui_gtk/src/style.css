@@ -619,8 +619,9 @@ worldmap > .place {
     margin: 5px 13px;
 }
 
-/* After the tick, the text starts 12px from it. */
-.notification-tick + * > .notification-text {
+/* After the tick or the spinner, the text starts 12px from it. */
+.notification-tick + * > .notification-text,
+.notification-spinner + * > .notification-text {
     margin-left: 0;
 }
 
@@ -672,6 +673,14 @@ worldmap > .place {
     background-color: @glister_accent_bg_color;
     color: @glister_accent_fg_color;
     -gtk-icon-size: 14px;
+}
+
+/* The spinner of a job not yet known how far it is, in the tick's
+   place: the tick's size, 22px. */
+.notification-spinner {
+    margin: 2px 12px 2px 2px;
+    min-width: 22px;
+    min-height: 22px;
 }
 
 /* People: pages on the view colour, as the timeline, under the header

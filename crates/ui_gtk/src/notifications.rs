@@ -16,8 +16,9 @@
 //!   when something went wrong;
 //! - otherwise a job that runs while the user goes on browsing (an
 //!   import, an export, the face scan; [`Notifications::start_job`]): the
-//!   pill fills with the accent as far as the job is, and ends with
-//!   Cancel when the job can be cancelled. Of several, it shows the one
+//!   pill fills with the accent as far as the job is, or shows a spinner
+//!   while nobody knows yet how far it is, and ends with Cancel when the
+//!   job can be cancelled. Of several, it shows the one
 //!   started last that can be cancelled, so that the face scan never
 //!   hides an export's Cancel, else the one started last.
 //!
@@ -110,7 +111,8 @@ impl Report {
 struct Running {
     id: u32,
     text: String,
-    fraction: f64,
+    /// How far it is; `None` until it is known.
+    fraction: Option<f64>,
     /// What Cancel calls; `None` for a job that cannot be cancelled.
     cancel: Option<Rc<dyn Fn()>>,
     /// Cancel was clicked: it says it stops until it ends.
@@ -186,6 +188,8 @@ struct Said<'a> {
     text: &'a str,
     /// After a tick: what a job did.
     tick: bool,
+    /// After a spinner: a job not yet known how far it is.
+    working: bool,
     /// Its button's label, if it has one.
     action: Option<&'a str>,
     /// Whether that button can be clicked: not while a job stops.
@@ -198,6 +202,7 @@ struct Said<'a> {
 struct Slot {
     widget: gtk::Box,
     tick: gtk::Image,
+    spinner: gtk::Spinner,
     label: gtk::Label,
     /// "Cancel", "Undo", or what a result offers.
     action: gtk::Button,
@@ -210,6 +215,11 @@ impl Slot {
         tick.add_css_class("notification-tick");
         // In the pill's corner, beside the first line.
         tick.set_valign(gtk::Align::Start);
+        // In the tick's place.
+        let spinner = gtk::Spinner::new();
+        spinner.add_css_class("notification-spinner");
+        spinner.set_valign(gtk::Align::Start);
+        spinner.set_visible(false);
         let label = gtk::Label::new(None);
         // A job's numbers keep their width as they count.
         label.add_css_class("numeric");
@@ -234,11 +244,13 @@ impl Slot {
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         widget.add_css_class("notification-face");
         widget.append(&tick);
+        widget.append(&spinner);
         widget.append(&Text::new(&label));
         widget.append(&buttons);
         Self {
             widget,
             tick,
+            spinner,
             label,
             action,
             close,
@@ -250,6 +262,9 @@ impl Slot {
             self.label.set_label(said.text);
         }
         self.tick.set_visible(said.tick);
+        // It turns only while it shows.
+        self.spinner.set_visible(said.working);
+        self.spinner.set_spinning(said.working);
         self.action.set_visible(said.action.is_some());
         if let Some(label) = said.action {
             self.action.set_label(label);
@@ -495,7 +510,7 @@ impl Notifications {
         pill.jobs.borrow_mut().push(Running {
             id,
             text: text.to_owned(),
-            fraction: 0.0,
+            fraction: None,
             cancel: cancel.map(Rc::from),
             stopping: false,
         });
@@ -513,6 +528,7 @@ impl Pill {
         pill.turn_to(&Said {
             text: note.message,
             tick: note.tick,
+            working: false,
             action: note.action.as_ref().map(|(label, _)| *label),
             sensitive: true,
             close: note.shown_for.is_none(),
@@ -594,10 +610,11 @@ impl Pill {
         let noted = self.shown.borrow().is_some();
         let jobs = self.jobs.borrow();
         let job = shown_job(&jobs).map(|shown| &jobs[shown]);
-        if let Some(job) = job {
-            self.fraction.set(job.fraction);
+        let fraction = job.and_then(|job| job.fraction);
+        if let Some(fraction) = fraction {
+            self.fraction.set(fraction);
             self.fill
-                .update_property(&[gtk::accessible::Property::ValueNow(job.fraction)]);
+                .update_property(&[gtk::accessible::Property::ValueNow(fraction)]);
             self.fill.queue_draw();
         }
         // The note is on its face already ([`Self::show_note`]).
@@ -609,6 +626,7 @@ impl Pill {
                     &job.text
                 },
                 tick: false,
+                working: job.fraction.is_none(),
                 action: job.cancel.is_some().then_some("Cancel"),
                 sensitive: !job.stopping,
                 close: false,
@@ -622,7 +640,7 @@ impl Pill {
                 self.speaker.set(Some(Speaker::Job(job.id)));
             }
         }
-        self.fill.set_visible(job.is_some() && !noted);
+        self.fill.set_visible(fraction.is_some() && !noted);
         let shows = noted || job.is_some();
         if !shows {
             self.speaker.set(None);
@@ -645,13 +663,14 @@ pub struct Job {
 }
 
 impl Job {
-    /// Shows `fraction` of it done, saying `text`.
+    /// Shows `fraction` of it done, saying `text`. Until then, a spinner
+    /// says it works.
     pub fn progress(&self, fraction: f64, text: &str) {
         let Some(pill) = self.pill.upgrade() else {
             return;
         };
         if let Some(job) = (pill.jobs.borrow_mut().iter_mut()).find(|job| job.id == self.id) {
-            job.fraction = fraction.clamp(0.0, 1.0);
+            job.fraction = Some(fraction.clamp(0.0, 1.0));
             text.clone_into(&mut job.text);
         }
         pill.show_current();
@@ -885,8 +904,10 @@ mod tests {
         assert!(!widget.is_visible());
 
         // A job that cannot be cancelled, then one that can: the last shows.
+        // Until it says how far it is, a spinner says it works.
         let scan = notifications.start_job("Looking for faces", None);
-        assert!(widget.is_visible() && pill.fill.is_visible());
+        assert!(widget.is_visible() && !pill.fill.is_visible());
+        assert!(pill.front().spinner.is_visible() && pill.front().spinner.is_spinning());
         assert!(!pill.front().action.is_visible());
         let cancelled = Rc::new(Cell::new(false));
         let cancel = Rc::clone(&cancelled);
@@ -896,6 +917,7 @@ mod tests {
         scan.progress(0.25, "Looking for faces: 1 of 4");
         assert_eq!(pill.front().label.label(), "Exporting 1 of 2");
         assert_eq!(pill.fraction.get(), 0.5);
+        assert!(pill.fill.is_visible() && !pill.front().spinner.is_visible());
         assert!(pill.front().action.is_visible());
         assert_eq!(pill.front().action.label().as_deref(), Some("Cancel"));
         assert!(pill.front().action.has_css_class("suggested-action"));

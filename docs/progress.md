@@ -2622,6 +2622,15 @@
   latest, not as pre-releases, so the repository's Releases card offers them (GitHub never
   shows a pre-release there). #156 fixed: the test reads the viewer's title whether or not
   the header has hidden itself.
+- 2026-12-11: reading a phone no longer shows a partial count. The maintainer saw "Reading:
+  9 photos and video found" stay for a long time: the listing reported its count once per
+  folder, and a phone sends the list of its large camera folder slowly, in one go. Nothing
+  knows the total before the listing ends, so while listing the import page shows a spinner,
+  "Listing the photos and videos on NAME…" and "This can take a few minutes." (a folder:
+  "Reading the folder…"), and the pill the same with a spinner. Comparing keeps its "N of
+  TOTAL" and fill. The pill shows a spinner for any job until its first progress, in place
+  of an empty fill. "Look for New Files" in Settings keeps its "N so far": a local folder,
+  and it says "so far".
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

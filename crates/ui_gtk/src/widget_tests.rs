@@ -160,6 +160,9 @@ struct SmallLibrary {
     /// A run of a library kept organised waits for a message here, when
     /// set.
     organise_gate: RefCell<Option<async_channel::Receiver<()>>>,
+    /// A folder or a device read stays listing until a message comes
+    /// here, when set.
+    scan_gate: RefCell<Option<async_channel::Receiver<()>>>,
     /// What every folder read holds.
     folder_scan: FolderScan,
     /// Every folder read, in order.
@@ -279,6 +282,7 @@ impl SmallLibrary {
             organised: RefCell::default(),
             searched: Cell::new(0),
             organise_gate: RefCell::default(),
+            scan_gate: RefCell::default(),
             folder_scan: FolderScan::default(),
             scanned: RefCell::default(),
             devices_read: RefCell::default(),
@@ -1176,8 +1180,15 @@ impl LibrarySource for SmallLibrary {
             ImportFrom::Device { all, .. } => self.devices_read.borrow_mut().push(all),
         }
         step(FolderScanStep::Listing { found: 3 });
-        step(FolderScanStep::Comparing { done: 1, total: 2 });
-        ready(Ok(Some(self.folder_scan.clone())))
+        let gate = self.scan_gate.borrow().clone();
+        let scan = self.folder_scan.clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.recv().await;
+            }
+            step(FolderScanStep::Comparing { done: 1, total: 2 });
+            Ok(Some(scan))
+        })
     }
 
     fn scanned_thumbnail(
@@ -2272,7 +2283,10 @@ fn a_change_waiting_for_the_database_leaves_the_window_usable() {
     run_for(Duration::from_millis(100));
     // Stored later: the window goes on meanwhile, saying so.
     assert!(people.changes.borrow().is_empty());
-    let spinner = descendants::<gtk::Spinner>(&root).pop().expect("spinner");
+    let spinner = descendants::<gtk::Spinner>(&root)
+        .into_iter()
+        .find(|spinner| spinner.tooltip_text().as_deref() == Some("Storing changes"))
+        .expect("the header's spinner");
     assert!(spinner.is_visible() && spinner.is_spinning());
     button_labelled(&root, "Back").expect("Back").emit_clicked();
     run_for(Duration::from_millis(100));
@@ -7873,6 +7887,57 @@ fn background_work_takes_three_stops_and_says_what_each_means() {
     ));
     window.close();
     run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn a_device_being_listed_shows_a_spinner_and_no_number() {
+    let library = Rc::new(SmallLibrary::new(Vec::new()));
+    let (open, gate) = async_channel::bounded(1);
+    library.scan_gate.replace(Some(gate));
+    let notifications = crate::notifications::Notifications::new();
+    let page = crate::folder_import_page::FolderImportPage::new(library.clone(), &notifications, 0);
+    let page_root: gtk::Widget = page.widget.clone().upcast();
+    let pill: gtk::Widget = notifications.widget.clone().upcast();
+    let spinning = |root: &gtk::Widget| {
+        descendants::<gtk::Spinner>(root)
+            .iter()
+            .any(|spinner| spinner.is_visible() && spinner.is_spinning())
+    };
+    let said = |root: &gtk::Widget| {
+        descendants::<gtk::Label>(root)
+            .iter()
+            .filter(|label| label.is_visible())
+            .map(|label| label.label().to_string())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    };
+
+    assert!(page.scan(
+        ImportFrom::Device {
+            name: "Pixel 9 Pro".to_owned(),
+            uri: "mtp://Google_Pixel_9_Pro_1A2B3C/".to_owned(),
+            all: false,
+        },
+        None,
+    ));
+    run_for(Duration::from_millis(50));
+    // Listed so far: 3, which it does not say, nor anything else partial.
+    for root in [&page_root, &pill] {
+        assert!(spinning(root));
+        let text = said(root);
+        assert!(
+            text.contains("Listing the photos and videos on Pixel 9 Pro…"),
+            "{text}"
+        );
+        assert!(text.contains("This can take a few minutes."), "{text}");
+        assert!(!text.contains('3') && !text.contains("found"), "{text}");
+    }
+
+    // Once listed, it says how far comparing is, and then what it found.
+    open.send_blocking(()).expect("the gate");
+    run_for(Duration::from_millis(50));
+    assert!(!spinning(&page_root));
+    assert!(!said(&page_root).contains("Listing"));
 }
 
 #[gtk::test]
