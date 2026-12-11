@@ -105,6 +105,54 @@ impl Edits {
         self
     }
 
+    /// The same edits for the picture's `size` stored pixels (width,
+    /// height) stored turned: mirrored horizontally if `mirrored`, then
+    /// turned `quarter_turns` quarter turns clockwise.
+    #[must_use]
+    pub fn turned(mut self, mirrored: bool, quarter_turns: u8, size: (u32, u32)) -> Self {
+        // One pixel of a `width`-wide picture, mirrored then turned a
+        // quarter clockwise, with that picture's size after each.
+        let mirror = |x: i32, width: u32| width as i32 - 1 - x;
+        let quarter = |(x, y): (i32, i32), (width, height): (u32, u32)| {
+            ((height as i32 - 1 - y, x), (height, width))
+        };
+        let canvas = self.canvas(size.0, size.1);
+        for eye in &mut self.red_eyes {
+            let mut at = (eye.center_x, eye.center_y);
+            if mirrored {
+                at.0 = mirror(at.0, size.0);
+            }
+            let mut size = size;
+            for _ in 0..quarter_turns % 4 {
+                (at, size) = quarter(at, size);
+            }
+            (eye.center_x, eye.center_y) = at;
+        }
+        if let Some(crop) = &mut self.crop {
+            // Its two corners turn as pixels of the canvas do.
+            let (mut first, mut last) = ((crop.left, crop.top), (crop.right, crop.bottom));
+            if mirrored {
+                (first.0, last.0) = (mirror(first.0, canvas.0), mirror(last.0, canvas.0));
+            }
+            let mut size = canvas;
+            for _ in 0..quarter_turns % 4 {
+                (first, _) = quarter(first, size);
+                (last, size) = quarter(last, size);
+            }
+            *crop = CropBox::new(
+                first.0.min(last.0),
+                first.1.min(last.1),
+                first.0.max(last.0),
+                first.1.max(last.1),
+            );
+        }
+        if mirrored {
+            // Clockwise in a mirror is the other way.
+            self.straighten_degrees = self.straighten_degrees.map(|degrees| -degrees);
+        }
+        self
+    }
+
     /// Whether the edits change nothing.
     pub fn is_empty(&self) -> bool {
         self.red_eyes.is_empty()

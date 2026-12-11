@@ -101,7 +101,7 @@ pub fn edit(
                 before,
                 file: &edited,
                 // Trimmed or turned: no longer the picture looked at.
-                picture: glister_library_store::NewPicture::Another,
+                picture: crate::replace::Picture::Another,
                 saved: 0,
             },
         )

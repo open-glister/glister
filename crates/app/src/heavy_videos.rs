@@ -141,7 +141,7 @@ pub fn shrink(
                 source: &source,
                 before,
                 file: &reencoded.file,
-                picture: crate::replace::SAME_PICTURE,
+                picture: crate::replace::Picture::Same,
                 saved: reencoded.original_size.saturating_sub(reencoded.size),
             },
         )

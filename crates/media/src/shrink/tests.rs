@@ -241,6 +241,7 @@ impl Workspace {
             long_edge,
             work_dir: &self.work,
             cancel: &cancel,
+            quality: 90,
             threads: 2,
         })
     }
@@ -268,10 +269,7 @@ fn lossless_is_bit_exact_and_carries_every_tag() {
         let shrunk = space
             .shrink(&source, Encoding::JpegXlLossless, 2048)
             .expect("shrunk");
-        assert_eq!(
-            (shrunk.width, shrunk.height, shrunk.score),
-            (320, 240, None)
-        );
+        assert_eq!((shrunk.width, shrunk.height), (320, 240));
         assert!(shrunk.file.to_string_lossy().ends_with(".jxl"));
         assert!(shrunk.size as f64 <= shrunk.original_size as f64 * MAX_RESULT_RATIO);
 
@@ -467,8 +465,6 @@ fn downscaling_fits_the_long_edge_and_scales_the_resolution() {
     for encoding in [Encoding::JpegXl, Encoding::Jpeg] {
         let shrunk = space.shrink(&source, encoding, 320).expect("shrunk");
         assert_eq!((shrunk.width, shrunk.height), (320, 240));
-        let score = shrunk.score.expect("a lossy result is scored");
-        assert!(score >= encoding.min_score().expect("test data"), "{score}");
         let bytes = std::fs::read(&shrunk.file).expect("test data");
         let block = match encoding {
             Encoding::Jpeg => {
@@ -521,44 +517,48 @@ fn a_picture_within_the_long_edge_is_never_upscaled() {
 }
 
 #[test]
-fn the_perceptual_gate_passes_a_faithful_copy_and_fails_a_damaged_one() {
-    let (width, height) = (300, 200);
-    let reference = Thumbnail {
-        width,
-        height,
-        pixels: bytes(&samples(width, height, 3, 6), 8),
-    };
-    let same = lowest_score(&reference, &reference).expect("test data");
-    assert!(same > 99.0, "{same}");
-    // A faint offset: a faithful copy.
-    let mut faithful = reference.clone();
-    for (index, value) in faithful.pixels.iter_mut().enumerate() {
-        *value = value.saturating_add((index % 2) as u8);
-    }
-    let score = lowest_score(&reference, &faithful).expect("test data");
-    assert!(score >= MIN_SCORE_JPEG_XL, "{score}");
-    // Posterised in one corner only: the tile minimum catches it.
-    let mut damaged = reference.clone();
-    for y in 0..height / 2 {
-        for x in 0..width / 2 {
-            let at = ((y * width + x) * 3) as usize;
-            for value in &mut damaged.pixels[at..at + 3] {
-                *value &= 0xC0;
-            }
-        }
-    }
-    let score = lowest_score(&reference, &damaged).expect("test data");
-    assert!(score < MIN_SCORE_JPEG, "{score}");
-    // Sizes must match.
-    let smaller = Thumbnail {
-        width: 10,
-        height: 10,
-        pixels: vec![0; 300],
-    };
+fn a_lossy_result_must_decode_at_the_size_it_was_made() {
+    let space = workspace();
+    let source = space.write("scan.tif", &scan(320, 240, 3, 8, 2));
+    let shrunk = space.shrink(&source, Encoding::Jpeg, 2048).expect("shrunk");
+    assert_eq!(check_decodes(&shrunk.file, (320, 240)), Ok(()));
     assert!(matches!(
-        lowest_score(&reference, &smaller),
+        check_decodes(&shrunk.file, (240, 320)),
         Err(Kept::Failed(_))
     ));
+    // What is not a picture does not decode.
+    let bytes = std::fs::read(&shrunk.file).expect("test data");
+    let cut = space.write("cut.jpg", &bytes[..64]);
+    assert!(matches!(
+        check_decodes(&cut, (320, 240)),
+        Err(Kept::Failed(_))
+    ));
+}
+
+#[test]
+fn the_quality_asked_is_the_quality_made() {
+    let space = workspace();
+    let source = space.write("grainy.tif", &scan(512, 384, 3, 8, 45));
+    for encoding in [Encoding::Jpeg, Encoding::JpegXl] {
+        let sizes = [75, 90, 97].map(|quality| {
+            let cancel = AtomicBool::new(false);
+            let shrunk = shrink(&Request {
+                source: &source,
+                encoding,
+                long_edge: 2048,
+                quality,
+                work_dir: &space.work,
+                cancel: &cancel,
+                threads: 2,
+            });
+            // A grainy picture at a high quality may save too little.
+            match shrunk {
+                Err(Kept::TooSmall { result, .. }) => result,
+                shrunk => shrunk.expect("shrunk").size,
+            }
+        });
+        assert!(sizes[0] < sizes[1] && sizes[1] < sizes[2], "{sizes:?}");
+    }
 }
 
 #[test]
@@ -644,6 +644,7 @@ fn a_cancel_stops_before_anything_is_kept() {
         source: &source,
         encoding: Encoding::JpegXlLossless,
         long_edge: 2048,
+        quality: 90,
         work_dir: &space.work,
         cancel: &cancel,
         threads: 1,
@@ -651,46 +652,4 @@ fn a_cancel_stops_before_anything_is_kept() {
     .expect_err("kept");
     assert_eq!(kept, Kept::Cancelled);
     space.assert_clean(None);
-}
-
-#[test]
-fn a_grainy_scan_is_made_again_at_a_finer_setting() {
-    let space = workspace();
-    let (width, height) = (512, 384);
-    // Strong grain at full size: more than the first setting keeps.
-    let source = space.write("grainy.tif", &scan(width, height, 3, 8, 45));
-    let cancel = AtomicBool::new(false);
-    let request = Request {
-        source: &source,
-        encoding: Encoding::JpegXl,
-        long_edge: 2048,
-        work_dir: &space.work,
-        cancel: &cancel,
-        threads: 2,
-    };
-    let bytes = std::fs::read(&source).expect("test data");
-    let format = Format::of(&bytes).expect("test data");
-    let carried = inspect::inspect(&bytes, format, Encoding::JpegXl).expect("test data");
-    let (image, _) = decode_native(&source).expect("test data");
-    let size = (width, height);
-    let exif = carried.exif_for(size, size).expect("test data");
-    let first = encode_jpeg_xl(
-        &request,
-        &image,
-        &carried,
-        exif.as_deref(),
-        JPEG_XL_DISTANCES[0],
-    )
-    .expect("test data");
-    let score = perceptual_score(&request, &first).expect("test data");
-    assert!(score < MIN_SCORE_JPEG_XL, "{score}");
-    let first_size = std::fs::metadata(&first).expect("test data").len();
-    drop(first);
-
-    // Shrunk all the same: larger than at the first setting, and as
-    // good as the gate asks.
-    let shrunk = shrink(&request).expect("shrunk");
-    assert!(shrunk.score.expect("a score") >= MIN_SCORE_JPEG_XL);
-    assert!(shrunk.size > first_size);
-    space.assert_clean(Some(&shrunk));
 }

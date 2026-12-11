@@ -38,10 +38,17 @@
 //! folder removes.
 //!
 //! A file made of the item's own (a heavy picture shrunk, a heavy video
-//! re-encoded) is the same picture (`SAME_PICTURE`): the item keeps what
-//! was looked at in it (its face scan, so its faces are not looked for
-//! again) and its edits, restated in the new file's pixels. A file the
-//! user chose is another picture.
+//! re-encoded) is the same picture ([`Picture::Same`]): the item keeps
+//! what was looked at in it (its face scan, so its faces are not looked
+//! for again) and its edits, restated in the new file's pixels. Those may
+//! be stored turned otherwise: a JPEG XL holds upright the picture a JPEG
+//! or a TIFF holds as its camera or scanner turned it. Both files say
+//! how they are turned (`turn_between`), so the edits are turned with
+//! the pixels. A file the user chose is another picture.
+//!
+//! A photo rotated in Glister keeps the user's turn on top of what its
+//! file says, whichever file it has: replaced or put back, it is turned
+//! from the new file's upright as it was from the old one's.
 //!
 //! [`put_back`] swaps a replaced file in the Trash and its item's file the
 //! same way, without a copy: only the sidecar changes its name, and both
@@ -259,32 +266,76 @@ pub fn replace_file(
         cache,
         item,
         new_file,
-        NewPicture::Another,
+        Picture::Another,
         None,
     )
 }
 
-/// The same picture made again, at its size or resampled: its edits
-/// follow it ([`resampled_edits`]).
-pub(crate) const SAME_PICTURE: NewPicture = NewPicture::Same {
-    edits: resampled_edits,
-};
+/// What a new file is to the item's file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picture {
+    /// Another picture.
+    Another,
+    /// The same picture made again, at its size or resampled, stored
+    /// turned as the item's file is or otherwise.
+    Same,
+}
 
-/// A photo's edits, as text, for its file resampled from `from` to `to`
-/// stored pixels. `None` when `to` is not `from` scaled, to the pixel:
-/// the picture was turned or cut, and its edits would land elsewhere.
-fn resampled_edits(edits: &str, from: PixelSize, to: PixelSize) -> Option<String> {
-    if from == to {
-        return Some(edits.to_owned());
-    }
+/// A photo's edits, as text, for its file of `from` stored pixels stored
+/// again as `turn` shows them, resampled to `to`. `None` when `to` is not
+/// that picture scaled, to the pixel: it was cut, and its edits would
+/// land elsewhere.
+fn restated_edits(
+    edits: &str,
+    turn: Orientation,
+    from: PixelSize,
+    to: PixelSize,
+) -> Option<String> {
     let (from, to) = ((from.width(), from.height()), (to.width(), to.height()));
+    let turned = if turn.swaps_axes() {
+        (from.1, from.0)
+    } else {
+        from
+    };
     // Each side rounded to a pixel: the two shapes differ by less than
     // one, on the scale of the larger.
-    let skew = (u64::from(from.0) * u64::from(to.1)).abs_diff(u64::from(from.1) * u64::from(to.0));
-    if skew > u64::from(from.0.max(from.1)) {
+    let skew =
+        (u64::from(turned.0) * u64::from(to.1)).abs_diff(u64::from(turned.1) * u64::from(to.0));
+    if skew > u64::from(turned.0.max(turned.1)) {
         return None;
     }
-    Some(Edits::from_text(edits).resampled(from, to).to_text())
+    if (turn, turned) == (Orientation::Normal, to) {
+        return Some(edits.to_owned());
+    }
+    let (mirrored, quarter_turns) = turn.parts();
+    Some(
+        Edits::from_text(edits)
+            .turned(mirrored, quarter_turns, from)
+            .resampled(turned, to)
+            .to_text(),
+    )
+}
+
+/// The orientation the photo at `file` states itself, its sidecar left
+/// aside: upright when it says nothing, or cannot be read. A video
+/// counts as upright: it has no edits and no rotation of its own for a
+/// turn to change, and reading one means playing into it.
+fn own_orientation(file: &Path) -> Orientation {
+    if kind_of(file) != Some(MediaKind::Photo) {
+        return Orientation::Normal;
+    }
+    let name = file.file_name().unwrap_or_default();
+    facts::read_file_and_sidecar(file, name, None, MediaKind::Photo, &TimeZone::system())
+        .and_then(|facts| facts.orientation)
+        .unwrap_or(Orientation::Normal)
+}
+
+/// The orientation that shows the stored pixels of a file that states
+/// `old` as a file that states `new` stores them, both showing the same
+/// picture upright: upright as the old one says, then stored as the new
+/// one is.
+fn turn_between(old: Orientation, new: Orientation) -> Orientation {
+    old.then(new.inverse())
 }
 
 /// [`replace_file`] with `new_file` being `picture` to the item's file,
@@ -297,7 +348,7 @@ pub fn replace_file_at(
     cache: &ThumbnailCache,
     item: MediaItemId,
     new_file: &Path,
-    picture: NewPicture,
+    picture: Picture,
     expected: Option<&RelativePath>,
 ) -> Result<MediaItemId, String> {
     let Some(kind) = kind_of(new_file) else {
@@ -353,6 +404,13 @@ pub fn replace_file_at(
     .map_err(|error| format!("Cannot copy the new file: {error:?}"))?;
     let name = to.as_path().file_name().unwrap_or_default();
     let new = read_new_file(&copied.temporary, name, kind, &copied)?;
+    let turn = turn_between(own_orientation(&from), new.orientation);
+    let picture = match picture {
+        Picture::Another => NewPicture::Another,
+        Picture::Same => NewPicture::Same {
+            edits: restated_edits,
+        },
+    };
     let Ok(Entry::File(identity)) = lookup(&copied.temporary) else {
         return Err("The new file's copy is gone.".to_owned());
     };
@@ -386,7 +444,9 @@ pub fn replace_file_at(
         .map_err(|error| format!("Cannot give the new file its name: {error}"))
         .and_then(|()| {
             on_library(library, move |opened| {
-                opened.store.replace_file(item, &new, picture, now_unix())
+                opened
+                    .store
+                    .replace_file(item, &new, turn, picture, now_unix())
             })
         });
     match committed {
@@ -415,6 +475,7 @@ pub fn put_back(
         replaced.item_path.resolve(&root),
         replaced.file_path.resolve(&root),
     );
+    let turn = turn_between(own_orientation(&from), own_orientation(&to));
     match lookup(&to).map_err(|error| error.to_string())? {
         Entry::File(_) => {}
         _ => return Err("The original is missing.".to_owned()),
@@ -441,7 +502,7 @@ pub fn put_back(
         .map_err(|error| format!("Cannot move the XMP sidecar: {error}"))
         .and_then(|()| {
             on_library(library, move |opened| {
-                opened.store.put_back(file, now_unix())
+                opened.store.put_back(file, turn, now_unix())
             })
         });
     match committed {

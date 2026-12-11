@@ -19,7 +19,7 @@ use crate::{
     StoreError, StoreResult,
     schema::{
         SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
-        SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL,
+        SCHEMA_V7_SQL, SCHEMA_V8_SQL, SCHEMA_V9_SQL, SCHEMA_V10_SQL,
     },
 };
 
@@ -87,6 +87,12 @@ const MIGRATIONS: &[Migration] = &[
         sql: SCHEMA_V9_SQL,
         then: None,
     },
+    Migration {
+        version: 10,
+        description: "the quality heavy pictures are made at",
+        sql: SCHEMA_V10_SQL,
+        then: None,
+    },
 ];
 
 /// Migration 5, after its SQL: each photo's theme in `photo_themes`, 384
@@ -130,7 +136,7 @@ fn themes_in_bytes(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
     transaction.execute_batch("DROP TABLE photo_themes;")
 }
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 9;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 10;
 
 const _: () = {
     assert!(MIGRATIONS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -520,6 +526,29 @@ mod tests {
         assert_eq!(store.place_map_width_km(), Ok(None));
         store.set_place_map_width_km(Some(2000)).expect("closer");
         assert_eq!(store.place_map_width_km(), Ok(Some(2000)));
+    }
+
+    #[test]
+    fn a_version_9_library_upgrades_with_heavy_pictures_made_at_quality_90() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_through(&mut connection, 9).expect("version 9");
+        connection
+            .execute("UPDATE preferences SET photo_encoding = 0", [])
+            .expect("a choice made before");
+        let mut store = crate::LibraryStore::from_connection(connection, None).expect("upgrade");
+
+        assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
+        let jpeg = glister_domain::PhotoRescaling {
+            encoding: glister_domain::PhotoEncoding::Jpeg,
+            ..glister_domain::PhotoRescaling::default()
+        };
+        assert_eq!(store.photo_rescaling(), Ok(jpeg));
+        let finer = glister_domain::PhotoRescaling {
+            quality: 95,
+            ..jpeg
+        };
+        store.set_photo_rescaling(finer).expect("finer");
+        assert_eq!(store.photo_rescaling(), Ok(finer));
     }
 
     #[test]

@@ -40,7 +40,7 @@ use rusqlite::{OptionalExtension, Transaction, params, params_from_iter, types::
 
 use crate::{
     EditedFacts, FileIdentity, LibraryStore, StoreError, StoreResult,
-    codec::{id_from_db, orientation_from_db, path_from_db, path_to_db, pixel_size_from_db},
+    codec::{id_from_db, path_from_db, path_to_db, pixel_size_from_db},
     photo_edits::write_edits,
 };
 
@@ -74,11 +74,12 @@ pub enum NewPicture {
     /// Another picture.
     Another,
     /// The same picture made again, at the same size or resampled.
-    /// `edits` restates the item's edits (as text, never empty) from the
-    /// old file's stored pixel size to the new one's; `None` when it
-    /// cannot, which refuses the replacement.
+    /// `edits` restates the item's edits (as text, never empty) for the
+    /// old file's stored pixels, of the first size, turned as the
+    /// replacement's turn says and resampled to the second; `None` when
+    /// it cannot, which refuses the replacement.
     Same {
-        edits: fn(&str, PixelSize, PixelSize) -> Option<String>,
+        edits: fn(&str, Orientation, PixelSize, PixelSize) -> Option<String>,
     },
 }
 
@@ -329,10 +330,15 @@ impl LibraryStore {
     /// Refused, changing nothing, unless the item exists out of the Trash,
     /// at `from`, with that replacement journaled; and when the item's
     /// edits cannot follow the same picture made again.
+    ///
+    /// `turn` is the orientation that shows the old file's stored pixels
+    /// as the new file stores them, each shown as its file says: a
+    /// format may store upright what another stores turned.
     pub fn replace_file(
         &mut self,
         item: MediaItemId,
         new: &NewFile,
+        turn: Orientation,
         picture: NewPicture,
         now_unix: i64,
     ) -> StoreResult<MediaItemId> {
@@ -353,15 +359,9 @@ impl LibraryStore {
                 return Err(changed());
             }
             let old = file_values(transaction, item)?.ok_or_else(changed)?;
-            let old_frame = frame(transaction, item)?;
+            let old_size = stored_size(transaction, item)?;
             write_file_values(transaction, item, new_file_values(&replacement.to, new))?;
-            // A photo rotated in Glister stays as the user turned it: its
-            // orientation is the item's, not its file's.
-            transaction.execute(
-                "UPDATE media_items SET orientation = ?2 \
-                 WHERE id = ?1 AND kind = 0 AND edited & ?3 <> 0",
-                params![item.get(), old[5], EditedFacts::ORIENTATION.bits()],
-            )?;
+            keep_rotation(transaction, item, &old[5], turn)?;
             // The capture time is the item's, no longer its file's.
             transaction.execute(
                 "UPDATE media_items SET edited = edited | ?2 \
@@ -400,8 +400,15 @@ impl LibraryStore {
                 NewPicture::Another => forget_looks(transaction, &[item])?,
                 NewPicture::Same { edits: restate } => {
                     if let Some(edits) = edits {
-                        let restated = restated(&edits, old_frame, new, restate)
-                            .ok_or(StoreError::EditsCannotFollow(item.get()))?;
+                        // Edits that hold nothing stay as they are.
+                        let restated = if edits.is_empty() {
+                            Some(edits)
+                        } else {
+                            old_size
+                                .zip(new.pixel_size)
+                                .and_then(|(old, new)| restate(&edits, turn, old, new))
+                        };
+                        let restated = restated.ok_or(StoreError::EditsCannotFollow(item.get()))?;
                         write_edits(transaction, item, Some(&restated))?;
                     }
                 }
@@ -456,7 +463,16 @@ impl LibraryStore {
     ///
     /// Refused, changing nothing, unless `file` is a replaced file in the
     /// Trash and that replacement is journaled, from the paths they have.
-    pub fn put_back(&mut self, file: MediaItemId, now_unix: i64) -> StoreResult<MediaItemId> {
+    ///
+    /// `turn` is the orientation that shows the stored pixels of the
+    /// item's file as the file put back stores them, as for
+    /// [`Self::replace_file`].
+    pub fn put_back(
+        &mut self,
+        file: MediaItemId,
+        turn: Orientation,
+        now_unix: i64,
+    ) -> StoreResult<MediaItemId> {
         let replaced = self
             .replaced_file(file)?
             .ok_or(StoreError::ReplacementChanged(file.get()))?;
@@ -478,16 +494,10 @@ impl LibraryStore {
                 "UPDATE media_items SET relative_path = X'' WHERE id = ?1",
                 [file.get()],
             )?;
-            let turned = item_values[5].clone();
+            let shown = item_values[5].clone();
             write_file_values(transaction, item, file_values)?;
             write_file_values(transaction, file, item_values)?;
-            // As when its file was replaced: a photo rotated in Glister
-            // stays as the user turned it.
-            transaction.execute(
-                "UPDATE media_items SET orientation = ?2 \
-                 WHERE id = ?1 AND kind = 0 AND edited & ?3 <> 0",
-                params![item.get(), turned, EditedFacts::ORIENTATION.bits()],
-            )?;
+            keep_rotation(transaction, item, &shown, turn)?;
             transaction.execute(
                 "UPDATE media_items SET trashed_at_unix = ?2 WHERE id = ?1",
                 params![file.get(), now_unix],
@@ -507,27 +517,39 @@ impl LibraryStore {
     }
 }
 
-/// The stored pixel size of `item`'s file, and the orientation the file
-/// states: `None` for a photo rotated in Glister, whose orientation is
-/// the item's.
-type Frame = (Option<PixelSize>, Option<Orientation>);
+/// A photo rotated in Glister stays as the user turned it: its
+/// orientation is the item's, not its file's. `shown` is the one it had,
+/// stated for its old file's stored pixels; `turn` shows those as its
+/// new file stores them, and is taken back first.
+fn keep_rotation(
+    transaction: &Transaction<'_>,
+    item: MediaItemId,
+    shown: &Value,
+    turn: Orientation,
+) -> StoreResult<()> {
+    let Value::Integer(exif) = shown else {
+        return Ok(());
+    };
+    let Some(shown) = u16::try_from(*exif).ok().and_then(Orientation::from_exif) else {
+        return Ok(());
+    };
+    transaction.execute(
+        "UPDATE media_items SET orientation = ?2 \
+         WHERE id = ?1 AND kind = 0 AND edited & ?3 <> 0",
+        params![
+            item.get(),
+            turn.inverse().then(shown).exif(),
+            EditedFacts::ORIENTATION.bits()
+        ],
+    )?;
+    Ok(())
+}
 
-fn frame(transaction: &Transaction<'_>, item: MediaItemId) -> StoreResult<Frame> {
+/// The stored pixel size of `item`'s file, if the library knows it.
+fn stored_size(transaction: &Transaction<'_>, item: MediaItemId) -> StoreResult<Option<PixelSize>> {
     Ok(transaction
-        .prepare_cached(
-            "SELECT width, height, orientation, edited & ?2 <> 0 FROM media_items WHERE id = ?1",
-        )?
-        .query_row(
-            params![item.get(), EditedFacts::ORIENTATION.bits()],
-            |row| {
-                let rotated: bool = row.get(3)?;
-                let orientation = orientation_from_db(row, 2)?;
-                Ok((
-                    pixel_size_from_db(row, 0)?,
-                    (!rotated).then_some(orientation),
-                ))
-            },
-        )?)
+        .prepare_cached("SELECT width, height FROM media_items WHERE id = ?1")?
+        .query_row([item.get()], |row| pixel_size_from_db(row, 0))?)
 }
 
 /// The edits Glister holds for `item`, as text; `None` when it never had
@@ -538,26 +560,6 @@ fn edits_of(transaction: &Transaction<'_>, item: MediaItemId) -> StoreResult<Opt
         .query_row([item.get()], |row| row.get(0))
         .optional()?
         .flatten())
-}
-
-/// `edits`, made on a file of the frame `old`, for `new`, the same
-/// picture: as they are when they hold nothing, else as `restate` gives
-/// them between the two pixel sizes. `None` when the new file's pixels
-/// are not the old one's resampled: stored turned otherwise, or of a size
-/// the library does not know.
-fn restated(
-    edits: &str,
-    (old_size, old_orientation): Frame,
-    new: &NewFile,
-    restate: fn(&str, PixelSize, PixelSize) -> Option<String>,
-) -> Option<String> {
-    if edits.is_empty() {
-        return Some(String::new());
-    }
-    if old_orientation.is_some_and(|stated| stated != new.orientation) {
-        return None;
-    }
-    restate(edits, old_size?, new.pixel_size?)
 }
 
 /// Gives `a`'s edits made in Glister to `b` and `b`'s to `a`. What each

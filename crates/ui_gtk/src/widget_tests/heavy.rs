@@ -179,6 +179,7 @@ fn heavy_pictures_shrinks_only_those_selected_once_confirmed() {
     library.photo_rescaling.set(PhotoRescaling {
         encoding: PhotoEncoding::Jpeg,
         long_edge: 3072,
+        quality: 90,
     });
     let card = ask_to_shrink(&window, &root);
     assert_eq!(badge(&card), "3,072 px");
@@ -256,6 +257,7 @@ fn rescaling_settings_are_stored_and_shown() {
     library.photo_rescaling.set(PhotoRescaling {
         encoding: PhotoEncoding::Jpeg,
         long_edge: 3072,
+        quality: 90,
     });
     let (window, _) = small_window(Rc::clone(&library));
     let root = open_settings(&window, Tab::HeavyFiles);
@@ -288,6 +290,7 @@ fn rescaling_settings_are_stored_and_shown() {
         PhotoRescaling {
             encoding: PhotoEncoding::JpegXl,
             long_edge: 5120,
+            quality: 90,
         }
     );
 

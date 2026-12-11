@@ -638,6 +638,13 @@ pub(crate) const SCHEMA_V9_SQL: &str = r#"
 ALTER TABLE preferences ADD COLUMN place_map_width_km INTEGER NOT NULL DEFAULT 0 CHECK (place_map_width_km IN (0, 1000, 2000, 3000));
 "#;
 
+/// Migration 10: the quality heavy pictures are made at.
+pub(crate) const SCHEMA_V10_SQL: &str = r#"
+-- The quality the two lossy modes of photo_encoding encode at, on JPEG's
+-- scale (JPEG XL takes the same): 70 to 99, 90 in a new library.
+ALTER TABLE preferences ADD COLUMN photo_quality INTEGER NOT NULL DEFAULT 90 CHECK (photo_quality BETWEEN 70 AND 99);
+"#;
+
 /// Migration 2: the edits made in Glister (`crate::photo_edits`).
 pub(crate) const SCHEMA_V2_SQL: &str = r#"
 -- A photo's edits made in Glister, in the form Shotwell stores its own

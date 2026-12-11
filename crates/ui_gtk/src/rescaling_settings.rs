@@ -4,9 +4,10 @@
 //! Settings → Rescaling → Photos: what "Shrink…" in Heavy pictures makes
 //! of large photos. Three linked toggles choose JPEG, JPEG XL or JPEG XL
 //! lossless; a slider the long edge the first two downscale to, from 2,048
-//! to 8,192 pixels by 256 (never up). The settings say how, never when:
-//! nothing is shrunk until asked. Each change is stored in the library,
-//! a slider's once it rests, then Heavy pictures is listed again.
+//! to 8,192 pixels by 256 (never up), and another the quality they encode
+//! at, from 70 to 99. The settings say how, never when: nothing is shrunk
+//! until asked. Each change is stored in the library, a slider's once it
+//! rests, then Heavy pictures is listed again.
 
 use std::{
     cell::{Cell, RefCell},
@@ -20,7 +21,8 @@ use crate::{
     notifications::Notifications,
     sidebar::thousands,
     source::{
-        LONG_EDGE_STEP, LibrarySource, MAX_LONG_EDGE, MIN_LONG_EDGE, PhotoEncoding, PhotoRescaling,
+        LONG_EDGE_STEP, LibrarySource, MAX_LONG_EDGE, MAX_PHOTO_QUALITY, MIN_LONG_EDGE,
+        MIN_PHOTO_QUALITY, PhotoEncoding, PhotoRescaling,
     },
 };
 
@@ -37,11 +39,11 @@ const ENCODINGS: [(PhotoEncoding, &str); 3] = [
 fn mode_text(encoding: PhotoEncoding) -> &'static str {
     match encoding {
         PhotoEncoding::Jpeg => {
-            "JPEG at quality 90 at least, downscaled to the long edge. Opens everywhere."
+            "JPEG at the quality below, downscaled to the long edge. Opens everywhere."
         }
         PhotoEncoding::JpegXl => {
-            "JPEG XL, downscaled to the long edge. Smaller than JPEG; some applications \
-             cannot open it yet."
+            "JPEG XL at the quality below, downscaled to the long edge. Smaller than JPEG \
+             at the same quality; some applications cannot open it yet."
         }
         PhotoEncoding::JpegXlLossless => {
             "For uncompressed scans: JPEG XL lossless at full size, every pixel kept."
@@ -130,6 +132,31 @@ pub(crate) fn rescaling_card(
     edge_row.append(&scale);
     edge_row.append(&edge_value);
 
+    let quality = gtk::Scale::with_range(
+        gtk::Orientation::Horizontal,
+        f64::from(MIN_PHOTO_QUALITY),
+        f64::from(MAX_PHOTO_QUALITY),
+        1.0,
+    );
+    quality.set_increments(1.0, 5.0);
+    quality.set_round_digits(0);
+    quality.set_draw_value(false);
+    quality.set_hexpand(true);
+    quality.update_property(&[gtk::accessible::Property::Label("Quality")]);
+    let quality_value = gtk::Label::new(None);
+    quality_value.set_width_chars(9);
+    quality_value.set_xalign(1.0);
+    let quality_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    quality_row.append(&gtk::Label::new(Some("Quality")));
+    quality_row.append(&quality);
+    quality_row.append(&quality_value);
+    let quality_explanation = gtk::Label::new(Some(
+        "From 70 (smaller files) to 99. Cameras save at about 90 to 95.",
+    ));
+    quality_explanation.add_css_class("card-subtitle");
+    quality_explanation.set_xalign(0.0);
+    quality_explanation.set_wrap(true);
+
     let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
     card.append(&title);
     card.append(&intro);
@@ -139,6 +166,8 @@ pub(crate) fn rescaling_card(
     card.append(&modes);
     card.append(&explanation);
     card.append(&edge_row);
+    card.append(&quality_row);
+    card.append(&quality_explanation);
 
     let state = Rc::new(Card {
         source: Rc::clone(source),
@@ -147,6 +176,9 @@ pub(crate) fn rescaling_card(
         scale,
         edge_row,
         edge_value,
+        quality,
+        quality_row,
+        quality_value,
         explanation,
         stored: Cell::new(PhotoRescaling::default()),
         showing: Cell::new(true),
@@ -163,7 +195,7 @@ pub(crate) fn rescaling_card(
             {
                 card.store(PhotoRescaling {
                     encoding,
-                    ..card.stored.get()
+                    ..card.chosen()
                 });
             }
         });
@@ -179,24 +211,16 @@ pub(crate) fn rescaling_card(
             return;
         }
         card.edge_value.set_label(&edge_text(edge));
-        if card.showing.get() {
+        card.store_once_rested();
+    });
+    let weak = Rc::downgrade(&state);
+    state.quality.connect_value_changed(move |scale| {
+        let Some(card) = weak.upgrade() else {
             return;
-        }
-        // Stored once it rests: a drag crosses many values.
-        if let Some(pending) = card.settling.take() {
-            pending.remove();
-        }
-        let weak = Rc::downgrade(&card);
-        card.settling
-            .replace(Some(glib::timeout_add_local_once(SETTLE, move || {
-                if let Some(card) = weak.upgrade() {
-                    card.settling.take();
-                    card.store(PhotoRescaling {
-                        long_edge: edge,
-                        ..card.stored.get()
-                    });
-                }
-            })));
+        };
+        card.quality_value
+            .set_label(&(scale.value().round() as u8).to_string());
+        card.store_once_rested();
     });
     let read = source.photo_rescaling();
     let weak = Rc::downgrade(&state);
@@ -223,18 +247,22 @@ struct Card {
     scale: gtk::Scale,
     edge_row: gtk::Box,
     edge_value: gtk::Label,
+    quality: gtk::Scale,
+    quality_row: gtk::Box,
+    quality_value: gtk::Label,
     explanation: gtk::Label,
     /// The settings as last stored.
     stored: Cell<PhotoRescaling>,
     /// While the card shows a value: not a change by the user.
     showing: Cell<bool>,
-    /// The slider's value waiting to be stored.
+    /// The sliders' values waiting to be stored.
     settling: RefCell<Option<glib::SourceId>>,
     changed: Box<dyn Fn()>,
 }
 
 impl Card {
-    /// Shows `rescaling`; the slider only matters when downscaling.
+    /// Shows `rescaling`; the sliders only matter in the lossy modes,
+    /// which downscale.
     fn show(&self, rescaling: PhotoRescaling) {
         self.showing.set(true);
         // The group turns the others off.
@@ -248,17 +276,50 @@ impl Card {
         self.scale.set_value(f64::from(rescaling.long_edge));
         self.edge_value.set_label(&edge_text(rescaling.long_edge));
         self.edge_row.set_sensitive(rescaling.encoding.downscales());
+        self.quality.set_value(f64::from(rescaling.quality));
+        self.quality_value.set_label(&rescaling.quality.to_string());
+        self.quality_row
+            .set_sensitive(rescaling.encoding.downscales());
         self.explanation.set_label(mode_text(rescaling.encoding));
         self.showing.set(false);
+    }
+
+    /// What the sliders show, in the mode last stored.
+    fn chosen(&self) -> PhotoRescaling {
+        PhotoRescaling {
+            long_edge: snapped(self.scale.value()),
+            quality: self.quality.value().round() as u8,
+            ..self.stored.get()
+        }
+    }
+
+    /// Stores what the sliders show once they rest: a drag crosses many
+    /// values. Not while the card itself sets them.
+    fn store_once_rested(self: &Rc<Self>) {
+        if self.showing.get() {
+            return;
+        }
+        if let Some(pending) = self.settling.take() {
+            pending.remove();
+        }
+        let weak = Rc::downgrade(self);
+        self.settling
+            .replace(Some(glib::timeout_add_local_once(SETTLE, move || {
+                if let Some(card) = weak.upgrade() {
+                    card.settling.take();
+                    card.store(card.chosen());
+                }
+            })));
     }
 
     /// Stores `rescaling`, then shows it, or what was stored before if it
     /// cannot be.
     fn store(self: &Rc<Self>, rescaling: PhotoRescaling) {
         glister_profiler::profile!(
-            "settings: photos rescaled as {:?}, long edge {}",
+            "settings: photos rescaled as {:?}, long edge {}, quality {}",
             rescaling.encoding,
-            rescaling.long_edge
+            rescaling.long_edge,
+            rescaling.quality
         );
         self.show(rescaling);
         let stored = self.source.set_photo_rescaling(rescaling);

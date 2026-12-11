@@ -396,6 +396,106 @@ fn a_crop_keeps_its_box_of_the_picture() {
     assert_eq!(CropBox::new(100, 0, 120, 40).region(100, 80), None);
 }
 
+/// `image` mirrored horizontally if `mirrored`, then turned
+/// `quarter_turns` quarter turns clockwise.
+fn turned_image(image: &RgbImage, mirrored: bool, quarter_turns: u8) -> RgbImage {
+    let mut image = image.clone();
+    let pixel = |image: &RgbImage, x: u32, y: u32| {
+        let at = ((y * image.width + x) * 3) as usize;
+        [image.pixels[at], image.pixels[at + 1], image.pixels[at + 2]]
+    };
+    if mirrored {
+        let mut pixels = Vec::new();
+        for y in 0..image.height {
+            for x in 0..image.width {
+                pixels.extend(pixel(&image, image.width - 1 - x, y));
+            }
+        }
+        image.pixels = pixels;
+    }
+    for _ in 0..quarter_turns {
+        let (width, height) = (image.height, image.width);
+        let mut pixels = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                // Shown at (x, y), it was at (y, height - 1 - x).
+                pixels.extend(pixel(&image, y, image.height - 1 - x));
+            }
+        }
+        image = RgbImage {
+            width,
+            height,
+            pixels,
+        };
+    }
+    image
+}
+
+#[test]
+fn edits_turned_with_the_picture_keep_the_same_part_of_it() {
+    // Every pixel its own colour, two of them red enough to be fixed.
+    let (width, height) = (40, 30);
+    let mut image = flat(width, height, [0, 0, 0]);
+    for (index, pixel) in image.pixels.chunks_exact_mut(3).enumerate() {
+        pixel.copy_from_slice(&[40, (index % 251) as u8, (index / 251) as u8]);
+    }
+    for at in [(12 * width + 7) * 3, (12 * width + 8) * 3] {
+        image.pixels[at as usize..at as usize + 3].copy_from_slice(&[250, 20, 20]);
+    }
+    let edits = Edits {
+        red_eyes: vec![RedEye {
+            center_x: 7,
+            center_y: 12,
+            radius: 3,
+        }],
+        crop: Some(CropBox::new(3, 5, 30, 20)),
+        ..Edits::default()
+    };
+    let edited = edits.apply_geometry(image.clone());
+    assert_ne!(edited, image);
+    for mirrored in [false, true] {
+        for quarter_turns in 0..4 {
+            let turned = edits
+                .clone()
+                .turned(mirrored, quarter_turns, (width, height));
+            assert_eq!(
+                turned.apply_geometry(turned_image(&image, mirrored, quarter_turns)),
+                turned_image(&edited, mirrored, quarter_turns),
+                "mirrored {mirrored}, {quarter_turns} quarter turns"
+            );
+        }
+    }
+
+    // A straightening goes the other way in a mirror, and its crop is a
+    // box of the canvas turned.
+    let straightened = Edits {
+        straighten_degrees: Some(5.0),
+        crop: Some(CropBox::new(4, 6, 35, 25)),
+        ..Edits::default()
+    };
+    let canvas = straightened.geometry_size(width, height);
+    let quarter = straightened.clone().turned(false, 1, (width, height));
+    assert_eq!(quarter.straighten_degrees, Some(5.0));
+    assert_eq!(quarter.geometry_size(height, width), (canvas.1, canvas.0));
+    let mirrored = straightened.clone().turned(true, 0, (width, height));
+    assert_eq!(mirrored.straighten_degrees, Some(-5.0));
+    assert_eq!(mirrored.geometry_size(width, height), canvas);
+    let full = Edits {
+        crop: None,
+        ..straightened
+    };
+    let (canvas_width, _) = full.geometry_size(width, height);
+    assert_eq!(
+        mirrored.crop,
+        Some(CropBox::new(
+            canvas_width as i32 - 1 - 35,
+            6,
+            canvas_width as i32 - 1 - 4,
+            25
+        ))
+    );
+}
+
 #[test]
 fn straightening_turns_the_picture_clockwise_onto_a_larger_canvas() {
     let edits = Edits {

@@ -579,6 +579,7 @@ mod tests {
             Rescaling::Pictures(PhotoRescaling {
                 encoding,
                 long_edge: 4096,
+                quality: 90,
             })
         };
         let large = [item(3000, 2000), item(4000, 6000)];

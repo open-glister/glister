@@ -24,6 +24,11 @@ const SCANS: [&str; 3] = ["2020/a.tif", "2020/b.tif", "2020/c.tif"];
 
 /// A scan: a smooth picture with a faint grain, in a Deflate TIFF.
 fn scan(shade: u8) -> Vec<u8> {
+    scan_stored(shade, metadata::Orientation::Normal)
+}
+
+/// [`scan`], its file saying how its pixels are turned.
+fn scan_stored(shade: u8, orientation: metadata::Orientation) -> Vec<u8> {
     let (width, height) = SIDE;
     let mut seed = 0x9E37_79B9_u32 ^ u32::from(shade);
     let mut rgb = Vec::with_capacity((width * height * 3) as usize);
@@ -41,7 +46,7 @@ fn scan(shade: u8) -> Vec<u8> {
         format: ImageFormat::Tiff,
         width,
         height,
-        orientation: metadata::Orientation::Normal,
+        orientation,
         captured: None,
         camera_make: Some("Glister Scanners".to_owned()),
         camera_model: None,
@@ -278,6 +283,80 @@ fn a_shrunk_picture_keeps_its_edits_and_so_does_its_original() {
 }
 
 #[test]
+fn a_picture_stored_turned_is_shrunk_upright_with_its_edits_and_rotation() {
+    let fixture = Fixture::new();
+    let a = fixture.scans[0];
+    // Its file says a quarter turn, as the library read it; the user
+    // cropped it, then turned it a quarter more.
+    fs::write(
+        fixture.root.join(SCANS[0]),
+        scan_stored(0, metadata::Orientation::Rotate90),
+    )
+    .expect("scan");
+    let crop = glister_edits::Edits {
+        crop: Some(glister_edits::CropBox::new(10, 20, 199, 149)),
+        ..Default::default()
+    }
+    .to_text();
+    fixture
+        .library
+        .run(move |opened| {
+            opened.store.set_edits(a, &crop, Orientation::Rotate90)?;
+            opened
+                .store
+                .rotate(&[a], glister_domain::QuarterTurn::Clockwise, &[])?;
+            opened.store.set_photo_rescaling(PhotoRescaling {
+                encoding: PhotoEncoding::JpegXl,
+                ..PhotoRescaling::default()
+            })
+        })
+        .recv_blocking()
+        .expect("library")
+        .expect("prepared");
+    assert_eq!(fixture.item(a).orientation, Orientation::Rotate180);
+
+    let report = fixture.shrink(&[a], &Disk, false);
+
+    // JPEG XL holds the picture upright: the file's quarter turn is in
+    // its pixels, the user's is left to make, and the crop keeps the
+    // same part of the picture.
+    assert_eq!(report.replaced.len(), 1, "{report:?}");
+    let item = fixture.item(a);
+    assert_eq!(item.mime_type, "image/jxl");
+    assert_eq!(item.pixel_size, PixelSize::new(SIDE.1, SIDE.0));
+    assert_eq!(item.orientation, Orientation::Rotate90);
+    let edits = fixture
+        .library
+        .run(move |opened| opened.store.edited_photo(a))
+        .recv_blocking()
+        .expect("library")
+        .expect("edits")
+        .expect("edited");
+    assert_eq!(
+        glister_edits::Edits::from_text(&edits.transformations).crop,
+        Some(glister_edits::CropBox::new(90, 10, 219, 199))
+    );
+
+    // Undone, it is shown as before, with its file's own edits.
+    let (_, original) = report.replaced[0];
+    replace::put_back(&fixture.library, &files::Disk, &fixture.cache, original).expect("put back");
+    let item = fixture.item(a);
+    assert_eq!(item.mime_type, "image/tiff");
+    assert_eq!(item.orientation, Orientation::Rotate180);
+    let edits = fixture
+        .library
+        .run(move |opened| opened.store.edited_photo(a))
+        .recv_blocking()
+        .expect("library")
+        .expect("edits")
+        .expect("edited");
+    assert_eq!(
+        glister_edits::Edits::from_text(&edits.transformations).crop,
+        Some(glister_edits::CropBox::new(10, 20, 199, 149))
+    );
+}
+
+#[test]
 fn without_room_or_once_cancelled_nothing_changes() {
     let fixture = Fixture::new();
     let a = fixture.scans[0];
@@ -350,7 +429,7 @@ fn a_file_replaced_meanwhile_is_kept_with_the_new_file() {
         &fixture.cache,
         a,
         &chosen,
-        replace::SAME_PICTURE,
+        replace::Picture::Same,
         Some(&stale),
     );
     assert_eq!(refused, Err("Its file changed meanwhile.".to_owned()));

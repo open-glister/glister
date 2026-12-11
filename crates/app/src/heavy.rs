@@ -40,7 +40,7 @@ use std::{
 };
 
 use glister_domain::{MediaItemId, PhotoEncoding, PhotoRescaling, RelativePath};
-use glister_library_store::{HeavyPicture, NewPicture};
+use glister_library_store::HeavyPicture;
 use glister_media::{
     ThumbnailCache,
     shrink::{self, Encoding, Kept, Request, TEMPORARY_PREFIX},
@@ -295,7 +295,7 @@ pub(crate) struct Made<'a> {
     /// The smaller copy, finished.
     pub file: &'a Path,
     /// What it is to the item's file.
-    pub picture: NewPicture,
+    pub picture: replace::Picture,
     pub saved: u64,
 }
 
@@ -368,6 +368,7 @@ impl Job<'_> {
             source: &source,
             encoding: encoding(self.rescaling.encoding),
             long_edge: self.rescaling.long_edge,
+            quality: self.rescaling.quality,
             work_dir: self.work_dir,
             cancel: self.cancel,
             threads: self.threads,
@@ -388,7 +389,7 @@ impl Job<'_> {
                 source: &source,
                 before,
                 file: &shrunk.file,
-                picture: replace::SAME_PICTURE,
+                picture: replace::Picture::Same,
                 saved: shrunk.original_size.saturating_sub(shrunk.size),
             },
         )

@@ -1161,8 +1161,9 @@ pub struct ExportReport {
 /// of the machine background work may use, and how heavy pictures and
 /// heavy videos are shrunk, with the values each offers.
 pub use glister_domain::{
-    BackgroundUsage, LONG_EDGE_STEP, MAX_LONG_EDGE, MAX_VIDEO_QUALITY, MIN_LONG_EDGE,
-    PhotoEncoding, PhotoRescaling, VIDEO_SHORT_SIDES, VideoCodec, VideoRescaling,
+    BackgroundUsage, LONG_EDGE_STEP, MAX_LONG_EDGE, MAX_PHOTO_QUALITY, MAX_VIDEO_QUALITY,
+    MIN_LONG_EDGE, MIN_PHOTO_QUALITY, PhotoEncoding, PhotoRescaling, VIDEO_SHORT_SIDES, VideoCodec,
+    VideoRescaling,
 };
 
 /// Heavy pictures or Heavy videos.

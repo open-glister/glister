@@ -135,7 +135,13 @@ fn replace(store: &mut LibraryStore, id: MediaItemId, to: &str) -> MediaItemId {
         .journal_replacement(&replacing(id, "2020/a.jpg", to))
         .expect("journal");
     store
-        .replace_file(id, &new_file(), NewPicture::Another, 100)
+        .replace_file(
+            id,
+            &new_file(),
+            Orientation::Normal,
+            NewPicture::Another,
+            100,
+        )
         .expect("replaced")
 }
 
@@ -216,7 +222,7 @@ fn putting_back_swaps_the_files_and_again_swaps_them_back() {
     assert_eq!(store.restore_from_trash(&[file]), Ok(Vec::new()));
     // Not journaled: refused.
     assert_eq!(
-        store.put_back(file, 200),
+        store.put_back(file, Orientation::Normal, 200),
         Err(StoreError::ReplacementChanged(id.get()))
     );
     let back = Replacement {
@@ -227,7 +233,7 @@ fn putting_back_swaps_the_files_and_again_swaps_them_back() {
         sidecar: None,
     };
     store.journal_replacement(&back).expect("journal");
-    assert_eq!(store.put_back(file, 200), Ok(id));
+    assert_eq!(store.put_back(file, Orientation::Normal, 200), Ok(id));
 
     let item = store.item(id).expect("item").expect("exists");
     assert_eq!(item.path, before.path);
@@ -250,7 +256,7 @@ fn putting_back_swaps_the_files_and_again_swaps_them_back() {
             ..back
         })
         .expect("journal");
-    assert_eq!(store.put_back(file, 300), Ok(id));
+    assert_eq!(store.put_back(file, Orientation::Normal, 300), Ok(id));
     assert_eq!(
         store.item(id).expect("item").expect("exists").path,
         replaced.path
@@ -276,7 +282,7 @@ fn putting_back_the_file_of_an_item_in_the_trash_restores_the_item() {
         })
         .expect("journal");
 
-    assert_eq!(store.put_back(file, 200), Ok(id));
+    assert_eq!(store.put_back(file, Orientation::Normal, 200), Ok(id));
 
     let item = store.item(id).expect("item").expect("exists");
     assert_eq!(
@@ -292,7 +298,7 @@ fn a_replacement_not_as_journaled_changes_nothing() {
     let (mut store, id) = library();
     // Nothing journaled.
     assert_eq!(
-        store.replace_file(id, &new_file(), NewPicture::Another, 1),
+        store.replace_file(id, &new_file(), Orientation::Normal, NewPicture::Another, 1),
         Err(StoreError::ReplacementChanged(id.get()))
     );
     // Journaled from another path.
@@ -300,7 +306,7 @@ fn a_replacement_not_as_journaled_changes_nothing() {
         .journal_replacement(&replacing(id, "2020/b.jpg", "2020/a.png"))
         .expect("journal");
     assert_eq!(
-        store.replace_file(id, &new_file(), NewPicture::Another, 1),
+        store.replace_file(id, &new_file(), Orientation::Normal, NewPicture::Another, 1),
         Err(StoreError::ReplacementChanged(id.get()))
     );
     store.forget_replacement(id).expect("forget");
@@ -310,7 +316,7 @@ fn a_replacement_not_as_journaled_changes_nothing() {
         .journal_replacement(&replacing(id, "2020/a.jpg", "2020/a.png"))
         .expect("journal");
     assert_eq!(
-        store.replace_file(id, &new_file(), NewPicture::Another, 1),
+        store.replace_file(id, &new_file(), Orientation::Normal, NewPicture::Another, 1),
         Err(StoreError::ReplacementChanged(id.get()))
     );
     assert_eq!(
@@ -421,7 +427,9 @@ fn edits_go_with_the_file_they_were_made_on() {
             sidecar: None,
         })
         .expect("journal");
-    store.put_back(file, 200).expect("put back");
+    store
+        .put_back(file, Orientation::Normal, 200)
+        .expect("put back");
     assert_eq!(
         edits(&store),
         [(id, crop.to_owned()), (file, exposure.to_owned())]
@@ -437,9 +445,17 @@ fn shrunk_file() -> NewFile {
     }
 }
 
-/// Edits restated by naming the two widths after them.
+/// The same picture stored as the old file stores it: edits restated by
+/// naming the turn and the two widths after them.
 const SAME: NewPicture = NewPicture::Same {
-    edits: |edits, from, to| Some(format!("{edits}{}>{}", from.width(), to.width())),
+    edits: |edits, turn, from, to| {
+        Some(format!(
+            "{edits}{}:{}>{}",
+            turn.exif(),
+            from.width(),
+            to.width()
+        ))
+    },
 };
 
 #[test]
@@ -468,14 +484,14 @@ fn the_same_picture_made_again_keeps_its_looks_and_its_edits_restated() {
         .journal_replacement(&replacing(id, "2020/a.jpg", "2020/a.jxl"))
         .expect("journal");
     let file = store
-        .replace_file(id, &shrunk_file(), SAME, 100)
+        .replace_file(id, &shrunk_file(), Orientation::Normal, SAME, 100)
         .expect("replaced");
 
     // Scanned still: its faces are not looked for again.
     assert!(store.unscanned_photos(MODEL).expect("unscanned").is_empty());
     assert_eq!(store.face_set().expect("faces").faces().count(), 1);
     // Its edits in the new file's pixels; the old file's as they were.
-    assert_eq!(edits(&store, id), Some(format!("{crop}400>200")));
+    assert_eq!(edits(&store, id), Some(format!("{crop}1:400>200")));
     assert_eq!(edits(&store, file), Some(crop.to_owned()));
 
     // Put back, the item has its file's edits again.
@@ -488,7 +504,9 @@ fn the_same_picture_made_again_keeps_its_looks_and_its_edits_restated() {
             sidecar: None,
         })
         .expect("journal");
-    store.put_back(file, 200).expect("put back");
+    store
+        .put_back(file, Orientation::Normal, 200)
+        .expect("put back");
     assert_eq!(edits(&store, id), Some(crop.to_owned()));
 }
 
@@ -502,17 +520,17 @@ fn edits_that_cannot_follow_the_same_picture_refuse_the_replacement() {
         .journal_replacement(&replacing(id, "2020/a.jpg", "2020/a.jxl"))
         .expect("journal");
     let refused = Err(StoreError::EditsCannotFollow(id.get()));
-    // Stored turned otherwise: its pixels are not the old ones resampled.
     let upright = NewFile {
         orientation: Orientation::Normal,
         ..shrunk_file()
     };
-    assert_eq!(store.replace_file(id, &upright, SAME, 100), refused);
-    // Or the edits themselves cannot be restated.
     let never = NewPicture::Same {
-        edits: |_, _, _| None,
+        edits: |_, _, _, _| None,
     };
-    assert_eq!(store.replace_file(id, &shrunk_file(), never, 100), refused);
+    assert_eq!(
+        store.replace_file(id, &shrunk_file(), Orientation::Normal, never, 100),
+        refused
+    );
     assert_eq!(
         store.item(id).expect("item").expect("exists").path,
         path("2020/a.jpg")
@@ -524,7 +542,7 @@ fn edits_that_cannot_follow_the_same_picture_refuse_the_replacement() {
         .journal_replacement(&replacing(id, "2020/a.jpg", "2020/a.jxl"))
         .expect("journal");
     store
-        .replace_file(id, &upright, never, 100)
+        .replace_file(id, &upright, Orientation::Normal, never, 100)
         .expect("replaced");
 }
 
@@ -608,6 +626,60 @@ fn a_photo_rotated_in_glister_stays_turned_once_replaced() {
 }
 
 #[test]
+fn the_same_picture_stored_turned_shows_as_it_did_with_its_edits_turned() {
+    let (mut store, id) = library();
+    let crop = "[crop]\nleft=1\ntop=2\nright=30\nbottom=40\n\n";
+    store
+        .set_edits(id, crop, Orientation::Rotate90)
+        .expect("edit");
+    // The file says a quarter turn; the user turned it a quarter more.
+    let shown = store
+        .rotate(&[id], glister_domain::QuarterTurn::Clockwise, &[])
+        .expect("rotate")[0]
+        .after
+        .orientation;
+    assert_eq!(shown, Orientation::Rotate180);
+
+    // Made again upright: the file's quarter turn is in its pixels now.
+    let upright = NewFile {
+        orientation: Orientation::Normal,
+        ..shrunk_file()
+    };
+    store
+        .journal_replacement(&replacing(id, "2020/a.jpg", "2020/a.jxl"))
+        .expect("journal");
+    let file = store
+        .replace_file(id, &upright, Orientation::Rotate90, SAME, 100)
+        .expect("replaced");
+
+    // Only the user's quarter turn is left to make, and the edits were
+    // given the turn.
+    let after = store.item(id).expect("item").expect("exists");
+    assert_eq!(after.orientation, Orientation::Rotate90);
+    let edits = store.edited_photo(id).expect("edits").expect("edited");
+    assert_eq!(edits.transformations, format!("{crop}6:400>200"));
+
+    // Put back, the turn goes the other way: shown as before, with the
+    // edits its file had.
+    store
+        .journal_replacement(&Replacement {
+            item: id,
+            from: path("2020/a.jxl"),
+            to: path("2020/a.jpg"),
+            placed: None,
+            sidecar: None,
+        })
+        .expect("journal");
+    store
+        .put_back(file, Orientation::Rotate270, 200)
+        .expect("put back");
+    let after = store.item(id).expect("item").expect("exists");
+    assert_eq!(after.orientation, Orientation::Rotate180);
+    let edits = store.edited_photo(id).expect("edits").expect("edited");
+    assert_eq!(edits.transformations, crop);
+}
+
+#[test]
 fn a_photo_rotated_after_its_file_was_replaced_stays_turned_once_put_back() {
     let (mut store, id) = library();
     let file = replace(&mut store, id, "2020/a.png");
@@ -633,7 +705,9 @@ fn a_photo_rotated_after_its_file_was_replaced_stays_turned_once_put_back() {
             sidecar: None,
         })
         .expect("journal");
-    store.put_back(file, 200).expect("put back");
+    store
+        .put_back(file, Orientation::Normal, 200)
+        .expect("put back");
 
     let after = store.item(id).expect("item").expect("exists");
     assert_eq!(after.orientation, turned);

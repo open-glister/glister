@@ -661,13 +661,15 @@ fn edits_follow_a_picture_resampled_and_no_other() {
         adjustments: None,
     };
     let text = edits.to_text();
+    let upright = Orientation::Normal;
     // At its size, as they are.
     assert_eq!(
-        resampled_edits(&text, size(4000, 3000), size(4000, 3000)),
+        restated_edits(&text, upright, size(4000, 3000), size(4000, 3000)),
         Some(text.clone())
     );
     // At half its size, halved: the crop keeps the same part.
-    let halved = resampled_edits(&text, size(4000, 3000), size(2000, 1500)).expect("halved");
+    let halved =
+        restated_edits(&text, upright, size(4000, 3000), size(2000, 1500)).expect("halved");
     assert_eq!(
         Edits::from_text(&halved),
         Edits {
@@ -681,14 +683,54 @@ fn edits_follow_a_picture_resampled_and_no_other() {
         }
     );
     // A side rounded to the pixel is the same shape still.
-    assert!(resampled_edits(&text, size(4000, 3001), size(2048, 1537)).is_some());
-    // Turned, or of another shape: not the picture resampled.
+    assert!(restated_edits(&text, upright, size(4000, 3001), size(2048, 1537)).is_some());
+    // Of another shape: not the picture resampled.
     assert_eq!(
-        resampled_edits(&text, size(4000, 3000), size(1500, 2000)),
+        restated_edits(&text, upright, size(4000, 3000), size(1500, 2000)),
         None
     );
     assert_eq!(
-        resampled_edits(&text, size(4000, 3000), size(2000, 1400)),
+        restated_edits(&text, upright, size(4000, 3000), size(2000, 1400)),
+        None
+    );
+
+    // Stored a quarter turn clockwise and at half its size: the edits
+    // turn with the pixels, then are halved.
+    let crop = Edits {
+        red_eyes: edits.red_eyes.clone(),
+        straighten_degrees: None,
+        crop: Some(glister_edits::CropBox::new(10, 20, 399, 299)),
+        adjustments: None,
+    };
+    let turned = restated_edits(
+        &crop.to_text(),
+        Orientation::Rotate90,
+        size(4000, 3000),
+        size(1500, 2000),
+    )
+    .expect("turned");
+    assert_eq!(
+        Edits::from_text(&turned),
+        Edits {
+            // (100, 60) of 4,000 × 3,000 shows at (2,939, 100).
+            red_eyes: vec![glister_edits::RedEye {
+                center_x: 1470,
+                center_y: 50,
+                radius: 5,
+            }],
+            // Columns 2,700 to 2,979 and rows 10 to 399, halved.
+            crop: Some(glister_edits::CropBox::new(1350, 5, 1489, 199)),
+            ..crop
+        }
+    );
+    // Turned, it is no longer the shape it was stored in.
+    assert_eq!(
+        restated_edits(
+            &text,
+            Orientation::Rotate90,
+            size(4000, 3000),
+            size(2000, 1500)
+        ),
         None
     );
 }

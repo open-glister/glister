@@ -37,24 +37,26 @@ fn the_setting_is_stored_and_read_back() {
         store.photo_rescaling().expect("read"),
         PhotoRescaling::default()
     );
-    for (encoding, long_edge, stored) in [
-        (PhotoEncoding::Jpeg, 2048, 2048),
-        (PhotoEncoding::JpegXl, 8192, 8192),
-        // Off the steps: the nearest one.
-        (PhotoEncoding::JpegXlLossless, 5000, 5120),
-        (PhotoEncoding::Jpeg, 100_000, 8192),
+    for (encoding, (long_edge, stored), (quality, stored_quality)) in [
+        (PhotoEncoding::Jpeg, (2048, 2048), (75, 75)),
+        (PhotoEncoding::JpegXl, (8192, 8192), (99, 99)),
+        // Off the steps and out of the range: the nearest.
+        (PhotoEncoding::JpegXlLossless, (5000, 5120), (100, 99)),
+        (PhotoEncoding::Jpeg, (100_000, 8192), (10, 70)),
     ] {
         store
             .set_photo_rescaling(PhotoRescaling {
                 encoding,
                 long_edge,
+                quality,
             })
             .expect("store");
         assert_eq!(
             store.photo_rescaling().expect("read"),
             PhotoRescaling {
                 encoding,
-                long_edge: stored
+                long_edge: stored,
+                quality: stored_quality,
             }
         );
     }
@@ -94,6 +96,7 @@ fn heavy_pictures_are_listed_largest_first_by_the_domains_rule() {
         let rescaling = PhotoRescaling {
             encoding,
             long_edge: 4096,
+            quality: 90,
         };
         let pictures = store.heavy_pictures(rescaling).expect("heavy");
         // The domain's rule agrees, item by item.

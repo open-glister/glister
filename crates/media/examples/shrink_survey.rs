@@ -7,7 +7,7 @@
 //! only, never a path.
 //!
 //! ```sh
-//! cargo run --release -p glister-media --example shrink_survey -- lossless|jxl|jpeg LONG_EDGE < paths
+//! cargo run --release -p glister-media --example shrink_survey -- lossless|jxl|jpeg LONG_EDGE QUALITY < paths
 //! ```
 
 use std::{collections::BTreeMap, io::BufRead, path::Path, sync::atomic::AtomicBool};
@@ -39,7 +39,7 @@ fn main() {
         Some("jxl") => Encoding::JpegXl,
         Some("jpeg") => Encoding::Jpeg,
         _ => {
-            eprintln!("usage: shrink_survey lossless|jxl|jpeg LONG_EDGE < paths");
+            eprintln!("usage: shrink_survey lossless|jxl|jpeg LONG_EDGE QUALITY < paths");
             std::process::exit(2);
         }
     };
@@ -47,6 +47,10 @@ fn main() {
         .next()
         .and_then(|edge| edge.parse().ok())
         .unwrap_or(4096);
+    let quality = arguments
+        .next()
+        .and_then(|quality| quality.parse().ok())
+        .unwrap_or(90);
     let work = tempfile::tempdir().expect("temporary folder");
     let cancel = AtomicBool::new(false);
     let mut counts: BTreeMap<String, (usize, u64, u64)> = BTreeMap::new();
@@ -61,6 +65,7 @@ fn main() {
             source: Path::new(&line),
             encoding,
             long_edge,
+            quality,
             work_dir: work.path(),
             cancel: &cancel,
             threads: 8,

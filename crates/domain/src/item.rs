@@ -139,6 +139,50 @@ impl Orientation {
         )
     }
 
+    /// The orientation as its parts: whether the picture is mirrored
+    /// horizontally first, then how many quarter turns clockwise it takes.
+    pub const fn parts(self) -> (bool, u8) {
+        match self {
+            Self::Normal => (false, 0),
+            Self::Rotate90 => (false, 1),
+            Self::Rotate180 => (false, 2),
+            Self::Rotate270 => (false, 3),
+            Self::MirrorHorizontal => (true, 0),
+            Self::Transverse => (true, 1),
+            Self::MirrorVertical => (true, 2),
+            Self::Transpose => (true, 3),
+        }
+    }
+
+    const fn from_parts(mirrored: bool, quarter_turns: u8) -> Self {
+        match (mirrored, quarter_turns % 4) {
+            (false, 0) => Self::Normal,
+            (false, 1) => Self::Rotate90,
+            (false, 2) => Self::Rotate180,
+            (false, _) => Self::Rotate270,
+            (true, 0) => Self::MirrorHorizontal,
+            (true, 1) => Self::Transverse,
+            (true, 2) => Self::MirrorVertical,
+            (true, _) => Self::Transpose,
+        }
+    }
+
+    /// The orientation that does this one, then `next`.
+    #[must_use]
+    pub const fn then(self, next: Self) -> Self {
+        let ((mirrored, turns), (next_mirrored, next_turns)) = (self.parts(), next.parts());
+        // A mirror after a turn is the opposite turn after the mirror.
+        let turns = if next_mirrored { 4 - turns } else { turns };
+        Self::from_parts(mirrored != next_mirrored, turns + next_turns)
+    }
+
+    /// The orientation that undoes this one.
+    #[must_use]
+    pub const fn inverse(self) -> Self {
+        let (mirrored, turns) = self.parts();
+        Self::from_parts(mirrored, if mirrored { turns } else { 4 - turns })
+    }
+
     /// The orientation that shows the picture as this one does, then
     /// turned a quarter turn `turn`'s way. Four turns one way come back to
     /// it; a mirrored picture stays mirrored.
@@ -424,6 +468,16 @@ mod tests {
                 "{orientation:?} turned left"
             );
             assert_eq!(right.turned(QuarterTurn::CounterClockwise), orientation);
+            assert_eq!(right, orientation.then(Orientation::Rotate90));
+            assert_eq!(orientation.then(orientation.inverse()), Orientation::Normal);
+            assert_eq!(orientation.inverse().then(orientation), Orientation::Normal);
+            for next in (1..=8).filter_map(Orientation::from_exif) {
+                assert_eq!(
+                    matrix(orientation.then(next)),
+                    product(matrix(next), matrix(orientation)),
+                    "{orientation:?} then {next:?}"
+                );
+            }
             assert_eq!(right.swaps_axes(), !orientation.swaps_axes());
         }
     }

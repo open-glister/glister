@@ -26,8 +26,7 @@
 pub enum PhotoEncoding {
     /// JPEG, downscaled to the long edge.
     Jpeg,
-    /// JPEG XL at a visually lossless distance, downscaled to the long
-    /// edge.
+    /// Lossy JPEG XL, downscaled to the long edge.
     JpegXl,
     /// JPEG XL lossless, at full size: every pixel kept. The default: it
     /// is the only mode that loses nothing.
@@ -79,6 +78,15 @@ pub const LONG_EDGE_STEP: u32 = 256;
 /// 11 megapixels.
 pub const DEFAULT_LONG_EDGE: u32 = 4096;
 
+/// The lowest quality the setting offers, on JPEG's scale.
+pub const MIN_PHOTO_QUALITY: u8 = 70;
+/// The highest: above it files grow fast for nothing the eye sees, and
+/// JPEG XL's 100 is lossless, which is a mode of its own.
+pub const MAX_PHOTO_QUALITY: u8 = 99;
+/// The quality of a new library: what cameras and scanners save at, and
+/// what libjxl calls visually lossless.
+pub const DEFAULT_PHOTO_QUALITY: u8 = 90;
+
 /// Below this, a file is not worth listing: a few bytes saved, and one
 /// more file other programs see change.
 pub const MIN_HEAVY_BYTES: u64 = 1 << 20;
@@ -91,6 +99,9 @@ pub struct PhotoRescaling {
     /// [`MIN_LONG_EDGE`] to [`MAX_LONG_EDGE`] in steps of
     /// [`LONG_EDGE_STEP`].
     pub long_edge: u32,
+    /// The quality the two lossy modes encode at, on JPEG's scale, which
+    /// JPEG XL takes too: [`MIN_PHOTO_QUALITY`] to [`MAX_PHOTO_QUALITY`].
+    pub quality: u8,
 }
 
 impl Default for PhotoRescaling {
@@ -98,6 +109,7 @@ impl Default for PhotoRescaling {
         Self {
             encoding: PhotoEncoding::default(),
             long_edge: DEFAULT_LONG_EDGE,
+            quality: DEFAULT_PHOTO_QUALITY,
         }
     }
 }
@@ -127,6 +139,11 @@ impl PhotoRescaling {
         let clamped = long_edge.clamp(MIN_LONG_EDGE, MAX_LONG_EDGE);
         let steps = (clamped - MIN_LONG_EDGE + LONG_EDGE_STEP / 2) / LONG_EDGE_STEP;
         MIN_LONG_EDGE + steps * LONG_EDGE_STEP
+    }
+
+    /// `quality` brought within what the setting offers.
+    pub fn valid_quality(quality: u8) -> u8 {
+        quality.clamp(MIN_PHOTO_QUALITY, MAX_PHOTO_QUALITY)
     }
 
     /// The size a `width × height` picture is made: fitted to the long
@@ -161,9 +178,10 @@ impl PhotoRescaling {
     /// A rough guess of the size a heavy picture is made, for the saving
     /// the confirmation shows: never more than it is. JPEG XL lossless
     /// keeps 60 % (the worst real scan measured, 58.7 %); JPEG and JPEG XL
-    /// take about 0.5 and 0.3 bytes per pixel of the picture made (JPEG
-    /// quality 90 and JPEG XL distance 0.5 on print scans, measured 0.21
-    /// to 0.44). The real figure comes from each file.
+    /// take about 0.5 and 0.3 bytes per pixel of the picture made
+    /// (measured 0.21 to 0.44 on print scans at quality 90 to 95; the
+    /// guess does not follow the quality chosen). The real figure comes
+    /// from each file.
     pub fn estimated_size(&self, file_size: u64, width: u32, height: u32) -> u64 {
         let (width, height) = self.target_size(width, height);
         let pixels = u64::from(width) * u64::from(height);
@@ -184,6 +202,7 @@ mod tests {
         PhotoRescaling {
             encoding,
             long_edge,
+            ..PhotoRescaling::default()
         }
     }
 

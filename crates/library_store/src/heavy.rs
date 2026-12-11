@@ -67,30 +67,33 @@ fn heavy_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HeavyPicture> {
 }
 
 impl LibraryStore {
-    /// How heavy pictures are shrunk: JPEG XL lossless and a long edge of
-    /// 4,096 pixels in a new library.
+    /// How heavy pictures are shrunk: JPEG XL lossless, a long edge of
+    /// 4,096 pixels and quality 90 in a new library.
     pub fn photo_rescaling(&self) -> StoreResult<PhotoRescaling> {
-        let (code, long_edge): (u8, u32) = self.connection.query_row(
-            "SELECT photo_encoding, photo_long_edge FROM preferences",
+        let (code, long_edge, quality): (u8, u32, u8) = self.connection.query_row(
+            "SELECT photo_encoding, photo_long_edge, photo_quality FROM preferences",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
         let encoding = PhotoEncoding::from_code(code)
             .ok_or_else(|| StoreError::Database(format!("unknown photo encoding {code}")))?;
         Ok(PhotoRescaling {
             encoding,
             long_edge,
+            quality,
         })
     }
 
     /// Stores `rescaling`, its long edge brought to the nearest step the
-    /// setting offers.
+    /// setting offers and its quality within it.
     pub fn set_photo_rescaling(&mut self, rescaling: PhotoRescaling) -> StoreResult<()> {
         self.connection.execute(
-            "UPDATE preferences SET photo_encoding = ?1, photo_long_edge = ?2",
+            "UPDATE preferences SET photo_encoding = ?1, photo_long_edge = ?2, \
+                photo_quality = ?3",
             params![
                 rescaling.encoding.code(),
-                PhotoRescaling::valid_long_edge(rescaling.long_edge)
+                PhotoRescaling::valid_long_edge(rescaling.long_edge),
+                PhotoRescaling::valid_quality(rescaling.quality)
             ],
         )?;
         Ok(())

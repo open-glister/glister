@@ -2585,6 +2585,40 @@
     and a 100:1 panorama rounded away, a failed face scan kept as failed, colour-only
     edits refused with the others on a scan stored turned).
 
+- 2026-12-11: shrinking heavy pictures, after the maintainer's first bulk run (three complaints:
+  turned pictures refused, no quality to choose, 5 to 10 s a picture in JPEG XL).
+  - The perceptual gate is gone (maintainer's decision: "not the right tool for bulk shrink"), and
+    with it the finer-setting retry of alpha.13 and the `ssimulacra2` dependency. It was 5.5 s of
+    the 6.7 s a picture took (one thread, 1,024-px tiles); `cjxl` was 0.8 s. A lossy result is now
+    checked to decode, as shown, at the size it was made (a decoder accepts a JPEG cut short: not a
+    proof it is whole); the saving, metadata and lossless bit-exact gates are unchanged.
+    `docs/plan.html` says so.
+  - Quality is the user's: schema v10 adds `preferences.photo_quality` (70-99, default 90),
+    Settings → Rescaling → Photos has a Quality slider under the long edge (stored once it rests,
+    insensitive in lossless). JPEG takes it as it is; JPEG XL takes it through `cjxl -q` (libjxl's
+    JPEG-like scale: 90 is distance 1.0, where alpha.13 used 0.5, about 95). The saving guessed in
+    the Shrink card does not follow the quality.
+  - A picture stored turned is no longer refused when it has edits (#155 fixed with it). JPEG XL
+    holds upright what a JPEG or TIFF holds as its EXIF orientation turns it: the replacement reads
+    both files' own orientations, and the same picture made again takes that turn into its edits
+    (`Edits::turned`: red eyes, crop box, a straightening's sign in a mirror) and out of a
+    rotation made in Glister (`Orientation::then`, `inverse`), then the downscale as before. Tests:
+    the eight turns pixel for pixel on crop and red-eye, the composition against the EXIF
+    matrices, and a TIFF stored a quarter turn, cropped and rotated, shrunk to JPEG XL end to end.
+    A straightened crop turned is exact to the canvas's rounding (a pixel). The rotation rule
+    holds for every replacement and for putting a file back (`keep_rotation`): a rotated photo
+    keeps the user's turn on top of what its file says, so "Replace with…" a file that states
+    another orientation than the old one now follows the new file's upright, where it kept the
+    number before. A file that cannot be read counts as upright.
+  - Measured (laptop, AC, `power-saver`, not idle: builds had just run; synthetic 3,000 × 2,200
+    grainy 8-bit TIFF of 20 MB in `/dev/shm`, 8 threads, release): JPEG XL 6.7 s → 1.4 s, JPEG
+    12.3 s (two settings tried) → 0.4 s, lossless 2.0 s unchanged.
+  Review (gpt-6.2-astra high, one round, run on the workstation, 4 findings): 1 fixed (the turn
+    was read from videos too, two GStreamer discoveries under the files lock for an undo), 3
+    declined (a TIFF over 512 MiB, whose EXIF is not read, refused with edits; a shrink made
+    under alpha.13 of a photo both stored turned and rotated, put back after the upgrade;
+    "Replace with…" a file whose orientation tag was stripped without turning its pixels).
+
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not
    re-measured after the texture change.
