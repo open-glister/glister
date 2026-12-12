@@ -441,7 +441,7 @@ fn a_picture_appended_after_a_jpeg_is_left_behind() {
 }
 
 #[test]
-fn an_iptc_block_goes_along_into_a_jpeg_only() {
+fn an_iptc_block_goes_along_into_a_jpeg_and_is_left_behind_by_a_jpeg_xl() {
     let space = workspace();
     let (jpeg, _) = camera_jpeg(640, 480);
     let iptc = [b"Photoshop 3.0\0".as_slice(), b"8BIM\x04\x04\0\0\0\0\0\0"].concat();
@@ -451,11 +451,11 @@ fn an_iptc_block_goes_along_into_a_jpeg_only() {
     let shrunk = space.shrink(&source, Encoding::Jpeg, 320).expect("shrunk");
     let written = std::fs::read(&shrunk.file).expect("read");
     assert!(written.windows(iptc.len()).any(|window| window == iptc));
-    let result = space.shrink(&source, Encoding::JpegXl, 320);
-    assert!(
-        matches!(&result, Err(Kept::Refused(reason)) if reason.contains("APP13")),
-        "{result:?}"
-    );
+    let shrunk = space
+        .shrink(&source, Encoding::JpegXl, 320)
+        .expect("shrunk");
+    let written = std::fs::read(&shrunk.file).expect("read");
+    assert!(!written.windows(iptc.len()).any(|window| window == iptc));
 }
 
 #[test]

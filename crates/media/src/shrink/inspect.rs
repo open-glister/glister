@@ -567,16 +567,15 @@ fn inspect_jpeg(bytes: &[u8], encoding: Encoding) -> Result<Carried, Kept> {
             // Adobe's colour transform: how the pixels were coded.
             0xEE if payload.starts_with(b"Adobe") => {}
             // Extended XMP, IPTC and Photoshop's resources, and any maker's
-            // segment: copied as they are into a new JPEG.
+            // segment: copied as they are into a new JPEG. JPEG XL holds
+            // none of them, nor a JPEG another APP0: left behind, as what
+            // follows the image is. They are not the picture (a depth map,
+            // a thermal camera's readings, debug dumps, keywords XMP also
+            // states), and the original stays in the Trash for 30 days.
             0xE1..=0xEF if encoding == Encoding::Jpeg => {
                 segments.push((marker - 0xE0, payload.to_vec()));
             }
-            0xE0..=0xEF => {
-                return Err(refused(format!(
-                    "it holds an APP{} segment JPEG XL cannot carry; shrink it to JPEG instead",
-                    marker - 0xE0
-                )));
-            }
+            0xE0..=0xEF => {}
             0xFE => return Err(refused("it holds a comment, which cannot be carried")),
             _ => {}
         }

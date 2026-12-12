@@ -25,7 +25,8 @@
 //!      new file states itself.
 //!    - JPEG: 8-bit, greyscale or YCbCr/RGB, baseline, extended or
 //!      progressive; no comment. Other APP segments (extended XMP, IPTC,
-//!      makers') are copied as they are into a JPEG and refuse a JPEG XL.
+//!      makers') are copied as they are into a JPEG and left behind by a
+//!      JPEG XL, which cannot hold them.
 //!      Pictures appended after the image, and their MPF index, are left
 //!      behind; a Motion Photo video is refused. A
 //!      JFIF physical density goes to a JPEG, and refuses a JPEG XL, which
