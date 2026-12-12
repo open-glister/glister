@@ -2638,6 +2638,8 @@
   still copies them. A JPEG comment still refuses both formats. "Add to tag" in a tag's
   suggestions hides while nothing is selected, like the other selection buttons (#157).
 
+- 2026-12-12: `v0.1.0-alpha.15` released with the above and the phone listing's spinner.
+
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not
    re-measured after the texture change.
