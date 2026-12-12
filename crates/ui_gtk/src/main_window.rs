@@ -2547,7 +2547,7 @@ impl Navigation {
         });
         self.collection
             .accept_suggestions
-            .set_sensitive(selected.as_ref().is_some_and(|selected| selected.count > 0));
+            .set_visible(selected.as_ref().is_some_and(|selected| selected.count > 0));
         self.selection.update(selected.as_ref());
     }
 

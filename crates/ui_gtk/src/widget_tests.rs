@@ -7417,12 +7417,14 @@ fn a_tags_suggestions_show_most_alike_first_and_join_it_undoably() {
     // In the source's order, the most alike first, not the timeline's.
     let ranked: Vec<ItemId> = all[3..].iter().rev().copied().collect();
     assert_eq!(ids_of(&suggested), ranked);
-    let add = header_button(&root, "Add to tag").expect("Add to tag");
-    assert!(!add.is_sensitive(), "nothing selected");
+    assert!(
+        header_button(&root, "Add to tag").is_none(),
+        "nothing selected"
+    );
 
     click(&suggested, 0, NONE);
     click(&suggested, 1, CTRL);
-    assert!(add.is_sensitive());
+    let add = header_button(&root, "Add to tag").expect("Add to tag");
     add.emit_clicked();
     run_for(Duration::from_millis(50));
     let mut tagged = library.tags.items(cars);

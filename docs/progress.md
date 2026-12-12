@@ -2632,6 +2632,12 @@
   of an empty fill. "Look for New Files" in Settings keeps its "N so far": a local folder,
   and it says "so far".
 
+- 2026-12-12: shrinking a JPEG to JPEG XL no longer refuses APP segments JPEG XL cannot hold
+  (extended XMP, IPTC and Photoshop resources, makers' and debug segments, JUMBF): the
+  maintainer chose to leave them behind, as what follows the image already is; a JPEG result
+  still copies them. A JPEG comment still refuses both formats. "Add to tag" in a tag's
+  suggestions hides while nothing is selected, like the other selection buttons (#157).
+
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not
    re-measured after the texture change.
