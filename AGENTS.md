@@ -295,6 +295,10 @@ they open the maintainer's accounts. Unset `GNOME_KEYRING_CONTROL` and
 `SSH_AUTH_SOCK`. Never use his session bus. Stop the
 private buses and shells you started when you are done.
 
+Anything that needs root on his machine (installing a package, for
+example) runs through `pkexec`, which asks him for his password on his
+screen: `sudo` has no terminal to ask in.
+
 ## Showing the app
 
 When the maintainer is at the office, build and run on his workstation
