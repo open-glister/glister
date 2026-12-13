@@ -40,7 +40,11 @@ impl WindowCard {
     pub fn new() -> Rc<Self> {
         let scrim = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         scrim.set_visible(false);
-        let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        // A dialog to a screen reader, named by its action when it opens.
+        let card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .accessible_role(gtk::AccessibleRole::Dialog)
+            .build();
         card.add_css_class("window-card");
         card.add_css_class("small-dialog");
         card.set_halign(gtk::Align::Center);
@@ -73,10 +77,21 @@ impl WindowCard {
     }
 
     /// Shows `content` in the card, in place of what it showed, with the
-    /// focus on `focus`, a widget of the content. `kept` lives until the
-    /// card closes.
-    pub fn open(&self, content: &gtk::Box, focus: &impl IsA<gtk::Widget>, kept: Rc<dyn Any>) {
+    /// focus on `focus`, a widget of the content, and named as `action`,
+    /// its button that says what the card does ("Export 12 Photos").
+    /// `kept` lives until the card closes.
+    pub fn open(
+        &self,
+        content: &gtk::Box,
+        focus: &impl IsA<gtk::Widget>,
+        action: &gtk::Button,
+        kept: Rc<dyn Any>,
+    ) {
         self.close();
+        self.card
+            .update_relation(&[gtk::accessible::Relation::LabelledBy(
+                &[action.upcast_ref()],
+            )]);
         // In a window too short for the card, its content scrolls.
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -107,6 +122,8 @@ impl WindowCard {
         }
         self.card.set_visible(false);
         self.scrim.set_visible(false);
+        self.card
+            .reset_relation(gtk::AccessibleRelation::LabelledBy);
         while let Some(child) = self.card.first_child() {
             self.card.remove(&child);
         }

@@ -2713,11 +2713,29 @@
   streams kept, each read where its own file has it, instead of at the same number in both
   files. Heavy videos also re-encodes such a video to AV1 now: MP4 could not hold the tracks.
   Tests on a clip with such a track (a timecode track ffmpeg writes, renamed): a trim copied,
-  a trim re-encoded, a re-encode to HEVC and to AV1. On 60 QuickTime videos drawn at random
-  from a real library, 29 of them with these tracks, each trimmed to its middle third
-  (`trim_survey`, counts only, originals only read): 59 trimmed, 1 kept (motion JPEG with
-  uncompressed sound, no such track: its sound fails the in-step gate, as before).
+  a trim re-encoded, a re-encode to HEVC and to AV1. On a random sample of QuickTime videos
+  from a real library, many of them with these tracks, each trimmed to its middle third
+  (`trim_survey`, counts only, originals only read): all trimmed but one, kept (motion JPEG
+  with uncompressed sound, no such track: its sound fails the in-step gate, as before).
   Review: gpt-6.3-astra high, one round, no finding (the viewer's prefetch with it).
+- 2026-12-13: issue pass before the beta, with gpt-6.3-astra (medium) triaging the 37 open
+  issues against the code. Closed as done: #64, #82 (astra said to do it; the shrink rework
+  already restates a photo's edits in the new file). Closed as not worth their complexity,
+  each with its reason in the issue: #43, #44, #50, #61, #102, #113, #122, #153. Done:
+  - #114: Heavy videos keeps a video whose file holds a top-level box a re-encode would not
+    write again (a `uuid` box of XMP, for one), as a trim already refused it; one rule for
+    both (`movie::lost_box`).
+  - #137: an AVCHD video (an MPEG transport stream, where a camcorder with GPS writes the
+    place inside the H.264 stream) is not copied as it is by an export without location or
+    without metadata: it is refused, saying why. A smaller copy is re-encoded and does not
+    carry it.
+  - #136: with "Remove location" on, Share (e-mail, Open with…) sends videos as copies
+    without their location, made by the export as the photos' are, instead of leaving them
+    out. The test library's export now copies videos too, as the real one does.
+  - #151: the window's card (Export, Shrink) has the dialog role and is named by its action
+    button.
+  Review: gpt-6.3-astra medium, one round: one finding taken (the AVCHD refusal advised a
+  smaller copy, which an interlaced video cannot have; the message now only says why).
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

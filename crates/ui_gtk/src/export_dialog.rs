@@ -460,7 +460,8 @@ impl ExportPanel {
         });
 
         self.form.replace(Rc::downgrade(&form));
-        self.card.open(&content, &form.export.clone(), form);
+        self.card
+            .open(&content, &form.export.clone(), &form.export.clone(), form);
     }
 
     /// Asks for the folder, starting from the one chosen, and keeps it.

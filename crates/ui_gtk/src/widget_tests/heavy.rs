@@ -161,6 +161,15 @@ fn heavy_pictures_shrinks_only_those_selected_once_confirmed() {
     let cancel = button_labelled(&card, "Cancel").expect("Cancel");
     assert!(cancel.has_focus());
     assert!(button_labelled(&card, "Shrink 2 Photos").is_some());
+    // A screen reader hears a dialog, named by that button.
+    assert!(gtk::test_accessible_has_role(
+        &card,
+        gtk::AccessibleRole::Dialog
+    ));
+    assert!(gtk::test_accessible_has_relation(
+        &card,
+        gtk::AccessibleRelation::LabelledBy
+    ));
     cancel.emit_clicked();
     run_for(Duration::from_millis(100));
     assert!(window_card(&window).is_none());

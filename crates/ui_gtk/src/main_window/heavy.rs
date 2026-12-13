@@ -417,7 +417,9 @@ impl Navigation {
                 }
             });
             // Cancel has the focus: Enter does not replace files.
-            navigation.card.open(&content, &cancel, Rc::new(()));
+            navigation
+                .card
+                .open(&content, &cancel, &shrink, Rc::new(()));
             glister_profiler::profile!(
                 "heavy {kind:?}: card opened for {count} items in {:.1}ms",
                 started.elapsed().as_secs_f64() * 1000.0
