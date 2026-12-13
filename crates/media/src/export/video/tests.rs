@@ -295,6 +295,44 @@ fn a_smaller_copy_is_h264_in_mp4_upright_with_the_sound_copied() {
 }
 
 #[test]
+fn an_avchd_video_is_not_copied_as_it_is_without_its_location() {
+    let folders = Folders::new();
+    // A camcorder's file: H.264 in a transport stream.
+    let source = folders.originals.path().join("camcorder.mts");
+    video_clip(
+        &source,
+        &Clip {
+            muxer: "mpegtsmux",
+            ..Clip::default()
+        },
+    )
+    .expect("clip");
+    for metadata in [Metadata::WithoutLocation, Metadata::Nothing] {
+        let refused = folders.copy(&source, None, metadata).expect_err("refused");
+        assert!(
+            refused.to_string().contains("inside the picture"),
+            "{refused}"
+        );
+    }
+    assert_eq!(
+        fs::read_dir(folders.copies.path()).expect("folder").count(),
+        0
+    );
+    // Smaller, it is re-encoded; with everything, it is the file.
+    let smaller = folders
+        .copy(&source, Some(120), Metadata::WithoutLocation)
+        .expect("copied");
+    assert_eq!(smaller.extension, "mp4");
+    let whole = folders
+        .copy(&source, None, Metadata::Everything)
+        .expect("copied");
+    assert_eq!(
+        fs::read(&whole.file).expect("copy"),
+        fs::read(&source).expect("original")
+    );
+}
+
+#[test]
 fn a_video_that_cannot_be_made_smaller_safely_goes_as_it_is() {
     let folders = Folders::new();
     // Uncompressed sound, which MP4 does not hold.

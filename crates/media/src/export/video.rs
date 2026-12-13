@@ -41,8 +41,10 @@
 //! the frames of a smaller one.
 //!
 //! What a camera wrote inside the picture's own stream is copied with it
-//! when the picture is: AVCHD camcorders with GPS write the place there
-//! (#137).
+//! when the picture is, and AVCHD camcorders with GPS write the place
+//! there: an AVCHD video (an MPEG transport stream) is not copied as it
+//! is without its location or its metadata, but refused, saying so. A
+//! smaller copy, re-encoded, does not carry it.
 //!
 //! # Files
 //!
@@ -182,6 +184,13 @@ pub fn copy_video(request: &Request) -> Result<VideoCopy, CopyError> {
     };
     if short_side.is_none() && request.metadata == Metadata::Everything {
         return copy_bytes(request, own, not_reduced);
+    }
+    if short_side.is_none() && source.format.split(',').any(|name| name == "mpegts") {
+        return Err(CopyError::Failed(
+            "its camera may have written the place inside the picture, which a copy as it is \
+             would keep"
+                .to_owned(),
+        ));
     }
 
     let extension = if short_side.is_some() {
