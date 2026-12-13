@@ -2640,6 +2640,49 @@
 
 - 2026-12-12: `v0.1.0-alpha.15` released with the above and the phone listing's spinner.
 
+- 2026-12-13: performance and idle-power pass with gpt-6.3-astra (low) as co-investigator: it
+  audited the source (12 findings), and each one worth it was then measured. Setup for every
+  number: release, laptop, on AC, `balanced`, load average 2 to 5 from other agents (not idle),
+  at `nice 19`; `tools/isolated` with a headless GNOME Shell on the GPU, 1920x1200@120, Glister
+  native on Wayland in its default window, driven by pointer and keys through Mutter's
+  RemoteDesktop API; a real library of 400 synthetic photos (12 MP JPEGs mostly) and 16 videos
+  in `/dev/shm`.
+  - Idle. With the window open and nothing touched for 30 s: `--demo` 0 ms of processor and
+    under 3 wake-ups; the real library, once its start-up jobs ended, about 2 wake-ups a second
+    and under 10 ms, all of them one resting thread of the `blocking` crate (glycin's
+    dependency: it wakes every 500 ms). No timer, tick callback or polling thread of Glister
+    runs at rest. Left alone.
+  - Fixed: a video paused or ended in the viewer kept its thread asking the pipeline for its
+    position every 200 ms, and the controls set again with it. The thread now waits for the
+    next step once the pipeline is paused on its frame (`run`, `at_rest`). 20 s after a video
+    ended: 12.6 wake-ups a second and 72 ms of processor before, 2.3 and 6 ms after.
+  - Measured and not changed: decoding the next picture sooner. The viewer decodes the
+    neighbours once the picture shown is decoded and copied to the screen's size. Starting
+    them with it (astra's first finding) brings Right pressed just after opening from
+    162-198 ms to 71-99 ms and the last of eight quick steps from 75-102 ms to 15 ms, but
+    opening itself goes from 115-159 ms to 175-179 ms (three sessions each, in turn): two
+    glycin decodes at once each take two to three times longer. Starting them once the picture
+    is decoded, while its copy is made: opening 130-154 ms before, 146-176 after, and no
+    gain on the quick steps beyond the noise (four sessions each). Opening is the budget: both
+    are regressions, neither is in. To be measured again on an idle machine before it is
+    given up: at `nice 19` beside other agents, two jobs at once cost more than they would.
+  - Seen on the way: of the 135 ms a 12 MP picture takes to open here, the decode is 52-68 ms
+    and the Lanczos3 copy to the screen's size 26-75 ms on one thread. Unhurried steps are
+    prefetched: 8-19 ms. One 12 MP picture of the three opened takes 195-223 ms, at the edge
+    of the budget (#63 is about 48 MP). The first frame of an open comes after 4-14 ms, and
+    after 37-55 ms on some first opens of a session. The first start in a fresh home takes
+    1.4 s, 0.8 s of it before the stylesheet (font and shader caches). The synthetic videos
+    played through `avdec_h264` in this headless session, not the hardware decoder: not looked
+    into.
+  - Astra's other findings, not acted on: phone previews already skip the requests of tiles
+    scrolled away, so cancelling the one being read saves one file at most, and no phone was
+    at hand to measure it; a video tile under a resting pointer plays in a loop for as long
+    as the window has the focus (#158, a decision); a paused "Keep my library organised" job
+    wakes every 100 ms (ten wake-ups a second, only while the user paused it); opening a
+    picture copies the timeline's 50,000 items before the landmark starts (not measured).
+    Scrolling was not measured in this pass.
+  Review: gpt-6.3-astra low, one round, no finding.
+
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not
    re-measured after the texture change.

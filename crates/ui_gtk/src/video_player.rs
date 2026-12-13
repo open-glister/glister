@@ -149,7 +149,8 @@ enum Step {
     Mute(bool),
 }
 
-/// What the player's thread reports after each step, and every [`TICK`].
+/// What the player's thread reports after each step, and every [`TICK`]
+/// while the video can move.
 struct Progress {
     position: Option<Duration>,
     duration: Option<Duration>,
@@ -466,8 +467,10 @@ impl Drop for Player {
 }
 
 /// The player's thread: runs `received` steps on `pipeline` in order and
-/// reports its position after each and every [`TICK`]; once the player
-/// is gone, stops the pipeline and hands it back to the GTK thread.
+/// reports its position after each, and every [`TICK`] while it can move:
+/// a pipeline paused on its frame is left alone until the next step. Once
+/// the player is gone, stops the pipeline and hands it back to the GTK
+/// thread.
 fn run(
     pipeline: gst::Element,
     received: &mpsc::Receiver<Step>,
@@ -478,13 +481,20 @@ fn run(
     let mut decoder_told = !glister_profiler::enabled();
     // A step received while looking for a later seek.
     let mut ahead = None;
+    let mut playing = false;
+    // Paused on its frame, and said so: nothing changes before a step.
+    let mut at_rest = false;
     loop {
         let step = match ahead.take() {
             Some(step) => Ok(step),
+            None if at_rest => received
+                .recv()
+                .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
             None => received.recv_timeout(TICK),
         };
         match step {
             Ok(Step::State(state)) => {
+                playing = state == gst::State::Playing;
                 let _ = pipeline.set_state(state);
             }
             Ok(Step::Seek(mut position)) => {
@@ -507,6 +517,10 @@ fn run(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
+        // Read before the position, so that the last report is of the
+        // frame the pipeline rests on.
+        at_rest = !playing
+            && pipeline.state(gst::ClockTime::ZERO).0 == Ok(gst::StateChangeSuccess::Success);
         let position = time(pipeline.query_position::<gst::ClockTime>());
         let decoder = if decoder_told || position.is_none() {
             None
