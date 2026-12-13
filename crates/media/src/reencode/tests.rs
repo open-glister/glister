@@ -169,6 +169,40 @@ fn hevc_keeps_audio_rotation_and_metadata() {
 }
 
 #[test]
+fn apples_timed_metadata_tracks_are_left_out() {
+    let dir = tempfile::tempdir().expect("dir");
+    let source = dir.path().join("iphone.mov");
+    crate::synthetic::with_timed_metadata(
+        &phone_clip(dir.path(), "phone.mp4", &Clip::default()),
+        &source,
+    );
+    let cancel = AtomicBool::new(false);
+    let checked = run(&cancel);
+    let tags = |file: &Path| -> Vec<String> {
+        probe(file, &checked)
+            .expect("probe")
+            .streams
+            .into_iter()
+            .map(|stream| stream.tag)
+            .collect()
+    };
+    assert_eq!(tags(&source), ["avc1", "mp4a", "mebx"]);
+    // AV1 goes in MP4, which holds no stream of an unknown kind.
+    for (encoder, video) in [(Encoder::X265, "hvc1"), (Encoder::SvtAv1, "av01")] {
+        let made = reencode(&request(
+            &source,
+            encoder,
+            VideoRescaling::default(),
+            dir.path(),
+            &cancel,
+            &no_progress,
+        ))
+        .expect("re-encoded");
+        assert_eq!(tags(&made.file), [video, "mp4a"]);
+    }
+}
+
+#[test]
 fn av1_scales_down_to_the_cap_and_never_up() {
     let dir = tempfile::tempdir().expect("dir");
     let cancel = AtomicBool::new(false);

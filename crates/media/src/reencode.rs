@@ -42,8 +42,8 @@
 //!    original's own container if it is QuickTime (HEVC only: ffmpeg puts
 //!    AV1 in MP4 alone) or Matroska; otherwise the video is skipped. Audio
 //!    is never re-encoded.
-//! 3. **Encode** with ffmpeg: every stream mapped, all but the video
-//!    copied, the frames kept as stored (no autorotation) with their own
+//! 3. **Encode** with ffmpeg: every stream mapped but Apple's timed
+//!    metadata tracks (`Probe::rewritten`), all but the video copied, the frames kept as stored (no autorotation) with their own
 //!    timestamps, scaled (Lanczos) only down to the resolution cap.
 //! 4. **Carry** an MP4 or QuickTime original's movie metadata box for box
 //!    (`movie`): creation time, `udta` and `meta` (location `©xyz` or
@@ -560,7 +560,7 @@ pub fn reencode(request: &Request) -> Result<Reencoded, Kept> {
     let original_size = fs::metadata(request.source)
         .map_err(|error| failed("cannot read it:", error))?
         .len();
-    let source = probe(request.source, &run)?;
+    let source = probe(request.source, &run)?.rewritten();
     let video = allowed_video(&source)?.clone();
     let container = container(request.source, &source, request.encoder)?;
     let target = request.rescaling.target_size(video.width, video.height);
@@ -634,7 +634,8 @@ pub(crate) fn encode(
     // Every stream, copied as it is but the video; the frames keep their
     // own timestamps, in their own time base (not rounded to a nominal
     // rate), none added or dropped.
-    command.args(["-map", "0", "-c", "copy", "-map_metadata", "0"]);
+    source.map_streams(&mut command);
+    command.args(["-c", "copy", "-map_metadata", "0"]);
     command.args(["-fps_mode", "passthrough", "-enc_time_base:v", "demux"]);
     command.args(["-max_muxing_queue_size", "4096"]);
     let mut filters = Vec::new();
@@ -768,15 +769,6 @@ impl Compared<'_> {
     }
 }
 
-/// The stream of `result` at `index`, which the encode kept in place.
-fn stream_at(result: &Probe, index: u32) -> Result<&Stream, Kept> {
-    result
-        .streams
-        .iter()
-        .find(|stream| stream.index == index)
-        .ok_or_else(|| Kept::Failed(format!("the result lost stream {index}")))
-}
-
 /// Every stream but the video copied packet for packet, and the video's
 /// packets as many, over the same time, as the module says. Returns the
 /// number of video packets.
@@ -788,8 +780,15 @@ fn check_packets(
     video: &Stream,
     run: &Run,
 ) -> Result<u64, Kept> {
+    // The streams are the same ones in the same order
+    // ([`check_streams`]): each is read where its own file has it.
+    let pairs = || source.streams.iter().zip(&result.streams);
+    let made_video = pairs()
+        .find(|(stream, _)| stream.index == video.index)
+        .map(|(_, made)| made)
+        .ok_or_else(|| Kept::Failed("the result lost the video".into()))?;
     let original = packets(source_path, video.index, false, run)?;
-    let made = packets(result_path, video.index, false, run)?;
+    let made = packets(result_path, made_video.index, false, run)?;
     if original.count != made.count {
         return Err(Kept::Failed(format!(
             "the video has {} frames, the original {}",
@@ -806,18 +805,14 @@ fn check_packets(
     });
     let compared = Compared {
         original: (video, &original),
-        made: (stream_at(result, video.index)?, &made),
+        made: (made_video, &made),
     };
     if !compared.same_span(frame) {
         return Err(Kept::Failed("the video's timing drifted".into()));
     }
-    for stream in source
-        .streams
-        .iter()
-        .filter(|stream| stream.kind != "video")
-    {
+    for (stream, made_stream) in pairs().filter(|(stream, _)| stream.kind != "video") {
         let original = packets(source_path, stream.index, true, run)?;
-        let made = packets(result_path, stream.index, true, run)?;
+        let made = packets(result_path, made_stream.index, true, run)?;
         if original.count != made.count || original.hashes != made.hashes {
             return Err(Kept::Failed(format!(
                 "its {} stream was not copied as it is",
@@ -826,7 +821,7 @@ fn check_packets(
         }
         let compared = Compared {
             original: (stream, &original),
-            made: (stream_at(result, stream.index)?, &made),
+            made: (made_stream, &made),
         };
         if !compared.same_span(frame) {
             return Err(Kept::Failed(format!(

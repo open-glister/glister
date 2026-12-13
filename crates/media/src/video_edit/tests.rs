@@ -456,3 +456,41 @@ fn a_trim_between_distant_keyframes_is_reencoded_exactly() {
     let trimmed = trim(&mov, 1.0..2.0, work.path()).expect("trimmed");
     assert!(trimmed.to_string_lossy().ends_with(".mp4"));
 }
+
+#[test]
+fn apples_timed_metadata_tracks_are_left_out_of_a_trim() {
+    let dir = tempfile::tempdir().expect("dir");
+    let work = tempfile::tempdir().expect("work");
+    let cancel = AtomicBool::new(false);
+    let tags = |file: &Path| -> Vec<String> {
+        probe::probe(file, &Run::new(&cancel))
+            .expect("probe")
+            .streams
+            .into_iter()
+            .map(|stream| stream.tag)
+            .collect()
+    };
+    // As an iPhone records: a keyframe each second, copied. Its place,
+    // make and model are the movie's: the metadata gate holds them.
+    let source = dir.path().join("iphone.mov");
+    crate::synthetic::with_timed_metadata(&long_clip(dir.path(), "clip.mov", "qtmux"), &source);
+    assert_eq!(tags(&source), ["avc1", "mp4a", "mebx"]);
+    let before = fs::read(&source).expect("read");
+    let trimmed = trim(&source, 1.0..3.0, work.path()).expect("trimmed");
+    assert_eq!(tags(&trimmed), ["avc1", "mp4a"]);
+    let (_, duration) = read(&trimmed, 0);
+    assert!((duration - 2.0).abs() < 0.07, "{duration}");
+    assert_eq!(fs::read(&source).expect("read"), before);
+    // One keyframe only: re-encoded.
+    let sparse = dir.path().join("sparse.mov");
+    crate::synthetic::with_timed_metadata(
+        &ffmpeg_clip(
+            dir.path(),
+            "sparse.mp4",
+            &["-c:v", "libx264", "-g", "300", "-sc_threshold", "0"],
+        ),
+        &sparse,
+    );
+    assert_eq!(tags(&sparse), ["avc1", "mp4a", "mebx"]);
+    assert_reencoded(&sparse, 1.5..3.2, work.path());
+}

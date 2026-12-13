@@ -64,9 +64,43 @@ pub(crate) struct Probe {
     /// them (`com_apple_quicktime_make`).
     pub tags: BTreeMap<String, String>,
     pub streams: Vec<Stream>,
+    /// The indexes of the streams [`Probe::rewritten`] took out of
+    /// `streams`.
+    pub left_out: Vec<u32>,
 }
 
+/// The sample entry of Apple's timed metadata tracks: what an iPhone
+/// notes along a video (the faces it saw, how sure it was of where it
+/// was), in a table of keys ffmpeg does not write again, so a track it
+/// copies comes out unreadable.
+const TIMED_METADATA: &str = "mebx";
+
 impl Probe {
+    /// The file as ffmpeg writes it again: without Apple's timed metadata
+    /// tracks, which nothing Glister shows reads. The movie's own
+    /// metadata (dates, place, make and model) is not in them.
+    pub fn rewritten(mut self) -> Self {
+        let (left_out, streams) = self
+            .streams
+            .into_iter()
+            .partition(|stream| stream.tag == TIMED_METADATA);
+        self.streams = streams;
+        self.left_out = left_out
+            .iter()
+            .map(|stream: &Stream| stream.index)
+            .collect();
+        self
+    }
+
+    /// Tells ffmpeg to write every stream of its first input but those
+    /// left out.
+    pub fn map_streams(&self, command: &mut Command) {
+        command.args(["-map", "0"]);
+        for index in &self.left_out {
+            command.arg("-map").arg(format!("-0:{index}"));
+        }
+    }
+
     /// Whether it is an ISO base media file: MP4, QuickTime, 3GP.
     pub fn is_iso_media(&self) -> bool {
         self.format.split(',').any(|name| name == "mp4")

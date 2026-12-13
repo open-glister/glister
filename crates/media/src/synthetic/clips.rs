@@ -154,3 +154,37 @@ pub fn phone_movie_metadata(
     out.extend(mp4_box(b"meta", &meta));
     out
 }
+
+/// Copies the video `source` to `output`, a QuickTime file, with one more
+/// track that reads as Apple's timed metadata (`mebx`), as iPhones
+/// record: ffmpeg writes a timecode track, whose sample entry is then
+/// renamed. Its samples are not timed metadata: nothing reads them.
+#[cfg(test)]
+pub(crate) fn with_timed_metadata(source: &Path, output: &Path) {
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(source)
+        .args(["-map", "0", "-c", "copy", "-map_metadata", "0"])
+        .args(["-timecode", "00:00:00:00", "-f", "mov"])
+        .arg(output)
+        .status()
+        .expect("ffmpeg runs");
+    assert!(status.success());
+    let mut bytes = std::fs::read(output).expect("read");
+    // The entry follows its table's header: `stsd`, version, count, size.
+    let tables: Vec<usize> = bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(_, window)| window == b"stsd")
+        .map(|(at, _)| at)
+        .collect();
+    let mut renamed = 0;
+    for table in tables {
+        if bytes.get(table + 16..table + 20) == Some(b"tmcd") {
+            bytes[table + 16..table + 20].copy_from_slice(b"mebx");
+            renamed += 1;
+        }
+    }
+    assert_eq!(renamed, 1, "one timecode track");
+    std::fs::write(output, bytes).expect("write");
+}

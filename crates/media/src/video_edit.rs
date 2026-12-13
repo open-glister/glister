@@ -25,8 +25,8 @@
 //!
 //! A trim ([`Edit::Trim`]) keeps what plays between two times. A file
 //! with a box at its top that ffmpeg would not write again, such as an
-//! XMP packet, or with Apple's timed metadata tracks, which ffmpeg writes
-//! again broken, is refused.
+//! XMP packet, is refused. Apple's timed metadata tracks, which ffmpeg
+//! writes again broken, are left out of the copy (`Probe::rewritten`).
 //!
 //! Without re-encoding first: `ffmpeg` copies the packets (`-c copy`), so
 //! the copy can only start on a keyframe, where decoding may start, and
@@ -450,13 +450,7 @@ fn trim(
             String::from_utf8_lossy(other)
         )));
     }
-    let original = probe::probe(source, &run)?;
-    // ffmpeg writes Apple's timed metadata tracks again as broken ones.
-    if original.streams.iter().any(|stream| stream.tag == "mebx") {
-        return Err(Kept::Refused(
-            "its Apple metadata tracks cannot be written again".to_owned(),
-        ));
-    }
+    let original = probe::probe(source, &run)?.rewritten();
     let video = only_video(&original)?;
     let packets = probe::packet_list(source, video.index, &run)?;
     // The user's times count from the start of what plays.
@@ -521,7 +515,8 @@ fn copy_cut(
         .arg("-ss")
         .arg(format!("{:.6}", (from - origin).max(0.0)));
     command.arg("-i").arg(source);
-    command.args(["-map", "0", "-c", "copy", "-map_metadata", "0"]);
+    original.map_streams(&mut command);
+    command.args(["-c", "copy", "-map_metadata", "0"]);
     if let Some(to) = cut.end.and_then(|end| decoded(video, &packets[end])) {
         // ffmpeg stops before the first packet decoded this long after
         // the start: the end keyframe.
@@ -682,8 +677,8 @@ fn check_trimmed(
             .iter()
             .zip(&result.streams)
             .all(|(before, after)| {
-                (&before.kind, &before.codec, before.index, before.rotation)
-                    == (&after.kind, &after.codec, after.index, after.rotation)
+                (&before.kind, &before.codec, before.rotation)
+                    == (&after.kind, &after.codec, after.rotation)
             });
     if !same {
         return Err(Kept::Failed(
@@ -693,8 +688,8 @@ fn check_trimmed(
     check_metadata(original, &result)?;
     let video = only_video(original)?;
     let kept = &packets[cut.first..cut.end.unwrap_or(packets.len())];
-    let made = probe::packet_list(copy, video.index, run)?;
     let made_video = only_video(&result)?;
+    let made = probe::packet_list(copy, made_video.index, run)?;
     let same_packets = made.len() == kept.len()
         && made
             .iter()

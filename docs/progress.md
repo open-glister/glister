@@ -2666,6 +2666,7 @@
     gain on the quick steps beyond the noise (four sessions each). Opening is the budget: both
     are regressions, neither is in. To be measured again on an idle machine before it is
     given up: at `nice 19` beside other agents, two jobs at once cost more than they would.
+    (Measured again the same day on an idle machine, below: these numbers did not hold.)
   - Seen on the way: of the 135 ms a 12 MP picture takes to open here, the decode is 52-68 ms
     and the Lanczos3 copy to the screen's size 26-75 ms on one thread. Unhurried steps are
     prefetched: 8-19 ms. One 12 MP picture of the three opened takes 195-223 ms, at the edge
@@ -2682,6 +2683,41 @@
     picture copies the timeline's 50,000 items before the landmark starts (not measured).
     Scrolling was not measured in this pass.
   Review: gpt-6.3-astra low, one round, no finding.
+
+- 2026-12-13: the viewer's prefetch measured again on an idle machine, as the maintainer asked:
+  the laptop numbers above were taken beside other agents and did not hold. Ulmus (Ryzen 9
+  9950X3D2), a throwaway unprivileged container (Debian sid, 12 cores, destroyed since), load
+  average 0.1 to 0.4, nothing else running; headless GNOME Shell 51 on the integrated Radeon
+  (the RTX 4090 untouched), 1920x1200@120, the same 400 synthetic photos, the same pointer and
+  key sequence; three builds in turn, five sessions each, every session checked for its
+  library and its counts. Times end on a frame (8.3 ms).
+
+  | | Before | Neighbours with the picture | Neighbours once it is decoded |
+  |---|---|---|---|
+  | Open, full resolution (five pictures) | 35-67 ms | the same, a frame later in 4 opens of 25, a frame sooner in 2 | the same in all 25 |
+  | Step, unhurried or every 80 ms | prefetched, 4-10 ms | the same | the same |
+  | Held key (a step every 40 ms or so): steps 3 to 8 | 31-45 ms each | 9-10 ms, prefetched, two at 17 | 44, 36, 33, 15, 9, 9 |
+  | Held key: the picture it ends on | 68-79 ms | 52-54 ms | 55-60 ms |
+
+  In: the neighbours start once the picture shown is decoded, while its copy to the screen's
+  size is made (`Viewer::decode`), which costs an open nothing here. Not in: starting them with
+  the picture, which makes a held key sharp within a frame but an open sometimes a frame later;
+  the laptop, not measured idle, decides that one. Review: gpt-6.3-astra low, one round.
+
+- 2026-12-13: a video with Apple's timed metadata tracks is trimmed (the maintainer could not
+  trim an iPhone video: "its Apple metadata tracks cannot be written again"), and re-encoded
+  into a file that plays (#112). These tracks (`mebx`: what an iPhone notes along a video, in
+  a table of keys ffmpeg does not write again) are left out of what a trim or a re-encode
+  writes (`Probe::rewritten`, `Probe::map_streams`); the movie's own metadata (dates, place,
+  make and model) is not in them, and is carried and gated as before. The gates compare the
+  streams kept, each read where its own file has it, instead of at the same number in both
+  files. Heavy videos also re-encodes such a video to AV1 now: MP4 could not hold the tracks.
+  Tests on a clip with such a track (a timecode track ffmpeg writes, renamed): a trim copied,
+  a trim re-encoded, a re-encode to HEVC and to AV1. On 60 QuickTime videos drawn at random
+  from a real library, 29 of them with these tracks, each trimmed to its middle third
+  (`trim_survey`, counts only, originals only read): 59 trimmed, 1 kept (motion JPEG with
+  uncompressed sound, no such track: its sound fails the in-step gate, as before).
+  Review: gpt-6.3-astra high, one round, no finding (the viewer's prefetch with it).
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

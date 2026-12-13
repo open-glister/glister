@@ -17,6 +17,8 @@
 use std::io::{Cursor, Write};
 
 mod clips;
+#[cfg(test)]
+pub(crate) use clips::with_timed_metadata;
 pub use clips::{CLIP_RATE, Clip, phone_movie_metadata, video_clip};
 
 use exif::{Context, Field, In, Rational, Tag, Value};
