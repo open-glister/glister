@@ -2065,6 +2065,14 @@ impl Viewer {
                 }
                 return;
             };
+            // The neighbours start decoding, in glycin's sandbox, while
+            // this picture's copy is made here: started with its decode,
+            // they can delay it.
+            if let Some(viewer) = weak.upgrade()
+                && viewer.current().is_some_and(|current| current.id == id)
+            {
+                viewer.prefetch();
+            }
             let screen = match bounds {
                 Some(bounds) => {
                     // Holds the picture weakly: a job still queued once
