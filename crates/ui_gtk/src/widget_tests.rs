@@ -4471,8 +4471,8 @@ fn a_folder_is_read_then_imported_with_its_progress_cancel_and_report() {
             "Show Tags",
             "Import from Folder…",
             "Import from Shotwell…",
-            "Settings",
             "Keyboard Shortcuts",
+            "Settings",
             "About Glister"
         ]
     );

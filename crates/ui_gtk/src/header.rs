@@ -307,12 +307,12 @@ impl Header {
                 Some(Command::ImportFolder),
             ),
             ("Import from Shotwell…", "win.import-shotwell", None),
-            ("Settings", "win.settings", Some(Command::Settings)),
             (
                 "Keyboard Shortcuts",
                 "win.shortcuts",
                 Some(Command::ShowShortcuts),
             ),
+            ("Settings", "win.settings", Some(Command::Settings)),
             ("About Glister", "win.about", None),
         ] {
             let item = gtk::gio::MenuItem::new(Some(label), Some(action));
