@@ -1289,17 +1289,11 @@ impl LibrarySource for SmallLibrary {
             .iter()
             .filter(|item| items.contains(&item.id) && item.kind != crate::source::MediaKind::Photo)
             .count() as u32;
-        // A small new file for each photo, only into a folder of the
+        // A small new file for each item, only into a folder of the
         // test's own: never over a file, never in the user's.
         let copies: Vec<PathBuf> = items
             .iter()
-            .filter(|id| {
-                settings.folder.starts_with(self.scratch.path())
-                    && self
-                        .items
-                        .iter()
-                        .any(|item| item.id == **id && item.kind == crate::source::MediaKind::Photo)
-            })
+            .filter(|_| settings.folder.starts_with(self.scratch.path()))
             .map(|id| settings.folder.join(format!("{}.jpg", id.0)))
             .filter(|copy| {
                 std::fs::File::create_new(copy)

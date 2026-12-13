@@ -448,7 +448,7 @@ fn the_share_actions_ask_the_desktop_for_what_they_suit() {
     }
     assert_eq!(library.exports.borrow().len(), 2);
 
-    // A video's location cannot be removed: it is left out, and said so.
+    // A video leaves as a copy without its location too.
     click(&view, video, NONE);
     act("set-wallpaper");
     click(&view, photo, CTRL);
@@ -457,24 +457,19 @@ fn the_share_actions_ask_the_desktop_for_what_they_suit() {
     let asked_now = asked();
     assert_eq!(asked_now.len(), 1);
     assert_eq!(asked_now[0].0, "email");
-    assert_eq!(asked_now[0].1.len(), 1);
-    assert_copy_of(&library, &asked_now[0].1[0], &items[photo]);
-    assert!(note_says(
-        &root,
-        "Made 1 copy without location. 1 video left out: Glister cannot remove a video's \
-         location."
-    ));
+    assert_eq!(asked_now[0].1.len(), 2);
+    assert!(note_says(&root, "Made 2 copies without location."));
     click(&view, video, NONE);
     act("email");
-    assert!(asked().is_empty());
-    assert!(label_shown(
-        &root,
-        "1 video left out: Glister cannot remove a video's location. Turn off Remove location \
-         in Settings to send it."
-    ));
+    let asked_now = asked();
+    assert_eq!(asked_now.len(), 1);
+    assert_copy_of(&library, &asked_now[0].1[0], &items[video]);
+    assert_eq!(
+        library.exports.borrow().last().map(|(ids, _)| ids.clone()),
+        Some(vec![items[video].id])
+    );
 
-    // Turned off, the originals go, videos included; turned on again,
-    // the photo's copy alone.
+    // Turned off, the originals go; turned on again, their copies.
     click(&view, photo, CTRL);
     switch_setting(&window, "Remove location", false);
     act("email");
@@ -488,7 +483,11 @@ fn the_share_actions_ask_the_desktop_for_what_they_suit() {
     );
     switch_setting(&window, "Remove location", true);
     act("email");
-    assert_eq!(asked()[0].1.len(), 1, "the photo's copy alone");
+    assert_eq!(asked()[0].1.len(), 2, "a copy of each");
+    assert_eq!(
+        library.exports.borrow().last().map(|(ids, _)| ids.len()),
+        Some(2)
+    );
 
     // The viewer's Share menu too: the wallpaper is the original, e-mail
     // a copy.

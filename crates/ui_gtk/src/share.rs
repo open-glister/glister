@@ -33,8 +33,8 @@
 //! cannot take the location alone out of a file, so the copies are
 //! re-encoded; built from the library's values, as Export's are, they
 //! carry nothing else of the original's metadata (maker notes, previews,
-//! a Motion Photo's clip). Videos are left out, with a note: Glister
-//! cannot take their location out. A drag, Ctrl+C and the wallpaper keep
+//! a Motion Photo's clip). A video's copy holds its picture and sound as
+//! they are, without its location. A drag, Ctrl+C and the wallpaper keep
 //! the location. Items in the Trash, and those whose original is missing,
 //! cannot be shared.
 //!

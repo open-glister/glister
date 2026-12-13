@@ -34,12 +34,10 @@ use crate::{
 struct Leaving {
     /// Handed as they are: items shown as their file says.
     originals: Vec<PathBuf>,
-    /// Photos copied first, as Export copies them.
+    /// Copied first, as Export copies them.
     copied: Vec<ItemId>,
     /// What the copies keep.
     metadata: ExportMetadata,
-    /// Videos left out: Glister cannot remove their location.
-    videos_left_out: u32,
 }
 
 /// Copies made for a share, in a folder of their own.
@@ -59,9 +57,8 @@ impl Navigation {
 
     /// How `items` leave for `share`: as their originals, but the photos
     /// shown otherwise than their file says, which are copied with their
-    /// metadata; and, without location while Settings say so, every photo
-    /// copied and the videos left out. `None` unless the library knows the
-    /// file of each.
+    /// metadata; and, without location while Settings say so, every one
+    /// copied. `None` unless the library knows the file of each.
     fn leaving(&self, share: Share, items: &[TimelineItem]) -> Option<Leaving> {
         let originals = self.originals(items)?;
         let ids: Vec<ItemId> = items.iter().map(|item| item.id).collect();
@@ -75,13 +72,10 @@ impl Navigation {
             } else {
                 ExportMetadata::Everything
             },
-            videos_left_out: 0,
         };
         for (item, original) in items.iter().zip(originals) {
-            if item.kind == MediaKind::Photo && (without_location || edited.contains(&item.id)) {
+            if without_location || (item.kind == MediaKind::Photo && edited.contains(&item.id)) {
                 leaving.copied.push(item.id);
-            } else if without_location {
-                leaving.videos_left_out += 1;
             } else {
                 leaving.originals.push(original);
             }
@@ -115,7 +109,7 @@ impl Navigation {
             let Some(navigation) = navigation.upgrade() else {
                 return Box::pin(std::future::ready(Err("The window is closed.".to_owned())));
             };
-            let copying = navigation.make_copies(leaving.copied, leaving.metadata, None);
+            let copying = navigation.make_copies(leaving.copied, leaving.metadata);
             Box::pin(async move { copying.await.map(|copies| copies.files) })
         };
         Some(share::content_later(leaving.originals, Box::new(make)))
@@ -152,24 +146,11 @@ impl Navigation {
             }
             return;
         }
-        let videos = leaving.videos_left_out;
-        let left_out = format!(
-            "{} left out: Glister cannot remove a video's location.",
-            counted(videos, "video", "videos")
-        );
-        if leaving.copied.is_empty() && leaving.originals.is_empty() {
-            let them = if videos == 1 { "it" } else { "them" };
-            self.notifications.show(&format!(
-                "{left_out} Turn off Remove location in Settings to send {them}."
-            ));
-            return;
-        }
         if leaving.copied.is_empty() {
             self.hand_over(share, leaving.originals, || {});
             return;
         }
-        let also = (videos > 0).then_some(left_out);
-        let copying = self.make_copies(leaving.copied, leaving.metadata, also);
+        let copying = self.make_copies(leaving.copied, leaving.metadata);
         let mut files = leaving.originals;
         let navigation = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -244,16 +225,14 @@ impl Navigation {
         });
     }
 
-    /// Makes copies of the `photos` as Export makes them, at full size,
-    /// keeping what `metadata` says, off the main loop and in a new folder
-    /// of their own, saying how far it is and what went wrong, `also` after
-    /// the copies made. Resolves to the copies made, in the photos' order,
-    /// or to why none was.
+    /// Makes copies of the `photos`, and videos, as Export makes them, at
+    /// full size, keeping what `metadata` says, off the main loop and in a
+    /// new folder of their own, saying how far it is and what went wrong.
+    /// Resolves to the copies made, in their order, or to why none was.
     fn make_copies(
         self: &Rc<Self>,
         photos: Vec<ItemId>,
         metadata: ExportMetadata,
-        also: Option<String>,
     ) -> LocalFuture<Result<Copies, String>> {
         let (making, made, cannot) = if metadata == ExportMetadata::WithoutLocation {
             (
@@ -318,9 +297,6 @@ impl Navigation {
                         "Made {} {made}.",
                         counted(report.copies.len() as u32, "copy", "copies")
                     );
-                    if let Some(also) = also {
-                        note = format!("{note} {also}");
-                    }
                     let details = report_notes(&report);
                     if !details.is_empty() {
                         note = format!("{note} {}", details.replace('\n', " "));
