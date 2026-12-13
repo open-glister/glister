@@ -45,6 +45,8 @@
 //! 3. **Encode** with ffmpeg: every stream mapped but Apple's timed
 //!    metadata tracks (`Probe::rewritten`), all but the video copied, the frames kept as stored (no autorotation) with their own
 //!    timestamps, scaled (Lanczos) only down to the resolution cap.
+//!    An MP4 or QuickTime original with a box at its top that ffmpeg
+//!    would not write again, such as an XMP packet, is skipped.
 //! 4. **Carry** an MP4 or QuickTime original's movie metadata box for box
 //!    (`movie`): creation time, `udta` and `meta` (location `©xyz` or
 //!    ISO 6709, make and model), and the display matrix.
@@ -561,6 +563,15 @@ pub fn reencode(request: &Request) -> Result<Reencoded, Kept> {
         .map_err(|error| failed("cannot read it:", error))?
         .len();
     let source = probe(request.source, &run)?.rewritten();
+    if source.is_iso_media() {
+        let lost = movie::lost_box(request.source)
+            .map_err(|error| Kept::Refused(format!("cannot read its boxes: {error}")))?;
+        if let Some(lost) = lost {
+            return Err(Kept::Refused(format!(
+                "its file holds a {lost} box a re-encode would lose"
+            )));
+        }
+    }
     let video = allowed_video(&source)?.clone();
     let container = container(request.source, &source, request.encoder)?;
     let target = request.rescaling.target_size(video.width, video.height);

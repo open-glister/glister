@@ -203,6 +203,31 @@ fn apples_timed_metadata_tracks_are_left_out() {
 }
 
 #[test]
+fn a_box_a_re_encode_would_lose_skips_the_video() {
+    let dir = tempfile::tempdir().expect("dir");
+    let source = phone_clip(dir.path(), "phone.mp4", &Clip::default());
+    // An XMP packet, at the top of the file.
+    let mut bytes = fs::read(&source).expect("read");
+    bytes.extend_from_slice(&[0, 0, 0, 24]);
+    bytes.extend_from_slice(b"uuid");
+    bytes.extend_from_slice(&[0xBE; 16]);
+    fs::write(&source, bytes).expect("write");
+    let cancel = AtomicBool::new(false);
+    let kept = reencode(&request(
+        &source,
+        Encoder::X265,
+        VideoRescaling::default(),
+        dir.path(),
+        &cancel,
+        &no_progress,
+    ))
+    .expect_err("kept");
+    assert!(matches!(kept, Kept::Refused(_)), "{kept}");
+    assert!(kept.to_string().contains("uuid"), "{kept}");
+    assert!(only(dir.path(), &[&source]));
+}
+
+#[test]
 fn av1_scales_down_to_the_cap_and_never_up() {
     let dir = tempfile::tempdir().expect("dir");
     let cancel = AtomicBool::new(false);

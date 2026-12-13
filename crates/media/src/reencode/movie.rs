@@ -117,12 +117,22 @@ fn top_level(file: &mut File) -> io::Result<Vec<([u8; 4], u64, u64)>> {
     Ok(boxes)
 }
 
-/// The types of the boxes at the top of `file`, in order.
-pub(crate) fn top_level_kinds(file: &mut File) -> io::Result<Vec<[u8; 4]>> {
-    Ok(top_level(file)?
+/// The boxes ffmpeg writes again at the top of a file (a fragmented
+/// movie's fragments and indexes too, which a whole movie no longer
+/// needs), or empty space. Any other one, such as an XMP packet, is lost
+/// when the file is written again.
+const WRITTEN_AGAIN: [&[u8; 4]; 10] = [
+    b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide", b"moof", b"mfra", b"sidx", b"styp",
+];
+
+/// The type of the first box at the top of `file` that writing the file
+/// again would lose, if it holds one.
+pub(crate) fn lost_box(file: &Path) -> io::Result<Option<String>> {
+    Ok(top_level(&mut File::open(file)?)?
         .into_iter()
         .map(|(kind, ..)| kind)
-        .collect())
+        .find(|kind| !WRITTEN_AGAIN.contains(&kind))
+        .map(|kind| String::from_utf8_lossy(&kind).into_owned()))
 }
 
 /// The top-level `moov` of `file`: where it starts, and its bytes.

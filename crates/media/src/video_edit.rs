@@ -392,14 +392,6 @@ fn only_video(probe: &Probe) -> Result<&Stream, Kept> {
     }
 }
 
-/// The boxes a trim may find at the top of a file: what ffmpeg writes
-/// again (a fragmented movie's fragments and indexes too, which a whole
-/// movie no longer needs), or empty space. Any other one, such as an XMP
-/// packet, would be lost.
-const TRIMMED_BOXES: [&[u8; 4]; 10] = [
-    b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide", b"moof", b"mfra", b"sidx", b"styp",
-];
-
 /// ffmpeg's muxer for the container `file`'s extension names.
 fn muxer(file: &Path) -> &'static str {
     match file
@@ -441,13 +433,11 @@ fn trim(
     cancel: &AtomicBool,
 ) -> Result<TempPath, Kept> {
     let run = Run::new(cancel);
-    let kinds = File::open(source)
-        .and_then(|mut file| movie::top_level_kinds(&mut file))
+    let lost = movie::lost_box(source)
         .map_err(|error| Kept::Refused(format!("cannot read its boxes: {error}")))?;
-    if let Some(other) = kinds.iter().find(|kind| !TRIMMED_BOXES.contains(kind)) {
+    if let Some(lost) = lost {
         return Err(Kept::Refused(format!(
-            "its file holds a {} box a trim would lose",
-            String::from_utf8_lossy(other)
+            "its file holds a {lost} box a trim would lose"
         )));
     }
     let original = probe::probe(source, &run)?.rewritten();
