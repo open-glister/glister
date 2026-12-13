@@ -2736,6 +2736,15 @@
     button.
   Review: gpt-6.3-astra medium, one round: one finding taken (the AVCHD refusal advised a
   smaller copy, which an interlaced video cannot have; the message now only says why).
+- 2026-12-13: beta. The maintainer has used Glister daily, at home and at the office, since
+  its first version: the version is `0.1.0-beta.1`, the README and the website say beta, and
+  the labels `alpha` and `alpha-nice` are now `stable` and `stable-nice` (what the stable
+  release needs or may include). The website's six captures and its social preview were taken
+  again on this version (`website/README.md`, updated with what the capture needs now): the
+  header's centred actions, the viewer's blurred surround, the export card inside the window,
+  eight groups in People. The demo copies showing a person were left out; 19 of the 24
+  public-domain photos were fetched (Wikimedia throttled the rest). People was captured on
+  the workstation: the face scan pauses on battery.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

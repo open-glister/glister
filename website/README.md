@@ -28,15 +28,21 @@ workflow can also be started manually.
    With a source build, put the face worker beside the Glister binary and pass
    `--models DIR` to the scan and app. The Debian package includes them.
    See the [model setup](../docs/models.md).
+   The scan pauses on battery: capture People on mains power. Give the
+   synthetic database tags that suit the pictures: the generated ones are
+   drawn at random.
 3. For effective **1.5×** scaling, run Glister at `GDK_SCALE=2` in a temporary
    copy of `tools/isolated` with a 2560×1600 Xvfb screen, then resize the
-   capture to 75%. Scroll the Mosaic timeline until photo colours show
-   through the frosted header.
-4. Save WebP captures in `assets/`. Trim the captured window frame on the
-   laptop hero so the image meets the even bezel directly. Keep standalone
-   windows as captured. In bare Xvfb, use `xdotool getwindowgeometry` and
-   `xdotool windowmove` to centre the export dialog over the viewer before
-   capturing the composed window. Update the image dimensions and alt text
+   capture to 75%. `GTK_THEME=Adwaita:dark` gives the dark appearance, which
+   no desktop setting reaches there. The window fills the screen for the
+   timeline, Square and tag captures; `xdotool windowsize` makes it smaller
+   for People, the viewer and the export card (it keeps its minimum height:
+   check the size it took before cropping). Scroll the Mosaic timeline until
+   photo colours show through the frosted header. In the viewer, move the
+   pointer just before capturing: the header hides after a second.
+4. Save WebP captures in `assets/`. Trim the 10 px frame around the captured
+   window. The export card opens inside the viewer (Ctrl+Shift+E).
+   `social-preview.png` is the timeline capture at 1200×746. Update the image dimensions and alt text
    in `index.html` when you replace a screenshot.
 
 Keep page structure and reusable presentation aligned with the sibling project

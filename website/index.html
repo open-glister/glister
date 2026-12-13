@@ -38,7 +38,7 @@
   <main id="main">
     <section class="hero shell" aria-labelledby="hero-title">
       <div class="hero-text">
-        <p class="alpha-badge">Early alpha</p>
+        <p class="status-badge">Beta</p>
         <h1 id="hero-title">A fast and pretty photo library for Linux</h1>
         <p class="lede">I used Shotwell for years after leaving macOS, until our family library outgrew it. Glister is the replacement I wanted: fast throughout, with face recognition and suggestions computed on your own computer, a library kept organised or left as it is, your choice, and everything you’d expect from a modern photo library.</p>
         <ul class="trust-strip" aria-label="What Glister is">
@@ -119,35 +119,35 @@
         <figure class="app-shot people-shot">
           <a class="screenshot-link" href="assets/people.webp" aria-label="Open the full-size Glister People screenshot">
             <img src="assets/people.webp" width="1584" height="884"
-                 alt="Glister’s People view with seven groups of synthetic portraits ready to be named." loading="lazy">
+                 alt="Glister’s People view with eight groups of synthetic portraits ready to be named." loading="lazy">
           </a>
           <figcaption>People, before naming anyone</figcaption>
         </figure>
         <figure class="app-shot">
           <a class="screenshot-link" href="assets/viewer.webp" aria-label="Open the full-size Glister viewer screenshot">
-            <img src="assets/viewer.webp" width="1584" height="884"
-                 alt="A photo fills Glister’s viewer, with nearby images in the filmstrip." loading="lazy">
+            <img src="assets/viewer.webp" width="1745" height="974"
+                 alt="A photo in Glister’s viewer, its colours blurred around it, with the header’s actions above and nearby images in the filmstrip." loading="lazy">
           </a>
           <figcaption>The viewer and its filmstrip</figcaption>
         </figure>
         <figure class="app-shot">
           <a class="screenshot-link" href="assets/square.webp" aria-label="Open the full-size Glister Square timeline screenshot">
-            <img src="assets/square.webp" width="1904" height="1184"
+            <img src="assets/square.webp" width="1905" height="1185"
                  alt="Glister’s timeline in Square style, with the sidebar listing the library, albums and tags." loading="lazy">
           </a>
           <figcaption>The timeline in Square style</figcaption>
         </figure>
         <figure class="app-shot">
           <a class="screenshot-link" href="assets/tags.webp" aria-label="Open the full-size Glister tag view screenshot">
-            <img src="assets/tags.webp" width="1904" height="1184"
+            <img src="assets/tags.webp" width="1905" height="1185"
                  alt="A tag’s photos in Glister, with a Find suggestions button in the header." loading="lazy">
           </a>
           <figcaption>A tag, and its suggestions button</figcaption>
         </figure>
         <figure class="app-shot">
           <a class="screenshot-link" href="assets/export.webp" aria-label="Open the full-size Glister export screenshot">
-            <img src="assets/export.webp" width="1584" height="884"
-                 alt="Glister’s JPEG export dialog with controls for image size, quality and metadata." loading="lazy">
+            <img src="assets/export.webp" width="1745" height="974"
+                 alt="Glister’s export card over the photo, with controls for image size, quality and folder, and the size the copy will have." loading="lazy">
           </a>
           <figcaption>Exporting a copy</figcaption>
         </figure>
@@ -162,10 +162,10 @@
       <a class="text-link" href="https://github.com/open-glister/glister/blob/main/README.md">Read the project overview</a>
     </section>
 
-    <section class="shell alpha-section" id="install" aria-labelledby="install-title">
-      <div class="alpha-panel">
+    <section class="shell install-section" id="install" aria-labelledby="install-title">
+      <div class="install-panel">
         <h2 id="install-title">Install</h2>
-        <p>Each <a href="https://github.com/open-glister/glister/releases">GitHub release</a> has a Debian package for amd64 and arm64. Glister is an early alpha: it never writes into your originals, but keep a backup of your library, as with any new software.</p>
+        <p>Each <a href="https://github.com/open-glister/glister/releases">GitHub release</a> has a Debian package for amd64 and arm64. Glister is in beta: it never writes into your originals, but keep a backup of your library, as with any new software.</p>
         <h3>Debian / Ubuntu<span class="muted">, native .deb (amd64 or arm64)</span></h3>
         <p>Installs on <strong>Debian testing (forky)</strong>, <strong>Debian unstable (sid)</strong> and <strong>Ubuntu 26.04</strong>. Debian 13 (trixie) and Ubuntu 24.04 are too old: they lack the ONNX runtime and image loaders Glister needs. There is no Flatpak yet.</p>
         <pre><code>sudo apt install ./glister_&lt;version&gt;_&lt;arch&gt;.deb</code></pre>

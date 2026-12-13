@@ -114,7 +114,7 @@ nav a:hover { color: var(--text); text-decoration: underline; text-underline-off
 }
 .hero-text { display: grid; justify-items: center; }
 
-.alpha-badge {
+.status-badge {
   display: inline-flex;
   align-items: center;
   min-height: 2.45rem;
@@ -256,20 +256,20 @@ h2 { font-size: clamp(2.2rem, 4.2vw, 3.9rem); text-wrap: balance; }
   align-items: end;
   gap: 1.2rem clamp(1.7rem, 4vw, 4rem);
 }
-.migration p, .alpha-panel p { color: var(--muted); font-size: 1.07rem; text-wrap: pretty; }
+.migration p, .install-panel p { color: var(--muted); font-size: 1.07rem; text-wrap: pretty; }
 .migration { padding-block: clamp(2rem, 6vw, 4.15rem); border-block: 1px solid var(--line); }
 .migration p { margin-top: .95rem; }
 .text-link { justify-self: end; color: var(--accent); font-weight: 650; text-underline-offset: .25em; }
 .text-link:hover { color: var(--accent-strong); }
-.alpha-section { padding-block: clamp(2.4rem, 6vw, 4.9rem); }
-.alpha-panel {
+.install-section { padding-block: clamp(2.4rem, 6vw, 4.9rem); }
+.install-panel {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 1.1rem;
   padding: clamp(1.45rem, 5vw, 3.5rem);
 }
-.alpha-panel p { max-width: 40em; margin-top: .95rem; }
-.alpha-panel h3 { margin-top: 1.8rem; font-size: 1.23rem; letter-spacing: -.024em; }
+.install-panel p { max-width: 40em; margin-top: .95rem; }
+.install-panel h3 { margin-top: 1.8rem; font-size: 1.23rem; letter-spacing: -.024em; }
 .muted { color: var(--muted); font-weight: 400; }
 code { font-family: ui-monospace, "DejaVu Sans Mono", monospace; font-size: .92em; }
 pre {

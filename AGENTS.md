@@ -324,8 +324,8 @@ it current so any session can resume.
 The backlog lives in GitHub issues on `open-glister/glister`, one issue per
 feature or decision, not in docs.
 
-- Milestones follow `docs/plan.html` (M1 to M5). The label `alpha` marks what
-  the first public alpha needs, and `alpha-nice` what it may include.
+- Milestones follow `docs/plan.html` (M1 to M5). The label `stable` marks what
+  the stable release needs, and `stable-nice` what it may include.
 - Releases: an alpha holds every feature; a beta is an alpha the maintainer has
   used daily for a month; stable comes after three months of it.
 - The label `decision` marks a question for the maintainer. Write the
