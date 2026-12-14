@@ -2841,6 +2841,11 @@
   on the maintainer's library or on a real session.
   Reviewed by gpt-6.3-astra (low): one finding declined (a failed query leaves the
   previous distance's pictures shown, its error told).
+- 2026-12-14: mockups of a map for "Set place…" (#145),
+  `docs/research/place-map-mockups.html`: the dialog with the map, what it shows from a
+  country down to a town, the marker, measured data sizes, open questions with a
+  recommendation each, and what building it costs; light and dark, drawn from Natural
+  Earth 1:10m. For the maintainer's decision; nothing built.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not
