@@ -5,10 +5,16 @@
 //! opens the dialog, which changes only the items without a place when
 //! there are some, offers them the places of the others, lists the towns
 //! of the name typed, and sets the one chosen; the note's Undo puts back
-//! what each item held.
+//! what each item held. Its map: a town chosen drops the marker on it, a
+//! click or a drag puts it anywhere, the keyboard moves it, and the
+//! position set is the marker's own.
 
-use std::{rc::Rc, time::Duration};
+use std::{rc::Rc, sync::Arc, time::Duration};
 
+use glister_places::{
+    Entry, Places, build_index,
+    map::{GRID, Layer, Names, Outlines, build, project},
+};
 use gtk::{gdk, glib, glib::translate::IntoGlib, prelude::*};
 
 use super::{
@@ -16,7 +22,11 @@ use super::{
     label_shown, open_first_photo, press_shortcut, run_for, shown_timeline, small_window,
     undo_button,
 };
-use crate::source::{ItemId, PlaceChoice, Position};
+use crate::{
+    format,
+    map_view::MapView,
+    source::{Atlas, ItemId, PlaceChoice, Position},
+};
 
 /// The towns the test library's place index holds, with their latitude
 /// and longitude.
@@ -33,6 +43,43 @@ pub(super) fn town((label, latitude, longitude): (&str, f64, f64)) -> PlaceChoic
             latitude,
             longitude,
         },
+    }
+}
+
+/// What the test library's map draws: the towns of [`TOWNS`], and land
+/// around those of France.
+pub(super) fn atlas() -> Atlas {
+    let entries: Vec<Entry> = TOWNS
+        .iter()
+        .map(|&(label, latitude, longitude)| {
+            let mut names = label.split(", ").map(str::to_owned);
+            Entry {
+                latitude,
+                longitude,
+                name: names.next().expect("a town"),
+                region: names.next(),
+                country: names.next().expect("a country"),
+                population: 500_000,
+            }
+        })
+        .collect();
+    let places = Places::from_bytes(&build_index(&entries)).expect("an index");
+    let corner = |latitude: f64, longitude: f64| {
+        let (x, y) = project(latitude, longitude);
+        [(x * GRID) as i32, (y * GRID) as i32]
+    };
+    let mut level = build::LevelSource::new(0.0, 2);
+    level.shapes[Layer::Land as usize].push(vec![
+        corner(51.0, -5.0),
+        corner(51.0, 8.0),
+        corner(42.0, 8.0),
+        corner(42.0, -5.0),
+    ]);
+    let outlines =
+        Outlines::from_bytes(&build::encode(&[level], &[]).expect("a map")).expect("it reads");
+    Atlas {
+        outlines: Some(Arc::new(outlines)),
+        names: Some(Arc::new(Names::new(Arc::new(places), &[]))),
     }
 }
 
@@ -303,6 +350,371 @@ fn the_viewer_sets_the_place_of_its_picture_and_a_closed_dialog_is_freed() {
         *library.places_set.borrow(),
         [(vec![photo], town(TOWNS[0]).position)]
     );
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// The dialog's map.
+fn map_of(dialog: &gtk::Widget) -> MapView {
+    descendants::<MapView>(dialog).pop().expect("the map")
+}
+
+/// Opens the dialog on what is selected or viewed.
+fn open_dialog(window: &gtk::ApplicationWindow) -> gtk::Widget {
+    assert!(press_shortcut(window, "<Shift><Control>p"));
+    run_for(Duration::from_millis(100));
+    place_dialog(window)
+        .expect("the dialog")
+        .upcast::<gtk::Widget>()
+}
+
+/// The gesture that pans the map and moves its marker.
+fn drag_gesture(map: &MapView) -> gtk::GestureDrag {
+    map.observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .find_map(|controller| controller.downcast::<gtk::GestureDrag>().ok())
+        .expect("the map's drag")
+}
+
+/// Presses at `from` on the map, moves by `by`, and releases.
+fn drag_on_map(map: &MapView, from: (f64, f64), by: (f64, f64)) {
+    let drag = drag_gesture(map);
+    drag.emit_by_name::<()>("drag-begin", &[&from.0, &from.1]);
+    if by != (0.0, 0.0) {
+        drag.emit_by_name::<()>("drag-update", &[&(by.0 / 2.0), &(by.1 / 2.0)]);
+        drag.emit_by_name::<()>("drag-update", &[&by.0, &by.1]);
+    }
+    drag.emit_by_name::<()>("drag-end", &[&by.0, &by.1]);
+    run_for(Duration::from_millis(20));
+}
+
+/// Presses `key` on `widget`, as the keyboard would with the focus on
+/// it: whether one of its handlers took it.
+fn press_key(widget: &impl IsA<gtk::Widget>, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
+    let taken = widget
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .filter_map(|controller| controller.downcast::<gtk::EventControllerKey>().ok())
+        .any(|keys| {
+            keys.emit_by_name::<bool>("key-pressed", &[&key.into_glib(), &0u32, &modifiers])
+        });
+    run_for(Duration::from_millis(20));
+    taken
+}
+
+/// Whether two positions are the same to about a metre.
+fn same_place(a: Position, b: Position) -> bool {
+    (a.latitude - b.latitude).abs() < 1e-5 && (a.longitude - b.longitude).abs() < 1e-5
+}
+
+/// Whether two points of the map's widget are the same to a tenth of a
+/// pixel.
+fn same_point(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).abs() < 0.1 && (a.1 - b.1).abs() < 0.1
+}
+
+#[gtk::test]
+fn the_marker_sets_an_exact_position_by_pointer_and_keyboard_and_undo_takes_it_back() {
+    let items = generate_items(60, 7);
+    let library = Rc::new(SmallLibrary::new(items.clone()));
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    click(&view, 0, NONE);
+    let dialog = open_dialog(&window);
+    let map = map_of(&dialog);
+    let set = button_labelled(&dialog, "Set").expect("Set");
+    // No place anywhere: the whole world, no marker, nothing to set.
+    assert!(map.marker().is_none());
+    assert!(!set.is_sensitive());
+    assert!(map.metres_per_pixel() > 20_000.0);
+    assert!(label_shown(
+        &dialog,
+        "Drag the marker, or click the map, to place it exactly."
+    ));
+
+    // A town chosen: the marker is on it, the map there, in the middle
+    // of what the panel leaves of it, and the line names it.
+    type_town(&dialog, "lyon");
+    let lyon = town(TOWNS[0]).position;
+    assert!(same_place(map.marker().expect("a marker"), lyon));
+    assert!(same_place(map.centre(), lyon));
+    assert!((map.metres_per_pixel() - 120.0).abs() < 0.01);
+    let (x, y) = map.pixels_of(lyon);
+    assert!(same_point((x, y), (640.0, 300.0)), "{x} {y}");
+    assert!(label_shown(&dialog, "Lyon, Auvergne-Rhône-Alpes, France"));
+    assert!(label_shown(&dialog, "45.7600° N, 4.8400° E"));
+    assert_eq!(listed(&dialog).1, Some(0));
+    assert!(set.is_sensitive());
+
+    // A click on the map drops the marker there: 50 pixels east are
+    // 6 km, 30 north 3.6 km. No town is selected any more, Set stays on,
+    // and the line gives the nearest town and the new position.
+    drag_on_map(&map, (x + 50.0, y - 30.0), (0.0, 0.0));
+    let clicked = map.marker().expect("a marker");
+    let km = |to: Position| {
+        glister_places::distance_km((lyon.latitude, lyon.longitude), (to.latitude, to.longitude))
+    };
+    let east = Position {
+        latitude: lyon.latitude,
+        ..clicked
+    };
+    let north = Position {
+        longitude: lyon.longitude,
+        ..clicked
+    };
+    assert!((km(east) - 6.0).abs() < 0.05, "{}", km(east));
+    assert!((km(north) - 3.6).abs() < 0.05, "{}", km(north));
+    assert!(clicked.longitude > lyon.longitude && clicked.latitude > lyon.latitude);
+    assert_eq!(listed(&dialog).1, None);
+    assert!(set.is_sensitive());
+    assert!(label_shown(&dialog, "Lyon, Auvergne-Rhône-Alpes, France"));
+    assert!(label_shown(&dialog, &format::coordinates(clicked)));
+    assert!(same_place(map.centre(), lyon), "the map stays");
+
+    // A name typed again: nothing to set until a town is found, which
+    // replaces the marker put by hand. Dropped there again.
+    field(&dialog).set_text("ly");
+    assert!(!set.is_sensitive());
+    assert!(map.marker().is_none());
+    run_for(Duration::from_millis(50));
+    assert!(same_place(map.marker().expect("a marker"), lyon));
+    drag_on_map(&map, (x + 50.0, y - 30.0), (0.0, 0.0));
+    assert_eq!(map.marker(), Some(clicked));
+
+    // Dragging the marker, held by its head, moves it as far; dragging
+    // the map pans it under the marker.
+    drag_on_map(&map, (x + 53.0, y - 50.0), (20.0, 10.0));
+    let dragged = map.marker().expect("a marker");
+    assert!(same_point(map.pixels_of(dragged), (x + 70.0, y - 20.0)));
+    drag_on_map(&map, (x - 200.0, y + 100.0), (-30.0, 12.0));
+    assert_eq!(map.marker(), Some(dragged));
+    assert!(same_point(map.pixels_of(lyon), (x - 30.0, y + 12.0)));
+    assert!(same_point(map.pixels_of(dragged), (x + 40.0, y - 8.0)));
+
+    // The arrows move the marker 10 pixels, and 1 with Shift.
+    assert!(press_key(&map, gdk::Key::Right, NONE));
+    assert!(press_key(&map, gdk::Key::Down, SHIFT));
+    assert!(press_key(&map, gdk::Key::Up, NONE));
+    assert!(press_key(&map, gdk::Key::Left, SHIFT));
+    let moved = map.marker().expect("a marker");
+    assert!(same_point(map.pixels_of(moved), (x + 49.0, y - 17.0)));
+    // + and - zoom on the marker, no closer than 60 m a pixel.
+    assert!(press_key(&map, gdk::Key::plus, NONE));
+    assert!((map.metres_per_pixel() - 60.0).abs() < 0.5);
+    assert!(same_point(map.pixels_of(moved), (x + 49.0, y - 17.0)));
+    assert!(press_key(&map, gdk::Key::plus, NONE));
+    assert!((map.metres_per_pixel() - 60.0).abs() < 0.5);
+    assert!(press_key(&map, gdk::Key::minus, NONE));
+    assert!((map.metres_per_pixel() - 120.0).abs() < 1.0);
+    assert_eq!(map.marker(), Some(moved));
+    assert!(label_shown(&dialog, &format::coordinates(moved)));
+
+    // Enter on the marker sets its exact position.
+    drop(set);
+    assert!(press_key(&map, gdk::Key::Return, NONE));
+    drop(map);
+    drop(dialog);
+    run_for(Duration::from_millis(100));
+    assert!(place_dialog(&window).is_none());
+    assert_eq!(*library.places_set.borrow(), [(vec![items[0].id], moved)]);
+    assert_eq!(library.positions.borrow()[&items[0].id], moved);
+    assert!(label_shown(&root, "Set the place of 1 photo."));
+
+    // Undo: no place again.
+    undo_button(&root).expect("Undo").emit_clicked();
+    run_for(Duration::from_millis(100));
+    let restored: Vec<_> = library
+        .restored_places
+        .borrow()
+        .last()
+        .expect("put back")
+        .iter()
+        .map(|place| (place.id, place.position))
+        .collect();
+    assert_eq!(restored, [(items[0].id, None)]);
+    assert!(library.positions.borrow().is_empty());
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn the_map_opens_on_the_places_the_selection_has_or_where_one_was_last_set() {
+    let items = generate_items(60, 7);
+    let library = Rc::new(SmallLibrary::new(items.clone()));
+    let (lyon, paris) = (town(TOWNS[0]).position, town(TOWNS[1]).position);
+    library.positions.borrow_mut().insert(items[0].id, lyon);
+    library.positions.borrow_mut().insert(items[1].id, paris);
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = shown_timeline(&root);
+    let in_view = |map: &MapView, place: Position| {
+        let (x, y) = map.pixels_of(place);
+        (340.0..940.0).contains(&x) && (0.0..600.0).contains(&y)
+    };
+
+    // One item with a place: its marker shows it, named under the map,
+    // and there is nothing to set yet.
+    click(&view, 0, NONE);
+    let dialog = open_dialog(&window);
+    let map = map_of(&dialog);
+    assert!(same_place(map.marker().expect("a marker"), lyon));
+    assert!(same_place(map.centre(), lyon));
+    assert!((map.metres_per_pixel() - 120.0).abs() < 0.01);
+    assert!(label_shown(&dialog, "Lyon, Auvergne-Rhône-Alpes, France"));
+    assert!(!button_labelled(&dialog, "Set").expect("Set").is_sensitive());
+    // A name no town has leaves that marker, and nothing to set.
+    type_town(&dialog, "zz");
+    assert!(same_place(map.marker().expect("a marker"), lyon));
+    assert!(!button_labelled(&dialog, "Set").expect("Set").is_sensitive());
+    click_button(&dialog, "Cancel");
+
+    // Items with places and one without: the map holds their places,
+    // and the marker is on the first offered.
+    click(&view, 0, NONE);
+    click(&view, 2, SHIFT);
+    let dialog = open_dialog(&window);
+    let map = map_of(&dialog);
+    assert!(in_view(&map, lyon) && in_view(&map, paris));
+    assert!(map.metres_per_pixel() > 500.0);
+    assert!(same_place(map.marker().expect("a marker"), lyon));
+    assert!(button_labelled(&dialog, "Set").expect("Set").is_sensitive());
+    click_button(&dialog, "Cancel");
+
+    // An item without a place, and none set before: the world.
+    click(&view, 5, NONE);
+    let dialog = open_dialog(&window);
+    let map = map_of(&dialog);
+    assert!(map.metres_per_pixel() > 20_000.0);
+    assert!(map.marker().is_none());
+    type_town(&dialog, "par");
+    press_enter(&dialog);
+    assert_eq!(library.positions.borrow()[&items[5].id], paris);
+
+    // The next one opens where that was set, without a marker.
+    click(&view, 6, NONE);
+    let dialog = open_dialog(&window);
+    let map = map_of(&dialog);
+    assert!(same_place(map.centre(), paris));
+    assert!((map.metres_per_pixel() - 120.0).abs() < 0.01);
+    assert!(map.marker().is_none());
+    assert!(!button_labelled(&dialog, "Set").expect("Set").is_sensitive());
+    click_button(&dialog, "Cancel");
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+#[gtk::test]
+fn tab_reaches_the_marker_between_the_list_and_the_buttons_and_the_map_follows_it() {
+    let items = generate_items(60, 7);
+    let library = Rc::new(SmallLibrary::new(items));
+    let (window, root) = small_window(Rc::clone(&library));
+    click(&shown_timeline(&root), 0, NONE);
+    let dialog = open_dialog(&window);
+    let map = map_of(&dialog);
+    type_town(&dialog, "lyon");
+    let focus = || {
+        dialog
+            .downcast_ref::<gtk::Window>()
+            .and_then(GtkWindowExt::focus)
+            .expect("a focus")
+    };
+    let list = descendants::<gtk::ListBox>(&dialog)
+        .pop()
+        .expect("the list");
+    let cancel = button_labelled(&dialog, "Cancel").expect("Cancel");
+
+    assert!(press_key(&list, gdk::Key::Tab, NONE));
+    assert_eq!(focus(), *map.upcast_ref::<gtk::Widget>());
+    assert!(press_key(&map, gdk::Key::Tab, NONE));
+    assert_eq!(focus(), *cancel.upcast_ref::<gtk::Widget>());
+    assert!(press_key(&cancel, gdk::Key::ISO_Left_Tab, SHIFT));
+    assert_eq!(focus(), *map.upcast_ref::<gtk::Widget>());
+    assert!(press_key(&map, gdk::Key::ISO_Left_Tab, SHIFT));
+    assert!(focus().is_ancestor(&list) || focus() == *list.upcast_ref::<gtk::Widget>());
+    // Tab from the buttons, and back from the list, go where they did.
+    assert!(!press_key(&cancel, gdk::Key::Tab, NONE));
+    assert!(!press_key(&list, gdk::Key::ISO_Left_Tab, SHIFT));
+
+    // The marker is in the middle; 40 steps to the right would take it
+    // 100 pixels past the edge. The map follows: it stays 48 pixels
+    // inside, and the map shows what is further east.
+    let lyon = town(TOWNS[0]).position;
+    for _ in 0..40 {
+        assert!(press_key(&map, gdk::Key::Right, NONE));
+    }
+    let marker = map.marker().expect("a marker");
+    let (x, y) = map.pixels_of(marker);
+    assert!(same_point((x, y), (940.0 - 48.0, 300.0)), "{x} {y}");
+    assert!(same_point(map.pixels_of(lyon), (492.0, 300.0)));
+    assert!(map.centre().longitude > lyon.longitude);
+    // 400 pixels east at 120 m a pixel.
+    let km = glister_places::distance_km(
+        (lyon.latitude, lyon.longitude),
+        (marker.latitude, marker.longitude),
+    );
+    assert!((km - 48.0).abs() < 0.2, "{km}");
+    click_button(&dialog, "Cancel");
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// What the map draws, from the files `cargo xtask fetch-places` and
+/// `cargo xtask fetch-map` write.
+fn installed_atlas() -> Atlas {
+    let places = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../places");
+    let index = Places::load(&places.join("places.bin")).expect("the place index");
+    let outlines = Outlines::load(&places.join("map.bin")).expect("the map");
+    let names = Names::new(Arc::new(index), outlines.labels());
+    Atlas {
+        names: Some(Arc::new(names)),
+        outlines: Some(Arc::new(outlines)),
+    }
+}
+
+/// The dialog's first paint, three times, then frame times while its map
+/// pans at 1,250 px/s, back and forth, at the zooms of the mockups and the
+/// widest: the `--profile` lines. Run alone, on an idle machine:
+/// `tools/isolated cargo test --release -p glister-ui-gtk -- --ignored
+/// --nocapture panning_the_map`.
+#[gtk::test]
+#[ignore = "a measurement; needs `cargo xtask fetch-places` and `fetch-map`"]
+fn panning_the_map_frame_times() {
+    const SPEED: f64 = 1250.0;
+    glister_profiler::enable();
+    let items = generate_items(60, 7);
+    let library = Rc::new(SmallLibrary::new(items));
+    library.atlas.replace(installed_atlas());
+    let (window, root) = small_window(Rc::clone(&library));
+    click(&shown_timeline(&root), 0, NONE);
+    for _ in 0..3 {
+        let dialog = open_dialog(&window);
+        run_for(Duration::from_millis(400));
+        click_button(&dialog, "Cancel");
+        run_for(Duration::from_millis(200));
+    }
+    let dialog = open_dialog(&window);
+    let map = map_of(&dialog);
+    type_town(&dialog, "lyon");
+    for metres_per_pixel in [120.0, 538.0, 2_200.0, 9_000.0, 1e9] {
+        let zoom = glister_places::map::zoom_for(metres_per_pixel, 45.76);
+        map.zoom_by(zoom - map.zoom());
+        run_for(Duration::from_millis(500));
+        eprintln!("{:.0} m a pixel:", map.metres_per_pixel());
+        let last = std::cell::Cell::new(None::<i64>);
+        let panning = map.add_tick_callback(move |map, clock| {
+            let now = clock.frame_time();
+            if let Some(last) = last.replace(Some(now)) {
+                // East for a second, then west.
+                let east = (now / 1_000_000) % 2 == 0;
+                let step = SPEED * (now - last) as f64 / 1e6;
+                map.pan_by(if east { -step } else { step }, 0.0);
+            }
+            glib::ControlFlow::Continue
+        });
+        run_for(Duration::from_secs(4));
+        panning.remove();
+    }
     window.close();
     run_for(Duration::from_millis(50));
 }

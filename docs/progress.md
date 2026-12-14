@@ -2857,6 +2857,29 @@
   tick or a spinner is now a class the face sets: the sibling selector it replaces kept the
   tick's margin once the tick hid behind the hidden spinner, which the overlay had hidden.
   Reviewed by gpt-6.3-astra (low): no findings.
+- 2026-12-14: "Set place…" is a map (#145, the mockups' layout and every recommendation of
+  their section 5): the map fills the dialog, the town search floats over it on a frosted
+  panel, a chosen town drops the marker and brings the map there, and a click or a drag
+  puts the marker anywhere; the items get its exact position, named after the nearest
+  town, which a frosted line under the map gives live with the coordinates. Keyboard as
+  recommended (Tab: field, list, marker, buttons; arrows 10 px, Shift 1 px, `+` `-`).
+  Opens on the item's place, else the selection's, else the last one set this session,
+  else the world. The map is Glister's own: `cargo xtask fetch-map` packs 13 pinned
+  Natural Earth files into `places/map.bin` (10.1 MB, Mercator, three levels of detail,
+  installed as `/usr/share/glister/map.bin`), read beside the place index off the UI
+  thread. Towns and the names of countries, regions and lakes get their zoom once, at load
+  (290 ms on the places thread), all together so that none covers another: no new index
+  version. The outlines are drawn into tiles on three threads, the names and dots once
+  into pictures (`docs/places.md`). Measured with the ignored test
+  `panning_the_map_frame_times` (release, real data, headless GNOME Shell at 120 Hz on
+  the GPU; power-saver on AC, load average 1.7–2.6 from the desktop: not budget numbers):
+  opening paints in 24–31 ms, once 45 (127–178 ms with an empty shader cache, 28 ms with
+  Mesa's cache warm), its tiles 37–55 ms after; panning 107–120 fps at 120 m a pixel,
+  93–120 at 538 m, 94–120 at 2.2 km, 105–120 at 9 km, 116–120 on the world (83 fps at
+  worst at 2.2 km under a load average of 4 to 5). The first version drew the outlines as
+  paths each frame: 700 ms to open, 5–50 fps. Reviewed by gpt-6.3-astra low: 1 fix (a
+  name typed after the marker was put by hand left that spot to Enter while the search
+  ran), 1 declined (a click on the map within a search's few milliseconds).
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

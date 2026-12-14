@@ -197,9 +197,9 @@ pub fn next_paint(widget: &impl IsA<gtk::Widget>, started: Instant, what: String
     })));
 }
 
-/// Record the frame timing of `window` once it is realized. A no-op
+/// Record the frame timing of `window`, a window, once it is realized. A no-op
 /// unless profiling is enabled.
-pub fn install(window: &gtk::ApplicationWindow) {
+pub fn install(window: &impl IsA<gtk::Widget>) {
     if !glister_profiler::enabled() {
         return;
     }

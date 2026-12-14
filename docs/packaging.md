@@ -7,8 +7,9 @@
 `[package.metadata.deb]` table of `crates/app/Cargo.toml`. Install it with
 `apt install ./target/debian/glister_*.deb`, which also installs what it depends on.
 
-The build downloads nothing. The face and theme models and the place index are not committed, so
-fetch them once beforehand: `cargo xtask fetch-models` and `cargo xtask fetch-places`.
+The build downloads nothing. The face and theme models, the place index and the map are not
+committed, so fetch them once beforehand: `cargo xtask fetch-models`, `cargo xtask fetch-places`
+and `cargo xtask fetch-map`.
 
 One package holds everything:
 
@@ -17,7 +18,8 @@ One package holds everything:
 | `/usr/bin/glister`, `/usr/bin/glister-faces-worker`, `/usr/bin/glister-themes-worker` | The application, its face worker and its tag-suggestion worker |
 | `/usr/share/glister/models/` | The two face models and the theme model (`docs/models.md`), about 64 MB |
 | `/usr/share/glister/places.bin` | The place index (`docs/places.md`) |
-| `/usr/share/doc/glister/NOTICE` | Glister's licence and where its source is; the credits and notices Shotwell's ported code, GeoNames and the models require |
+| `/usr/share/glister/map.bin` | The map of "Set place…", about 10 MB (`docs/places.md`) |
+| `/usr/share/doc/glister/NOTICE` | Glister's licence and where its source is; the credits and notices Shotwell's ported code, GeoNames, Natural Earth and the models require |
 | `/usr/share/doc/glister/CRATE-NOTICES` | The licences and notices of the Rust crates built into the executables, written by `cargo xtask crate-notices` at each build |
 | `/usr/share/doc/glister/RUST-LIBRARY-NOTICES.html` | The Rust standard library's, copied from the toolchain (`COPYRIGHT-library.html`) |
 

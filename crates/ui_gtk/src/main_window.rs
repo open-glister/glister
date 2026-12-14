@@ -129,7 +129,7 @@ use crate::{
     source::{
         Album, AlbumId, Colours, Crop, DeletedTag, Event, EventId, GridLabels, HeavyKind,
         ImportFrom, ItemId, LibraryChange, LibrarySource, LocalFuture, MediaKind, PlaceMap,
-        StoredEye, Tag, TagId, TimelineItem, Turn, VideoEdit,
+        Position, StoredEye, Tag, TagId, TimelineItem, Turn, VideoEdit,
     },
     timeline_view::TimelineView,
     trash,
@@ -393,6 +393,9 @@ struct Navigation {
     print_choices: Rc<print::Choices>,
     /// The changes Ctrl+Z undoes and Ctrl+Shift+Z redoes.
     undo_history: RefCell<History>,
+    /// Where "Set place…" last set a place, while the window lives: the
+    /// next one opens its map there when the selection has no place.
+    last_place: Cell<Option<Position>>,
     /// Those changes, and undo and redo, one at a time in the order asked.
     writes: Rc<Writes>,
     /// What sharing, and replacing a photo's file, ask of the desktop.
@@ -3182,7 +3185,7 @@ impl Navigation {
 
     /// Opens "Set place…" for `items`, in timeline order, once the
     /// library said where they were taken, then gives those the dialog
-    /// changes the place the user chose.
+    /// changes the position the user chose.
     fn set_place(self: &Rc<Self>, items: Vec<TimelineItem>) {
         let Some(window) = self.stack.root().and_downcast::<gtk::Window>() else {
             return;
@@ -3208,15 +3211,18 @@ impl Navigation {
                 &window,
                 items,
                 places,
+                asked.last_place.get(),
+                source.atlas(),
                 move |text| finder.find_places(text),
-                move |ids, place| {
+                move |ids, position| {
                     let Some(asked) = navigation.upgrade() else {
                         return;
                     };
+                    asked.last_place.set(Some(position));
                     let source = asked.source.clone();
                     let (navigation, items) = (navigation.clone(), changing.clone());
                     asked.write(async move {
-                        let changed = source.set_place(ids, place.position).await;
+                        let changed = source.set_place(ids, position).await;
                         let Some(navigation) = navigation.upgrade() else {
                             return;
                         };
@@ -4046,6 +4052,7 @@ pub fn build_with(
         remove_all_metadata: Cell::new(false),
         print_choices: Rc::default(),
         undo_history: RefCell::default(),
+        last_place: Cell::default(),
         writes: Rc::default(),
         desktop: sharing.desktop,
         copies: sharing.copies,

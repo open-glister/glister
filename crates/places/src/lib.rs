@@ -4,7 +4,8 @@
 //! Offline reverse geocoding: the populated place nearest to a GPS position,
 //! with its first-level region and its country; and the other way round,
 //! the places of a name with their positions ([`Places::named`]). Also the
-//! outlines of the world's land, to draw a map from ([`outline`]).
+//! outlines of the world's land, to draw a small map from ([`outline`]), and
+//! the map that pans and zooms ([`map`]).
 //!
 //! The data is GeoNames `cities5000` (CC BY 4.0), which `cargo xtask
 //! fetch-places` turns into one compact binary index ([`build_index`]);
@@ -18,6 +19,7 @@
 //! the poles need no special case.
 
 mod index;
+pub mod map;
 mod names;
 pub mod outline;
 mod tree;

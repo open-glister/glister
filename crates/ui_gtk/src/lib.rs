@@ -36,6 +36,7 @@ mod item_facts;
 pub mod layout;
 mod library_settings;
 mod main_window;
+mod map_view;
 mod missing_original;
 mod motion_photo;
 mod name_chooser;

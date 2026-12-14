@@ -478,6 +478,15 @@ pub struct PlaceChoice {
     pub position: Position,
 }
 
+/// What the map of "Set place…" draws: the outlines of the world,
+/// absent when the map's file is not installed, and the towns of the
+/// place index with the names of areas, absent when the index is not.
+#[derive(Clone, Debug, Default)]
+pub struct Atlas {
+    pub outlines: Option<std::sync::Arc<glister_places::map::Outlines>>,
+    pub names: Option<std::sync::Arc<glister_places::map::Names>>,
+}
+
 /// Where the items of a selection were taken, as "Set place…" needs it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SelectionPlaces {
@@ -1376,6 +1385,9 @@ pub trait LibrarySource {
     /// Where the items `ids` were taken: those without a position, and
     /// the places of the others.
     fn selection_places(&self, ids: Vec<ItemId>) -> LocalFuture<Result<SelectionPlaces, String>>;
+
+    /// What the map draws, once it is read: at once from then on.
+    fn atlas(&self) -> LocalFuture<Atlas>;
 
     /// The towns whose name starts with `text`, from the offline place
     /// index: those the library's items are already named after first,

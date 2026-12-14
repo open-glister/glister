@@ -30,7 +30,7 @@ use crate::{
     settings_window::Tab,
     shortcuts::{self, Scope},
     source::{
-        Album, AlbumId, Colours, Crop, CropFrame, DateChange, DatesChanged, DeletedTag,
+        Album, AlbumId, Atlas, Colours, Crop, CropFrame, DateChange, DatesChanged, DeletedTag,
         DuplicateGroup, DuplicateRemoval, EditsChanged, EmbeddedVideo, Event, EventId,
         EventsChanged, ExportFailure, ExportMetadata, ExportProgress, ExportReport, ExportSettings,
         ExportSize, FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep,
@@ -89,6 +89,9 @@ struct SmallLibrary {
     restored_dates: RefCell<Vec<Vec<StoredDate>>>,
     /// Where the located items were taken.
     positions: RefCell<std::collections::HashMap<ItemId, Position>>,
+    /// What the map draws: a small synthetic world unless a test gives
+    /// another.
+    atlas: RefCell<Atlas>,
     /// Every place set, in order.
     places_set: RefCell<Vec<(Vec<ItemId>, Position)>>,
     /// Every set of places put back, in order.
@@ -240,6 +243,7 @@ impl SmallLibrary {
             date_changes: RefCell::default(),
             restored_dates: RefCell::default(),
             positions: RefCell::default(),
+            atlas: RefCell::new(place::atlas()),
             places_set: RefCell::default(),
             restored_places: RefCell::default(),
             rotations: RefCell::default(),
@@ -911,6 +915,10 @@ impl LibrarySource for SmallLibrary {
             }
         }
         ready(Ok(places))
+    }
+
+    fn atlas(&self) -> LocalFuture<Atlas> {
+        ready(self.atlas.borrow().clone())
     }
 
     fn find_places(&self, text: String) -> LocalFuture<Result<Vec<PlaceChoice>, String>> {

@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Builds the Debian package into target/debian/ (`docs/packaging.md`).
-# Downloads nothing: the face and theme models and the place index must be there
-# already (`cargo xtask fetch-models`, `cargo xtask fetch-places`).
+# Downloads nothing: the face and theme models, the place index and the map must
+# be there already (`cargo xtask fetch-models`, `fetch-places`, `fetch-map`).
 #
 #   tools/build-deb
 #   pkexec apt install ./target/debian/glister_*.deb
@@ -12,9 +12,9 @@ cd "$(dirname "$0")/.."
 
 for needed in models/face_detection_yunet_2026may.onnx \
     models/face_recognition_sface_2021dec_f16.onnx models/dinov2_small_f16.onnx \
-    places/places.bin; do
+    places/places.bin places/map.bin; do
     [ -f "$needed" ] || {
-        echo "build-deb: $needed is missing; run cargo xtask fetch-models and fetch-places" >&2
+        echo "build-deb: $needed is missing; run cargo xtask fetch-models, fetch-places and fetch-map" >&2
         exit 1
     }
 done

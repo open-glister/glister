@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! "Set place…", for one item or a selection: one small dialog. Old prints
-//! scanned years later, and pictures from cameras without GPS, carry no
-//! position: the user types a town, picks it under the field, and the
-//! items get that town's position. No map.
+//! "Set place…", for one item or a selection: a dialog that is a map
+//! ([`crate::map_view`]), with the town search over it on a frosted
+//! panel. Old prints scanned years later, and pictures from cameras
+//! without GPS, carry no position: the user types a town and picks it
+//! under the field, which drops the map's marker on it and brings the map
+//! there; the marker then goes wherever it is dragged, or where the map
+//! is clicked. The items get the marker's position, exactly.
 //!
 //! Which items change is said first. A selection holding items without a
 //! place changes only those: the others keep theirs, so a batch never
@@ -17,26 +20,53 @@
 //! whose name starts with what is typed, as "Town, Region, Country", from
 //! the offline place index. Up and Down move in the list from the field;
 //! Enter, or a click, sets the place.
+//!
+//! Once the marker was moved by hand, no town is selected in the list and
+//! Set stays on. A frosted line under the map names the town of the index
+//! nearest to the marker, which the items will be named after, and gives
+//! its position, live. Tab goes from the field to the list, the marker
+//! and the buttons; on the marker, the arrows move it.
+//!
+//! On opening, the map shows the place of the one item when it has one,
+//! with its marker; else the places of the selection's located items;
+//! else where a place was last set; else the world.
 
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
     rc::Rc,
+    sync::Arc,
+    time::Instant,
 };
 
+use glister_places::map::Names;
 use gtk::{gdk, glib, prelude::*};
 
 use crate::{
-    format, small_dialog,
-    source::{ItemId, LocalFuture, MediaKind, PlaceChoice, SelectionPlaces, TimelineItem},
+    format, frame_profile,
+    glass::{GlassFrame, Pane},
+    map_view::{self, MapView},
+    small_dialog,
+    source::{
+        Atlas, ItemId, LocalFuture, MediaKind, PlaceChoice, Position, SelectionPlaces, TimelineItem,
+    },
 };
+
+/// The size of the dialog, which its map fills.
+const SIZE: (i32, i32) = (940, 600);
+
+/// How far the panel is from the dialog's edges, and how wide it is.
+const PANEL_MARGIN: i32 = 10;
+const PANEL_WIDTH: i32 = 320;
+
+/// The radii of the frosted panes' corners, which the stylesheet rounds:
+/// the panel's, the line under the map's, and the zoom buttons'.
+const PANEL_RADIUS: f32 = 12.0;
+const READOUT_RADIUS: f32 = 11.0;
+const ZOOM_RADIUS: f32 = 9.0;
 
 /// How many places of the selection the dialog offers.
 const SAME_PLACES: usize = 5;
-
-/// The height of what is under the field, heading, list or status alike:
-/// the buttons never move as it changes.
-const LIST_HEIGHT: i32 = 232;
 
 /// "128 photos and 2 videos".
 fn counted(items: &[TimelineItem]) -> String {
@@ -121,6 +151,20 @@ struct Ui {
     scroller: gtk::ScrolledWindow,
     status: gtk::Label,
     confirm: glib::WeakRef<gtk::Button>,
+    map: MapView,
+    /// The line under the map: the town nearest to the marker, and the
+    /// marker's position.
+    readout: gtk::Box,
+    place_name: gtk::Label,
+    place_position: gtk::Label,
+    /// The towns of the place index, once the map has them: they name
+    /// the marker's place.
+    names: RefCell<Option<Arc<Names>>>,
+    /// The position Set gives: the town selected in the list, or where
+    /// the marker was put by hand.
+    chosen: Cell<Option<Position>>,
+    /// The marker was put by hand: no town is selected.
+    by_hand: Cell<bool>,
     /// The places of the selection's located items, offered until a name
     /// is typed.
     same: Vec<PlaceChoice>,
@@ -170,20 +214,68 @@ impl Ui {
         self.listed.replace(places);
         self.list.select_row(self.list.row_at_index(0).as_ref());
         self.scroller.vadjustment().set_value(0.0);
-        self.selected();
     }
 
-    /// The Set button works while a place is selected.
-    fn selected(&self) {
-        if let Some(confirm) = self.confirm.upgrade() {
-            confirm.set_sensitive(self.chosen().is_some());
+    /// The list selects a town, or none any more: the marker goes on the
+    /// town, and the map there. With none selected, the marker a town had
+    /// goes; the one put by hand stays.
+    fn selected(&self, row: Option<&gtk::ListBoxRow>) {
+        let place = row.and_then(|row| self.listed.borrow().get(row.index() as usize).cloned());
+        match place {
+            Some(place) => {
+                self.by_hand.set(false);
+                self.map.set_marker(Some(place.position));
+                self.map.show_place(place.position);
+                self.choose(Some(place.position));
+            }
+            None if !self.by_hand.get() && self.chosen.get().is_some() => {
+                self.map.set_marker(None);
+                self.choose(None);
+            }
+            None => {}
         }
     }
 
-    /// The place selected in the list.
-    fn chosen(&self) -> Option<PlaceChoice> {
-        let row = self.list.selected_row()?;
-        self.listed.borrow().get(row.index() as usize).cloned()
+    /// The marker was put at `position` by hand: no town is selected,
+    /// and Set gives that position.
+    fn placed_by_hand(&self, position: Position) {
+        self.by_hand.set(true);
+        self.list.unselect_all();
+        self.choose(Some(position));
+    }
+
+    /// Set gives `position`, and works while there is one; the line
+    /// under the map says where the marker is.
+    fn choose(&self, position: Option<Position>) {
+        self.chosen.set(position);
+        if let Some(confirm) = self.confirm.upgrade() {
+            confirm.set_sensitive(position.is_some());
+        }
+        self.read_out(position);
+    }
+
+    /// Says where the marker is, at `position`, under the map: the town
+    /// of the index nearest to it, when one is near, and the position.
+    fn read_out(&self, position: Option<Position>) {
+        self.readout.set_visible(position.is_some());
+        let Some(position) = position else {
+            return;
+        };
+        let names = self.names.borrow();
+        let nearest = names.as_ref().and_then(|names| {
+            names
+                .places()
+                .nearest(position.latitude, position.longitude)
+        });
+        let name = nearest.map(|place| match place.region {
+            Some(region) => format!("{}, {region}, {}", place.name, place.country),
+            None => format!("{}, {}", place.name, place.country),
+        });
+        self.place_name.set_visible(name.is_some());
+        self.place_name
+            .set_label(name.as_deref().unwrap_or_default());
+        self.place_position
+            .set_label(&format::coordinates(position));
     }
 
     /// Selects the row `delta` after the one selected, and scrolls to it.
@@ -227,8 +319,12 @@ impl Ui {
             return;
         }
         // Nothing can be set until the answer comes: Enter would set a
-        // place listed for another name.
+        // town listed for another name, or the marker put by hand, which
+        // the first town found replaces.
+        self.by_hand.set(false);
         self.list.unselect_all();
+        // Without a row selected before, the list said nothing.
+        self.selected(None);
         let found = (self.find)(text);
         let ui = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -250,20 +346,56 @@ impl Ui {
     }
 }
 
+/// Tab on `from` takes the focus to `next`, and Shift+Tab to `previous`,
+/// where the widgets' own order would not: the map is under the panel,
+/// and its place for the keyboard is between the list and the buttons.
+fn tab_order(
+    from: &impl IsA<gtk::Widget>,
+    previous: Option<&gtk::Widget>,
+    next: Option<&gtk::Widget>,
+) {
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let (previous, next) = (
+        previous.map(ObjectExt::downgrade),
+        next.map(ObjectExt::downgrade),
+    );
+    keys.connect_key_pressed(move |_, key, _, _| {
+        let to = match key {
+            gdk::Key::Tab | gdk::Key::KP_Tab => &next,
+            gdk::Key::ISO_Left_Tab => &previous,
+            _ => return glib::Propagation::Proceed,
+        };
+        match to.as_ref().and_then(glib::WeakRef::upgrade) {
+            Some(to) => {
+                to.grab_focus();
+                glib::Propagation::Stop
+            }
+            None => glib::Propagation::Proceed,
+        }
+    });
+    from.add_controller(keys);
+}
+
 /// Opens the dialog over `parent` for `items`, in timeline order, taken
-/// where `places` says. `find` gives the towns whose name starts with a
-/// text. `on_set` gets the ids of the items to change ([`targets`]) and
-/// the place chosen once the user confirms it.
+/// where `places` says. Its map opens on their places, or without any
+/// where a place was `last` set, and draws `atlas` once it is read.
+/// `find` gives the towns whose name starts with a text. `on_set` gets
+/// the ids of the items to change ([`targets`]) and the position chosen
+/// once the user confirms it.
 pub fn open(
     parent: &gtk::Window,
     items: Vec<TimelineItem>,
     places: SelectionPlaces,
+    last: Option<Position>,
+    atlas: LocalFuture<Atlas>,
     find: impl Fn(String) -> Found + 'static,
-    on_set: impl Fn(Vec<ItemId>, PlaceChoice) + 'static,
+    on_set: impl Fn(Vec<ItemId>, Position) + 'static,
 ) {
     if items.is_empty() {
         return;
     }
+    let started = Instant::now();
     let dialog = gtk::Window::builder()
         .title("Set Place")
         .modal(true)
@@ -271,13 +403,15 @@ pub fn open(
         .destroy_with_parent(true)
         .resizable(false)
         .build();
+    small_dialog::no_title_bar(&dialog);
+    frame_profile::install(&dialog);
     let cancel = gtk::Button::with_label("Cancel");
     let confirm = gtk::Button::with_label("Set");
     confirm.add_css_class("suggested-action");
 
     let scope_line = gtk::Label::new(Some(&scope(&items, &places)));
     scope_line.set_wrap(true);
-    scope_line.set_max_width_chars(44);
+    scope_line.set_max_width_chars(36);
     scope_line.set_justify(gtk::Justification::Center);
     let entry = gtk::SearchEntry::new();
     entry.set_placeholder_text(Some("Town"));
@@ -294,25 +428,103 @@ pub fn open(
     let status = gtk::Label::new(None);
     status.add_css_class("dim-label");
     status.set_wrap(true);
-    status.set_max_width_chars(44);
+    status.set_max_width_chars(36);
     status.set_valign(gtk::Align::Start);
     let results = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    results.set_size_request(-1, LIST_HEIGHT);
+    results.set_vexpand(true);
     results.append(&heading);
     results.append(&scroller);
     results.append(&status);
+    let hint = gtk::Label::new(Some(
+        "Drag the marker, or click the map, to place it exactly.",
+    ));
+    hint.add_css_class("dim-label");
+    hint.set_wrap(true);
+    hint.set_max_width_chars(36);
+    hint.set_justify(gtk::Justification::Center);
 
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    content.set_size_request(400, -1);
-    content.append(&scope_line);
-    content.append(&entry);
-    content.append(&results);
-    small_dialog::frame(&dialog, &content, &[&cancel, &confirm]);
+    // The panel over the map: today's dialog, and what moves the window.
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    panel.add_css_class("place-panel");
+    panel.add_css_class("small-dialog");
+    panel.set_size_request(PANEL_WIDTH, -1);
+    panel.append(&small_dialog::heading(&dialog));
+    panel.append(&scope_line);
+    panel.append(&entry);
+    panel.append(&results);
+    panel.append(&hint);
+    panel.append(&small_dialog::buttons(&[&cancel, &confirm]));
+    let handle = gtk::WindowHandle::new();
+    handle.set_child(Some(&panel));
+    handle.set_halign(gtk::Align::Start);
+    handle.set_margin_top(PANEL_MARGIN);
+    handle.set_margin_bottom(PANEL_MARGIN);
+    handle.set_margin_start(PANEL_MARGIN);
+
+    let map = MapView::new();
+    let covered = PANEL_WIDTH + 2 * PANEL_MARGIN;
+    map.set_insets(covered, 0, 0, 0);
+    let place_name = gtk::Label::new(None);
+    place_name.add_css_class("place-name");
+    let place_position = gtk::Label::new(None);
+    place_position.add_css_class("place-position");
+    let readout = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    readout.add_css_class("map-readout");
+    readout.append(&place_name);
+    readout.append(&place_position);
+    readout.set_can_target(false);
+    readout.set_visible(false);
+    // In the middle of what the panel leaves of the map.
+    readout.set_halign(gtk::Align::Center);
+    readout.set_valign(gtk::Align::End);
+    readout.set_margin_start(covered);
+    readout.set_margin_bottom(14);
+    let zoom = map_view::zoom_buttons(&map);
+    zoom.set_halign(gtk::Align::End);
+    zoom.set_valign(gtk::Align::End);
+    zoom.set_margin_end(12);
+    zoom.set_margin_bottom(14);
+    let scale = map_view::scale_bar(&map);
+    scale.set_halign(gtk::Align::End);
+    scale.set_valign(gtk::Align::End);
+    scale.set_margin_end(58);
+    scale.set_margin_bottom(16);
+
+    let frame = GlassFrame::new(&map);
+    frame.add_css_class("place-map");
+    frame.set_overflow(gtk::Overflow::Hidden);
+    frame.set_size_request(SIZE.0, SIZE.1);
+    frame.add_pane(&scale, Pane::Clear);
+    frame.add_pane(
+        &readout,
+        Pane::Frosted {
+            corner_radius: READOUT_RADIUS,
+        },
+    );
+    frame.add_pane(
+        &zoom,
+        Pane::Frosted {
+            corner_radius: ZOOM_RADIUS,
+        },
+    );
+    frame.add_pane(
+        &handle,
+        Pane::Frosted {
+            corner_radius: PANEL_RADIUS,
+        },
+    );
+    dialog.set_child(Some(&frame));
 
     let changing: Vec<ItemId> = targets(&items, &places)
         .iter()
         .map(|item| item.id)
         .collect();
+    // The place of the one item that has one: its marker shows it.
+    let own = match (&items[..], &places.places[..]) {
+        ([_], [place]) if places.unlocated.is_empty() => Some(place.position),
+        _ => None,
+    };
+    let located: Vec<Position> = places.places.iter().map(|place| place.position).collect();
     // The places of the located items are offered to the others.
     let same = if places.unlocated.is_empty() {
         Vec::new()
@@ -326,23 +538,71 @@ pub fn open(
         scroller,
         status,
         confirm: confirm.downgrade(),
+        map: map.clone(),
+        readout,
+        place_name,
+        place_position,
+        names: RefCell::default(),
+        chosen: Cell::new(None),
+        by_hand: Cell::new(false),
         same,
         listed: RefCell::default(),
         search: Cell::new(0),
         find: Box::new(find),
     });
+    confirm.set_sensitive(false);
+
+    let weak = Rc::downgrade(&ui);
+    list.connect_row_selected(move |_, row| {
+        if let Some(ui) = weak.upgrade() {
+            ui.selected(row);
+        }
+    });
     ui.search();
+    // What the map opens on, whatever the list selected first.
+    if let Some(own) = own {
+        map.set_marker(Some(own));
+        map.show_place(own);
+        ui.read_out(Some(own));
+    } else if !located.is_empty() {
+        map.show_places(&located);
+    } else if let Some(last) = last {
+        map.show_place(last);
+    } else {
+        map.show_world();
+    }
+
+    let weak = Rc::downgrade(&ui);
+    glib::spawn_future_local(async move {
+        let atlas = atlas.await;
+        if let Some(ui) = weak.upgrade() {
+            ui.names.replace(atlas.names.clone());
+            ui.map.set_atlas(atlas.outlines, atlas.names);
+            // Now with the town's name.
+            ui.read_out(ui.map.marker());
+        }
+    });
+    let weak = Rc::downgrade(&ui);
+    map.connect_marker_moved(move |position| {
+        if let Some(ui) = weak.upgrade() {
+            ui.placed_by_hand(position);
+        }
+    });
+    let button = confirm.downgrade();
+    map.connect_activated(move || {
+        if let Some(confirm) = button.upgrade() {
+            confirm.emit_clicked();
+        }
+    });
+    // Tab: the field, the list, the marker, the buttons.
+    tab_order(&list, None, Some(map.upcast_ref()));
+    tab_order(&map, Some(list.upcast_ref()), Some(cancel.upcast_ref()));
+    tab_order(&cancel, Some(map.upcast_ref()), None);
 
     let weak = Rc::downgrade(&ui);
     entry.connect_changed(move |_| {
         if let Some(ui) = weak.upgrade() {
             ui.search();
-        }
-    });
-    let weak = Rc::downgrade(&ui);
-    list.connect_row_selected(move |_, _| {
-        if let Some(ui) = weak.upgrade() {
-            ui.selected();
         }
     });
     // Up and Down, in the field, move in the list.
@@ -361,7 +621,7 @@ pub fn open(
         glib::Propagation::Stop
     });
     entry.add_controller(keys);
-    // Enter in the field sets the place selected; a click on a place, or
+    // Enter in the field sets the place chosen; a click on a town, or
     // Enter on it, sets that one.
     let button = confirm.downgrade();
     entry.connect_activate(move |_| {
@@ -398,17 +658,18 @@ pub fn open(
     });
     let weak = dialog.downgrade();
     confirm.connect_clicked(move |_| {
-        let Some(place) = ui.chosen() else {
+        let Some(position) = ui.chosen.get() else {
             return;
         };
         if let Some(dialog) = weak.upgrade() {
             dialog.close();
         }
-        on_set(changing.clone(), place);
+        on_set(changing.clone(), position);
     });
 
     dialog.present();
     entry.grab_focus();
+    frame_profile::next_paint(&dialog, started, "place dialog: opened".to_owned());
 }
 
 #[cfg(test)]

@@ -1131,3 +1131,81 @@ progressbar.size-bar > trough > progress {
     padding: 6px 8px;
     border-radius: 6px;
 }
+
+/* "Set place…" is a map (map_view.rs) under frosted panes: the panel
+   with the town search, the line that names the marker's place, and the
+   zoom buttons. Their radii match the panes' in place_dialog.rs. The
+   shadows lift them off the map, in both themes. */
+.place-map {
+    border-radius: 15px;
+}
+
+.place-panel {
+    padding: 20px 16px 16px;
+    border-radius: 12px;
+    background-color: @glister_veil;
+    border: 1px solid alpha(@theme_fg_color, 0.10);
+    box-shadow: 0 4px 18px alpha(black, 0.14);
+}
+
+.map-readout {
+    padding: 7px 14px;
+    border-radius: 11px;
+    background-color: @glister_veil;
+    border: 1px solid alpha(@theme_fg_color, 0.10);
+    box-shadow: 0 3px 14px alpha(black, 0.16);
+}
+
+.map-readout .place-name {
+    font-weight: bold;
+}
+
+.map-readout .place-position {
+    font-size: 0.92em;
+    color: alpha(@theme_fg_color, 0.8);
+}
+
+.map-zoom {
+    border-radius: 9px;
+    background-color: @glister_veil;
+    border: 1px solid alpha(@theme_fg_color, 0.10);
+    box-shadow: 0 3px 14px alpha(black, 0.16);
+}
+
+.map-zoom button {
+    min-width: 32px;
+    min-height: 30px;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+}
+
+.map-zoom button:first-child {
+    border-radius: 8px 8px 0 0;
+}
+
+.map-zoom button:last-child {
+    border-radius: 0 0 8px 8px;
+    border-top: 1px solid alpha(@theme_fg_color, 0.10);
+}
+
+.map-zoom button:hover {
+    background-color: alpha(@theme_fg_color, 0.10);
+}
+
+/* The map's scale: a distance over a bar that long, open at the top. */
+.map-scale {
+    min-height: 13px;
+    border: solid alpha(@theme_fg_color, 0.65);
+    border-width: 0 1px 1px 1px;
+    font-size: 0.8em;
+    color: alpha(@theme_fg_color, 0.8);
+}
+
+/* The map's marker is the accent's; its edge is white, to read on land
+   and water alike. */
+mappin {
+    color: @glister_accent_bg_color;
+}

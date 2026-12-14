@@ -36,7 +36,7 @@ use glister_media::{
 };
 use glister_shotwell_import::{ImportOptions, import_shotwell, survey_shotwell};
 use glister_ui_gtk::source::{
-    Album, AlbumId, Colours, Crop, DateChange, DatesChanged, DeletedTag, DuplicateGroup,
+    Album, AlbumId, Atlas, Colours, Crop, DateChange, DatesChanged, DeletedTag, DuplicateGroup,
     DuplicateRemoval, EditsChanged, EmbeddedVideo, Event, EventId, EventPlacement, EventsChanged,
     ExportFailure, ExportMetadata, ExportProgress, ExportReport, ExportSettings, ExportSize,
     FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles,
@@ -120,6 +120,10 @@ pub struct StoreSource {
     /// Names the located items' places, after the indexer and once the
     /// place index is read ([`StoreSource::use_places`]).
     namer: Namer,
+    /// What the map draws, once read ([`StoreSource::use_places`]), and
+    /// until then where it will arrive.
+    atlas: Rc<RefCell<Option<Atlas>>>,
+    atlas_read: RefCell<Option<async_channel::Receiver<Atlas>>>,
     /// Describes the photos for tag suggestions, after the indexer and
     /// once the model is known ([`StoreSource::use_themes`]).
     describer: Describer,
@@ -222,6 +226,8 @@ impl StoreSource {
             changes,
             indexer: Indexer::new(sidecars.clone(), signer, namer.clone(), describer.clone()),
             namer,
+            atlas: Rc::default(),
+            atlas_read: RefCell::default(),
             describer,
             signed,
             sidecars,
@@ -238,21 +244,25 @@ impl StoreSource {
 
     /// Names the located items' places from the place index at `path`,
     /// read on a thread of its own. Without it, places are simply absent
-    /// (`crate::places`).
+    /// (`crate::places`). The same thread then reads what the map draws,
+    /// from the index and the file beside it, for [`Self::atlas`].
     pub fn use_places(&self, path: PathBuf) {
         let (library, namer) = (self.library.clone(), self.namer.clone());
-        drop(on_thread("glister-places", move || {
-            let Some((index, identity)) = places::load(&path) else {
-                return;
-            };
-            let set = library.run(move |opened| opened.store.set_places(index, &identity));
-            match set.recv_blocking() {
-                Ok(Ok(())) => namer.request(&library),
-                Ok(Err(error)) => eprintln!("glister: cannot use the place names: {error}"),
-                // The library did not open.
-                Err(_) => {}
+        let read = on_thread("glister-places", move || {
+            let loaded = places::load(&path);
+            let index = loaded.as_ref().map(|(index, _)| Arc::clone(index));
+            if let Some((index, identity)) = loaded {
+                let set = library.run(move |opened| opened.store.set_places(index, &identity));
+                match set.recv_blocking() {
+                    Ok(Ok(())) => namer.request(&library),
+                    Ok(Err(error)) => eprintln!("glister: cannot use the place names: {error}"),
+                    // The library did not open.
+                    Err(_) => {}
+                }
             }
-        }));
+            places::atlas(&places::map_beside(&path), index)
+        });
+        self.atlas_read.replace(Some(read));
     }
 
     /// Names no more places after the batch under way. Called once the
@@ -2095,6 +2105,27 @@ impl LibrarySource for StoreSource {
                 located: locations.located,
                 places: locations.places.into_iter().map(place_choice).collect(),
             })
+        })
+    }
+
+    fn atlas(&self) -> LocalFuture<Atlas> {
+        if let Some(atlas) = self.atlas.borrow().as_ref() {
+            return Box::pin(std::future::ready(atlas.clone()));
+        }
+        let (read, kept) = (self.atlas_read.borrow().clone(), Rc::clone(&self.atlas));
+        Box::pin(async move {
+            // Nothing without a place index to read, as in the tests.
+            let Some(read) = read else {
+                return Atlas::default();
+            };
+            match read.recv().await {
+                Ok(atlas) => {
+                    kept.replace(Some(atlas.clone()));
+                    atlas
+                }
+                // Another asker got it first.
+                Err(_) => kept.borrow().clone().unwrap_or_default(),
+            }
         })
     }
 

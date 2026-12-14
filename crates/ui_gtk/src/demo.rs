@@ -25,7 +25,7 @@ use std::{
 use gtk::{gdk, glib, prelude::*};
 
 use crate::source::{
-    Album, AlbumId, BadgeKind, CaptureBadge, CivilDateTime, Colours, Crop, DateChange,
+    Album, AlbumId, Atlas, BadgeKind, CaptureBadge, CivilDateTime, Colours, Crop, DateChange,
     DatesChanged, DeletedTag, DuplicateGroup, DuplicateRemoval, EditsChanged, EmbeddedVideo, Event,
     EventId, EventsChanged, ExportProgress, ExportReport, ExportSettings, ExportSize,
     FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, GridLabels, HeavyItem,
@@ -1109,6 +1109,10 @@ impl LibrarySource for DemoSource {
             unlocated: ids,
             ..SelectionPlaces::default()
         })))
+    }
+
+    fn atlas(&self) -> LocalFuture<Atlas> {
+        Box::pin(std::future::ready(Atlas::default()))
     }
 
     fn find_places(&self, _text: String) -> LocalFuture<Result<Vec<PlaceChoice>, String>> {

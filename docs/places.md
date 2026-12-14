@@ -185,6 +185,119 @@ power-saver profile, load average 3.5–5: the first search 28–29 ms (parent 3
 The search runs on the library thread, never the window's. `--profile` gives
 `places: N found for L letters in T ms` and `places: N items placed`, no name.
 
+## The map of "Set place…"
+
+Issue #145. "Set place…" is a map, with the town search over it on a frosted panel
+(mockups and decisions: `docs/research/place-map-mockups.html`). Choosing a town drops the
+marker on it and brings the map there, at about 120 m a pixel; the marker then goes where
+the map is clicked or where it is dragged, and the items get its position exactly. Once it
+was moved by hand, no town is selected in the list and Set stays on. A frosted line under
+the map names the town of the index nearest to the marker, which the items will be named
+after, with the marker's latitude and longitude. One change, one Undo, as before.
+
+- Pointer: a click drops the marker, dragging the marker moves it, dragging the map pans,
+  the wheel or a pinch zooms about the pointer, from the whole world to 60 m a pixel.
+- Keyboard: Tab goes from the field to the list, the marker and the buttons. On the
+  marker, the arrows move it 10 pixels (1 with Shift), `+` and `-` zoom on it, and the map
+  follows it near an edge. Enter sets and Esc cancels, everywhere.
+- On opening, the map shows the one item's place with its marker; else the places of the
+  selection's located items; else where a place was last set in this session; else the
+  world.
+
+### Data
+
+Neither the Natural Earth files nor the map are committed. `cargo xtask fetch-map`
+downloads the pinned files into `places/`, checks each SHA-256, and packs them into
+`places/map.bin` (layout in `crates/places/src/map.rs`). The same files give the same
+bytes: 10,098,907 bytes, SHA-256
+`8d00684f944b8d3d5e16792b4e8d2f95663b075dfd3d6d7dbb2442600ec0c093`. All from Natural Earth
+5.1.2, at the commit the world's outline uses (below), `geojson/<file>`, in the public
+domain:
+
+| File | Size | What it gives |
+|---|---|---|
+| `ne_10m_land.geojson` | 10,157,965 B | Land |
+| `ne_10m_minor_islands.geojson` | 1,320,514 B | Land |
+| `ne_10m_urban_areas.geojson` | 27,943,663 B | Built-up areas |
+| `ne_10m_lakes.geojson` | 5,043,554 B | Lakes, and their names |
+| `ne_10m_lakes_europe.geojson` | 1,008,063 B | Lakes |
+| `ne_10m_lakes_north_america.geojson` | 1,810,283 B | Lakes |
+| `ne_10m_rivers_lake_centerlines.geojson` | 7,307,743 B | Rivers |
+| `ne_10m_rivers_europe.geojson` | 2,534,505 B | Rivers |
+| `ne_10m_rivers_north_america.geojson` | 8,734,704 B | Rivers |
+| `ne_10m_admin_1_states_provinces_lines.geojson` | 21,092,537 B | Regions' borders |
+| `ne_10m_admin_0_boundary_lines_land.geojson` | 2,284,669 B | Countries' borders |
+| `ne_50m_admin_0_countries.geojson` | 3,083,490 B | Countries' names |
+| `ne_10m_admin_1_label_points.geojson` | 4,384,744 B | Regions' names |
+
+The hashes are in `xtask/src/fetch_map.rs`. The map is Mercator, cut at 82° north and
+south, on a grid of 2^22 steps across the world (about 10 m at the equator). It holds
+three levels of detail, each cut in square tiles: from zoom 0 (the whole world, 169,410
+points), from zoom 5 (a country, 549,337) and from zoom 7 (a region and closer, everything
+at full detail, 1,854,676). Each holds what Natural Earth shows at its zooms, simplified
+to less than half a pixel of its closest view. Built-up areas and the regions' borders
+show from zoom 7, about 500 m a pixel, as in the mockups: wider, they crowd the map. With
+them, 5,619 names of countries, regions and lakes, each with the zooms Natural Earth gives
+it, and the lakes' names on their water. Without compression (no zlib crate in the
+workspace) the file is larger than the mockups' estimate of 6 to 9 MB.
+
+### Reading and drawing
+
+The map is read beside the place index (`map.bin` next to `--places`, else
+`/usr/share/glister/map.bin`), on the `glister-places` thread once the index is read:
+28 ms. Without it the dialog keeps its search and its marker over plain water, and one
+line on stderr says so. The towns of the index and the names of the map are then given,
+once, the zoom they show from (`glister_places::map::Names`, 290 ms on that thread): all
+together, countries first, then towns from the largest, then regions and lakes, each
+where nothing shown before takes its room, at each half zoom from the widest view.
+Drawing is then a filter, never a decision taken for a frame, so nothing flickers or
+jumps while panning, and the index needs no new version.
+
+The widget (`crates/ui_gtk/src/map_view.rs`) is meant for the card's larger map (#133)
+and a Places map as well:
+
+- The outlines are drawn into tiles of 256 pixels at the exact zoom and the screen's scale,
+  with cairo, on three threads of their own (`map_view/tiles.rs`). A frame places the
+  tiles in view; those of the zoom shown before stand in, scaled, until the new ones are
+  drawn. A thread skips the tiles of a zoom no longer shown.
+- Each name and each dot is drawn once into a picture at the screen's scale and kept for
+  the views that follow: its letters and their halo would otherwise cost each frame
+  several milliseconds, more under the frosted panels, which blur what is under them.
+- The towns are filed by the zoom they show from and by square of the map, so a frame
+  reads only those near the view.
+
+Measured on Juniperus with the ignored test `panning_the_map_frame_times` (release, the
+real map and index, a headless GNOME Shell at 120 Hz on the GPU, through
+`tools/isolated`), two runs, power-saver profile on AC, load average 1.7 and 2.6 from the
+maintainer's desktop:
+
+| | Result |
+|---|---|
+| Opening, first paint | 24–31 ms (once 45 ms); 127–178 ms the first time with an empty shader cache, 28 ms with Mesa's cache warm |
+| The tiles in view drawn, from opening on the world | 37–55 ms |
+| Panning at 1,250 px/s, 120 m a pixel | 107–120 fps, paint 1.8–3.3 ms on average |
+| 538 m a pixel | 93–120 fps |
+| 2.2 km a pixel | 94–120 fps, paint 1.8–5.1 ms |
+| 9 km a pixel | 105–120 fps |
+| The whole world | 116–120 fps |
+
+Each second is counted on its own; the 0.3 s after the zoom changes to 120 m, while its
+tiles and names are drawn, ran at 81–84 fps. Under a load average of 4 to 5 the slowest
+second at 2.2 km fell to 83 fps.
+
+`--profile` gives `place dialog: opened after`, `place map: a tile drawn in`, `place map:
+the tiles in view drawn … after they were asked for`, `map: outlines read in` and `map: N
+towns and N names of areas given their zooms in`, no name.
+
+### Known limits of the map
+
+- Natural Earth's 1:10m outlines are rough close up: a shore is right to one or two
+  kilometres, a lake a polygon of a few dozen points. The position stored is exact; the
+  drawing is not.
+- The map does not wrap at 180°: the view's middle stops there, with plain water beyond.
+- Names of countries, regions and lakes are Natural Earth's, in English; regions are its
+  own (French departments, for example), not always the index's.
+
 ## The world's outline
 
 Issue #133. Among a picture's facts (the hover card and the viewer's inspector), under
@@ -293,6 +406,8 @@ it all the same.
 
 ## Packaging
 
-The `.deb` installs `places/places.bin` as `/usr/share/glister/places.bin`, with the
-notice above in `/usr/share/doc/glister/NOTICE` (`docs/packaging.md`). The build does not
-download: `cargo xtask fetch-places` runs beforehand.
+The `.deb` installs `places/places.bin` as `/usr/share/glister/places.bin` and
+`places/map.bin` as `/usr/share/glister/map.bin`, with the notices above in
+`/usr/share/doc/glister/NOTICE` (`docs/packaging.md`). The build does not download:
+`cargo xtask fetch-places` and `cargo xtask fetch-map` run beforehand, and
+`tools/build-deb` stops when either file is missing.

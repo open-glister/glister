@@ -77,10 +77,11 @@ jobs:
           tool: cargo-deb
 
       # Pinned downloads, each checked against its SHA-256.
-      - name: Fetch the models and the place index
+      - name: Fetch the models, the place index and the map
         run: |
           cargo xtask fetch-models
           cargo xtask fetch-places
+          cargo xtask fetch-map
 
       - name: Build the .deb
         run: tools/build-deb
@@ -154,6 +155,7 @@ jobs:
           test -f /usr/share/applications/io.github.open_glister.glister.desktop
           test -f /usr/share/icons/hicolor/scalable/apps/io.github.open_glister.glister.svg
           test -f /usr/share/glister/places.bin
+          test -f /usr/share/glister/map.bin
           ls /usr/share/glister/models/*.onnx
           if ldd /usr/bin/glister /usr/bin/glister-faces-worker /usr/bin/glister-themes-worker | grep 'not found'; then
             exit 1

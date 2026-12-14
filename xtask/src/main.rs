@@ -16,12 +16,15 @@
 //!   build the place index `places/places.bin`.
 //! - `fetch-outline` — download the pinned Natural Earth land files into
 //!   `places/` and write the outlines built into `glister-places`.
+//! - `fetch-map` — download the pinned Natural Earth files the map draws
+//!   into `places/` and pack them into `places/map.bin`.
 //! - `crate-notices FILE` — write the licences and notices of the Rust
 //!   crates built into the executables, for the package.
 
 mod crate_notices;
 #[cfg(test)]
 mod end_to_end;
+mod fetch_map;
 mod fetch_models;
 mod fetch_outline;
 mod fetch_places;
@@ -51,6 +54,8 @@ Commands:
   fetch-outline  Download the Natural Earth land files (places/), checking
                  their SHA-256, and write the outlines that
                  glister-places is built with (already in the repository)
+  fetch-map      Download the Natural Earth files the map draws (places/),
+                 checking their SHA-256, and pack them into places/map.bin
   crate-notices FILE
                  Write the licences and notices of the Rust crates built
                  into the executables to FILE, for the package";
@@ -68,6 +73,7 @@ fn main() -> ExitCode {
         "fetch-models" if rest.is_empty() => fetch_models::run(),
         "fetch-places" if rest.is_empty() => fetch_places::run(),
         "fetch-outline" if rest.is_empty() => fetch_outline::run(),
+        "fetch-map" if rest.is_empty() => fetch_map::run(),
         "crate-notices" => crate_notices::run(rest),
         "-h" | "--help" | "help" => {
             println!("{USAGE}");

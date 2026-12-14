@@ -3,7 +3,8 @@
 
 //! Place names (`docs/places.md`): the place index, read once, and the
 //! `Namer`, which names the located items' places in the background. A
-//! place set by hand is named at once (`name_now`).
+//! place set by hand is named at once (`name_now`). Also what the map
+//! draws (`atlas`), read from the file beside the index.
 //!
 //! The index is a file, `/usr/share/glister/places.bin` beside the face
 //! models unless `--places` names another. Without it, places are simply
@@ -20,7 +21,11 @@ use std::{
 };
 
 use glister_library_store::{LibraryStore, StoreResult};
-use glister_places::Places;
+use glister_places::{
+    Places,
+    map::{Names, Outlines},
+};
+use glister_ui_gtk::source::Atlas;
 use sha2::{Digest, Sha256};
 
 use crate::library::{Library, Rerun};
@@ -59,6 +64,47 @@ pub(crate) fn load(path: &Path) -> Option<(Arc<Places>, String)> {
             None
         }
     }
+}
+
+/// Where the map's file is: beside the place index, under the name
+/// `map.bin` (`/usr/share/glister/map.bin`).
+pub(crate) fn map_beside(index: &Path) -> std::path::PathBuf {
+    index.with_file_name("map.bin")
+}
+
+/// What the map draws (`docs/places.md`): the outlines of the file at
+/// `map`, and the towns of `index` with the names of areas, each with the
+/// zoom it shows from. Either is absent without its file, said in one
+/// line for the map's.
+pub(crate) fn atlas(map: &Path, index: Option<Arc<Places>>) -> Atlas {
+    let started = Instant::now();
+    let outlines = match Outlines::load(map) {
+        Ok(outlines) => {
+            glister_profiler::profile!(
+                "map: outlines read in {:.1}ms",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            Some(Arc::new(outlines))
+        }
+        Err(error) => {
+            eprintln!("glister: no map: {}: {error}", map.display());
+            None
+        }
+    };
+    let started = Instant::now();
+    let labels = outlines
+        .as_ref()
+        .map_or(&[][..], |outlines| outlines.labels());
+    let names = index.map(|index| Arc::new(Names::new(index, labels)));
+    if let Some(names) = &names {
+        glister_profiler::profile!(
+            "map: {} towns and {} names of areas given their zooms in {:.1}ms",
+            names.places().len(),
+            labels.len(),
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+    Atlas { outlines, names }
 }
 
 /// Names the places of the located items not named yet, a batch per
