@@ -623,28 +623,30 @@ mod imp {
             });
             view.add_controller(menu_click);
 
-            let weak = view.downgrade();
-            let keys = shortcuts::controller(Scope::Timeline, move |command| {
-                let Some(view) = weak.upgrade() else {
-                    return false;
-                };
-                if let Command::Extend(step) = command {
-                    return view.extend_selection(step);
-                }
-                let state = view.imp().state.borrow();
-                let Some(index) = state.hovered.or(state.current) else {
-                    return false;
-                };
-                drop(state);
-                match command {
-                    Command::Open => view.activate_item(index),
-                    Command::ContextMenu => view.menu_on(index),
-                    // The window's and the viewer's own.
-                    _ => return false,
-                }
-                true
-            });
-            view.add_controller(keys);
+            for scope in [Scope::Timeline, Scope::Menu] {
+                let weak = view.downgrade();
+                let keys = shortcuts::controller(scope, move |command| {
+                    let Some(view) = weak.upgrade() else {
+                        return false;
+                    };
+                    if let Command::Extend(step) = command {
+                        return view.extend_selection(step);
+                    }
+                    let state = view.imp().state.borrow();
+                    let Some(index) = state.hovered.or(state.current) else {
+                        return false;
+                    };
+                    drop(state);
+                    match command {
+                        Command::Open => view.activate_item(index),
+                        Command::ContextMenu => view.menu_on(index),
+                        // The window's and the viewer's own.
+                        _ => return false,
+                    }
+                    true
+                });
+                view.add_controller(keys);
+            }
         }
 
         fn dispose(&self) {

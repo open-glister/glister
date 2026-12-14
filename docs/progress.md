@@ -2771,6 +2771,14 @@
   without a gap. Tested on a synthetic camera clip (MJPEG, `lpcm` at 96 kHz); not on the
   issue's own clip. The Heavy videos re-encode gate compares packets the same way and likely
   refuses such clips too: filed separately.
+- 2026-12-14: the sidebar's albums, tags and album folders have a menu (#138), on a
+  secondary click or the menu key: "Move to" each folder they can go into, "Move to the
+  top", and "Delete…"; an album folder offers "Rename…" and "Ungroup", which puts its albums
+  back at the top. The moves are the drags' own, so undo and the status line come with them.
+  The menu key opens the menu of the focused row in the sidebar and of the picture in a
+  timeline (shortcut scope `Menu`). Album folder rows take the keyboard focus, and Delete
+  on one does nothing rather than trash the selected pictures. Reviewed by gpt-6.3-astra
+  (low): both findings fixed (Delete on a folder row, `_` read as a mnemonic in names).
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

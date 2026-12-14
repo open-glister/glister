@@ -120,7 +120,7 @@ use crate::{
     settings_window::{SettingsWindow, Tab},
     share::{Desktop, Share, Sharing},
     shortcuts::{self, Command, Scope},
-    sidebar::{Destination, DropPlace, Folder, Sidebar},
+    sidebar::{Destination, DropPlace, Folder, RowChoice, Sidebar},
     source::{
         Album, AlbumId, Colours, Crop, DeletedTag, Event, EventId, GridLabels, HeavyKind,
         ImportFrom, ItemId, LibraryChange, LibrarySource, LocalFuture, MediaKind, PlaceMap,
@@ -1634,6 +1634,32 @@ impl Navigation {
         self.place_albums(places, what, Some(folder));
     }
 
+    /// Edits the name of the albums' folder `folder` in its row: the name
+    /// typed renames it.
+    fn name_album_folder(self: &Rc<Self>, folder: String) {
+        let window = Rc::downgrade(self);
+        self.sidebar
+            .name_folder(&Folder::Albums(folder.clone()), move |name| {
+                if let Some(navigation) = window.upgrade() {
+                    navigation.rename_album_folder(&folder, name);
+                }
+            });
+    }
+
+    /// The albums of the folder `folder` go back to the top, one action
+    /// to undo; the folder goes with them.
+    fn ungroup_album_folder(self: &Rc<Self>, folder: &str) {
+        let places = self
+            .albums
+            .borrow()
+            .iter()
+            .filter(|known| known.folder.as_deref() == Some(folder))
+            .map(|known| (known.id, None))
+            .collect();
+        let what = format!("ungrouped the folder “{folder}”");
+        self.place_albums(places, what, None);
+    }
+
     /// The albums' folder `folder` takes the `name` typed in its row: its
     /// albums go in the folder of that name, one action to undo.
     fn rename_album_folder(self: &Rc<Self>, folder: &str, name: String) {
@@ -1688,17 +1714,9 @@ impl Navigation {
             let (read, navigation) = (navigation.read_albums(), Rc::downgrade(navigation));
             glib::spawn_future_local(async move {
                 read.await;
-                let (Some(navigation), Some(folder)) = (navigation.upgrade(), new) else {
-                    return;
-                };
-                let window = Rc::downgrade(&navigation);
-                navigation
-                    .sidebar
-                    .name_folder(&Folder::Albums(folder.clone()), move |name| {
-                        if let Some(navigation) = window.upgrade() {
-                            navigation.rename_album_folder(&folder, name);
-                        }
-                    });
+                if let (Some(navigation), Some(folder)) = (navigation.upgrade(), new) {
+                    navigation.name_album_folder(folder);
+                }
             });
         });
     }
@@ -2911,6 +2929,8 @@ impl Navigation {
                     self.delete_tag(tag);
                     true
                 }
+                // An album folder is ungrouped from its menu.
+                _ if self.sidebar.folder_focused() => true,
                 _ => {
                     self.selection.activate(Action::MoveToTrash)
                         || self.selection.activate(Action::DeleteForGood)
@@ -4488,12 +4508,14 @@ pub fn build_with(
         }
     });
     let weak = Rc::downgrade(&navigation);
-    sidebar.connect_delete(move |destination| {
+    sidebar.connect_chosen(move |choice| {
         if let Some(navigation) = weak.upgrade() {
-            match destination {
-                Destination::Album(album) => navigation.delete_album(album),
-                Destination::Tag(tag) => navigation.delete_tag(tag),
-                _ => {}
+            match choice {
+                RowChoice::Delete(Destination::Album(album)) => navigation.delete_album(album),
+                RowChoice::Delete(Destination::Tag(tag)) => navigation.delete_tag(tag),
+                RowChoice::Delete(_) => {}
+                RowChoice::Rename(folder) => navigation.name_album_folder(folder),
+                RowChoice::Ungroup(folder) => navigation.ungroup_album_folder(&folder),
             }
         }
     });

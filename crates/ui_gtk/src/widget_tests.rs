@@ -6748,6 +6748,7 @@ fn the_shortcuts_listed_are_exactly_the_ones_registered() {
     let (window, root) = people_window(Rc::new(FakePeople::new(&items)));
     let mut timelines = 0;
     let mut viewers = 0;
+    let mut sidebars = 0;
     for widget in descendants::<gtk::Widget>(&root) {
         let own = own_shortcuts(&widget);
         if own.is_empty() {
@@ -6761,7 +6762,14 @@ fn the_shortcuts_listed_are_exactly_the_ones_registered() {
             );
         } else if widget.is::<TimelineView>() {
             timelines += 1;
-            assert_eq!(registered, table_triggers(&[Scope::Timeline]));
+            assert_eq!(registered, table_triggers(&[Scope::Timeline, Scope::Menu]));
+        } else if widget
+            .downcast_ref::<gtk::ListBox>()
+            .is_some_and(|list| list.has_css_class("sidebar-list"))
+        {
+            // The menu of the row with the focus.
+            sidebars += 1;
+            assert_eq!(registered, table_triggers(&[Scope::Menu]));
         } else if widget.is::<crate::glass::GlassFrame>() {
             viewers += 1;
             assert_eq!(registered, table_triggers(&[Scope::Viewer]));
@@ -6785,6 +6793,7 @@ fn the_shortcuts_listed_are_exactly_the_ones_registered() {
     // import; one viewer.
     assert_eq!(timelines, 4);
     assert_eq!(viewers, 1);
+    assert_eq!(sidebars, 1);
 
     // The window's keys come before the widget with the focus, except
     // Esc, which an open menu takes first.

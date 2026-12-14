@@ -3,8 +3,9 @@
 
 //! Folders in the sidebar: albums and tags dragged on each other, into a
 //! folder made at once and named in its row, and out of it, and an album
-//! or a tag deleted from its row. Files dropped on an album or a tag in a
-//! folder, and those dropped among them on no row.
+//! or a tag deleted from its row. The same moves from the rows' menus, and
+//! an album folder renamed or ungrouped from its own. Files dropped on an
+//! album or a tag in a folder, and those dropped among them on no row.
 
 use std::{path::PathBuf, rc::Rc, time::Duration};
 
@@ -13,7 +14,7 @@ use gtk::{gdk, glib, prelude::*};
 use super::{
     SmallLibrary, descendants, dialog_button, drop_on_sidebar_row, header_button, header_title,
     imported_item, items_without_favourites, label_shown, label_starting, pill_button, pill_says,
-    press_shortcut, run_for, sidebar_tags, small_window,
+    press_own_shortcut, press_shortcut, run_for, sidebar_tags, small_window,
 };
 use crate::source::{FolderScan, ItemId, LibraryChange, LocalDateTime, MediaKind, ScannedFile};
 
@@ -180,6 +181,151 @@ fn delete_from_menu(root: &gtk::Widget, name: &str) {
     WidgetExt::activate_action(&row, "row.delete", None).expect("delete");
     menu.popdown();
     run_for(Duration::from_millis(100));
+}
+
+/// Opens the menu of the sidebar's row showing `name` from the keyboard,
+/// the row given the focus: its entries, those of its submenu included,
+/// sorted, and the row.
+fn menu_by_key(root: &gtk::Widget, name: &str) -> (Vec<String>, gtk::ListBoxRow) {
+    let row = sidebar_row(root, name);
+    assert!(row.grab_focus());
+    assert!(press_own_shortcut(
+        sidebar_list(root).upcast_ref(),
+        "Menu|<Shift>F10"
+    ));
+    run_for(Duration::from_millis(50));
+    let menu = descendants::<gtk::PopoverMenu>(row.upcast_ref())
+        .into_iter()
+        .find(|menu| menu.is_visible())
+        .expect("the row's menu");
+    let mut entries: Vec<String> = descendants::<gtk::Label>(menu.upcast_ref())
+        .into_iter()
+        .map(|label| label.label().to_string())
+        .filter(|label| !label.is_empty())
+        .collect();
+    entries.sort();
+    entries.dedup();
+    (entries, row)
+}
+
+/// Chooses the entry of the open menu of `row` whose action is `action`,
+/// with `target`, as a click on it does: the menu closes.
+fn choose(row: &gtk::ListBoxRow, action: &str, target: Option<&glib::Variant>) {
+    WidgetExt::activate_action(row, action, target).expect("the entry's action");
+    for menu in descendants::<gtk::PopoverMenu>(row.upcast_ref()) {
+        menu.popdown();
+    }
+    run_for(Duration::from_millis(100));
+}
+
+#[gtk::test]
+fn albums_and_tags_move_from_their_menus_and_an_album_folder_is_renamed_or_ungrouped() {
+    let library = SmallLibrary::new(items_without_favourites(20));
+    let alps = library.albums.create("Alps".to_owned(), Vec::new());
+    let rome = library.albums.create("Rome".to_owned(), Vec::new());
+    let zoo = library.albums.create("Zoo".to_owned(), Vec::new());
+    library.tags.create("Paris", None, &[]).expect("Paris");
+    library.tags.create("Lyon", None, &[]).expect("Lyon");
+    library.tags.create("Other", None, &[]).expect("Other");
+    let library = Rc::new(library);
+    let (window, root) = small_window(Rc::clone(&library));
+    let view = super::shown_timeline(&root);
+    super::click(&view, 0, super::NONE);
+    assert!(drag_row(&root, "Rome", "Alps"));
+    name_new_folder(&root, "New folder", "Trips");
+    assert_eq!(
+        sidebar_album_tree(&root),
+        ["Trips/", "  Alps", "  Rome", "Zoo"]
+    );
+    let trips = Some("Trips".to_owned());
+
+    // An album at the top moves into a folder; nothing moves it to the top.
+    let (entries, row) = menu_by_key(&root, "Zoo");
+    assert_eq!(entries, ["Delete…", "Move to folder", "Trips"]);
+    choose(&row, "row.move-into", Some(&0u32.to_variant()));
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::PlaceAlbums(vec![(zoo, trips.clone())]))
+    );
+    assert_eq!(
+        sidebar_album_tree(&root),
+        ["Trips/", "  Alps", "  Rome", "  Zoo"]
+    );
+    // In it, the album is offered no folder but the top.
+    let (entries, row) = menu_by_key(&root, "Zoo");
+    assert_eq!(entries, ["Delete…", "Move to the top"]);
+    choose(&row, "row.move-top", None);
+    assert_eq!(
+        sidebar_album_tree(&root),
+        ["Trips/", "  Alps", "  Rome", "Zoo"]
+    );
+
+    // The folder's own menu renames it in its row, one change to undo.
+    let (entries, row) = menu_by_key(&root, "Trips");
+    assert_eq!(entries, ["Rename…", "Ungroup"]);
+    choose(&row, "row.rename", None);
+    name_new_folder(&root, "Trips", "Journeys");
+    let journeys = Some("Journeys".to_owned());
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::PlaceAlbums(vec![
+            (alps, journeys.clone()),
+            (rome, journeys.clone())
+        ]))
+    );
+    assert_eq!(
+        sidebar_album_tree(&root),
+        ["Journeys/", "  Alps", "  Rome", "Zoo"]
+    );
+    // Delete on its row is not about the pictures selected.
+    let changes = library.changes.borrow().len();
+    assert!(sidebar_row(&root, "Journeys").grab_focus());
+    assert!(press_shortcut(&window, "Delete"));
+    run_for(Duration::from_millis(100));
+    assert_eq!(library.changes.borrow().len(), changes);
+    // Ungrouped, its albums go back to the top and it goes; undone, it
+    // is back with them.
+    let (_, row) = menu_by_key(&root, "Journeys");
+    choose(&row, "row.ungroup", None);
+    assert_eq!(
+        library.changes.borrow().last(),
+        Some(&LibraryChange::PlaceAlbums(vec![
+            (alps, None),
+            (rome, None)
+        ]))
+    );
+    assert_eq!(sidebar_album_tree(&root), ["Alps", "Rome", "Zoo"]);
+    assert!(press_shortcut(&window, "<Control>z"));
+    run_for(Duration::from_millis(100));
+    assert_eq!(
+        sidebar_album_tree(&root),
+        ["Journeys/", "  Alps", "  Rome", "Zoo"]
+    );
+
+    // A tag moves into a tag with tags under it, named by its path, and
+    // back to the top. A folder is not offered itself, nor a tag under it.
+    assert!(drag_row(&root, "Lyon", "Paris"));
+    name_new_folder(&root, "New folder", "Places");
+    let (entries, _) = menu_by_key(&root, "Places");
+    assert_eq!(entries, ["Delete…"]);
+    let (entries, row) = menu_by_key(&root, "Other");
+    assert_eq!(entries, ["Delete…", "Move to folder", "Places"]);
+    choose(&row, "row.move-into", Some(&0u32.to_variant()));
+    assert_eq!(
+        sidebar_tags(&root),
+        [
+            ("Places".to_owned(), 0),
+            ("Lyon".to_owned(), 14),
+            ("Other".to_owned(), 14),
+            ("Paris".to_owned(), 14),
+        ]
+    );
+    let (entries, row) = menu_by_key(&root, "Other");
+    assert_eq!(entries, ["Delete…", "Move to the top"]);
+    choose(&row, "row.move-top", None);
+    assert_eq!(sidebar_tags(&root)[0], ("Other".to_owned(), 0));
+    window.close();
+    run_for(Duration::from_millis(50));
 }
 
 #[gtk::test]

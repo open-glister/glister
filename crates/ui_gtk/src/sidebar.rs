@@ -28,8 +28,12 @@
 //! leads nowhere; a tag folder is a tag with tags under it. Folders are
 //! always open, as the tag tree is. A new folder is named in its row
 //! ([`Sidebar::name_folder`]): a field in place of its name.
-//! A secondary click on an album or a tag offers to delete it, as Delete
-//! does on the row with the focus ([`Sidebar::focused`]).
+//! The same moves are in the menu of an album or a tag (a secondary click,
+//! or Menu or Shift+F10 on the row with the focus): into a folder of its
+//! kind, or back to the top. Its menu also deletes it, as Delete does on
+//! the row with the focus ([`Sidebar::focused`]). An album folder's menu
+//! renames it, or ungroups it: its albums go back to the top
+//! ([`Sidebar::connect_chosen`]).
 
 use std::{
     cell::{Cell, RefCell},
@@ -41,6 +45,7 @@ use gtk::{gdk, gio, glib, prelude::*};
 
 use crate::{
     device_source::{Device, DeviceId, DeviceKind},
+    shortcuts::{self, Scope},
     source::{Album, AlbumId, Tag, TagId},
 };
 
@@ -70,6 +75,28 @@ pub enum DropPlace {
     AlbumFolder(String),
     /// On its section's heading, or on "New album": the top.
     Top,
+}
+
+/// What a row's menu asks for, but a move ([`Sidebar::connect_moved`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowChoice {
+    /// Delete the album or the tag.
+    Delete(Destination),
+    /// Rename the albums' folder of this name, in its row.
+    Rename(String),
+    /// Put the albums of the folder of this name back at the top.
+    Ungroup(String),
+}
+
+impl RowChoice {
+    /// Its entry in the menu, and the name of the entry's action.
+    fn entry(&self) -> (&'static str, &'static str) {
+        match self {
+            RowChoice::Delete(_) => ("Delete…", "delete"),
+            RowChoice::Rename(_) => ("Rename…", "rename"),
+            RowChoice::Ungroup(_) => ("Ungroup", "ungroup"),
+        }
+    }
 }
 
 /// A folder of the sidebar.
@@ -157,8 +184,8 @@ type Dropped = Box<dyn Fn(Destination, &gdk::FileList)>;
 /// dropped.
 type Moved = Box<dyn Fn(Destination, DropPlace)>;
 
-/// Told the album or the tag to delete.
-type Deleted = Box<dyn Fn(Destination)>;
+/// Told what a row's menu asks for.
+type Chosen = Box<dyn Fn(RowChoice)>;
 
 /// The rows that lead somewhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,13 +254,15 @@ pub struct Sidebar {
     dropped: Rc<RefCell<Option<Dropped>>>,
     /// Told the album or the tag dragged, and where it was dropped.
     moved: Rc<RefCell<Option<Moved>>>,
-    /// Told the album or the tag to delete, from its menu.
-    delete: Rc<RefCell<Option<Deleted>>>,
+    /// Told what a row's menu asks for.
+    chosen: Rc<RefCell<Option<Chosen>>>,
     /// One row per album, by name, above "New album": each folder's after
     /// the folder's own row.
     albums: Rc<RefCell<Vec<(AlbumId, gtk::ListBoxRow)>>>,
     /// One row per album folder, by name.
-    album_folders: RefCell<Vec<(String, gtk::ListBoxRow)>>,
+    album_folders: Rc<RefCell<Vec<(String, gtk::ListBoxRow)>>>,
+    /// The albums and the tags listed, as given: what their menus offer.
+    listed: Rc<RefCell<Listed>>,
     /// "Albums": the albums and the tags come after it.
     albums_heading: gtk::ListBoxRow,
     new_album: Row,
@@ -331,9 +360,10 @@ impl Sidebar {
             eject: Rc::default(),
             dropped: Rc::default(),
             moved: Rc::default(),
-            delete: Rc::default(),
+            chosen: Rc::default(),
             albums: Rc::default(),
-            album_folders: RefCell::default(),
+            album_folders: Rc::default(),
+            listed: Rc::default(),
             albums_heading,
             new_album,
             tags: Rc::default(),
@@ -348,7 +378,7 @@ impl Sidebar {
         let tag = DraggedTag::static_type();
         sidebar.take_drops(&tags_heading, None, tag, DropPlace::Top);
         sidebar.drags_rows();
-        sidebar.offers_delete();
+        sidebar.offers_menus();
         sidebar
     }
 
@@ -375,8 +405,6 @@ impl Sidebar {
                     row.add_css_class("sidebar-folder");
                     row.set_activatable(false);
                     row.set_selectable(false);
-                    // Not the row, but the field its name is edited in.
-                    row.set_focusable(false);
                     self.take_drops(
                         &row,
                         None,
@@ -409,6 +437,7 @@ impl Sidebar {
         }
         self.albums.replace(rows);
         self.album_folders.replace(folders);
+        self.listed.borrow_mut().albums = albums.to_vec();
     }
 
     /// Takes `row` out of the list, without the menu it may hold.
@@ -608,13 +637,22 @@ impl Sidebar {
         self.list.add_controller(source);
     }
 
-    /// A secondary click on the row of an album or a tag opens a menu
-    /// offering to delete it: one controller on the list.
-    fn offers_delete(&self) {
+    /// The menu of an album, a tag or an album folder opens on a secondary
+    /// click on its row, where the click was, or on Menu or Shift+F10 on
+    /// the row with the focus, under it: one controller of each on the
+    /// list.
+    fn offers_menus(&self) {
+        let menus = RowMenus {
+            albums: Rc::clone(&self.albums),
+            album_folders: Rc::clone(&self.album_folders),
+            tags: Rc::clone(&self.tags),
+            listed: Rc::clone(&self.listed),
+            moved: Rc::clone(&self.moved),
+            chosen: Rc::clone(&self.chosen),
+        };
         let click = gtk::GestureClick::new();
         click.set_button(gdk::BUTTON_SECONDARY);
-        let (list, leads_to) = (self.list.downgrade(), self.album_or_tag());
-        let delete = Rc::clone(&self.delete);
+        let (list, clicked) = (self.list.downgrade(), menus.clone());
         click.connect_pressed(move |gesture, _, x, y| {
             let Some(list) = list.upgrade() else {
                 return;
@@ -622,44 +660,25 @@ impl Sidebar {
             let Some(row) = list.row_at_y(y as i32) else {
                 return;
             };
-            let Some(destination) = leads_to(&row) else {
-                return;
-            };
-            gesture.set_state(gtk::EventSequenceState::Claimed);
-            let action = gio::SimpleAction::new("delete", None);
-            let delete = Rc::clone(&delete);
-            action.connect_activate(move |_, _| {
-                if let Some(delete) = delete.borrow().as_ref() {
-                    delete(destination);
-                }
-            });
-            let actions = gio::SimpleActionGroup::new();
-            actions.add_action(&action);
-            row.insert_action_group("row", Some(&actions));
-            let menu = gio::Menu::new();
-            menu.append(Some("Delete…"), Some("row.delete"));
-            let popover = gtk::PopoverMenu::from_model(Some(&menu));
-            popover.set_has_arrow(false);
-            popover.set_halign(gtk::Align::Start);
             // Where the click was, in the row.
             let point = list
                 .compute_point(&row, &gtk::graphene::Point::new(x as f32, y as f32))
                 .unwrap_or_default();
-            popover.set_pointing_to(Some(&gdk::Rectangle::new(
-                point.x() as i32,
-                point.y() as i32,
-                1,
-                1,
-            )));
-            popover.set_parent(&row);
-            popover.connect_closed(|popover| {
-                let popover = popover.clone();
-                // After GTK is done closing it.
-                glib::idle_add_local_once(move || popover.unparent());
-            });
-            popover.popup();
+            let at = gdk::Rectangle::new(point.x() as i32, point.y() as i32, 1, 1);
+            if clicked.open(&row, Some(at)) {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+            }
         });
         self.list.add_controller(click);
+        let list = self.list.downgrade();
+        let keys = shortcuts::controller(Scope::Menu, move |_| {
+            let row = list.upgrade().and_then(|list| {
+                let row = list.root()?.focus().and_downcast::<gtk::ListBoxRow>()?;
+                (row.parent()? == list).then_some(row)
+            });
+            row.is_some_and(|row| menus.open(&row, None))
+        });
+        self.list.add_controller(keys);
     }
 
     /// `dropped` is told the album or the tag files from another
@@ -674,9 +693,11 @@ impl Sidebar {
         self.moved.replace(Some(Box::new(moved)));
     }
 
-    /// `delete` is told the album or the tag whose menu asks to delete it.
-    pub fn connect_delete(&self, delete: impl Fn(Destination) + 'static) {
-        self.delete.replace(Some(Box::new(delete)));
+    /// `chosen` is told what a row's menu asks for, once the menu is
+    /// closed. A move it asks for goes to [`Self::connect_moved`]'s, as
+    /// if the row had been dropped there.
+    pub fn connect_chosen(&self, chosen: impl Fn(RowChoice) + 'static) {
+        self.chosen.replace(Some(Box::new(chosen)));
     }
 
     /// The album or the tag whose row has the keyboard focus, if one has.
@@ -687,6 +708,18 @@ impl Sidebar {
             .focus()
             .and_downcast::<gtk::ListBoxRow>()?;
         self.album_or_tag()(&row)
+    }
+
+    /// Whether the row of an album folder has the keyboard focus.
+    pub fn folder_focused(&self) -> bool {
+        let focus = self.list.root().and_then(|root| root.focus());
+        let Some(row) = focus.and_downcast::<gtk::ListBoxRow>() else {
+            return false;
+        };
+        self.album_folders
+            .borrow()
+            .iter()
+            .any(|(_, known)| *known == row)
     }
 
     /// Edits the name of `folder` in its row: a field in place of the
@@ -833,6 +866,7 @@ impl Sidebar {
         }
         self.no_tags.set_visible(tags.is_empty());
         self.tags.replace(rows);
+        self.listed.borrow_mut().tags = tags.to_vec();
     }
 
     /// The row of `tag`, if listed.
@@ -1049,6 +1083,240 @@ impl Sidebar {
             None => self.list.unselect_all(),
         }
     }
+}
+
+/// The albums and the tags the sidebar lists.
+#[derive(Default)]
+struct Listed {
+    albums: Vec<Album>,
+    tags: Vec<Tag>,
+}
+
+/// What the rows' menus are made from, and whom they tell.
+#[derive(Clone)]
+struct RowMenus {
+    albums: Rc<RefCell<Vec<(AlbumId, gtk::ListBoxRow)>>>,
+    album_folders: Rc<RefCell<Vec<(String, gtk::ListBoxRow)>>>,
+    tags: Rc<RefCell<Vec<(TagId, gtk::ListBoxRow)>>>,
+    listed: Rc<RefCell<Listed>>,
+    moved: Rc<RefCell<Option<Moved>>>,
+    chosen: Rc<RefCell<Option<Chosen>>>,
+}
+
+/// What a row's menu holds.
+struct Entries {
+    /// The album or the tag it moves, if it moves one: into one of
+    /// `folders` ("Move to folder"), each with its name, or to the top if
+    /// `top` ("Move to the top").
+    moved: Option<Destination>,
+    folders: Vec<(String, DropPlace)>,
+    top: bool,
+    /// What the other entries ask for.
+    choices: Vec<RowChoice>,
+}
+
+impl RowMenus {
+    /// Opens the menu of `row`, pointing `at` that place in it, else at
+    /// the row: whether it has one.
+    fn open(&self, row: &gtk::ListBoxRow, at: Option<gdk::Rectangle>) -> bool {
+        let Some(entries) = self.entries(row) else {
+            return false;
+        };
+        let menu = gio::Menu::new();
+        let actions = gio::SimpleActionGroup::new();
+        let moves = gio::Menu::new();
+        if let Some(moved) = entries.moved
+            && !entries.folders.is_empty()
+        {
+            let folders = gio::Menu::new();
+            for (index, (name, _)) in entries.folders.iter().enumerate() {
+                // An underscore is a menu's mnemonic: doubled, it shows.
+                let entry = gio::MenuItem::new(Some(&name.replace('_', "__")), None);
+                entry.set_action_and_target_value(
+                    Some("row.move-into"),
+                    Some(&(index as u32).to_variant()),
+                );
+                folders.append_item(&entry);
+            }
+            moves.append_submenu(Some("Move to folder"), &folders);
+            let places: Vec<DropPlace> = entries
+                .folders
+                .into_iter()
+                .map(|(_, place)| place)
+                .collect();
+            let action = gio::SimpleAction::new("move-into", Some(glib::VariantTy::UINT32));
+            let told = self.moved.clone();
+            action.connect_activate(move |_, index| {
+                let place = index
+                    .and_then(|index| index.get::<u32>())
+                    .and_then(|index| places.get(index as usize));
+                if let Some(place) = place {
+                    tell_move(&told, moved, place.clone());
+                }
+            });
+            actions.add_action(&action);
+        }
+        if let Some(moved) = entries.moved
+            && entries.top
+        {
+            moves.append(Some("Move to the top"), Some("row.move-top"));
+            let action = gio::SimpleAction::new("move-top", None);
+            let told = self.moved.clone();
+            action.connect_activate(move |_, _| tell_move(&told, moved, DropPlace::Top));
+            actions.add_action(&action);
+        }
+        if moves.n_items() > 0 {
+            menu.append_section(None, &moves);
+        }
+        let others = gio::Menu::new();
+        for choice in entries.choices {
+            let (label, name) = choice.entry();
+            others.append(Some(label), Some(&format!("row.{name}")));
+            let action = gio::SimpleAction::new(name, None);
+            let told = self.chosen.clone();
+            action.connect_activate(move |_, _| {
+                let (told, choice) = (told.clone(), choice.clone());
+                // Once the menu is closed: a name edited in the row takes
+                // the focus, which the menu would take back as it closes.
+                glib::idle_add_local_once(move || {
+                    if let Some(chosen) = told.borrow().as_ref() {
+                        chosen(choice);
+                    }
+                });
+            });
+            actions.add_action(&action);
+        }
+        menu.append_section(None, &others);
+        row.insert_action_group("row", Some(&actions));
+        let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        popover.set_has_arrow(false);
+        popover.set_halign(gtk::Align::Start);
+        popover.set_pointing_to(at.as_ref());
+        popover.set_parent(row);
+        popover.connect_closed(|popover| {
+            let popover = popover.clone();
+            // After GTK is done closing it.
+            glib::idle_add_local_once(move || popover.unparent());
+        });
+        popover.popup();
+        true
+    }
+
+    /// What the menu of `row` holds, if it has one: an album's, a tag's, or
+    /// an album folder's.
+    fn entries(&self, row: &gtk::ListBoxRow) -> Option<Entries> {
+        let folder = self
+            .album_folders
+            .borrow()
+            .iter()
+            .find(|(_, known)| known == row)
+            .map(|(name, _)| name.clone());
+        if let Some(folder) = folder {
+            // A folder only holds albums: there is nothing of it to move.
+            return Some(Entries {
+                moved: None,
+                folders: Vec::new(),
+                top: false,
+                choices: vec![
+                    RowChoice::Rename(folder.clone()),
+                    RowChoice::Ungroup(folder),
+                ],
+            });
+        }
+        let listed = self.listed.borrow();
+        let album = self
+            .albums
+            .borrow()
+            .iter()
+            .find(|(_, known)| known == row)
+            .map(|(id, _)| *id);
+        if let Some(album) = album {
+            let now = listed.albums.iter().find(|known| known.id == album)?;
+            let mut folders: Vec<(String, DropPlace)> = Vec::new();
+            for folder in listed
+                .albums
+                .iter()
+                .filter_map(|known| known.folder.as_ref())
+            {
+                if Some(folder) != now.folder.as_ref()
+                    && !folders.iter().any(|(known, _)| known == folder)
+                {
+                    folders.push((folder.clone(), DropPlace::AlbumFolder(folder.clone())));
+                }
+            }
+            let destination = Destination::Album(album);
+            return Some(Entries {
+                moved: Some(destination),
+                folders,
+                top: now.folder.is_some(),
+                choices: vec![RowChoice::Delete(destination)],
+            });
+        }
+        let tag = self
+            .tags
+            .borrow()
+            .iter()
+            .find(|(_, known)| known == row)
+            .map(|(id, _)| *id)?;
+        let tags = &listed.tags;
+        let now = tags.iter().find(|known| known.id == tag)?;
+        // The tags above `id`, nearest first, as far as the tree goes.
+        let above = |id: TagId| {
+            let mut above = Vec::new();
+            let mut parent = tags.iter().find(|known| known.id == id)?.parent;
+            while let Some(next) = parent.filter(|_| above.len() < tags.len()) {
+                above.push(next);
+                parent = tags.iter().find(|known| known.id == next)?.parent;
+            }
+            Some(above)
+        };
+        let name = |id: TagId| {
+            tags.iter()
+                .find(|known| known.id == id)
+                .map(|known| &known.name)
+        };
+        // A tag with tags under it is a folder; not the tag's own, nor
+        // the tag itself or one under it.
+        let folders = tags
+            .iter()
+            .filter(|folder| {
+                folder.id != tag
+                    && Some(folder.id) != now.parent
+                    && tags.iter().any(|other| other.parent == Some(folder.id))
+            })
+            .filter_map(|folder| {
+                let mut path = above(folder.id)?;
+                if path.contains(&tag) {
+                    return None;
+                }
+                path.reverse();
+                let mut names: Vec<&str> = path
+                    .into_iter()
+                    .filter_map(|id| name(id).map(String::as_str))
+                    .collect();
+                names.push(&folder.name);
+                let place = DropPlace::Row(Destination::Tag(folder.id));
+                Some((names.join(" › "), place))
+            })
+            .collect();
+        let destination = Destination::Tag(tag);
+        Some(Entries {
+            moved: Some(destination),
+            folders,
+            top: now.parent.is_some(),
+            choices: vec![RowChoice::Delete(destination)],
+        })
+    }
+}
+
+/// Tells `told` that `moved` goes to `place`, once the menu is closed.
+fn tell_move(told: &Rc<RefCell<Option<Moved>>>, moved: Destination, place: DropPlace) {
+    let told = Rc::clone(told);
+    glib::idle_add_local_once(move || {
+        if let Some(told) = told.borrow().as_ref() {
+            told(moved, place);
+        }
+    });
 }
 
 /// `value` with thousands separated by commas, as the mockups show.

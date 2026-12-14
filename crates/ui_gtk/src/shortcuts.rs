@@ -80,6 +80,9 @@ pub enum Scope {
     WindowAfterFocus,
     /// A timeline, on the picture with the focus or under the pointer.
     Timeline,
+    /// Where a menu opens: a timeline, as [`Scope::Timeline`], or the
+    /// sidebar's row with the focus.
+    Menu,
     /// The viewer.
     Viewer,
 }
@@ -88,7 +91,8 @@ impl Command {
     pub fn scope(self) -> Scope {
         match self {
             Command::Back => Scope::WindowAfterFocus,
-            Command::Open | Command::ContextMenu | Command::Extend(_) => Scope::Timeline,
+            Command::Open | Command::Extend(_) => Scope::Timeline,
+            Command::ContextMenu => Scope::Menu,
             Command::Previous
             | Command::Next
             | Command::First
@@ -162,7 +166,7 @@ pub const SECTIONS: &[Section] = &[
             row(Command::Open, "Open the picture", &["Return", "KP_Enter"]),
             row(
                 Command::ContextMenu,
-                "The picture's menu",
+                "The menu of the picture, or of the sidebar's row",
                 &["Menu", "<Shift>F10"],
             ),
             row(
