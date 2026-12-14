@@ -38,6 +38,10 @@
 //! shrinking, largest first; "Shrink…" makes the selected ones smaller
 //! there, once confirmed in the window's card (`heavy` here).
 //!
+//! "Show pictures nearby", in a located picture's menu, opens a page of
+//! those taken near it, the distance a slider at the header's right
+//! (`nearby` here).
+//!
 //! "Hide" in the pictures' menu takes them off the timeline and the views
 //! made from it ([`crate::collection_page`]) into Hidden, where "Unhide"
 //! brings them back; search, albums and tags still show them.
@@ -84,6 +88,7 @@ mod changed;
 mod duplicates;
 mod heavy;
 mod missing;
+mod nearby;
 mod on_this_day;
 mod replace;
 mod share;
@@ -191,6 +196,8 @@ pub enum Page {
     TagSuggestions(TagId),
     /// What the header's search finds.
     Search,
+    /// The items taken near the item.
+    Nearby(ItemId),
     People,
     Person(PersonId),
     Group(GroupId),
@@ -219,7 +226,8 @@ impl Page {
             | Page::Album(_)
             | Page::Tag(_)
             | Page::TagSuggestions(_)
-            | Page::Search => "collection",
+            | Page::Search
+            | Page::Nearby(_) => "collection",
             Page::People => "people",
             Page::Person(_) => "person",
             Page::Group(_) => "group",
@@ -260,6 +268,7 @@ impl Page {
             Page::Tag(tag) => Some(Collection::Tag(tag)),
             Page::TagSuggestions(tag) => Some(Collection::TagSuggestions(tag)),
             Page::Search => Some(Collection::Search),
+            Page::Nearby(item) => Some(Collection::Nearby(item)),
             _ => None,
         }
     }
@@ -283,7 +292,7 @@ impl Page {
             Page::Album(album) => Some(Destination::Album(album)),
             Page::Tag(tag) | Page::TagSuggestions(tag) => Some(Destination::Tag(tag)),
             Page::FolderImport => Some(Destination::FolderImport),
-            Page::Import | Page::Search => None,
+            Page::Import | Page::Search | Page::Nearby(_) => None,
             Page::DeviceImport(device) => Some(Destination::Device(device)),
             Page::People | Page::Person(_) | Page::Group(_) => Some(Destination::People),
         }
@@ -503,7 +512,8 @@ impl Navigation {
                 | Page::Album(_)
                 | Page::Tag(_)
                 | Page::TagSuggestions(_)
-                | Page::Search,
+                | Page::Search
+                | Page::Nearby(_),
                 _,
             ) => self.collection_title(page),
             (Page::Duplicates, _) => {
@@ -545,6 +555,7 @@ impl Navigation {
         if let Some(collection) = collection {
             self.collection.open(collection);
             actions = self.collection.header_items(self.selection.header_items());
+            controls.extend(self.collection.view_controls());
             controls.push(self.timeline_controls.clone().upcast());
         }
         self.actions.set_items(actions);
@@ -586,6 +597,8 @@ impl Navigation {
             Page::NoDate => "No date".to_owned(),
             Page::OnThisDay => "On this day".to_owned(),
             Page::Search => "Search".to_owned(),
+            // Named after its picture's place once read.
+            Page::Nearby(_) => "Nearby".to_owned(),
             Page::HeavyPictures => "Heavy pictures".to_owned(),
             Page::HeavyVideos => "Heavy videos".to_owned(),
             Page::Missing => "Missing files".to_owned(),
@@ -736,6 +749,7 @@ impl Navigation {
                 self.show_listed(page, self.source.tag_suggestions(tag), started);
             }
             Page::Search => self.show_found(started),
+            Page::Nearby(item) => self.show_nearby(item, started),
             _ => {}
         }
     }
@@ -2980,6 +2994,11 @@ impl Navigation {
                     self.show_in_folder(&item);
                 }
             }
+            Action::ShowNearby => {
+                if let Some((_, item)) = view.single_selected() {
+                    self.go(Page::Nearby(item.id));
+                }
+            }
             Action::ShowInLibrary => {
                 if let Some((_, item)) = view.single_selected() {
                     if self.photos.select_only(item.id) {
@@ -4052,6 +4071,14 @@ pub fn build_with(
                 Page::Tag(_) => navigation.rename_tag(),
                 _ => {}
             }
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
+    navigation.collection.distance.connect_changed(move || {
+        if let Some(navigation) = weak.upgrade()
+            && let Page::Nearby(_) = navigation.current.get()
+        {
+            navigation.refresh_collection();
         }
     });
     let weak = Rc::downgrade(&navigation);

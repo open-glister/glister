@@ -3,15 +3,16 @@
 
 //! Favourites, the Trash, an event, an album, a tag, the pictures without a
 //! date, every picture by import, what a search found, what was captured
-//! on this day in earlier years, or the hidden pictures: some of the
-//! library's pictures in the timeline layout, newest first. One page serves
-//! them all, as the person page serves every person; while the collection
-//! is empty, it says how to fill it instead.
+//! on this day in earlier years, what was taken near a picture, or the
+//! hidden pictures: some of the library's pictures in the timeline layout,
+//! newest first. One page serves them all, as the person page serves every
+//! person; while the collection is empty, it says how to fill it instead.
 //!
 //! Hidden items stay out of the views made from the timeline (Favourites,
-//! an event, No date, Recently imported, On this day, Missing files), as
-//! out of the timeline; those the user asks for by name (an album, a tag, a
-//! search, a smart album) show them, and so do Hidden and the Trash.
+//! an event, No date, Recently imported, On this day, Nearby, Missing
+//! files), as out of the timeline; those the user asks for by name (an
+//! album, a tag, a search, a smart album) show them, and so do Hidden and
+//! the Trash.
 //!
 //! "No date" and "Recently imported" gather their pictures by import,
 //! newest import first, so a scanned set is selected with a click on its
@@ -31,6 +32,8 @@
 //! Rename, the Trash's, Empty Trash, and the search's, Save as smart
 //! album, sit in the header after the selection's
 //! ([`CollectionPage::header_items`]); the main window does what they ask.
+//! Nearby's distance is a view control at the header's right
+//! ([`CollectionPage::view_controls`]).
 
 use std::rc::Rc;
 
@@ -39,6 +42,7 @@ use gtk::prelude::*;
 use crate::{
     header_actions::{HeaderItem, fitting_icon_button, icon_button, linked},
     layout::Grouping,
+    nearby::DistanceSlider,
     source::{LibrarySource, MediaKind, TimelineItem},
     timeline_view::TimelineView,
 };
@@ -76,6 +80,8 @@ pub enum Collection {
     Search,
     /// The items captured on today's month and day in earlier years.
     OnThisDay,
+    /// The items taken within the distance chosen of where the item was.
+    Nearby(crate::source::ItemId),
     /// The items the user hid.
     Hidden,
 }
@@ -99,6 +105,7 @@ impl Collection {
             Collection::RecentlyImported => "recently imported",
             Collection::Search => "search",
             Collection::OnThisDay => "on this day",
+            Collection::Nearby(_) => "nearby",
             Collection::Hidden => "hidden",
         }
     }
@@ -118,6 +125,7 @@ impl Collection {
             | Collection::Search
             | Collection::Missing
             | Collection::OnThisDay
+            | Collection::Nearby(_)
             | Collection::Hidden => Grouping::Month,
         }
     }
@@ -150,7 +158,8 @@ impl Collection {
             | Collection::Missing
             | Collection::HeavyPictures
             | Collection::HeavyVideos
-            | Collection::OnThisDay => None,
+            | Collection::OnThisDay
+            | Collection::Nearby(_) => None,
         }
     }
 }
@@ -187,6 +196,8 @@ pub struct CollectionPage {
     pub empty_trash: gtk::Button,
     /// Saves the search shown as a smart album.
     pub save_search: gtk::Button,
+    /// How far from its picture Nearby looks.
+    pub distance: DistanceSlider,
     shown: std::cell::Cell<Option<Collection>>,
     suggestions_on: std::cell::Cell<bool>,
 }
@@ -244,6 +255,7 @@ impl CollectionPage {
             },
             empty_trash: destructive_button(None, "Empty Trash…"),
             save_search: gtk::Button::with_label("Save as smart album…"),
+            distance: DistanceSlider::new(),
             shown: std::cell::Cell::new(None),
             suggestions_on: std::cell::Cell::new(false),
         }
@@ -334,6 +346,10 @@ impl CollectionPage {
                     "Nothing from this day",
                     "Photos and videos captured on this day in earlier years appear here.",
                 ),
+                Some(Collection::Nearby(_)) => (
+                    "Nothing nearby",
+                    "Photos and videos taken within the distance chosen above appear here.",
+                ),
                 Some(Collection::Hidden) => (
                     "Nothing is hidden",
                     "Hide screenshots, receipts and the like to keep them off the timeline: \
@@ -375,6 +391,13 @@ impl CollectionPage {
     /// they are off ([`Self::header_items`]).
     pub fn set_suggestions_enabled(&self, on: bool) {
         self.suggestions_on.set(on);
+    }
+
+    /// The page's own view controls, for the header's right, before the
+    /// thumbnails': Nearby's distance.
+    pub fn view_controls(&self) -> Option<gtk::Widget> {
+        matches!(self.shown.get(), Some(Collection::Nearby(_)))
+            .then(|| self.distance.widget.clone().upcast())
     }
 
     /// The page's actions, for the header: `selection`'s, then an event's,

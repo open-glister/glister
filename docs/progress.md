@@ -2821,6 +2821,26 @@
   apart (one name, region and country), the largest is listed. The first search, which
   sorts, 28–29 ms against 30–31 ms before (battery, power-saver).
   Reviewed by gpt-6.3-astra (low): no findings.
+- 2026-12-14: "Show pictures nearby" (#135, the maintainer's simpler design of the same day:
+  no Places page, no links in the inspector, no sidebar row). In the menu of one located
+  picture that is neither hidden nor in the Trash, it opens a page in the timeline layout of
+  the pictures taken near it, the picture among them and hidden ones left out, titled "Near
+  <place>" (or "Nearby" when its place has no name); Esc and the back button go back. A
+  slider among the header's view controls, before the thumbnails', sets the distance in ten
+  steps from 100 m to 100 km, 1 km at first, its value shown beside it; it keeps its choice
+  while Glister runs. The store finds the items in one query (`LibraryStore::items_near`): a
+  box of latitudes and longitudes in SQL (every longitude when a pole is within reach,
+  wrapped across the antimeridian), then the great-circle distance. The timeline now says
+  which items are located, read again after a place is set or restored. Measured (release,
+  52,000 synthetic items, battery, `power-saver`, load average 4 from the desktop: not budget
+  numbers): 4.4 ms for 100 m to 100 km, 11.5 ms when every located item (46,278) is within
+  the distance. In the 50,000-item demo (release, Xvfb's software rendering, same power
+  state), the page holds its pictures 4.8 to 7.1 ms after the menu entry or the slider
+  (landmark `nearby: … shown`); its first paint, 73 to 212 ms, is Xvfb's painting, as the
+  collection switch's own landmark in the same runs (167 and 220 ms). Not measured: the page
+  on the maintainer's library or on a real session.
+  Reviewed by gpt-6.3-astra (low): one finding declined (a failed query leaves the
+  previous distance's pictures shown, its error told).
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

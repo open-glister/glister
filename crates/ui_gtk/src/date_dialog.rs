@@ -489,6 +489,7 @@ mod tests {
             favourite: false,
             hidden: false,
             dated: true,
+            located: false,
             import: crate::source::ImportBatch(0),
             replaced: false,
         }

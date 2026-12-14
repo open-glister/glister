@@ -7,12 +7,12 @@
 //! the path of one of its tags, the name of one of its albums or of its
 //! event, or, for a date (2019, 2019-07, 2019-07-14), its capture date.
 //! The Trash is left out. Its names are plain ASCII: accents are not folded. "On this day"
-//! follows the library's rule too.
+//! and "Show pictures nearby" follow the library's rules too.
 
 use std::collections::HashSet;
 
 use super::{MemoryAlbums, MemoryEvents, MemoryTags, MemoryTrash, camera_for};
-use crate::source::{ItemId, LocalDateTime, MediaKind, TimelineItem};
+use crate::source::{ItemId, LocalDateTime, MediaKind, Position, TimelineItem};
 
 /// The items of `library` out of `trash` that match `query`.
 pub(crate) fn search(
@@ -94,6 +94,36 @@ pub(crate) fn on_this_day(
             let day = (captured.month, captured.day);
             captured.year < today.year
                 && (day == (today.month, today.day) || (leap_day_too && day == (2, 29)))
+        })
+        .map(|item| item.id)
+        .collect()
+}
+
+/// The items of `library` out of `trash` taken within `metres` of where
+/// `item` was taken, by the library's rule; `position` says where each
+/// item was taken. Nothing if `item` has none.
+pub(crate) fn nearby(
+    library: &[TimelineItem],
+    trash: &MemoryTrash,
+    item: ItemId,
+    metres: u32,
+    position: impl Fn(ItemId) -> Option<Position>,
+) -> Vec<ItemId> {
+    let Some(centre) = position(item) else {
+        return Vec::new();
+    };
+    let km = f64::from(metres) / 1000.0;
+    let trashed: HashSet<ItemId> = trash.items(library).iter().map(|item| item.id).collect();
+    library
+        .iter()
+        .filter(|item| !trashed.contains(&item.id))
+        .filter(|item| {
+            position(item.id).is_some_and(|at| {
+                glister_places::distance_km(
+                    (centre.latitude, centre.longitude),
+                    (at.latitude, at.longitude),
+                ) <= km
+            })
         })
         .map(|item| item.id)
         .collect()

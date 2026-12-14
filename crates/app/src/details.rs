@@ -25,6 +25,7 @@ pub fn timeline_item(entry: &TimelineEntry) -> TimelineItem {
         favourite: entry.favourite,
         hidden: entry.hidden,
         dated: entry.dated,
+        located: entry.located,
         import: ImportBatch(entry.import_batch),
         replaced: false,
     }

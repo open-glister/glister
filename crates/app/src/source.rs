@@ -41,12 +41,12 @@ use glister_ui_gtk::source::{
     ExportFailure, ExportMetadata, ExportProgress, ExportReport, ExportSettings, ExportSize,
     FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles,
     GridLabels, HeavyItem, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, ItemLabels,
-    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NoThumbnail, OrganiseProgress,
-    OrganiseReport, PhotoEditor, PhotoRescaling, PlaceChoice, PlaceMap, PlacesChanged, Position,
-    Relinked, RemovedDuplicates, Rotated, ScannedFile, SelectionPlaces, ShotwellLibrary,
-    ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredEye,
-    StoredOrientation, StoredPlace, Tag, TagId, TagPlacement, TagsMoved, TimelineItem, Turn,
-    VideoEdit, VideoRescaling,
+    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NearbyItems, NoThumbnail,
+    OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling, PlaceChoice, PlaceMap,
+    PlacesChanged, Position, Relinked, RemovedDuplicates, Rotated, ScannedFile, SelectionPlaces,
+    ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits,
+    StoredEye, StoredOrientation, StoredPlace, Tag, TagId, TagPlacement, TagsMoved, TimelineItem,
+    Turn, VideoEdit, VideoRescaling,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -2138,7 +2138,11 @@ impl LibrarySource for StoreSource {
             places::name_now(&mut opened.store)?;
             Ok(changed)
         });
-        let (library, sidecars) = (self.library.clone(), self.sidecars.clone());
+        let (library, changed, sidecars) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.sidecars.clone(),
+        );
         Box::pin(async move {
             let mut changes: Vec<LocationChanged> = write
                 .recv()
@@ -2155,6 +2159,10 @@ impl LibrarySource for StoreSource {
                 changes.len(),
                 started.elapsed().as_secs_f64() * 1000.0
             );
+            // The timeline says which items are located.
+            if !changes.is_empty() {
+                let _ = changed.try_send(Reload::Now);
+            }
             // Committed: the sidecars follow, on their own thread.
             sidecars.request(&library);
             Ok(PlacesChanged {
@@ -2178,7 +2186,11 @@ impl LibrarySource for StoreSource {
             places::name_now(&mut opened.store)?;
             Ok(restored)
         });
-        let (library, sidecars) = (self.library.clone(), self.sidecars.clone());
+        let (library, changed, sidecars) = (
+            self.library.clone(),
+            self.changed.clone(),
+            self.sidecars.clone(),
+        );
         Box::pin(async move {
             let restored: Vec<MediaItemId> = write
                 .recv()
@@ -2192,6 +2204,9 @@ impl LibrarySource for StoreSource {
                 restored.len(),
                 started.elapsed().as_secs_f64() * 1000.0
             );
+            if !restored.is_empty() {
+                let _ = changed.try_send(Reload::Now);
+            }
             // Committed: the sidecars follow, written again or emptied.
             sidecars.request(&library);
             Ok(restored.into_iter().map(item_id).collect())
@@ -3734,6 +3749,30 @@ impl LibrarySource for StoreSource {
                 started.elapsed().as_secs_f64() * 1000.0
             );
             Ok(found.into_iter().map(item_id).collect())
+        })
+    }
+
+    fn nearby(&self, item: ItemId, metres: u32) -> LocalFuture<Result<NearbyItems, String>> {
+        let Some(centre) = media_items(&[item]).first().copied() else {
+            return Box::pin(std::future::ready(Ok(NearbyItems::default())));
+        };
+        self.with_store("find the pictures nearby", move |store| {
+            let started = Instant::now();
+            let found = store.items_near(centre, f64::from(metres) / 1000.0)?;
+            glister_profiler::profile!(
+                "nearby: {} found within {metres} m in {:.2}ms",
+                found.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            let place = store
+                .item_labels(&[centre])?
+                .into_iter()
+                .next()
+                .and_then(|labels| labels.place);
+            Ok(NearbyItems {
+                place,
+                items: found.into_iter().map(item_id).collect(),
+            })
         })
     }
 

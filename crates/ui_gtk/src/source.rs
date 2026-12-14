@@ -738,11 +738,24 @@ pub struct TimelineItem {
     pub hidden: bool,
     /// Whether the item has a capture time.
     pub dated: bool,
+    /// Whether the item has a position: where it was taken.
+    pub located: bool,
     /// The import that brought it in.
     pub import: ImportBatch,
     /// In the Trash: a file a replacement took the place of. Restoring it
     /// puts it back as its item's file ([`LibraryChange::PutBack`]).
     pub replaced: bool,
+}
+
+/// The items taken near one picture: what "Show pictures nearby" shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NearbyItems {
+    /// The place the picture was taken in, by its own name alone
+    /// ("Paris"), once the library has named it.
+    pub place: Option<String>,
+    /// The items out of the Trash taken within the distance asked, the
+    /// picture among them, in no particular order.
+    pub items: Vec<ItemId>,
 }
 
 /// What the grid shows over an item's thumbnail when the user asks for it.
@@ -1743,6 +1756,11 @@ pub trait LibrarySource {
     /// particular order. On 28 February of a year without a 29th, those
     /// of 29 February come too.
     fn on_this_day(&self, today: LocalDateTime) -> LocalFuture<Result<Vec<ItemId>, String>>;
+
+    /// The items out of the Trash taken within `metres` of where `item`
+    /// was taken, hidden ones included, with the place it was taken in;
+    /// nothing if it has no position.
+    fn nearby(&self, item: ItemId, metres: u32) -> LocalFuture<Result<NearbyItems, String>>;
 
     /// Deletes for good those of `items` that are in the Trash: their
     /// files, then the library's records of them. Completes with the items

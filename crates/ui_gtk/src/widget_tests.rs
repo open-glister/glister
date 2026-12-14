@@ -36,11 +36,11 @@ use crate::{
         ExportSize, FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep,
         FoundFiles, FractionRect, GridLabels, HeavyItem, ImportBatch, ImportFrom, ImportReport,
         ImportStep, ItemDetails, ItemId, ItemLabels, LibraryChange, LibrarySource, LocalDateTime,
-        LocalFuture, NoThumbnail, OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling,
-        PlaceChoice, PlaceMap, PlacesChanged, Position, RemovedDuplicates, Rotated, ScannedFile,
-        SelectionPlaces, ShotwellLibrary, ShotwellSearch, ShownEye, ShrinkProgress, ShrinkReport,
-        StoredDate, StoredEdits, StoredEye, StoredOrientation, StoredPlace, Tag, TagId, TagsMoved,
-        TimelineItem, Turn, VideoEdit, VideoRescaling,
+        LocalFuture, NearbyItems, NoThumbnail, OrganiseProgress, OrganiseReport, PhotoEditor,
+        PhotoRescaling, PlaceChoice, PlaceMap, PlacesChanged, Position, RemovedDuplicates, Rotated,
+        ScannedFile, SelectionPlaces, ShotwellLibrary, ShotwellSearch, ShownEye, ShrinkProgress,
+        ShrinkReport, StoredDate, StoredEdits, StoredEye, StoredOrientation, StoredPlace, Tag,
+        TagId, TagsMoved, TimelineItem, Turn, VideoEdit, VideoRescaling,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -59,6 +59,7 @@ mod hidden;
 mod hover_preview;
 mod labels;
 mod missing;
+mod nearby;
 mod on_this_day;
 mod people_changes;
 mod place;
@@ -325,6 +326,18 @@ impl SmallLibrary {
         items.sort_by_key(|item| std::cmp::Reverse((item.captured_at, item.id)));
         self.current.replace(items.clone());
         let _ = self.reloads.0.try_send(items);
+    }
+
+    /// The timeline again, its items located as [`Self::positions`] says,
+    /// as the library reads it again once places change.
+    fn reload_located(&self) {
+        let positions = self.positions.borrow();
+        let mut items = self.current.borrow().clone();
+        for item in &mut items {
+            item.located = positions.contains_key(&item.id);
+        }
+        drop(positions);
+        self.reload(items);
     }
 }
 
@@ -933,6 +946,10 @@ impl LibrarySource for SmallLibrary {
                 });
             }
         }
+        drop(positions);
+        if !after.is_empty() {
+            self.reload_located();
+        }
         ready(Ok(PlacesChanged { before, after }))
     }
 
@@ -944,6 +961,10 @@ impl LibrarySource for SmallLibrary {
                 Some(position) => positions.insert(place.id, position),
                 None => positions.remove(&place.id),
             };
+        }
+        drop(positions);
+        if !places.is_empty() {
+            self.reload_located();
         }
         ready(Ok(places.iter().map(|place| place.id).collect()))
     }
@@ -1588,6 +1609,23 @@ impl LibrarySource for SmallLibrary {
             &self.trash,
             today,
         )))
+    }
+
+    /// Where items were taken is [`Self::positions`]; a town of the place
+    /// index names it.
+    fn nearby(&self, item: ItemId, metres: u32) -> LocalFuture<Result<NearbyItems, String>> {
+        let positions = self.positions.borrow();
+        let items = crate::demo::nearby(&self.current.borrow(), &self.trash, item, metres, |id| {
+            positions.get(&id).copied()
+        });
+        let place = positions.get(&item).and_then(|position| {
+            place::TOWNS
+                .into_iter()
+                .map(place::town)
+                .find(|town| town.position == *position)
+                .and_then(|town| town.label.split(',').next().map(str::to_owned))
+        });
+        ready(Ok(NearbyItems { place, items }))
     }
 
     fn delete_for_good(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>> {
@@ -8267,6 +8305,7 @@ fn the_menu_lists_its_sections_in_order_without_the_faces() {
             "Open with…",
             "Show in folder",
             "Show in library",
+            "Show pictures nearby",
             "Slideshow",
             "Select all",
             "Select none",

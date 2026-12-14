@@ -30,11 +30,11 @@ use crate::source::{
     EventId, EventsChanged, ExportProgress, ExportReport, ExportSettings, ExportSize,
     FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, GridLabels, HeavyItem,
     ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, ItemLabels,
-    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, MediaKind, OrganiseProgress,
-    OrganiseReport, PhotoEditor, PhotoRescaling, PlaceChoice, PlaceMap, PlacesChanged, Position,
-    RemovedDuplicates, Rotated, SelectionPlaces, ShotwellSearch, ShrinkProgress, ShrinkReport,
-    StoredDate, StoredEdits, StoredEye, StoredOrientation, StoredPlace, Tag, TagId, TagsMoved,
-    TimelineItem, Turn, VideoEdit, VideoRescaling,
+    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, MediaKind, NearbyItems,
+    OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling, PlaceChoice, PlaceMap,
+    PlacesChanged, Position, RemovedDuplicates, Rotated, SelectionPlaces, ShotwellSearch,
+    ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredEye, StoredOrientation,
+    StoredPlace, Tag, TagId, TagsMoved, TimelineItem, Turn, VideoEdit, VideoRescaling,
 };
 
 mod memory_events;
@@ -42,7 +42,7 @@ mod memory_search;
 mod memory_tags;
 
 pub(crate) use memory_events::MemoryEvents;
-pub(crate) use memory_search::{on_this_day, search};
+pub(crate) use memory_search::{nearby, on_this_day, search};
 pub(crate) use memory_tags::MemoryTags;
 
 /// How many items the demo library holds.
@@ -119,7 +119,8 @@ struct Shot {
 
 /// `count` synthetic items, newest first, numbered from the oldest. About
 /// 2 % are prints scanned without a date, imported in sets of 40 to 140;
-/// the others were imported in the month after they were taken.
+/// the others were imported in the month after they were taken. None is
+/// located: the demo locates those `demo_place` places.
 pub fn generate_items(count: usize, seed: u64) -> Vec<TimelineItem> {
     let mut random = Random(seed);
     let first_day = civil(2002, 1, 1).day_number();
@@ -187,6 +188,7 @@ pub fn generate_items(count: usize, seed: u64) -> Vec<TimelineItem> {
                 favourite: random.below(100) < 3,
                 hidden: false,
                 dated: shot.dated,
+                located: false,
                 import: ImportBatch(shot.import),
                 replaced: false,
             }
@@ -217,6 +219,23 @@ const PLACES: [(&str, (f64, f64)); 8] = [
     ("Greenvale, Eastmark, Demoland", (43.2965, 5.3698)),
     ("Cliffside, Westmark, Demoland", (48.6493, -2.0257)),
 ];
+
+/// Where the demo's item `id` was taken, seven in ten of them: one of the
+/// made-up places, scattered over about 20 km around it.
+pub(crate) fn demo_place(id: ItemId) -> Option<(&'static str, Position)> {
+    let mut random = Random(id.0.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    if random.below(10) >= 7 {
+        return None;
+    }
+    let (name, (latitude, longitude)) = *random.pick(&PLACES);
+    Some((
+        name,
+        Position {
+            latitude: latitude + (random.unit() - 0.5) * 0.2,
+            longitude: longitude + (random.unit() - 0.5) * 0.2,
+        },
+    ))
+}
 
 /// The hover card's facts about a synthetic item, derived from its id.
 pub fn details_for(item: &TimelineItem) -> ItemDetails {
@@ -288,7 +307,7 @@ pub fn details_for(item: &TimelineItem) -> ItemDetails {
     let exposure_time = 1.0 / *random.pick(&[15.0, 60.0, 125.0, 250.0, 640.0, 2000.0]);
     let iso = *random.pick(&[50, 100, 200, 400, 800, 1600]);
     let focal_length_35mm = *random.pick(&[13, 24, 24, 24, 35, 50, 113]);
-    let place = (random.below(10) < 7).then(|| *random.pick(&PLACES));
+    let place = demo_place(item.id);
     ItemDetails {
         captured_at: item.captured_at,
         badges,
@@ -297,10 +316,7 @@ pub fn details_for(item: &TimelineItem) -> ItemDetails {
         exposure_time: Some(exposure_time),
         iso: Some(iso),
         focal_length_35mm: Some(focal_length_35mm),
-        position: place.map(|(_, (latitude, longitude))| Position {
-            latitude,
-            longitude,
-        }),
+        position: place.map(|(_, position)| position),
         place_name: place.map(|(name, _)| name.to_owned()),
         tags: Vec::new(),
         pixel_size: Some((width, height)),
@@ -759,7 +775,11 @@ impl DemoSource {
         thread::Builder::new()
             .name("glister-demo-items".to_owned())
             .spawn(move || {
-                let _ = target.set(generate_items(DEMO_ITEMS, 0x5EED));
+                let mut items = generate_items(DEMO_ITEMS, 0x5EED);
+                for item in &mut items {
+                    item.located = demo_place(item.id).is_some();
+                }
+                let _ = target.set(items);
                 drop(done);
             })
             .expect("spawn the demo item generator");
@@ -1533,6 +1553,17 @@ impl LibrarySource for DemoSource {
             &self.trash,
             today,
         ))))
+    }
+
+    fn nearby(&self, item: ItemId, metres: u32) -> LocalFuture<Result<NearbyItems, String>> {
+        let library = self.items.get().map(Vec::as_slice).unwrap_or_default();
+        let items = nearby(library, &self.trash, item, metres, |id| {
+            demo_place(id).map(|(_, position)| position)
+        });
+        let place = demo_place(item)
+            .and_then(|(name, _)| name.split(',').next())
+            .map(str::to_owned);
+        Box::pin(std::future::ready(Ok(NearbyItems { place, items })))
     }
 
     fn delete_for_good(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>> {

@@ -431,6 +431,7 @@ mod tests {
             favourite: false,
             hidden: false,
             dated: true,
+            located: false,
             import: ImportBatch(0),
             replaced: false,
         }

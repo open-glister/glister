@@ -5,7 +5,7 @@
 //! [`Action::ALL`], which feeds both the header (while something is
 //! selected) and the pictures' context menu. The menu's sections: open
 //! and show the pictures (open, open with, show in the folder or in the
-//! library, play a slideshow, select); file them (favourites, albums,
+//! library, show those taken nearby, play a slideshow, select); file them (favourites, albums,
 //! tags, the event's cover or a new event); change them (the date, the
 //! place, a photo's file, the thumbnails, shrinking heavy ones); send them out
 //! (copy the originals, export copies, send by email, print, set as
@@ -46,6 +46,8 @@ pub enum Action {
     ShowInFolder,
     /// Photos, on the picture, among those of its day.
     ShowInLibrary,
+    /// The pictures taken near the picture ([`crate::nearby`]).
+    ShowNearby,
     Faces,
     Slideshow,
     ChangeDate,
@@ -132,11 +134,12 @@ pub struct Selected {
 
 impl Action {
     /// Every action, in the menu's order; the header keeps it.
-    pub const ALL: [Action; 32] = [
+    pub const ALL: [Action; 33] = [
         Action::Open,
         Action::Share(Share::OpenWith),
         Action::ShowInFolder,
         Action::ShowInLibrary,
+        Action::ShowNearby,
         Action::Faces,
         Action::Slideshow,
         Action::SelectAll,
@@ -172,6 +175,7 @@ impl Action {
             Action::Open => "open",
             Action::ShowInFolder => "show-in-folder",
             Action::ShowInLibrary => "show-in-library",
+            Action::ShowNearby => "show-nearby",
             Action::Faces => "faces",
             Action::Slideshow => "slideshow",
             Action::ChangeDate => "change-date",
@@ -205,6 +209,7 @@ impl Action {
             Action::Open => "Open",
             Action::ShowInFolder => "Show in folder",
             Action::ShowInLibrary => "Show in library",
+            Action::ShowNearby => "Show pictures nearby",
             Action::Faces => "Faces in this photo…",
             Action::Slideshow => "Slideshow",
             Action::ChangeDate => "Change date…",
@@ -251,6 +256,7 @@ impl Action {
             | Action::Share(Share::OpenWith)
             | Action::ShowInFolder
             | Action::ShowInLibrary
+            | Action::ShowNearby
             | Action::Faces
             | Action::Slideshow
             | Action::SelectAll
@@ -373,6 +379,7 @@ impl Action {
             | Action::Unhide
             | Action::ShowInFolder
             | Action::ShowInLibrary
+            | Action::ShowNearby
             | Action::SetEventCover
             | Action::MoveToNewEvent
             | Action::ReplaceWith
@@ -422,6 +429,15 @@ impl Action {
                     && !selected.library
                     && !selected.trash
                     && selected.hidden == 0
+            }
+            // One picture with a position, among those the timeline shows:
+            // its page leaves the hidden ones out, as the timeline does.
+            Action::ShowNearby => {
+                !selected.trash
+                    && selected
+                        .single
+                        .as_ref()
+                        .is_some_and(|item| item.located && !item.hidden)
             }
             Action::Faces => {
                 selected.people
@@ -955,6 +971,34 @@ mod tests {
             ..elsewhere(1, Some(items[0].clone()))
         }));
         assert!(matches!(Action::ShowInLibrary.in_header(), InHeader::No));
+    }
+
+    #[test]
+    fn the_pictures_nearby_are_offered_for_one_located_picture() {
+        let items = generate_items(200, 3);
+        let offered = |selected: Selected| applying(&selected).contains(&Action::ShowNearby);
+        let located = TimelineItem {
+            located: true,
+            ..items[0].clone()
+        };
+        assert!(offered(selected(1, Some(located.clone()), false)));
+        // Without a position; several pictures.
+        assert!(!offered(selected(1, Some(items[0].clone()), false)));
+        assert!(!offered(selected(2, None, false)));
+        // Its page shows neither the Trash nor the hidden ones.
+        assert!(!offered(Selected {
+            trash: true,
+            ..selected(1, Some(located.clone()), false)
+        }));
+        assert!(!offered(selected(
+            1,
+            Some(TimelineItem {
+                hidden: true,
+                ..located
+            }),
+            false
+        )));
+        assert!(matches!(Action::ShowNearby.in_header(), InHeader::No));
     }
 
     #[test]

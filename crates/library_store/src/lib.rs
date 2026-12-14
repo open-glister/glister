@@ -35,6 +35,7 @@ mod locations;
 mod migrations;
 mod missing;
 mod moves;
+mod nearby;
 mod on_this_day;
 mod organisation;
 mod orientations;

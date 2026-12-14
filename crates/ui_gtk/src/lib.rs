@@ -39,6 +39,7 @@ mod main_window;
 mod missing_original;
 mod motion_photo;
 mod name_chooser;
+mod nearby;
 mod notifications;
 mod people_pages;
 pub mod people_source;

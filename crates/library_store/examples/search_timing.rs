@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AnnoyingTechnology
 
-//! Times searches, and the list of events, over a synthetic library of the
-//! reference size: 50,000 photos and 2,000 videos, with titles, comments,
-//! cameras, a tag tree, albums and named events, in a database file. Nine
-//! items in ten have a location, spread over Europe.
+//! Times searches, the list of events and the pictures taken near one, over
+//! a synthetic library of the reference size: 50,000 photos and 2,000
+//! videos, with titles, comments, cameras, a tag tree, albums and named
+//! events, in a database file. Nine items in ten have a location, spread
+//! over Europe.
 //!
 //! `cargo run --release -p glister-library-store --example search_timing
 //! [-- INDEX]`. With a place index (default `places/places.bin`, from
@@ -319,4 +320,31 @@ fn main() {
         ms(times[0]),
         ms(times[RUNS - 1])
     );
+
+    // "Show pictures nearby", around the first located item: the slider's
+    // shortest, middle and longest distances, then one that takes in every
+    // located item, the worst case of a library taken in one region.
+    let centre = ids
+        .iter()
+        .zip(&library)
+        .find(|(_, item)| item.facts.location.is_some() && item.trashed_at_unix.is_none())
+        .map(|(id, _)| *id)
+        .expect("a located item");
+    for km in [0.1, 1.0, 10.0, 100.0, 3_000.0] {
+        let mut times = Vec::with_capacity(RUNS);
+        let mut found = 0;
+        for _ in 0..RUNS {
+            let start = Instant::now();
+            found = black_box(store.items_near(centre, km).expect("nearby")).len();
+            times.push(start.elapsed());
+        }
+        times.sort();
+        println!(
+            "  {:>22}: {:6.2} ms ({:.2}-{:.2}), {found} found",
+            format!("nearby {km} km"),
+            ms(times[RUNS / 2]),
+            ms(times[0]),
+            ms(times[RUNS - 1])
+        );
+    }
 }

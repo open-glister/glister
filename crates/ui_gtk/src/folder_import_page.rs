@@ -237,6 +237,7 @@ fn grid_items(number: u32, scan: &FolderScan) -> Vec<TimelineItem> {
             favourite: false,
             hidden: false,
             dated: file.modified.is_some(),
+            located: false,
             import: ImportBatch(0),
             replaced: false,
         })

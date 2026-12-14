@@ -41,6 +41,8 @@ pub struct TimelineEntry {
     pub dated: bool,
     /// [`MediaItem::import_batch`].
     pub import_batch: i64,
+    /// Whether the item has a position: where it was taken.
+    pub located: bool,
 }
 
 /// How many photos and videos the timeline holds for one month.
@@ -57,7 +59,7 @@ pub struct MonthCount {
 /// so SQLite walks the index instead of sorting.
 pub(crate) const TIMELINE_SQL: &str = "SELECT id, COALESCE(captured_local, imported_at_unix), kind, width, height, \
             orientation, video_duration_ms, favourite, relative_path, \
-            captured_local IS NOT NULL, import_batch, hidden \
+            captured_local IS NOT NULL, import_batch, hidden, latitude IS NOT NULL \
      FROM media_items \
      WHERE trashed_at_unix IS NULL \
      ORDER BY COALESCE(captured_local, imported_at_unix) DESC, id DESC";
@@ -78,6 +80,7 @@ pub(crate) fn timeline_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Timeli
         dated: row.get(9)?,
         import_batch: row.get(10)?,
         hidden: row.get(11)?,
+        located: row.get(12)?,
     })
 }
 
@@ -194,7 +197,7 @@ impl LibraryStore {
         let mut statement = self.connection.prepare_cached(
             "SELECT id, COALESCE(captured_local, imported_at_unix), kind, width, height, \
                     orientation, video_duration_ms, favourite, relative_path, \
-                    captured_local IS NOT NULL, import_batch, hidden \
+                    captured_local IS NOT NULL, import_batch, hidden, latitude IS NOT NULL \
              FROM media_items \
              WHERE id = ?1 AND trashed_at_unix IS NULL",
         )?;

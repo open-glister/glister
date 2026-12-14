@@ -156,6 +156,16 @@ impl Places {
     }
 }
 
+/// The great-circle distance in kilometres between two positions, each a
+/// latitude and a longitude in decimal degrees. Measured through the
+/// chord, as [`Places::nearest`] measures: the antimeridian and the poles
+/// need no special case.
+pub fn distance_km(from: (f64, f64), to: (f64, f64)) -> f64 {
+    let (a, b) = (unit_vector(from.0, from.1), unit_vector(to.0, to.1));
+    let chord = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+    km_for_chord(chord)
+}
+
 /// The point of the unit sphere at a latitude and longitude in degrees.
 fn unit_vector(latitude: f64, longitude: f64) -> [f64; 3] {
     let (latitude, longitude) = (latitude.to_radians(), longitude.to_radians());
@@ -206,10 +216,14 @@ mod tests {
     #[test]
     fn great_circle_distance_matches_a_known_value() {
         // Paris to London, 343.5 km on the mean sphere.
-        let [a, b] = [unit_vector(48.8566, 2.3522), unit_vector(51.5074, -0.1278)];
-        let chord = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
-        assert!((km_for_chord(chord) - 343.5).abs() < 0.5);
+        let paris_london = distance_km((48.8566, 2.3522), (51.5074, -0.1278));
+        assert!((paris_london - 343.5).abs() < 0.5);
         assert!((km_for_chord(chord_for_km(343.5)) - 343.5).abs() < 1e-9);
+        // Across the antimeridian, and from pole to pole.
+        let across = distance_km((-16.8, 179.9), (-16.8, -179.9));
+        assert!((across - 0.2 * KM_PER_DEGREE * 16.8_f64.to_radians().cos()).abs() < 0.01);
+        let poles = distance_km((90.0, 0.0), (-90.0, 0.0));
+        assert!((poles - 180.0 * KM_PER_DEGREE).abs() < 1e-6);
     }
 
     #[test]
