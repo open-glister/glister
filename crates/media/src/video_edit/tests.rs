@@ -494,3 +494,106 @@ fn apples_timed_metadata_tracks_are_left_out_of_a_trim() {
     assert_eq!(tags(&sparse), ["avc1", "mp4a", "mebx"]);
     assert_reencoded(&sparse, 1.5..3.2, work.path());
 }
+
+/// A five-second QuickTime clip as a camera records: motion JPEG, every
+/// frame a keyframe, at 29.97 frames a second, and uncompressed sound
+/// (`lpcm`, which ffmpeg writes above 65,535 Hz) stored half a second at
+/// a time. A copy groups its samples otherwise: its packets are not the
+/// original's.
+fn camera_clip(dir: &Path) -> PathBuf {
+    let path = dir.join("camera.mov");
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg("testsrc2=s=320x240:r=30000/1001:d=5")
+        .args(["-f", "lavfi", "-i"])
+        .arg("sine=f=440:r=96000:d=5:samples_per_frame=48000")
+        .args(["-c:v", "mjpeg", "-c:a", "pcm_s16le", "-shortest"])
+        .arg(&path)
+        .status()
+        .expect("ffmpeg runs");
+    assert!(status.success());
+    path
+}
+
+#[test]
+fn uncompressed_sound_is_trimmed_sample_for_sample() {
+    let dir = tempfile::tempdir().expect("dir");
+    let work = tempfile::tempdir().expect("work");
+    let source = camera_clip(dir.path());
+    let cancel = AtomicBool::new(false);
+    let tags = |file: &Path| -> Vec<String> {
+        probe::probe(file, &Run::new(&cancel))
+            .expect("probe")
+            .streams
+            .into_iter()
+            .map(|stream| stream.tag)
+            .collect()
+    };
+    assert_eq!(tags(&source), ["jpeg", "lpcm"]);
+    let before = fs::read(&source).expect("read");
+    let (all, _) = read(&source, 0);
+    let trimmed = trim(&source, 1.5..3.2, work.path()).expect("trimmed");
+    // Copied, not re-encoded: from the frame at or before 1.5 s to the
+    // one at or after 3.2 s.
+    let (packets, _) = read(&trimmed, 0);
+    let hashes = |packets: &[Packet]| packets.iter().map(|p| p.hash.clone()).collect::<Vec<_>>();
+    assert_eq!(hashes(&packets), hashes(&all[44..96]));
+    assert_eq!(fs::read(&source).expect("read"), before);
+}
+
+#[test]
+fn the_trim_gate_compares_uncompressed_sound_by_its_samples() {
+    let dir = tempfile::tempdir().expect("dir");
+    let source = camera_clip(dir.path());
+    let cancel = AtomicBool::new(false);
+    let run = Run::new(&cancel);
+    let original = probe::probe(&source, &run).expect("probe");
+    let packets = probe::packet_list(&source, 0, &run).expect("packets");
+    // Frames 30 to 90: from 1.001 s to 3.003 s.
+    let cut = Cut {
+        first: 30,
+        end: Some(90),
+    };
+    let copy = |name: &str, audio_delay: &str| {
+        let path = dir.path().join(name);
+        let status = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-ss", "1.001", "-i"])
+            .arg(&source)
+            .args(["-itsoffset", audio_delay, "-ss", "1.001", "-i"])
+            .arg(&source)
+            .args(["-map", "0:v", "-map", "1:a", "-c", "copy"])
+            .args(["-t", "2.001"])
+            .arg(&path)
+            .status()
+            .expect("ffmpeg runs");
+        assert!(status.success());
+        path
+    };
+    let in_step = copy("in-step.mov", "0");
+    let sound = |file: &Path| probe::packet_list(file, 1, &run).expect("packets");
+    // Its sound is grouped otherwise: a packet-for-packet gate would
+    // refuse it.
+    let (all, made) = (sound(&source), sound(&in_step));
+    assert!(
+        !made
+            .iter()
+            .all(|packet| all.iter().any(|other| other.hash == packet.hash))
+    );
+    check_trimmed(&source, &in_step, &original, &packets, cut, &run).expect("in step");
+    // Late by a fifth of a second.
+    let late = copy("late.mov", "0.2");
+    assert!(matches!(
+        check_trimmed(&source, &late, &original, &packets, cut, &run),
+        Err(Kept::Failed(_))
+    ));
+    // One sample changed.
+    let changed = dir.path().join("changed.mov");
+    let mut bytes = fs::read(&in_step).expect("read");
+    let middle = &made[made.len() / 2];
+    bytes[middle.position.expect("position") as usize + 1] ^= 1;
+    fs::write(&changed, bytes).expect("write");
+    assert!(matches!(
+        check_trimmed(&source, &changed, &original, &packets, cut, &run),
+        Err(Kept::Failed(_))
+    ));
+}

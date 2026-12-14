@@ -41,7 +41,9 @@
 //! Its gates: the copy holds the original's streams, in order and in
 //! their codecs, with the same orientation and container facts; each
 //! stream's packets are a run of the original's, byte for byte, every one
-//! shifted by the same time, so sound and picture stay in step; the video
+//! shifted by the same time, so sound and picture stay in step
+//! (uncompressed sound, whose packets a muxer groups as it likes, by its
+//! samples: a run of the original's, each shown shifted so); the video
 //! is exactly the original's packets from the first keyframe to the last
 //! one before the end; and decoded, it reports no error and gives the
 //! frames the original shows there, decoded from the keyframe before (a
@@ -60,6 +62,7 @@
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
@@ -736,7 +739,13 @@ fn check_others_in_step(
             }
             continue;
         }
-        if run_start(before, &all, after, &made, shift).is_none() {
+        let in_step = if before.codec.starts_with("pcm_") {
+            samples_in_step(source, copy, before, &all, after, &made, shift)
+                .map_err(|error| failed("cannot compare its sound with the original's:", error))?
+        } else {
+            run_start(before, &all, after, &made, shift).is_some()
+        };
+        if !in_step {
             return Err(Kept::Failed(format!(
                 "its {} stream is not the original's, in step with the video",
                 before.kind
@@ -744,6 +753,14 @@ fn check_others_in_step(
         }
     }
     Ok(())
+}
+
+/// How far apart two times of `stream` and `copied` may be and still be
+/// the same: a tick of either time base, and the microsecond ffmpeg's
+/// start is rounded to.
+fn time_slack(stream: &Stream, copied: &Stream) -> f64 {
+    let tick = |stream: &Stream| stream.seconds(1).abs();
+    1.5 * tick(stream).max(tick(copied)) + 1e-6
 }
 
 /// Where in `all`, the packets of `stream`, the packets `made` of the
@@ -757,10 +774,7 @@ fn run_start(
     shift: f64,
 ) -> Option<usize> {
     let first = made.first()?;
-    // A tick of either time base, and the microsecond ffmpeg's start is
-    // rounded to.
-    let tick = |stream: &Stream| stream.seconds(1).abs();
-    let slack = 1.5 * tick(stream).max(tick(copied)) + 1e-6;
+    let slack = time_slack(stream, copied);
     let in_step = |before: &Packet, after: &Packet| {
         before.hash == after.hash
             && match (shown(stream, before), shown(copied, after)) {
@@ -775,6 +789,148 @@ fn run_start(
         .zip(made)
         .all(|(before, after)| in_step(before, after))
         .then_some(start)
+}
+
+/// Whether the packets `made` of the copy's `copied` stream, uncompressed
+/// (PCM) sound, hold the samples of `all`, the packets of `stream` in
+/// `source`, from one packet's start on, byte for byte, each shown
+/// `shift` seconds earlier. A PCM packet is only a run of samples, which
+/// each muxer groups as it likes: the copy's need not be the original's.
+/// So each copied packet must start `shift` seconds before the original
+/// shows its first sample, found by counting bytes; and where it holds
+/// the samples of several of the original's packets, these must follow
+/// each other without a gap, as the copy's play.
+fn samples_in_step(
+    source: &Path,
+    copy: &Path,
+    stream: &Stream,
+    all: &[Packet],
+    copied: &Stream,
+    made: &[Packet],
+    shift: f64,
+) -> io::Result<bool> {
+    let slack = time_slack(stream, copied);
+    let close = |before: f64, after: f64| (before - shift - after).abs() <= slack;
+    let Some(first) = made.first().and_then(|packet| shown(copied, packet)) else {
+        return Ok(false);
+    };
+    let Some(start) = all
+        .iter()
+        .position(|packet| shown(stream, packet).is_some_and(|time| close(time, first)))
+    else {
+        return Ok(false);
+    };
+    let run = &all[start..];
+    // The bytes of the run before each copied packet, and the run's packet
+    // that holds the next one, from its own first byte.
+    let (mut at, mut index, mut from) = (0, 0, 0);
+    for packet in made {
+        while run.get(index).is_some_and(|held| from + held.size <= at) {
+            from += run[index].size;
+            index += 1;
+        }
+        let Some(held) = run.get(index) else {
+            return Ok(false);
+        };
+        let (Some(time), Some(length), Some(after)) =
+            (shown(stream, held), held.duration, shown(copied, packet))
+        else {
+            return Ok(false);
+        };
+        // A sample's time grows with its bytes.
+        let into = stream.seconds(length) * (at - from) as f64 / held.size as f64;
+        if !close(time + into, after) {
+            return Ok(false);
+        }
+        at += packet.size;
+        // The original's packets this one runs into start where the one
+        // before ends.
+        let (mut next, mut next_from) = (index, from);
+        while let Some(held) = run.get(next).filter(|held| next_from + held.size < at) {
+            let ends = shown(stream, held)
+                .zip(held.duration)
+                .map(|(time, length)| time + stream.seconds(length));
+            let starts = run.get(next + 1).and_then(|after| shown(stream, after));
+            let (Some(ends), Some(starts)) = (ends, starts) else {
+                return Ok(false);
+            };
+            if (ends - starts).abs() > slack {
+                return Ok(false);
+            }
+            next_from += held.size;
+            next += 1;
+        }
+    }
+    starts_with(
+        Payloads::new(File::open(source)?, run),
+        Payloads::new(File::open(copy)?, made),
+    )
+}
+
+/// The payloads of packets, one after the other, read from the file that
+/// holds them.
+struct Payloads<'a> {
+    file: File,
+    packets: std::slice::Iter<'a, Packet>,
+    /// Where the rest of the current packet's payload is, and its length.
+    at: u64,
+    left: u64,
+}
+
+impl<'a> Payloads<'a> {
+    fn new(file: File, packets: &'a [Packet]) -> Self {
+        Self {
+            file,
+            packets: packets.iter(),
+            at: 0,
+            left: 0,
+        }
+    }
+}
+
+impl Read for Payloads<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        while self.left == 0 {
+            let Some(packet) = self.packets.next() else {
+                return Ok(0);
+            };
+            self.at = packet
+                .position
+                .ok_or_else(|| io::Error::other("a packet has no position"))?;
+            self.left = packet.size;
+        }
+        let wanted = buffer
+            .len()
+            .min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        if wanted == 0 {
+            return Ok(0);
+        }
+        let read = self.file.read_at(&mut buffer[..wanted], self.at)?;
+        if read == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        self.at += read as u64;
+        self.left -= read as u64;
+        Ok(read)
+    }
+}
+
+/// Whether all of `copy` reads as `original` starts.
+fn starts_with(mut original: impl Read, mut copy: impl Read) -> io::Result<bool> {
+    let (mut left, mut right) = (vec![0; CHUNK], vec![0; CHUNK]);
+    loop {
+        let read = copy.read(&mut right)?;
+        if read == 0 {
+            return Ok(true);
+        }
+        match original.read_exact(&mut left[..read]) {
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+            result => result?,
+        }
+        if left[..read] != right[..read] {
+            return Ok(false);
+        }
+    }
 }
 
 /// How many frames ffmpeg decodes of `file`'s video: its `part`, read as

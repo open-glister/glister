@@ -2760,6 +2760,17 @@
   product code changed. Left as is: a date undone on a file never read yet, in the moment
   between a batch of sidecars being written and recorded, can leave one sidecar of the same
   date; it takes an unread file and that exact moment, and costs a sidecar, not a picture.
+- 2026-12-14: Trim keeps uncompressed sound (PCM) in step with motion JPEG (#159). ffmpeg's
+  QuickTime reader cuts PCM into packets counted from each stored chunk, and its writer
+  stores the copy's sound in chunks of its own, so a copy's packets need not be the
+  original's (a 29.97 fps clip with half-second chunks: 23 × 1024 + 448 samples a chunk
+  against 24 × 1024 + 448), and the gate, which compared packets by their hash, refused a
+  faithful cut. For PCM it now compares samples: each copied packet must start where the
+  original shows the same sample, found by counting bytes, hold the original's bytes from
+  there, and where it spans several of the original's packets, these must follow each other
+  without a gap. Tested on a synthetic camera clip (MJPEG, `lpcm` at 96 kHz); not on the
+  issue's own clip. The Heavy videos re-encode gate compares packets the same way and likely
+  refuses such clips too: filed separately.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

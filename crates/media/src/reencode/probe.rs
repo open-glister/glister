@@ -299,10 +299,15 @@ pub(crate) struct Packet {
     pub time: Option<i64>,
     /// When it is decoded.
     pub decoded: Option<i64>,
+    /// How long it lasts, in the stream's time base.
+    pub duration: Option<i64>,
     /// It starts a keyframe: decoding may start there.
     pub key: bool,
     /// `ffprobe`'s SHA-256 of its payload.
     pub hash: String,
+    /// Where its payload starts in the file, and its length in bytes.
+    pub position: Option<u64>,
+    pub size: u64,
 }
 
 /// Every packet of `stream` in `path`, in file order.
@@ -311,7 +316,10 @@ pub(crate) fn packet_list(path: &Path, stream: u32, run: &Run) -> Result<Vec<Pac
     command
         .args(["-v", "error", "-select_streams"])
         .arg(stream.to_string())
-        .args(["-show_entries", "packet=pts,dts,flags,data_hash"])
+        .args([
+            "-show_entries",
+            "packet=pts,dts,duration,flags,data_hash,pos,size",
+        ])
         .args(["-show_data_hash", "SHA256", "-of", "compact=p=0"])
         .args(super::LOCAL_FILES)
         .arg(path);
@@ -325,8 +333,11 @@ pub(crate) fn packet_list(path: &Path, stream: u32, run: &Run) -> Result<Vec<Pac
                     packet.decoded = value.parse().ok();
                     packet.time = packet.time.or(packet.decoded);
                 }
+                Some(("duration", value)) => packet.duration = value.parse().ok(),
                 Some(("flags", value)) => packet.key = value.starts_with('K'),
                 Some(("data_hash", value)) => packet.hash = value.to_owned(),
+                Some(("pos", value)) => packet.position = value.parse().ok(),
+                Some(("size", value)) => packet.size = value.parse().unwrap_or_default(),
                 _ => {}
             }
         }
