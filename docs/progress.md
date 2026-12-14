@@ -2801,6 +2801,15 @@
   than for the full one), the in-process JPEG decoder does (a screen-size copy in about
   240 ms) but is approved for thumbnails only and a cropped photo would need its full-size
   pixels again, and the viewer's picture has the edits made and is turned. #149 stays open.
+- 2026-12-14: People thresholds calibrated (#51) on the aggregate statistics of a family
+  library's own corrections (rates only). A face serves as an exemplar from a detector
+  score of 0.80 (was 0.85) and a frontality of 0.25 (was 0.4): below 0.80 the share of
+  non-faces among reviewed faces rises from 2 % to 11 % and more, while turned faces down
+  to 0.25 prove as reliable as frontal ones. Automatic names were wrong about 1 % of the
+  time, but 22 % when the best person led the next by under 0.10 (under 0.3 % from 0.20):
+  the margin is now 0.10 (was 0.05), which lets a face be named from a similarity of 0.53
+  (was 0.55) for an estimated error still about 1 %. Faces group from 0.72 (was 0.74);
+  suggestions stay at 0.36. The people are computed again at the next start, with no scan.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

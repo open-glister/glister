@@ -73,11 +73,15 @@ pub struct Thresholds {
 }
 
 impl Thresholds {
-    /// Starting values for SFace (design study §4.3), to be calibrated.
+    /// SFace's, calibrated (#51) on a family library's corrections: an
+    /// assignment that beats the next person by less than 0.10 was wrong
+    /// one time in five, so the margin is wide and the score a little
+    /// lower; groups stay pure down to a link of 0.72, where two people
+    /// begin to merge at 0.70.
     pub const SFACE: Thresholds = Thresholds {
-        link: 0.74,
-        auto: 0.55,
-        margin: 0.05,
+        link: 0.72,
+        auto: 0.53,
+        margin: 0.10,
         suggest: 0.36,
     };
 

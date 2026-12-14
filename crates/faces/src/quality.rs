@@ -5,8 +5,13 @@
 //!
 //! Every detected face is kept, can be named by hand and assigned
 //! automatically, but only *clusterable* faces serve as a person's
-//! exemplars or form unnamed groups. The thresholds are starting
-//! values from the design study; calibrate them on aggregate statistics.
+//! exemplars or form unnamed groups. The thresholds were calibrated
+//! (#51) on the aggregate statistics of a family library's corrections:
+//! below a detector score of 0.80 the share of non-faces among reviewed
+//! detections rises from 2 % to 11 % and more; turned faces down to a
+//! frontality of 0.25 are as reliable as frontal ones, but full profiles
+//! as exemplars let more strangers through. Size and sharpness had too
+//! few faces below their cut to move them.
 
 use serde::{Deserialize, Serialize};
 
@@ -14,12 +19,12 @@ use crate::align::{ALIGNED_SIZE, AlignedFace, TEMPLATE};
 use crate::geometry::{Point, Rect};
 
 /// Minimum detector score of a clusterable face.
-pub const MIN_SCORE: f32 = 0.85;
+pub const MIN_SCORE: f32 = 0.80;
 /// Minimum short side of a clusterable face's box, in source pixels.
 pub const MIN_SIZE: f32 = 48.0;
 /// Minimum [`Quality::frontality`] of a clusterable face: the nose may sit
-/// at most 60 % of the way from the eyes' midpoint to one eye.
-pub const MIN_FRONTALITY: f32 = 0.4;
+/// at most 75 % of the way from the eyes' midpoint to one eye.
+pub const MIN_FRONTALITY: f32 = 0.25;
 /// Minimum [`Quality::sharpness`] of a clusterable face.
 pub const MIN_SHARPNESS: f32 = 20.0;
 
@@ -138,7 +143,8 @@ mod tests {
             frontality: 0.9,
         };
         assert!(good.is_clusterable(0.9));
-        assert!(!good.is_clusterable(0.8));
+        assert!(good.is_clusterable(0.8));
+        assert!(!good.is_clusterable(0.75));
         assert!(!Quality { size: 30.0, ..good }.is_clusterable(0.9));
         assert!(
             !Quality {
