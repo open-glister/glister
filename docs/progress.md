@@ -2749,6 +2749,8 @@
   still offered alpha.15 among fourteen alphas. The release workflow now deletes every
   release but the one it publishes, keeping their tags: GitHub lists the latest version
   alone. AGENTS.md says a version commit is tagged and the tag pushed with it.
+- 2026-12-14: Settings' tabs hold their title in the middle, as much room above it as below
+  (#160): 6 px each side, centred, where it had 10 px above and 2 px below.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

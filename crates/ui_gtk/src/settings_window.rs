@@ -199,6 +199,8 @@ fn tab_strip(
         icon.set_pixel_size(TAB_ICON_SIZE);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
         content.set_halign(gtk::Align::Center);
+        // Centred in the tab, so its room is as much above as below.
+        content.set_valign(gtk::Align::Center);
         content.append(&icon);
         content.append(&gtk::Label::new(Some(tab.label())));
         let button = gtk::ToggleButton::new();
