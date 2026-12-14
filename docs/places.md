@@ -39,19 +39,29 @@ What the index keeps:
 - its GeoNames `name` (usually the local name, for example "Reykjavík");
 - its first-level region's name from `admin1CodesASCII.txt`, when known (231 places
   have none);
-- its country's English name from `countryInfo.txt`.
+- its country's English name from `countryInfo.txt`;
+- its population, as GeoNames counts it (72 places have 0), which ranks towns of one name
+  when searched by name.
 
 Why `cities5000` rather than `cities15000` (34,210 places): twice the density, so the
 nearest place is the actual town more often. Median distance between neighbouring places
 drops from 10.5 to 7.1 km; in France the largest gap drops from 105 to 55 km. The index
-stays small (2.6 MB rather than about 1.3 MB) and loads in under 1.5 ms.
+stays small (2.9 MB rather than about 1.4 MB) and loads in about 2 ms.
 
 ## Index and lookup
 
 One file (layout in `crates/places/src/index.rs`), read with one `std::fs::read` (a memory
 map would need `unsafe`, for no measurable gain at this size): a header, the places as
-24-byte records, then one deduplicated UTF-8 string table. Each place is a point of the
-unit sphere (three `f32`) with three string ids.
+28-byte records, then one deduplicated UTF-8 string table. Each place is a point of the
+unit sphere (three `f32`), three string ids and its population (`u32`).
+
+The format is version 2 (version 1 had no population). The reader takes its own version
+only: the Debian package installs the executable and the index together, and the release
+workflow builds the index afresh. An index of another version, such as a checkout's
+`places/places.bin` built before, is refused like a missing one: one line on stderr, new
+items are not named and "Set place…" finds no town, while the places already named stay.
+`cargo xtask fetch-places` builds it again. From the files above: 69,987 places,
+2,900,160 bytes, SHA-256 `736a03b775539e2575bec2b813aed00da7471b8dd2a72d1f8b42cf7432537e26`.
 
 The records are stored as an implicit k-d tree over those 3D points: no links, just the
 order. The straight-line distance between two points of a sphere grows with their
@@ -107,7 +117,10 @@ of truth, and the card shows what search finds.
   writes a location (a file re-read, a replacement), its place is
   looked up again. An item no place is within 100 km of gets key 0.
 - The library records the SHA-256 of the index its places came from (`place_index`): a
-  rebuilt or updated index clears every key and the items are named again from it.
+  rebuilt or updated index clears every key and the items are named again from it. With
+  the `search_timing` library (47,000 located items), the index of #144 cleared them in
+  52 ms (one library job) and named them again in about 310 ms, batch by batch (battery,
+  power-saver profile).
 - Places no item is named after any more are deleted at the end of each naming run.
 
 Why stored rather than looked up as the search runs, measured with
@@ -140,12 +153,18 @@ five at most). When every item has a place already, the one chosen replaces thei
 change, one Undo, which gives each item back what it held, "no place" included.
 
 - `Places::named` finds the places whose name starts with the letters typed, compared
-  folded (no case, no accents, a hyphen as a space). The index file is unchanged: the
-  folded names are sorted in memory at the first search, then each search is a binary
-  search. The file holds no population, so towns of one name come in the alphabetical
-  order of their countries, then regions: "Paris, Canada" before "Paris, France". The
-  towns the library already uses come first, which is what a household's library needs
-  most of the time. Twenty are listed.
+  folded (no case, no accents, a hyphen as a space). The folded names are sorted in memory
+  at the first search, then each search is a binary search. Names come alphabetically, so
+  the name typed in full comes first, and towns of one name by population, largest first,
+  then by country and region (#144): "Paris, France", then Texas's, then Canada's. Of the
+  towns a reader could not tell apart (one name, region and country), only the largest is
+  listed. The towns the library already uses come first, whatever their size, which is
+  what a household's library needs most of the time. Twenty are listed, cut after that
+  order.
+- Only towns of one name are ranked by population, not all the towns found. Ranked so, a
+  town whose whole name begins the names of twenty larger towns could not be listed unless
+  the library uses it already: 250 towns of the index, among them Bra (Italy), Barr and Ham
+  (France) and Wil (Switzerland). By name, typing a town's name in full always lists it.
 - The position set is the town's own, as the index holds it (an `f32` point of the unit
   sphere: right to about a metre). The item is marked as located by hand
   (`EditedFacts::LOCATION`), so a file read again does not take the position back, and it
@@ -160,6 +179,9 @@ change, one Undo, which gives each item back what it held, "no place" included.
 Measured with the `places_timing` example on Juniperus (release, balanced, on AC, load
 average 1.4–2.3), the full index of 69,987 places: the first search, which sorts, 25 ms;
 then "s" (7,817 towns) 0.28 ms median, "sa" 0.08 ms, "saint" 7 µs, "paris" under 1 µs.
+With namesakes ranked by population (#144), against its parent commit on battery, in the
+power-saver profile, load average 3.5–5: the first search 28–29 ms (parent 30–31 ms),
+"s" 0.30 ms (0.35 ms), the index read in 2.2 ms (1.8 ms: 280 kB more), lookups unchanged.
 The search runs on the library thread, never the window's. `--profile` gives
 `places: N found for L letters in T ms` and `places: N items placed`, no name.
 
@@ -267,8 +289,6 @@ it all the same.
 - Place names are GeoNames' (mostly local), region and country names are in English; no
   translation.
 - Beyond 100 km nothing is named, not even the country.
-- Towns of one name are not ranked by size when searched by name: the index holds no
-  population.
 - `glister --demo` shows made-up places on its cards; its search does not match them.
 
 ## Packaging

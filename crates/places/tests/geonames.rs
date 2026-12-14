@@ -82,11 +82,17 @@ fn finds_towns_by_name() {
             .map(|place| (place.name, place.country))
             .collect()
     };
-    // Alphabetical by country: the index holds no population to put the
-    // capital first.
+    // Namesakes by population, largest first: the capital, then Paris,
+    // Texas, then Paris, Ontario.
     let paris = named("paris");
-    assert_eq!(paris[..2], [("Paris", "Canada"), ("Paris", "France")]);
-    assert!(paris.contains(&("Paris", "United States")));
+    assert_eq!(
+        paris[..3],
+        [
+            ("Paris", "France"),
+            ("Paris", "United States"),
+            ("Paris", "Canada")
+        ]
+    );
     assert_eq!(named("reykjavik"), [("Reykjavík", "Iceland")]);
     assert_eq!(named("saint etienne")[0], ("Saint-Étienne", "France"));
     // A town's own position names it.

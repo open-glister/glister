@@ -146,7 +146,8 @@ impl LibraryStore {
     /// Up to `limit` places of the index whose name starts with `text`,
     /// whatever its case and accents, each as "Place, Region, Country"
     /// with its position: those the library's items are already named
-    /// after first, then by name, country and region
+    /// after first, then the others; each group by name, places of one
+    /// name by population, largest first
     /// (`glister_places::Places::named`). `None` without an index
     /// ([`Self::set_places`]).
     pub fn find_places(
@@ -245,6 +246,7 @@ pub(crate) mod tests {
             name: name.to_owned(),
             region: region.map(str::to_owned),
             country: country.to_owned(),
+            population: 5_000,
         };
         Arc::new(
             Places::from_bytes(&build_index(&[
@@ -374,18 +376,20 @@ pub(crate) mod tests {
     fn places_are_found_by_name_those_the_library_uses_first() {
         let mut store = LibraryStore::open_in_memory().expect("store");
         assert_eq!(store.find_places("par", 10), Ok(None), "no index");
-        let entry = |latitude, longitude, name: &str, region: &str, country: &str| Entry {
-            latitude,
-            longitude,
-            name: name.to_owned(),
-            region: Some(region.to_owned()),
-            country: country.to_owned(),
-        };
+        let entry =
+            |latitude, longitude, name: &str, region: &str, country: &str, population| Entry {
+                latitude,
+                longitude,
+                name: name.to_owned(),
+                region: Some(region.to_owned()),
+                country: country.to_owned(),
+                population,
+            };
         let index = Places::from_bytes(&build_index(&[
-            entry(43.2, -80.38, "Paris", "Ontario", "Canada"),
-            entry(48.8566, 2.3522, "Paris", "Île-de-France", "France"),
-            entry(33.66, -95.55, "Paris", "Texas", "United States"),
-            entry(44.63, 5.1, "Parisot", "Occitanie", "France"),
+            entry(43.2, -80.38, "Paris", "Ontario", "Canada", 12_000),
+            entry(48.86, 2.35, "Paris", "Île-de-France", "France", 2_100_000),
+            entry(33.66, -95.55, "Paris", "Texas", "United States", 25_000),
+            entry(44.63, 5.1, "Parisot", "Occitanie", "France", 5_000),
         ]))
         .expect("a built index parses");
         store
@@ -401,26 +405,35 @@ pub(crate) mod tests {
                 .collect()
         };
 
-        // By name, then country.
+        // By name, places of one name by population, largest first.
         assert_eq!(
             labels(&store, "pari", 10),
             [
-                "Paris, Ontario, Canada",
                 "Paris, Île-de-France, France",
                 "Paris, Texas, United States",
+                "Paris, Ontario, Canada",
                 "Parisot, Occitanie, France",
             ]
         );
         assert_eq!(labels(&store, "", 10), [] as [&str; 0]);
+        // Cut after that order: the smallest are left out.
+        assert_eq!(
+            labels(&store, "pari", 2),
+            [
+                "Paris, Île-de-France, France",
+                "Paris, Texas, United States"
+            ]
+        );
 
-        // A place an item is named after comes first, even past the limit.
+        // A place an item is named after comes first, even past the limit,
+        // then the others by population.
         store
-            .insert_items(&[located("a.jpg", Some((33.66, -95.55)))])
+            .insert_items(&[located("a.jpg", Some((43.2, -80.38)))])
             .expect("insert");
         store.name_places(10).expect("named");
         assert_eq!(
             labels(&store, "PARÍ", 2),
-            ["Paris, Texas, United States", "Paris, Ontario, Canada"]
+            ["Paris, Ontario, Canada", "Paris, Île-de-France, France"]
         );
         let found = store.find_places("paris, t", 10).expect("search");
         assert_eq!(found, Some(Vec::new()), "the name alone is matched");

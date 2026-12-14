@@ -10,7 +10,7 @@
 //! | 4 | place count `P` |
 //! | 4 | string count `S` |
 //! | 4 | string byte count `B` |
-//! | 24 × `P` | places in k-d tree order: x, y, z on the unit sphere (`f32`), then the string ids of name, region (`u32::MAX` for none) and country (`u32`) |
+//! | 28 × `P` | places in k-d tree order: x, y, z on the unit sphere (`f32`), the string ids of name, region (`u32::MAX` for none) and country (`u32`), then the population (`u32`) |
 //! | 4 × `S` | end of each string in the string bytes; each starts where the previous ends |
 //! | `B` | the strings, UTF-8, each stored once |
 
@@ -21,9 +21,9 @@ use crate::{tree, unit_vector};
 
 const MAGIC: &[u8; 8] = b"GLPLACES";
 /// Changes whenever the layout or the tree order does.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 pub(crate) const HEADER_LEN: usize = 24;
-pub(crate) const RECORD_LEN: usize = 24;
+pub(crate) const RECORD_LEN: usize = 28;
 /// The region id of a place without one.
 pub(crate) const NO_REGION: u32 = u32::MAX;
 
@@ -36,6 +36,8 @@ pub struct Entry {
     pub name: String,
     pub region: Option<String>,
     pub country: String,
+    /// The people living there, as GeoNames counts them.
+    pub population: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -44,6 +46,7 @@ pub(crate) struct Record {
     pub(crate) name: u32,
     pub(crate) region: u32,
     pub(crate) country: u32,
+    pub(crate) population: u32,
 }
 
 /// The string table of a loaded index.
@@ -75,6 +78,7 @@ pub fn build_index(entries: &[Entry]) -> Vec<u8> {
                 .as_deref()
                 .map_or(NO_REGION, |region| strings.intern(region)),
             country: strings.intern(&entry.country),
+            population: entry.population,
         })
         .collect();
     tree::arrange(&mut records, 0);
@@ -95,8 +99,13 @@ pub fn build_index(entries: &[Entry]) -> Vec<u8> {
         for coordinate in record.point {
             bytes.extend_from_slice(&coordinate.to_le_bytes());
         }
-        for id in [record.name, record.region, record.country] {
-            bytes.extend_from_slice(&id.to_le_bytes());
+        for field in [
+            record.name,
+            record.region,
+            record.country,
+            record.population,
+        ] {
+            bytes.extend_from_slice(&field.to_le_bytes());
         }
     }
     for end in ends {
@@ -177,6 +186,7 @@ pub(crate) fn parse(bytes: &[u8]) -> io::Result<(Vec<Record>, Strings)> {
                 name: u32_at(chunk, 12),
                 region: u32_at(chunk, 16),
                 country: u32_at(chunk, 20),
+                population: u32_at(chunk, 24),
             };
             let valid = record.point.iter().all(|coordinate| coordinate.is_finite())
                 && string_id(record.name)

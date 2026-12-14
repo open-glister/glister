@@ -2810,6 +2810,17 @@
   the margin is now 0.10 (was 0.05), which lets a face be named from a similarity of 0.53
   (was 0.55) for an estimated error still about 1 %. Faces group from 0.72 (was 0.74);
   suggestions stay at 0.36. The people are computed again at the next start, with no scan.
+- 2026-12-14: "Set place…" ranks towns of one name by population, largest first (#144):
+  "Paris, France", then Texas's, then Canada's, the towns the library already uses still
+  first. The place index is format v2, one `u32` population per place (2,900,160 bytes,
+  280 kB more); the reader refuses v1, so a checkout's `places/places.bin` must be built
+  again (`cargo xtask fetch-places`), and a library names its places again once (52 ms
+  clearing, about 310 ms naming 47,000 items in the background). Only namesakes are
+  ranked: ranked all by population, 250 towns whose whole name begins twenty larger towns'
+  names (Bra, Barr, Ham) could not be listed unless already used. Of towns one cannot tell
+  apart (one name, region and country), the largest is listed. The first search, which
+  sorts, 28–29 ms against 30–31 ms before (battery, power-saver).
+  Reviewed by gpt-6.3-astra (low): no findings.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

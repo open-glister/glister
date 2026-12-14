@@ -4116,6 +4116,7 @@ mod tests {
                 name: name.to_owned(),
                 region: Some(region.to_owned()),
                 country: country.to_owned(),
+                population: 5_000,
             };
         std::fs::write(
             &index,

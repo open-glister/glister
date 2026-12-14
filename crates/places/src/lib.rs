@@ -125,9 +125,10 @@ impl Places {
 
     /// The places whose name starts with `text`, whatever its case and
     /// accents, a hyphen being a space: alphabetical, so the name typed in
-    /// full comes first, and places of one name by country then region.
-    /// Two places a reader could not tell apart (one name, region and
-    /// country) are given once. Nothing for a blank `text`.
+    /// full comes first, and places of one name by population, largest
+    /// first, then by country and region. Of the places a reader could not
+    /// tell apart (one name, region and country), only the largest is
+    /// given. Nothing for a blank `text`.
     ///
     /// The first call sorts the names (a few tens of milliseconds); each
     /// call then is a binary search.
@@ -141,19 +142,16 @@ impl Places {
                 .get_or_init(|| names::sorted(&self.records, &self.strings));
             names::starting_with(names, &folded).collect()
         };
-        let mut previous = None;
-        found.into_iter().filter_map(move |index| {
+        found.into_iter().map(move |index| {
             let record = &self.records[index as usize];
             let [x, y, z] = record.point.map(f64::from);
-            let named = Named {
+            Named {
                 name: self.strings.get(record.name),
                 region: (record.region != NO_REGION).then(|| self.strings.get(record.region)),
                 country: self.strings.get(record.country),
                 latitude: z.clamp(-1.0, 1.0).asin().to_degrees(),
                 longitude: y.atan2(x).to_degrees(),
-            };
-            let names = (named.name, named.region, named.country);
-            (previous.replace(names) != Some(names)).then_some(named)
+            }
         })
     }
 }
@@ -192,6 +190,7 @@ mod tests {
                 name: name.to_owned(),
                 region: Some("Region".to_owned()),
                 country: "Country".to_owned(),
+                population: 0,
             })
             .collect();
         Places::from_bytes(&build_index(&entries)).expect("a built index parses")
@@ -280,6 +279,7 @@ mod tests {
                 name: "Reykjavík".to_owned(),
                 region: Some("Höfuðborgarsvæði".to_owned()),
                 country: "Iceland".to_owned(),
+                population: 118_918,
             },
             Entry {
                 latitude: 0.0,
@@ -287,6 +287,7 @@ mod tests {
                 name: "Nowhere".to_owned(),
                 region: None,
                 country: "Iceland".to_owned(),
+                population: 0,
             },
         ];
         let places = Places::from_bytes(&build_index(&entries)).expect("parses");
@@ -339,22 +340,56 @@ mod tests {
 
     #[test]
     fn finds_places_by_the_start_of_their_name() {
-        let entry = |latitude, longitude, name: &str, region: Option<&str>, country: &str| Entry {
-            latitude,
-            longitude,
-            name: name.to_owned(),
-            region: region.map(str::to_owned),
-            country: country.to_owned(),
-        };
+        let entry =
+            |latitude, longitude, name: &str, region: Option<&str>, country: &str, population| {
+                Entry {
+                    latitude,
+                    longitude,
+                    name: name.to_owned(),
+                    region: region.map(str::to_owned),
+                    country: country.to_owned(),
+                    population,
+                }
+            };
         let places = Places::from_bytes(&build_index(&[
-            entry(33.66, -95.55, "Paris", Some("Texas"), "United States"),
-            entry(45.75, 4.85, "Lyon", Some("Rhône"), "France"),
-            entry(48.8566, 2.3522, "Paris", Some("Île-de-France"), "France"),
-            entry(36.3, -88.32, "Paris", Some("Tennessee"), "United States"),
-            entry(45.43, 4.39, "Saint-Étienne", Some("Loire"), "France"),
-            entry(-37.9, 144.66, "Parisot", None, "Nowhere"),
-            // Twice the same names: one is enough.
-            entry(48.9, 2.4, "Paris", Some("Île-de-France"), "France"),
+            entry(
+                33.66,
+                -95.55,
+                "Paris",
+                Some("Texas"),
+                "United States",
+                24_000,
+            ),
+            entry(45.75, 4.85, "Lyon", Some("Rhône"), "France", 520_000),
+            // Twice the same names: only the larger is given.
+            entry(48.9, 2.4, "Paris", Some("Île-de-France"), "France", 5_000),
+            entry(
+                48.8566,
+                2.3522,
+                "Paris",
+                Some("Île-de-France"),
+                "France",
+                2_100_000,
+            ),
+            entry(
+                36.3,
+                -88.32,
+                "Paris",
+                Some("Tennessee"),
+                "United States",
+                10_000,
+            ),
+            entry(43.2, -80.38, "Paris", Some("Ontario"), "Canada", 10_000),
+            entry(
+                45.43,
+                4.39,
+                "Saint-Étienne",
+                Some("Loire"),
+                "France",
+                170_000,
+            ),
+            // Larger than any Paris, but of a longer name.
+            entry(-37.9, 144.66, "Parisot", None, "Nowhere", 3_000_000),
         ]))
         .expect("parses");
         let found = |text: &str| -> Vec<(&str, Option<&str>, &str)> {
@@ -364,13 +399,14 @@ mod tests {
                 .collect()
         };
 
-        // The name in full first, by country then region.
+        // The name in full first, by population, then country.
         assert_eq!(
             found("par"),
             [
                 ("Paris", Some("Île-de-France"), "France"),
-                ("Paris", Some("Tennessee"), "United States"),
                 ("Paris", Some("Texas"), "United States"),
+                ("Paris", Some("Ontario"), "Canada"),
+                ("Paris", Some("Tennessee"), "United States"),
                 ("Parisot", None, "Nowhere"),
             ]
         );
@@ -386,8 +422,11 @@ mod tests {
         let lyon = places.named("lyon").next().expect("Lyon");
         assert!((lyon.latitude - 45.75).abs() < 1e-5, "{lyon:?}");
         assert!((lyon.longitude - 4.85).abs() < 1e-5, "{lyon:?}");
+        // The larger of the two places of one name, region and country.
+        let paris = places.named("paris").next().expect("Paris");
+        assert!((paris.latitude - 48.8566).abs() < 1e-5, "{paris:?}");
         // West of Greenwich and south of the equator.
-        let texas = places.named("paris").nth(2).expect("Texas");
+        let texas = places.named("paris").nth(1).expect("Texas");
         assert!((texas.longitude + 95.55).abs() < 1e-5, "{texas:?}");
         let south = places.named("pariso").next().expect("Parisot");
         assert!((south.latitude + 37.9).abs() < 1e-5, "{south:?}");
@@ -408,6 +447,7 @@ mod tests {
             name: "Été".to_owned(),
             region: None,
             country: "Country".to_owned(),
+            population: 5_000,
         }]);
         assert!(Places::from_bytes(&bytes).is_ok());
         let invalid = |bytes: &[u8]| {
@@ -420,7 +460,7 @@ mod tests {
         changed[0] = b'X'; // magic
         assert!(invalid(&changed));
         let mut changed = bytes.clone();
-        changed[8] = 2; // version
+        changed[8] = 1; // version 1, without populations
         assert!(invalid(&changed));
         let mut changed = bytes.clone();
         changed[index::HEADER_LEN + 12] = 9; // name id out of range

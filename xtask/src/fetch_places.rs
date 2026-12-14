@@ -124,9 +124,10 @@ fn regions(text: &str) -> Result<HashMap<String, String>, String> {
 }
 
 /// The places of `cities5000.txt` (GeoNames main table: 1 name, 4 latitude,
-/// 5 longitude, 7 feature code, 8 country code, 10 admin1 code), minus
-/// those [`GONE`]. A region missing from `admin1CodesASCII.txt` is left
-/// out; a country missing from `countryInfo.txt` is an error.
+/// 5 longitude, 7 feature code, 8 country code, 10 admin1 code, 14
+/// population), minus those [`GONE`]. A region missing from
+/// `admin1CodesASCII.txt` is left out; a country missing from
+/// `countryInfo.txt` is an error.
 fn entries(
     text: &str,
     countries: &HashMap<String, String>,
@@ -134,7 +135,7 @@ fn entries(
 ) -> Result<Vec<Entry>, String> {
     let mut entries = Vec::new();
     for line in text.lines().filter(|line| !line.is_empty()) {
-        let fields = fields(line, 11, CITIES.file)?;
+        let fields = fields(line, 15, CITIES.file)?;
         if GONE.contains(&fields[7]) {
             continue;
         }
@@ -157,6 +158,9 @@ fn entries(
                 .get(&format!("{country_code}.{}", fields[10]))
                 .cloned(),
             country: country.clone(),
+            population: fields[14]
+                .parse()
+                .map_err(|_| format!("{}: bad population in `{line}`", CITIES.file))?,
         });
     }
     Ok(entries)

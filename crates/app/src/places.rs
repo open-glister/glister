@@ -169,6 +169,7 @@ mod tests {
             name: "Paris".to_owned(),
             region: Some("Île-de-France".to_owned()),
             country: "France".to_owned(),
+            population: 2_100_000,
         }]);
         std::fs::write(&path, bytes).expect("written");
         path
