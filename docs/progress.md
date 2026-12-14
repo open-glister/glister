@@ -2779,6 +2779,14 @@
   timeline (shortcut scope `Menu`). Album folder rows take the keyboard focus, and Delete
   on one does nothing rather than trash the selected pictures. Reviewed by gpt-6.3-astra
   (low): both findings fixed (Delete on a folder row, `_` read as a mnemonic in names).
+- 2026-12-14: pictures whose colours a file states by CICP (AVIF, HEIF, JPEG XL, a PNG's
+  `cICP`) are converted to sRGB on every glycin reading path (#118): thumbnails, the viewer,
+  exported copies and what edits apply to. glycin converts ICC profiles itself but hands
+  CICP frames over as decoded (Display P3, linear light). `moxcms` converts them, as it
+  converts the JPEG fast path's profiles; sRGB frames are still read in the decoder's own
+  memory, not copied. HDR signals (PQ, HLG) are left as decoded: mapping their peak to
+  sRGB's white would darken the picture, and the right mapping is a feature of its own.
+  Thumbnails already cached keep their old colours until they are made again.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

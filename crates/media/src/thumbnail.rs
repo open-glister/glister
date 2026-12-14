@@ -47,10 +47,11 @@
 use std::borrow::Cow;
 use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 
 use fast_image_resize as resize;
 use gio::prelude::CancellableExt;
-use glycin::{Loader, MainContextSelector, MemoryFormat, MemoryFormatSelection};
+use glycin::{ColorState, Loader, MainContextSelector, MemoryFormat, MemoryFormatSelection};
 use jpeg_encoder::{ColorType, Encoder};
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
@@ -297,8 +298,8 @@ pub enum PictureFormat {
 }
 
 /// An original decoded at full size for display: rows of `stride` bytes
-/// in `format`, in the memory the decoder filled, never copied (unless
-/// edits were rendered over it).
+/// in `format`, in sRGB, in the memory the decoder filled, never copied
+/// (unless edits were rendered over it or its colours converted to sRGB).
 #[derive(Clone, Debug)]
 pub struct Picture {
     pub width: u32,
@@ -313,8 +314,9 @@ const PACKED_FORMATS: MemoryFormatSelection =
     MemoryFormatSelection::R8g8b8.union(MemoryFormatSelection::R8g8b8a8);
 
 /// Decodes an untrusted original in a glycin sandbox at full size, for
-/// display, and applies its orientation. Pictures with transparency keep
-/// it; the buffer is the decoder's own.
+/// display, applies its orientation and converts it to sRGB. Pictures with
+/// transparency keep it; the buffer is the decoder's own when it already
+/// was sRGB.
 pub fn decode_picture(
     path: &Path,
     cancellable: &gio::Cancellable,
@@ -335,18 +337,19 @@ pub fn decode_picture(
             )));
         }
     };
+    let bytes = match srgb_rows(&frame) {
+        Cow::Borrowed(_) => frame.buf_bytes(),
+        Cow::Owned(rows) => gio::glib::Bytes::from_owned(rows),
+    };
     Ok(Picture {
         width: frame.width(),
         height: frame.height(),
         stride: frame.stride(),
         format,
-        bytes: frame.buf_bytes(),
+        bytes,
     })
 }
 
-/// The sRGB frame of an untrusted original, decoded in a glycin sandbox,
-/// in one of `formats`, `upright` (oriented) or as stored. `fit` is a size
-/// hint some loaders honour (SVG, some HEIF); most decode full size anyway.
 /// A 1 × 1 grey PNG, what [`start_decoders`] decodes.
 const WARM_UP_PNG: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -373,6 +376,10 @@ pub fn start_decoders() {
     let _ = futures_lite::future::block_on(futures_lite::future::poll_once(loader.load()));
 }
 
+/// The frame of an untrusted original, decoded in a glycin sandbox, in one
+/// of `formats`, `upright` (oriented) or as stored. `fit` is a size hint
+/// some loaders honour (SVG, some HEIF); most decode full size anyway. Its
+/// colours are sRGB once read through [`srgb_rows`].
 fn decode_frame(
     path: &Path,
     cancellable: &gio::Cancellable,
@@ -407,30 +414,139 @@ fn decode_frame(
     })
 }
 
-/// The frame's pixels as packed RGB8 rows, borrowed when already packed.
+/// The frame's pixels in sRGB as packed RGB8 rows, borrowed when already
+/// both.
 fn packed_rgb(frame: &glycin::Frame) -> Result<Cow<'_, [u8]>, ThumbnailError> {
     let (width, height) = (frame.width(), frame.height());
     let (stride, row_bytes) = (frame.stride() as usize, width as usize * 3);
-    let buffer = frame.buf_slice();
+    let rows = srgb_rows(frame);
+    let packed_bytes = row_bytes * height as usize;
     Ok(match frame.memory_format() {
-        MemoryFormat::R8g8b8 if stride == row_bytes => {
-            Cow::Borrowed(&buffer[..row_bytes * height as usize])
-        }
+        MemoryFormat::R8g8b8 if stride == row_bytes => match rows {
+            Cow::Borrowed(rows) => Cow::Borrowed(&rows[..packed_bytes]),
+            Cow::Owned(mut rows) => {
+                rows.truncate(packed_bytes);
+                Cow::Owned(rows)
+            }
+        },
         MemoryFormat::R8g8b8 => Cow::Owned(
-            buffer
-                .chunks(stride)
+            rows.chunks(stride)
                 .take(height as usize)
                 .flat_map(|row| &row[..row_bytes])
                 .copied()
                 .collect(),
         ),
-        MemoryFormat::R8g8b8a8 => Cow::Owned(flatten_alpha(buffer, width as usize, stride, height)),
+        MemoryFormat::R8g8b8a8 => Cow::Owned(flatten_alpha(&rows, width as usize, stride, height)),
         other => {
             return Err(ThumbnailError::Decode(format!(
                 "unexpected memory format {other:?}"
             )));
         }
     })
+}
+
+/// The frame's rows, `stride` bytes apart, in sRGB: the decoder's own
+/// memory when they already are, else a converted copy.
+///
+/// Glycin converts the colours an ICC profile states to sRGB, but hands
+/// over those CICP states (AVIF, HEIF, JPEG XL, a PNG's `cICP`) as
+/// decoded, in Display P3 or linear light for example. They are converted
+/// here with `moxcms`, as glycin and the [`jpeg`] fast path convert ICC
+/// profiles.
+fn srgb_rows(frame: &glycin::Frame) -> Cow<'_, [u8]> {
+    let buffer = frame.buf_slice();
+    let (layout, premultiplied) = match frame.memory_format() {
+        MemoryFormat::R8g8b8 => (moxcms::Layout::Rgb, false),
+        MemoryFormat::R8g8b8a8 => (moxcms::Layout::Rgba, false),
+        MemoryFormat::R8g8b8a8Premultiplied => (moxcms::Layout::Rgba, true),
+        // Not asked for: the callers refuse it.
+        _ => return Cow::Borrowed(buffer),
+    };
+    let Some(transform) = srgb_transform(frame.color_state(), layout) else {
+        return Cow::Borrowed(buffer);
+    };
+    let row_bytes = frame.width() as usize * layout.channels();
+    let mut rows = buffer.to_vec();
+    for row in rows
+        .chunks_mut(frame.stride() as usize)
+        .take(frame.height() as usize)
+    {
+        let row = &mut row[..row_bytes];
+        // Colours convert apart from their coverage.
+        if premultiplied {
+            unpremultiply(row);
+        }
+        // Fails only on a row that is not whole pixels.
+        let _ = transform.transform(row);
+        if premultiplied {
+            premultiply(row);
+        }
+    }
+    Cow::Owned(rows)
+}
+
+/// What converts 8-bit `layout` pixels in colour `state` to sRGB; `None`
+/// when they already are sRGB, and when they are left as decoded, read as
+/// sRGB: unspecified colours, and HDR signals (PQ, HLG). `moxcms` maps an
+/// HDR signal's peak (10,000 cd/m² for PQ) to sRGB's white, so a picture's
+/// white (203 cd/m²) would come out far too dark; showing them in sRGB
+/// takes a mapping of that white to sRGB's, which this does not do.
+fn srgb_transform(
+    state: &ColorState,
+    layout: moxcms::Layout,
+) -> Option<Arc<dyn moxcms::InPlaceTransformExecutor<u8> + Send + Sync>> {
+    use moxcms::{CicpColorPrimaries as Primaries, TransferCharacteristics as Transfer};
+    // Glycin has converted the colours of an ICC profile.
+    let ColorState::Cicp(cicp) = state else {
+        return None;
+    };
+    let [primaries, transfer, ..] = cicp.to_bytes();
+    let primaries = Primaries::try_from(primaries).ok()?;
+    let transfer = Transfer::try_from(transfer).ok()?;
+    if (primaries, transfer) == (Primaries::Bt709, Transfer::Srgb)
+        || matches!(primaries, Primaries::Reserved | Primaries::Unspecified)
+        || matches!(
+            transfer,
+            Transfer::Reserved | Transfer::Unspecified | Transfer::Smpte2084 | Transfer::Hlg
+        )
+    {
+        return None;
+    }
+    moxcms::ColorProfile::new_from_cicp(moxcms::CicpProfile {
+        color_primaries: primaries,
+        transfer_characteristics: transfer,
+        // The loader hands over RGB, its matrix and range already undone.
+        matrix_coefficients: moxcms::MatrixCoefficients::Identity,
+        full_range: true,
+    })
+    .create_in_place_transform_8bit(
+        layout,
+        &moxcms::ColorProfile::new_srgb(),
+        moxcms::TransformOptions::default(),
+    )
+    .ok()
+}
+
+/// Premultiplied RGBA8 pixels to straight alpha, in place.
+fn unpremultiply(row: &mut [u8]) {
+    for pixel in row.chunks_exact_mut(4) {
+        let alpha = u16::from(pixel[3]);
+        for channel in &mut pixel[..3] {
+            if let Some(straight) = (u16::from(*channel) * 255 + alpha / 2).checked_div(alpha) {
+                *channel = straight.min(255) as u8;
+            }
+        }
+    }
+}
+
+/// Straight RGBA8 pixels to premultiplied alpha, in place.
+fn premultiply(row: &mut [u8]) {
+    for pixel in row.chunks_exact_mut(4) {
+        let alpha = u16::from(pixel[3]);
+        for channel in &mut pixel[..3] {
+            *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+        }
+    }
 }
 
 /// Straight (non-premultiplied) RGBA over [`BACKDROP`].
@@ -524,3 +640,6 @@ pub(crate) fn decode(jpeg: &[u8]) -> Option<Thumbnail> {
         pixels,
     })
 }
+
+#[cfg(test)]
+mod tests;
