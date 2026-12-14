@@ -150,7 +150,7 @@ impl Editor {
                     let ready = Opened {
                         histogram: glister_edits::intensities(&shown.image),
                         auto: Adjustments::auto_enhance(&shown.image),
-                        original: photo.original(long_edge),
+                        original: shown.original.clone(),
                         stored: photo.stored_size(),
                         orientation: photo.orientation(),
                     };
@@ -346,6 +346,9 @@ fn decode(
 /// The photo with the red-eye, straightening and crop of `geometry`,
 /// scaled and turned, which a change of colours adjusts a copy of.
 struct Shown {
+    /// The photo without any edit, scaled and turned: what it is with no
+    /// geometry too, so scaled once for both.
+    original: Thumbnail,
     geometry: Edits,
     image: RgbImage,
     long_edge: u32,
@@ -353,9 +356,11 @@ struct Shown {
 
 impl Shown {
     fn new(photo: &EditingPhoto, edits: Edits, long_edge: u32) -> Self {
+        let original = photo.original(long_edge);
         let geometry = without_colours(edits);
         Self {
-            image: photo.geometry(&geometry, long_edge),
+            image: with_geometry(photo, &original, &geometry, long_edge),
+            original,
             geometry,
             long_edge,
         }
@@ -366,11 +371,32 @@ impl Shown {
     fn render(&mut self, photo: &EditingPhoto, edits: Edits) -> RgbImage {
         let geometry = without_colours(edits.clone());
         if geometry != self.geometry {
-            *self = Self::new(photo, geometry, self.long_edge);
+            self.image = with_geometry(photo, &self.original, &geometry, self.long_edge);
+            self.geometry = geometry;
         }
         let mut image = self.image.clone();
         edits.apply_adjustments(&mut image);
         image
+    }
+}
+
+/// `photo` with `geometry`, edits without colours, scaled and turned:
+/// `original`, the photo scaled and turned without any edit, when they
+/// are none.
+fn with_geometry(
+    photo: &EditingPhoto,
+    original: &Thumbnail,
+    geometry: &Edits,
+    long_edge: u32,
+) -> RgbImage {
+    if geometry.is_empty() {
+        RgbImage {
+            width: original.width,
+            height: original.height,
+            pixels: original.pixels.clone(),
+        }
+    } else {
+        photo.geometry(geometry, long_edge)
     }
 }
 
@@ -989,6 +1015,71 @@ mod tests {
                 .any(|distance| distance.abs() < 1e-3);
             assert!(on_side, "{x} {y}");
         }
+    }
+
+    #[test]
+    fn a_photo_without_geometry_is_shown_as_its_original() {
+        use glister_media::metadata::{CaptureModes, ImageFormat, PhotoMetadata};
+
+        // Stored 320 × 200, shown turned, with something in every corner.
+        let metadata = PhotoMetadata {
+            format: ImageFormat::Jpeg,
+            width: 320,
+            height: 200,
+            orientation: Orientation::Rotate90,
+            captured: None,
+            camera_make: None,
+            camera_model: None,
+            lens: None,
+            f_number: None,
+            exposure_time: None,
+            iso: None,
+            focal_length_mm: None,
+            focal_length_35mm: None,
+            gps: None,
+            title: None,
+            comment: None,
+            image_description: None,
+            capture_modes: CaptureModes::default(),
+        };
+        let pixels: Vec<u8> = (0..320u32 * 200)
+            .flat_map(|index| [(index % 320 / 2) as u8, (index / 320) as u8, 90])
+            .collect();
+        let jpeg =
+            glister_media::synthetic::jpeg(&pixels, 320, 200, &metadata, None).expect("jpeg");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("photo.jpg");
+        std::fs::write(&path, jpeg).expect("write the photo");
+        let photo = decode(&path, None, &gio::Cancellable::new()).expect("decoded");
+
+        // Scaled to less than its size: with colours only, the original
+        // itself, which is what the photo's edits render.
+        let long_edge = 160;
+        let colours = with_colours(
+            Edits::default(),
+            Colours {
+                exposure: 20.0,
+                ..Colours::default()
+            },
+        );
+        let mut shown = Shown::new(&photo, colours.clone(), long_edge);
+        let original = photo.original(long_edge);
+        assert_eq!((original.width, original.height), (100, 160));
+        assert_eq!(shown.original, original);
+        assert_eq!(shown.image, photo.geometry(&Edits::default(), long_edge));
+
+        // Cropped, then not again.
+        let cropped = Edits {
+            crop: Some(CropBox::new(40, 20, 239, 179)),
+            ..colours.clone()
+        };
+        let mut wanted = photo.geometry(&without_colours(cropped.clone()), long_edge);
+        assert_ne!(wanted.width, original.width);
+        cropped.apply_adjustments(&mut wanted);
+        assert_eq!(shown.render(&photo, cropped), wanted);
+        let mut wanted = photo.geometry(&Edits::default(), long_edge);
+        colours.apply_adjustments(&mut wanted);
+        assert_eq!(shown.render(&photo, colours), wanted);
     }
 
     #[test]

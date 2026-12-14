@@ -2787,6 +2787,20 @@
   memory, not copied. HDR signals (PQ, HLG) are left as decoded: mapping their peak to
   sRGB's white would darken the picture, and the right mapping is a feature of its own.
   Thumbnails already cached keep their old colours until they are made again.
+- 2026-12-14: the Edit card scales a photo once when it opens it, not twice (#149,
+  `editor.rs`). Where the time went, on a synthetic 50-megapixel JPEG: the full-size decode
+  in glycin about 55 % (and 50 to 200 ms of it copying the frame), the photo with its
+  geometry scaled to the screen 25 %, the original scaled again for the compare button
+  17 %. A photo with no red-eye, straightening or crop is its original: it is now scaled
+  once for both, and its full-size pixels are no longer copied first. Landmark `edit card:
+  photo opened after`, 44 openings each, interleaved, release, on battery, `power-saver`,
+  load average 4 to 6 (other builds running, not idle): median 1297 ms before, 1051 ms
+  after (846 to 1263). The viewer's moves are the same (median 107 and 127 ms, 53 to 210).
+  Not measured on AC. The decode is what is left, and nothing small removes it: glycin's
+  JPEG loader does not scale while decoding (asked for a reduced frame, it takes longer
+  than for the full one), the in-process JPEG decoder does (a screen-size copy in about
+  240 ms) but is approved for thumbnails only and a cropped photo would need its full-size
+  pixels again, and the viewer's picture has the edits made and is turned. #149 stays open.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not
