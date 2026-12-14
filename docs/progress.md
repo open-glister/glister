@@ -2847,6 +2847,10 @@
   recommendation each, and what building it costs; light and dark, drawn from Natural
   Earth 1:10m. For the maintainer's decision; nothing built.
 
+- 2026-12-14: `v0.1.0-beta.2` released with the above: "Show pictures nearby", the
+  sidebar's row menus, towns ranked by population, CICP colours in sRGB, calibrated People
+  thresholds and Trim's PCM gate.
+
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not
    re-measured after the texture change.
