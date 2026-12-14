@@ -2751,6 +2751,15 @@
   alone. AGENTS.md says a version commit is tagged and the tag pushed with it.
 - 2026-12-14: Settings' tabs hold their title in the middle, as much room above it as below
   (#160): 6 px each side, centred, where it had 10 px above and 2 px below.
+- 2026-12-14: the test `a_date_change_reaches_the_timeline_at_once` no longer fails now
+  and then (#152). Its files were not pictures while their items carried a 2012 date: when
+  the indexer's first read of them came before the undo, it kept that date as the user's
+  correction (a first read keeps a stored value the file lacks, by design), and an edited
+  date is mirrored to a sidecar, which then stayed. The files are now JPEGs stating their
+  dates, as the rotation test's are, and the test checks their bytes at the end. No
+  product code changed. Left as is: a date undone on a file never read yet, in the moment
+  between a batch of sidecars being written and recorded, can leave one sidecar of the same
+  date; it takes an unread file and that exact moment, and costs a sidecar, not a picture.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

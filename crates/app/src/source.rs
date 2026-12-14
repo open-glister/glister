@@ -4239,9 +4239,21 @@ mod tests {
                 .insert_items(&[photo("a.jpg", 1_331_553_600), photo("b.jpg", 1_331_467_200)])
                 .expect("items");
         }
-        let pictures = [dir.path().join("a.jpg"), dir.path().join("b.jpg")];
-        for picture in &pictures {
-            std::fs::write(picture, b"picture").expect("picture");
+        // Each file states its date: whenever the indexer first reads it
+        // (before the change, while it holds, or once it is undone), that
+        // date is the file's own, not an edit to mirror in a sidecar.
+        let pictures = [
+            (
+                dir.path().join("a.jpg"),
+                crate::folder_import::tests::photo((2012, 3, 12), 120),
+            ),
+            (
+                dir.path().join("b.jpg"),
+                crate::folder_import::tests::photo((2012, 3, 11), 60),
+            ),
+        ];
+        for (picture, bytes) in &pictures {
+            std::fs::write(picture, bytes).expect("picture");
         }
         let context = glib::MainContext::new();
         context
@@ -4258,7 +4270,7 @@ mod tests {
                 let ids = [first[1].id, ItemId(u64::MAX), newest];
                 assert_eq!(
                     source.originals(&ids),
-                    [pictures[1].clone(), pictures[0].clone()]
+                    [pictures[1].0.clone(), pictures[0].0.clone()]
                 );
 
                 let started = Instant::now();
@@ -4307,8 +4319,8 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 assert!(!sidecar.exists());
-                for picture in &pictures {
-                    assert_eq!(std::fs::read(picture).expect("picture"), b"picture");
+                for (picture, bytes) in &pictures {
+                    assert_eq!(&std::fs::read(picture).expect("picture"), bytes);
                 }
             })
             .expect("thread default context");
