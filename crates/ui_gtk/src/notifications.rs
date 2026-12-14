@@ -15,10 +15,10 @@
 //!   ([`Notifications::show_result`]): it stays longer, and until closed
 //!   when something went wrong;
 //! - otherwise a job that runs while the user goes on browsing (an
-//!   import, an export, the face scan; [`Notifications::start_job`]): the
-//!   pill fills with the accent as far as the job is, or shows a spinner
-//!   while nobody knows yet how far it is, and ends with Cancel when the
-//!   job can be cancelled. Of several, it shows the one
+//!   import, an export, the face scan; [`Notifications::start_job`]): a
+//!   bar in the accent, between its text and its button, says how far the
+//!   job is, or a spinner while nobody knows yet, and it ends with Cancel
+//!   when the job can be cancelled. Of several, it shows the one
 //!   started last that can be cancelled, so that the face scan never
 //!   hides an export's Cancel, else the one started last.
 //!
@@ -190,6 +190,8 @@ struct Said<'a> {
     tick: bool,
     /// After a spinner: a job not yet known how far it is.
     working: bool,
+    /// How far a job is, in its bar.
+    progress: Option<f64>,
     /// Its button's label, if it has one.
     action: Option<&'a str>,
     /// Whether that button can be clicked: not while a job stops.
@@ -204,6 +206,8 @@ struct Slot {
     tick: gtk::Image,
     spinner: gtk::Spinner,
     label: gtk::Label,
+    /// How far a job is.
+    progress: gtk::ProgressBar,
     /// "Cancel", "Undo", or what a result offers.
     action: gtk::Button,
     close: gtk::Button,
@@ -228,6 +232,14 @@ impl Slot {
         label.set_wrap(true);
         label.set_xalign(0.0);
         label.set_max_width_chars(MAX_WIDTH_CHARS);
+        // Between the text and the button, its length fixed: only its fill
+        // moves as the job goes on.
+        let progress = gtk::ProgressBar::new();
+        progress.add_css_class("notification-progress");
+        progress.set_valign(gtk::Align::Center);
+        progress.set_size_request(200, -1);
+        progress.update_property(&[gtk::accessible::Property::Label("Progress")]);
+        progress.set_visible(false);
         let action = gtk::Button::new();
         action.add_css_class("suggested-action");
         let close = gtk::Button::from_icon_name("window-close-symbolic");
@@ -246,12 +258,14 @@ impl Slot {
         widget.append(&tick);
         widget.append(&spinner);
         widget.append(&Text::new(&label));
+        widget.append(&progress);
         widget.append(&buttons);
         Self {
             widget,
             tick,
             spinner,
             label,
+            progress,
             action,
             close,
         }
@@ -265,6 +279,19 @@ impl Slot {
         // It turns only while it shows.
         self.spinner.set_visible(said.working);
         self.spinner.set_spinning(said.working);
+        // The text keeps closer to the tick or the spinner than to the
+        // pill's start. Said by a class, not by a sibling selector: GTK
+        // does not style the text again when the tick hides behind the
+        // hidden spinner.
+        if said.tick || said.working {
+            self.label.add_css_class("after-icon");
+        } else {
+            self.label.remove_css_class("after-icon");
+        }
+        self.progress.set_visible(said.progress.is_some());
+        if let Some(fraction) = said.progress {
+            self.progress.set_fraction(fraction);
+        }
         self.action.set_visible(said.action.is_some());
         if let Some(label) = said.action {
             self.action.set_label(label);
@@ -308,18 +335,13 @@ struct Note<'a> {
 #[derive(Clone)]
 pub struct Notifications {
     /// The frosted pill, for the window's glass frame.
-    pub widget: gtk::Overlay,
+    pub widget: gtk::Stack,
     pill: Rc<Pill>,
 }
 
 struct Pill {
-    widget: gtk::Overlay,
-    /// The accent that fills the pill as far as the job shown is,
-    /// [`Self::fraction`] of its width.
-    fill: gtk::DrawingArea,
-    fraction: Rc<Cell<f64>>,
-    /// Its two faces: the one in front, and the one the next thing said
-    /// is put on.
+    /// The pill, which holds its two faces: the one in front, and the one
+    /// the next thing said is put on.
     pages: gtk::Stack,
     slots: [Slot; 2],
     front: Cell<usize>,
@@ -342,7 +364,16 @@ impl Default for Notifications {
 impl Notifications {
     pub fn new() -> Self {
         let slots = [Slot::new(), Slot::new()];
-        let pages = gtk::Stack::new();
+        let pages = gtk::Stack::builder()
+            // Read out by screen readers as it appears.
+            .accessible_role(gtk::AccessibleRole::Status)
+            .build();
+        pages.add_css_class("notification");
+        pages.set_overflow(gtk::Overflow::Hidden);
+        pages.set_halign(gtk::Align::Center);
+        pages.set_valign(gtk::Align::End);
+        pages.set_margin_bottom(24);
+        pages.set_visible(false);
         pages.set_transition_type(gtk::StackTransitionType::Crossfade);
         pages.set_transition_duration(TRANSITION.as_millis() as u32);
         // As large as the face in front, easing from the size of the one
@@ -354,50 +385,8 @@ impl Notifications {
             pages.add_child(&slot.widget);
         }
 
-        // Under the text, from edge to edge of the pill.
-        let fill = gtk::DrawingArea::builder()
-            .accessible_role(gtk::AccessibleRole::ProgressBar)
-            .build();
-        fill.update_property(&[
-            gtk::accessible::Property::Label("Progress"),
-            gtk::accessible::Property::ValueMin(0.0),
-            gtk::accessible::Property::ValueMax(1.0),
-        ]);
-        fill.add_css_class("notification-fill");
-        fill.set_visible(false);
-        let fraction = Rc::new(Cell::new(0.0));
-        let done = Rc::clone(&fraction);
-        fill.set_draw_func(move |fill, cairo, width, height| {
-            // Its CSS colour is the accent's.
-            let colour = fill.color();
-            cairo.set_source_rgba(
-                colour.red().into(),
-                colour.green().into(),
-                colour.blue().into(),
-                colour.alpha().into(),
-            );
-            cairo.rectangle(0.0, 0.0, f64::from(width) * done.get(), height.into());
-            // A failed fill leaves the pill plain.
-            let _ = cairo.fill();
-        });
-
-        let widget = gtk::Overlay::new();
-        widget.add_css_class("notification");
-        widget.set_overflow(gtk::Overflow::Hidden);
-        widget.set_halign(gtk::Align::Center);
-        widget.set_valign(gtk::Align::End);
-        widget.set_margin_bottom(24);
-        widget.set_child(Some(&fill));
-        widget.add_overlay(&pages);
-        widget.set_measure_overlay(&pages, true);
-        widget.set_visible(false);
-        // Read out by screen readers as it appears.
-        widget.set_accessible_role(gtk::AccessibleRole::Status);
-
+        let widget = pages.clone();
         let pill = Rc::new(Pill {
-            widget: widget.clone(),
-            fill,
-            fraction,
             pages,
             slots,
             front: Cell::new(0),
@@ -529,6 +518,7 @@ impl Pill {
             text: note.message,
             tick: note.tick,
             working: false,
+            progress: None,
             action: note.action.as_ref().map(|(label, _)| *label),
             sensitive: true,
             close: note.shown_for.is_none(),
@@ -610,13 +600,6 @@ impl Pill {
         let noted = self.shown.borrow().is_some();
         let jobs = self.jobs.borrow();
         let job = shown_job(&jobs).map(|shown| &jobs[shown]);
-        let fraction = job.and_then(|job| job.fraction);
-        if let Some(fraction) = fraction {
-            self.fraction.set(fraction);
-            self.fill
-                .update_property(&[gtk::accessible::Property::ValueNow(fraction)]);
-            self.fill.queue_draw();
-        }
         // The note is on its face already ([`Self::show_note`]).
         if let (false, Some(job)) = (noted, job) {
             let said = Said {
@@ -627,6 +610,7 @@ impl Pill {
                 },
                 tick: false,
                 working: job.fraction.is_none(),
+                progress: job.fraction,
                 action: job.cancel.is_some().then_some("Cancel"),
                 sensitive: !job.stopping,
                 close: false,
@@ -640,12 +624,11 @@ impl Pill {
                 self.speaker.set(Some(Speaker::Job(job.id)));
             }
         }
-        self.fill.set_visible(fraction.is_some() && !noted);
         let shows = noted || job.is_some();
         if !shows {
             self.speaker.set(None);
         }
-        self.widget.set_visible(shows);
+        self.pages.set_visible(shows);
     }
 }
 
@@ -906,7 +889,7 @@ mod tests {
         // A job that cannot be cancelled, then one that can: the last shows.
         // Until it says how far it is, a spinner says it works.
         let scan = notifications.start_job("Looking for faces", None);
-        assert!(widget.is_visible() && !pill.fill.is_visible());
+        assert!(widget.is_visible() && !pill.front().progress.is_visible());
         assert!(pill.front().spinner.is_visible() && pill.front().spinner.is_spinning());
         assert!(!pill.front().action.is_visible());
         let cancelled = Rc::new(Cell::new(false));
@@ -916,8 +899,8 @@ mod tests {
         export.progress(0.5, "Exporting 1 of 2");
         scan.progress(0.25, "Looking for faces: 1 of 4");
         assert_eq!(pill.front().label.label(), "Exporting 1 of 2");
-        assert_eq!(pill.fraction.get(), 0.5);
-        assert!(pill.fill.is_visible() && !pill.front().spinner.is_visible());
+        assert_eq!(pill.front().progress.fraction(), 0.5);
+        assert!(pill.front().progress.is_visible() && !pill.front().spinner.is_visible());
         assert!(pill.front().action.is_visible());
         assert_eq!(pill.front().action.label().as_deref(), Some("Cancel"));
         assert!(pill.front().action.has_css_class("suggested-action"));
@@ -928,7 +911,7 @@ mod tests {
         export.progress(0.6, "Exporting 1 of 2");
         assert_eq!(pill.front.get(), job_face);
 
-        // A note takes the pill over, without the fill, then gives it back.
+        // A note takes the pill over, without the bar, then gives it back.
         notifications.show("Rotated 1 photo.");
         assert_ne!(pill.front.get(), job_face);
         assert_eq!(
@@ -936,14 +919,14 @@ mod tests {
             Some(pill.front().widget.upcast_ref())
         );
         assert_eq!(pill.front().label.label(), "Rotated 1 photo.");
-        assert!(!pill.fill.is_visible() && !pill.front().tick.is_visible());
+        assert!(!pill.front().progress.is_visible() && !pill.front().tick.is_visible());
         assert!(!pill.front().action.is_visible());
         // The face behind fades away: its Cancel no longer cancels.
         pill.slots[job_face].action.emit_clicked();
         assert!(!cancelled.get() && notifications.widget.is_visible());
         pill.hide_note();
         assert_eq!(pill.front().label.label(), "Exporting 1 of 2");
-        assert!(pill.fill.is_visible());
+        assert_eq!(pill.front().progress.fraction(), 0.6);
 
         // Cancel says it stops; the progress no longer says otherwise.
         pill.front().action.emit_clicked();
@@ -961,7 +944,7 @@ mod tests {
         drop(export);
         assert_eq!(pill.front().label.label(), "Looking for faces: 1 of 4");
         assert!(!pill.front().action.is_visible());
-        assert_eq!(pill.fraction.get(), 0.25);
+        assert_eq!(pill.front().progress.fraction(), 0.25);
         drop(scan);
         assert!(!widget.is_visible());
     }

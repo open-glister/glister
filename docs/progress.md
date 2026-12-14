@@ -2850,6 +2850,13 @@
 - 2026-12-14: `v0.1.0-beta.2` released with the above: "Show pictures nearby", the
   sidebar's row menus, towns ranked by population, CICP colours in sRGB, calibrated People
   thresholds and Trim's PCM gate.
+- 2026-12-14: the status pill shows how far a job is in a bar between its text and its
+  button, 200 px long, the nested style of #124's comparison (`docs/mockups/status-pill.webp`)
+  that the maintainer prefers, in place of the accent filling the whole pill. The pill is now
+  the stack of its two faces, without the overlay the fill needed. The text's margin after a
+  tick or a spinner is now a class the face sets: the sibling selector it replaces kept the
+  tick's margin once the tick hid behind the hidden spinner, which the overlay had hidden.
+  Reviewed by gpt-6.3-astra (low): no findings.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

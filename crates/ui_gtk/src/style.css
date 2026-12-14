@@ -600,8 +600,7 @@ worldmap > .place {
 }
 
 /* The pill at the bottom of the window, frosted (notifications.rs). The
-   radius matches its pane in main_window.rs. Its text keeps clear of the
-   edges; the fill under it reaches them. */
+   radius matches its pane in main_window.rs. */
 .notification {
     border-radius: 12px;
     background-color: @glister_veil;
@@ -620,8 +619,7 @@ worldmap > .place {
 }
 
 /* After the tick or the spinner, the text starts 12px from it. */
-.notification-tick + * > .notification-text,
-.notification-spinner + * > .notification-text {
+.notification-text.after-icon {
     margin-left: 0;
 }
 
@@ -638,9 +636,8 @@ worldmap > .place {
     padding: 0 7px;
 }
 
-/* Its action is glass in the accent: the pictures under the pill, and
-   how far its job is, show through it. Its text stays the theme's, which
-   reads over any tint. */
+/* Its action is glass in the accent: the pictures under the pill show
+   through it. Its text stays the theme's, which reads over any tint. */
 .notification button.suggested-action {
     background-color: alpha(@glister_accent_bg_color, 0.32);
 }
@@ -657,10 +654,16 @@ worldmap > .place {
     margin-left: 4px;
 }
 
-/* How far the job shown is: the accent, over the pill's full height,
-   drawn in this colour. */
-.notification-fill {
-    color: alpha(@glister_accent_bg_color, 0.38);
+/* How far the job shown is: a bar after its text, as far from the button
+   after it, or from the pill's end, as the text is from it. Its fill is
+   the desktop's accent, which the theme's is not. */
+.notification-progress {
+    margin-right: 13px;
+}
+
+.notification-progress > trough > progress {
+    background-color: @glister_accent_bg_color;
+    border-color: @glister_accent_bg_color;
 }
 
 /* The tick before what a job did: a circle beside the first line, as far

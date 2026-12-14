@@ -2334,7 +2334,7 @@ fn a_change_waiting_for_the_database_leaves_the_window_usable() {
         }]
     );
     assert!(!spinner.is_visible());
-    let note = descendants::<gtk::Overlay>(&root)
+    let note = descendants::<gtk::Stack>(&root)
         .into_iter()
         .find(|widget| widget.has_css_class("notification"))
         .expect("the note");
@@ -4464,7 +4464,7 @@ fn main_menu(root: &gtk::Widget) -> Vec<String> {
 
 /// The notifications' pill, while it shows.
 fn pill(root: &gtk::Widget) -> Option<gtk::Widget> {
-    descendants::<gtk::Overlay>(root)
+    descendants::<gtk::Stack>(root)
         .into_iter()
         .find(|pill| pill.has_css_class("notification") && pill.is_drawable())
         .and_upcast()
@@ -5895,7 +5895,7 @@ fn no_date_leaves_out_the_trash() {
 
 /// The note's Undo button, if it shows one.
 fn undo_button(root: &gtk::Widget) -> Option<gtk::Button> {
-    descendants::<gtk::Overlay>(root)
+    descendants::<gtk::Stack>(root)
         .into_iter()
         .find(|widget| widget.has_css_class("notification"))
         .and_then(|note| button_labelled(note.upcast_ref(), "Undo"))
