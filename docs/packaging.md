@@ -41,10 +41,12 @@ arm64 in Debian testing, on GitHub's runner of each architecture. Debian stable 
 build it: it has neither ONNX runtime 1.23 nor glycin 2. The workflow then installs each package
 in Debian testing and Ubuntu 26.04, and attaches both to the tag's GitHub release. Every
 release, an alpha or a beta too, is published as the latest (not a pre-release), so that the
-repository's Releases card offers it: GitHub never shows a pre-release there.
+repository's Releases card offers it: GitHub never shows a pre-release there. The workflow then
+deletes every other release: GitHub lists one version, the latest. Each earlier one stays a tag,
+with its source.
 
-To release, run the full gate on the commit, then tag it with the workspace's version and push the
-tag:
+A version commit is a release. Run the full gate on it, then tag it with the workspace's version
+and push the tag with it:
 
 ```sh
 git tag v0.1.0-beta.2

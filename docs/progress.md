@@ -2745,6 +2745,10 @@
   eight groups in People. The demo copies showing a person were left out; 19 of the 24
   public-domain photos were fetched (Wikimedia throttled the rest). People was captured on
   the workstation: the face scan pauses on battery.
+- 2026-12-14: `v0.1.0-beta.1` released: its version commit had not been tagged, so GitHub
+  still offered alpha.15 among fourteen alphas. The release workflow now deletes every
+  release but the one it publishes, keeping their tags: GitHub lists the latest version
+  alone. AGENTS.md says a version commit is tagged and the tag pushed with it.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

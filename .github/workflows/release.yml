@@ -1,7 +1,8 @@
 name: Release
 
 # Builds the Debian package for amd64 and arm64, checks that each installs,
-# and attaches both to the GitHub release of the tag (`docs/packaging.md`).
+# attaches both to the GitHub release of the tag, and removes the older
+# releases (`docs/packaging.md`).
 # Only a tag push publishes: a run dispatched by hand, on any branch, builds
 # and checks the packages and keeps them as the run's artifacts. A tag's run
 # that failed on a transient error is retried with "Re-run failed jobs".
@@ -167,7 +168,8 @@ jobs:
           dpkg -s glister | grep -E '^(Package|Version|Architecture|Status):'
 
   # The only job that may write: it attaches the .deb files once every
-  # install check has passed, and only for a tag.
+  # install check has passed, and only for a tag, then removes the older
+  # releases.
   publish-release:
     name: Attach the .deb files to the GitHub release
     needs: verify-install
@@ -201,3 +203,20 @@ jobs:
           # The version says what it is.
           prerelease: false
           make_latest: true
+
+      # GitHub keeps one release, this one, so that the Releases page offers
+      # the latest version and not a list of older ones. Their tags stay, with
+      # each version's source.
+      - name: Remove the older releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release list --exclude-drafts --limit 200 --json tagName --jq '.[].tagName' |
+            while read -r OLD; do
+              if [ "${OLD}" != "${TAG}" ]; then
+                gh release delete "${OLD}" --yes
+              fi
+            done

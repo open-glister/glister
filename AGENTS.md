@@ -327,7 +327,9 @@ feature or decision, not in docs.
 - Milestones follow `docs/plan.html` (M1 to M5). The label `stable` marks what
   the stable release needs, and `stable-nice` what it may include.
 - Releases: an alpha holds every feature; a beta is an alpha the maintainer has
-  used daily for a month; stable comes after three months of it.
+  used daily for a month; stable comes after three months of it. A version
+  commit is tagged `v<version>` and the tag pushed with it: GitHub then offers
+  that version alone (`docs/packaging.md`).
 - The label `decision` marks a question for the maintainer. Write the
   recommendation in the issue, and do not build on it until it is decided.
 - When you find new backlog work, open an issue instead of widening the
