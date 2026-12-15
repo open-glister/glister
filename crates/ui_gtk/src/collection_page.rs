@@ -3,14 +3,14 @@
 
 //! Favourites, the Trash, an event, an album, a tag, the pictures without a
 //! date, every picture by import, what a search found, what was captured
-//! on this day in earlier years, what was taken near a picture, or the
-//! hidden pictures: some of the library's pictures in the timeline layout,
+//! on this day in earlier years, what was taken near a picture or at a
+//! marker of the map, or the hidden pictures: some of the library's pictures in the timeline layout,
 //! newest first. One page serves them all, as the person page serves every
 //! person; while the collection is empty, it says how to fill it instead.
 //!
 //! Hidden items stay out of the views made from the timeline (Favourites,
-//! an event, No date, Recently imported, On this day, Nearby, Missing
-//! files), as out of the timeline; those the user asks for by name (an
+//! an event, No date, Recently imported, On this day, Nearby, a marker of
+//! the map, Missing files), as out of the timeline; those the user asks for by name (an
 //! album, a tag, a search, a smart album) show them, and so do Hidden and
 //! the Trash.
 //!
@@ -82,6 +82,9 @@ pub enum Collection {
     OnThisDay,
     /// The items taken within the distance chosen of where the item was.
     Nearby(crate::source::ItemId),
+    /// The items of a marker of the map no closer zoom separates, known
+    /// by the first of them.
+    Spot(crate::source::ItemId),
     /// The items the user hid.
     Hidden,
 }
@@ -106,6 +109,7 @@ impl Collection {
             Collection::Search => "search",
             Collection::OnThisDay => "on this day",
             Collection::Nearby(_) => "nearby",
+            Collection::Spot(_) => "map spot",
             Collection::Hidden => "hidden",
         }
     }
@@ -126,6 +130,7 @@ impl Collection {
             | Collection::Missing
             | Collection::OnThisDay
             | Collection::Nearby(_)
+            | Collection::Spot(_)
             | Collection::Hidden => Grouping::Month,
         }
     }
@@ -159,7 +164,8 @@ impl Collection {
             | Collection::HeavyPictures
             | Collection::HeavyVideos
             | Collection::OnThisDay
-            | Collection::Nearby(_) => None,
+            | Collection::Nearby(_)
+            | Collection::Spot(_) => None,
         }
     }
 }
@@ -349,6 +355,10 @@ impl CollectionPage {
                 Some(Collection::Nearby(_)) => (
                     "Nothing nearby",
                     "Photos and videos taken within the distance chosen above appear here.",
+                ),
+                Some(Collection::Spot(_)) => (
+                    "Nothing left here",
+                    "The photos and videos taken here are hidden or in the Trash.",
                 ),
                 Some(Collection::Hidden) => (
                     "Nothing is hidden",

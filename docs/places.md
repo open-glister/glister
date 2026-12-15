@@ -319,6 +319,85 @@ towns and N names of areas given their zooms in`, no name.
 - Names of countries, regions and lakes are Natural Earth's, in English; regions are its
   own (French departments, for example), not always the index's.
 
+## The map of photos
+
+Issue #41. "Map", in the sidebar after Events, shows where the timeline's photos and
+videos were taken, on the same map as "Set place…" (`crates/ui_gtk/src/photo_map.rs`). The
+map fills the page under the frosted header; the zoom buttons and the scale sit at its
+bottom right, as in the dialog, and it has no marker to drop.
+
+- Pictures close together share a round marker in the accent colour, white-edged, that
+  counts them ("1.2k" past a thousand, rounded down); a picture alone is a smaller dot.
+  Markers draw over the outlines and the names.
+- A click on a marker zooms in on its pictures, through the map's own zoom, when a closer
+  zoom separates them. When none does, as close as the map goes (60 m a pixel), the window
+  opens them as a page in the timeline layout, as "Show pictures nearby" does, titled
+  "Near <town>" after the town of the index nearest to the marker, or "12 photos" when no
+  town is within reach. Back and Esc return to the map as it was left. A click elsewhere
+  does nothing, and dragging pans.
+- Keyboard: the map takes the focus; the arrows pan it 64 pixels (6.4 with Shift), and
+  `+` and `-` zoom. Markers take no focus.
+- The first time there are located pictures, the map shows them all; it then keeps its
+  view while the window lives. Without any (or once the last is hidden or deleted), it
+  shows the world and a line under the header says that no photo or video has a place yet. Without `map.bin`, the markers sit over plain
+  water, as the dialog's marker does.
+
+### Grouping
+
+The markers are grouped once, for every half zoom, as places of the map: a pan never moves
+or regroups one, and a frame only places those of its zoom (`photo_map/groups.rs`). From
+the closest level to the widest, each level gathers the groups of the level below it: from
+the one holding the most pictures, each group not taken yet takes those within 40 pixels of
+it, and sits at the mean of its pictures. A town thus takes its stray neighbours before one
+of them could split it, and a group splits only into groups of its own pictures when the
+map zooms in. The pictures are ordered so that each group's are together at every level:
+whether a click can zoom in is whether the closest level splits the group's range.
+
+A plain grid of cells would be simpler, but a town that straddles a cell's edge shows as two
+overlapping markers; the distance-based groups cost the same few milliseconds.
+
+### Reading
+
+The library reads every located item out of the Trash in one query, a scan of the items
+(`LibraryStore::located_items`), whenever the page shows or the timeline changes. The window
+keeps those the timeline shows, so hidden items never show, and groups them on another
+thread (`gio::spawn_blocking`); the markers shown meanwhile stay.
+
+Measured on Juniperus with the ignored tests `panning_the_map_of_photos_frame_times`
+(release, the real map and index, 50,000 synthetic located pictures: 36 towns of 600 to
+2,200 each and the rest scattered, a window of 1400×900 in a headless GNOME Shell at
+120 Hz on the GPU, through `tools/isolated`) and `reading_the_located_items_time`, two
+runs, power-saver on AC, load average 2.7 to 2.9 from other builds: not budget numbers.
+
+| | Result |
+|---|---|
+| Reading 45,833 located items of 50,000 (SQLite in memory) | 9.5–12.7 ms, on the library thread |
+| Grouping 50,000 at 23 levels | 20–36 ms, on another thread |
+| The page's first paint | 29 ms the first time, 14–17 ms after |
+| The markers' first paint, from choosing the page | 54–58 ms the first time, 36–48 ms after, without the query: the tests' library answers at once |
+| Panning at 1,250 px/s, the whole world, 68 markers | 107–115 fps, paint 1.9–2.3 ms on average |
+| 2.2 km a pixel, 28 markers | 116–120 fps, paint 2.9–4.0 ms |
+| 120 m a pixel, 2 markers | 116–120 fps |
+
+Each second is counted on its own. The 0.15 to 0.25 s after the zoom changes, while its
+tiles, its names and the markers of new counts are drawn, ran at 36–61 fps; the dialog's
+map in the same state, without markers, at 62–97.
+
+`--profile` gives `map: N located items read in`, `map: N items grouped at 23 levels in`,
+`map: N items shown in` and `map: N items first painted` after the page is chosen, and
+`map: spot of N items shown in` and `… first painted` for a marker's page, no name.
+
+### Known limits of the map of photos
+
+- Markers take no keyboard focus: a marker's pictures open with the pointer only. The map
+  shows no focus ring.
+- A marker's page keeps the pictures it opened with: one placed there afterwards joins it
+  the next time the marker is clicked.
+- Two markers can overlap a little: groups start more than 40 pixels apart, but each sits
+  at the mean of its pictures.
+- The first opening shows the world for the few milliseconds the pictures take to arrive,
+  then all of them.
+
 ## The world's outline
 
 Issue #133. Among a picture's facts (the hover card and the viewer's inspector), under

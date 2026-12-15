@@ -44,6 +44,7 @@ mod nearby;
 mod notifications;
 mod people_pages;
 pub mod people_source;
+mod photo_map;
 mod picture_view;
 mod place_dialog;
 mod print;

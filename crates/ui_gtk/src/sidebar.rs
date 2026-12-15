@@ -2,7 +2,7 @@
 // Copyright (C) 2026 AnnoyingTechnology
 
 //! The sidebar: the library's views, devices, people, albums and tags.
-//! Photos, Events, Favourites, On this day, Recently imported, No date,
+//! Photos, Events, Map, Favourites, On this day, Recently imported, No date,
 //! Hidden, the Trash, the devices connected, People, the albums and the tags
 //! work; the other rows are placeholders for what the plan puts there. The
 //! tags show as a tree, always open, each indented under the tag it sits
@@ -193,6 +193,8 @@ pub enum Destination {
     Photos,
     /// Every event, and each event's photos.
     Events,
+    /// Where the pictures were taken.
+    Map,
     Favourites,
     /// Every video.
     Videos,
@@ -228,6 +230,7 @@ pub struct Sidebar {
     list: gtk::ListBox,
     photos: Row,
     events: Row,
+    map: Row,
     videos: Row,
     favourites: Row,
     on_this_day: Row,
@@ -287,6 +290,7 @@ impl Sidebar {
         heading(&list, "Library", None);
         let photos = row(&list, "image-x-generic-symbolic", "Photos", true);
         let events = row(&list, "x-office-calendar-symbolic", "Events", true);
+        let map = row(&list, "mark-location-symbolic", "Map", true);
         let favourites = row(&list, "glister-heart-filled-symbolic", "Favourites", true);
         let on_this_day = row(
             &list,
@@ -342,6 +346,7 @@ impl Sidebar {
             list,
             photos,
             events,
+            map,
             videos,
             favourites,
             on_this_day,
@@ -1005,6 +1010,8 @@ impl Sidebar {
                 Destination::Photos
             } else if *row == sidebar.events.row {
                 Destination::Events
+            } else if *row == sidebar.map.row {
+                Destination::Map
             } else if *row == sidebar.favourites.row {
                 Destination::Favourites
             } else if *row == sidebar.videos.row {
@@ -1051,6 +1058,7 @@ impl Sidebar {
         let row = match destination {
             Some(Destination::Photos) => Some(self.photos.row.clone()),
             Some(Destination::Events) => Some(self.events.row.clone()),
+            Some(Destination::Map) => Some(self.map.row.clone()),
             Some(Destination::Favourites) => Some(self.favourites.row.clone()),
             Some(Destination::Videos) => Some(self.videos.row.clone()),
             Some(Destination::OnThisDay) => Some(self.on_this_day.row.clone()),

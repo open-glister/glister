@@ -41,7 +41,7 @@ use glister_ui_gtk::source::{
     ExportFailure, ExportMetadata, ExportProgress, ExportReport, ExportSettings, ExportSize,
     FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles,
     GridLabels, HeavyItem, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, ItemLabels,
-    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, NearbyItems, NoThumbnail,
+    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, Located, NearbyItems, NoThumbnail,
     OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling, PlaceChoice, PlaceMap,
     PlacesChanged, Position, Relinked, RemovedDuplicates, Rotated, ScannedFile, SelectionPlaces,
     ShotwellLibrary, ShotwellSearch, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits,
@@ -3804,6 +3804,28 @@ impl LibrarySource for StoreSource {
                 place,
                 items: found.into_iter().map(item_id).collect(),
             })
+        })
+    }
+
+    fn located(&self) -> LocalFuture<Result<Vec<Located>, String>> {
+        self.with_store("read where the pictures were taken", |store| {
+            let started = Instant::now();
+            let located = store.located_items()?;
+            glister_profiler::profile!(
+                "map: {} located items read in {:.2}ms",
+                located.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            Ok(located
+                .into_iter()
+                .map(|(item, point)| Located {
+                    id: item_id(item),
+                    position: Position {
+                        latitude: point.latitude,
+                        longitude: point.longitude,
+                    },
+                })
+                .collect())
         })
     }
 

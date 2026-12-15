@@ -391,7 +391,11 @@ fn drag_on_map(map: &MapView, from: (f64, f64), by: (f64, f64)) {
 
 /// Presses `key` on `widget`, as the keyboard would with the focus on
 /// it: whether one of its handlers took it.
-fn press_key(widget: &impl IsA<gtk::Widget>, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
+pub(super) fn press_key(
+    widget: &impl IsA<gtk::Widget>,
+    key: gdk::Key,
+    modifiers: gdk::ModifierType,
+) -> bool {
     let taken = widget
         .observe_controllers()
         .iter::<glib::Object>()
@@ -666,7 +670,7 @@ fn tab_reaches_the_marker_between_the_list_and_the_buttons_and_the_map_follows_i
 
 /// What the map draws, from the files `cargo xtask fetch-places` and
 /// `cargo xtask fetch-map` write.
-fn installed_atlas() -> Atlas {
+pub(super) fn installed_atlas() -> Atlas {
     let places = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../places");
     let index = Places::load(&places.join("places.bin")).expect("the place index");
     let outlines = Outlines::load(&places.join("map.bin")).expect("the map");

@@ -2895,6 +2895,27 @@
   outlines' lines are up to 30% thinner. Reviewed by gpt-6.3-astra low: 1 fix (notches
   each frame restarted the easing at its start, so the zoom stood still while the wheel
   turned).
+- 2026-12-15: the map of photos (#41): "Map" in the sidebar after Events shows where the
+  timeline's pictures were taken, on the map of "Set place…", under the frosted header.
+  Pictures close together share a round accent marker that counts them, a picture alone a
+  smaller dot; the groups are made once for every half zoom, from the closest to the widest,
+  each from the heaviest group (`photo_map/groups.rs`), so a pan never moves one. A click on a
+  marker eases the zoom in on its pictures while a closer zoom separates them; else it opens
+  them as a page in the timeline layout, "Near <town>" or "12 photos", which back leaves for
+  the map as it was. The arrows pan, `+` `-` zoom; markers take no focus. The map first
+  shows every located picture, then keeps its view while the window lives; without any, the
+  world and a line saying so. One query reads the located items (`located_items`) whenever
+  the page shows or the timeline changes; hidden ones are left out with the timeline, and
+  the grouping runs off the UI thread. `MapView` gained a layer drawn over the names, a click
+  told without the marker, and `zoom_into` (`docs/places.md`). Measured with the ignored test
+  `panning_the_map_of_photos_frame_times` (release, real map, 50,000 synthetic located
+  pictures, headless GNOME Shell at 120 Hz on the GPU; power-saver on AC, load average
+  2.7–2.9: not budget numbers): the page paints in 14–29 ms, its markers 36–58 ms after it is
+  chosen (grouping 20–36 ms off the UI thread, plus the query's 10–13 ms on the library
+  thread in the real application); panning 107–115 fps on the whole world (68 markers),
+  116–120 at 2.2 km and at 120 m a pixel. Reviewed by gpt-6.3-astra low: 1 fix (the map stayed
+  where it was once the last located picture was hidden or deleted), 1 declined (the marker's
+  page scans the timeline twice when it opens, about a millisecond).
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

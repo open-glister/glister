@@ -6,13 +6,13 @@
 //! match, ignoring case, the item's camera, its kind ("photo", "video"),
 //! the path of one of its tags, the name of one of its albums or of its
 //! event, or, for a date (2019, 2019-07, 2019-07-14), its capture date.
-//! The Trash is left out. Its names are plain ASCII: accents are not folded. "On this day"
-//! and "Show pictures nearby" follow the library's rules too.
+//! The Trash is left out. Its names are plain ASCII: accents are not folded. "On this day",
+//! "Show pictures nearby" and the map's located items follow the library's rules too.
 
 use std::collections::HashSet;
 
 use super::{MemoryAlbums, MemoryEvents, MemoryTags, MemoryTrash, camera_for};
-use crate::source::{ItemId, LocalDateTime, MediaKind, Position, TimelineItem};
+use crate::source::{ItemId, LocalDateTime, Located, MediaKind, Position, TimelineItem};
 
 /// The items of `library` out of `trash` that match `query`.
 pub(crate) fn search(
@@ -126,5 +126,25 @@ pub(crate) fn nearby(
             })
         })
         .map(|item| item.id)
+        .collect()
+}
+
+/// The items of `library` out of `trash` that have a position, with it,
+/// hidden ones included; `position` says where each item was taken.
+pub(crate) fn located(
+    library: &[TimelineItem],
+    trash: &MemoryTrash,
+    position: impl Fn(ItemId) -> Option<Position>,
+) -> Vec<Located> {
+    let trashed: HashSet<ItemId> = trash.items(library).iter().map(|item| item.id).collect();
+    library
+        .iter()
+        .filter(|item| !trashed.contains(&item.id))
+        .filter_map(|item| {
+            position(item.id).map(|position| Located {
+                id: item.id,
+                position,
+            })
+        })
         .collect()
 }

@@ -31,6 +31,7 @@ mod heavy;
 mod heavy_videos;
 mod import;
 mod items;
+mod located;
 mod locations;
 mod migrations;
 mod missing;

@@ -36,11 +36,12 @@ use crate::{
         ExportSize, FolderFailure, FolderProgress, FolderReport, FolderScan, FolderScanStep,
         FoundFiles, FractionRect, GridLabels, HeavyItem, ImportBatch, ImportFrom, ImportReport,
         ImportStep, ItemDetails, ItemId, ItemLabels, LibraryChange, LibrarySource, LocalDateTime,
-        LocalFuture, NearbyItems, NoThumbnail, OrganiseProgress, OrganiseReport, PhotoEditor,
-        PhotoRescaling, PlaceChoice, PlaceMap, PlacesChanged, Position, RemovedDuplicates, Rotated,
-        ScannedFile, SelectionPlaces, ShotwellLibrary, ShotwellSearch, ShownEye, ShrinkProgress,
-        ShrinkReport, StoredDate, StoredEdits, StoredEye, StoredOrientation, StoredPlace, Tag,
-        TagId, TagsMoved, TimelineItem, Turn, VideoEdit, VideoRescaling,
+        LocalFuture, Located, NearbyItems, NoThumbnail, OrganiseProgress, OrganiseReport,
+        PhotoEditor, PhotoRescaling, PlaceChoice, PlaceMap, PlacesChanged, Position,
+        RemovedDuplicates, Rotated, ScannedFile, SelectionPlaces, ShotwellLibrary, ShotwellSearch,
+        ShownEye, ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredEye,
+        StoredOrientation, StoredPlace, Tag, TagId, TagsMoved, TimelineItem, Turn, VideoEdit,
+        VideoRescaling,
     },
     tile::Tile,
     timeline_view::TimelineView,
@@ -62,6 +63,7 @@ mod missing;
 mod nearby;
 mod on_this_day;
 mod people_changes;
+mod photo_map;
 mod place;
 mod red_eye;
 mod replace;
@@ -1634,6 +1636,15 @@ impl LibrarySource for SmallLibrary {
                 .and_then(|town| town.label.split(',').next().map(str::to_owned))
         });
         ready(Ok(NearbyItems { place, items }))
+    }
+
+    /// Where items were taken is [`Self::positions`].
+    fn located(&self) -> LocalFuture<Result<Vec<Located>, String>> {
+        let positions = self.positions.borrow();
+        let located = crate::demo::located(&self.current.borrow(), &self.trash, |id| {
+            positions.get(&id).copied()
+        });
+        ready(Ok(located))
     }
 
     fn delete_for_good(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>> {

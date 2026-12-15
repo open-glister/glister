@@ -27,6 +27,11 @@
 //! The map sits under frosted panels, as the grid under the header: a
 //! [`crate::glass::GlassFrame`] holds it, and what goes over it
 //! ([`zoom_buttons`], [`scale_bar`], a host's own panels) are its panes.
+//!
+//! A host may draw on the map itself, over the names and under the
+//! marker, with a widget of its own ([`MapView::set_layer`]): the map of
+//! photos draws its markers so. Without the marker, as there, a click is
+//! only told ([`MapView::connect_clicked`]) and the arrows pan the map.
 
 mod tiles;
 
@@ -52,6 +57,10 @@ pub const CLOSEST_METRES_PER_PIXEL: f64 = 60.0;
 /// How far the arrows move the marker, and with Shift, in pixels.
 const STEP: f64 = 10.0;
 const FINE_STEP: f64 = 1.0;
+
+/// How many times further the arrows pan a map without the marker than
+/// they move the marker: 64 pixels, and 6.4 with Shift.
+const PAN_PER_STEP: f64 = 6.4;
 
 /// How near an edge of the view the marker moved by the keyboard gets
 /// before the map follows it, in pixels.
@@ -139,7 +148,7 @@ const DARK: Palette = Palette {
 
 /// The view: where the map is in the widget.
 #[derive(Clone, Copy, Debug)]
-struct View {
+pub(crate) struct View {
     /// How many pixels wide the world is.
     scale: f64,
     /// Where the map's north-west corner is in the widget, in pixels.
@@ -147,14 +156,14 @@ struct View {
 }
 
 impl View {
-    fn to_pixels(self, (x, y): (f64, f64)) -> (f64, f64) {
+    pub(crate) fn to_pixels(self, (x, y): (f64, f64)) -> (f64, f64) {
         (
             x * self.scale + self.origin.0,
             y * self.scale + self.origin.1,
         )
     }
 
-    fn to_map(self, (x, y): (f64, f64)) -> (f64, f64) {
+    pub(crate) fn to_map(self, (x, y): (f64, f64)) -> (f64, f64) {
         (
             (x - self.origin.0) / self.scale,
             (y - self.origin.1) / self.scale,
@@ -205,7 +214,7 @@ impl Lettering {
 /// less work for each frame than the letters of a name and their halo,
 /// or the edge of a dot.
 #[derive(Clone, Debug)]
-struct Picture {
+pub(crate) struct Picture {
     texture: gdk::Texture,
     /// Where its corner is from the drawing's origin, in pixels of the
     /// screen.
@@ -214,7 +223,7 @@ struct Picture {
 
 impl Picture {
     /// What `node` draws, on a screen of `scale`.
-    fn of(node: &gsk::RenderNode, scale: f64) -> Option<Self> {
+    pub(crate) fn of(node: &gsk::RenderNode, scale: f64) -> Option<Self> {
         let bounds = node.bounds();
         let left = (f64::from(bounds.x()) * scale).floor();
         let top = (f64::from(bounds.y()) * scale).floor();
@@ -250,7 +259,7 @@ impl Picture {
 
     /// Draws it with the drawing's origin at a point of the widget, on a
     /// pixel of the screen, so that it shows as it was made.
-    fn snapshot(&self, snapshot: &gtk::Snapshot, (x, y): (f64, f64), scale: f64) {
+    pub(crate) fn snapshot(&self, snapshot: &gtk::Snapshot, (x, y): (f64, f64), scale: f64) {
         let left = ((x * scale).round() + self.corner.0) / scale;
         let top = ((y * scale).round() + self.corner.1) / scale;
         let bounds = graphene::Rect::new(
@@ -279,6 +288,9 @@ const WRITTEN_KEPT: usize = 512;
 
 /// What is told where the marker was put ([`MapView::connect_marker_moved`]).
 type MarkerMoved = Box<dyn Fn(Position)>;
+
+/// What is told where the map was clicked ([`MapView::connect_clicked`]).
+type Clicked = Box<dyn Fn((f64, f64))>;
 
 /// The marker's size, and where its tip is in it.
 const PIN_SIZE: (i32, i32) = (40, 52);
@@ -423,6 +435,11 @@ mod imp {
         pub(super) on_marker_moved: RefCell<Option<MarkerMoved>>,
         pub(super) on_view_changed: RefCell<Option<Box<dyn Fn()>>>,
         pub(super) on_activated: RefCell<Option<Box<dyn Fn()>>>,
+        /// What a host draws over the names, filling the map.
+        pub(super) layer: RefCell<Option<gtk::Widget>>,
+        /// Whether a click drops the marker and the arrows move it.
+        pub(super) drops_marker: Cell<bool>,
+        pub(super) on_clicked: RefCell<Option<Clicked>>,
     }
 
     impl Default for MapView {
@@ -448,6 +465,9 @@ mod imp {
                 on_marker_moved: RefCell::default(),
                 on_view_changed: RefCell::default(),
                 on_activated: RefCell::default(),
+                layer: RefCell::default(),
+                drops_marker: Cell::new(true),
+                on_clicked: RefCell::default(),
             }
         }
     }
@@ -479,6 +499,9 @@ mod imp {
 
         fn dispose(&self) {
             self.pin.unparent();
+            if let Some(layer) = self.layer.take() {
+                layer.unparent();
+            }
         }
     }
 
@@ -489,6 +512,11 @@ mod imp {
                 && let Some(fit) = self.fit.take()
             {
                 self.obj().fit(fit);
+            }
+            // Over the whole map, and drawn again for the view.
+            if let Some(layer) = self.layer.borrow().as_ref() {
+                layer.allocate(width, height, -1, None);
+                layer.queue_draw();
             }
             if let Some(marker) = self.marker.get() {
                 let (x, y) = self.obj().view().to_pixels(marker);
@@ -528,6 +556,9 @@ mod imp {
             }
             if let Some(names) = self.names.borrow().as_ref() {
                 map.snapshot_names(snapshot, names, view, (palette, scale));
+            }
+            if let Some(layer) = self.layer.borrow().as_ref() {
+                map.snapshot_child(layer, snapshot);
             }
             if self.pin.is_visible() {
                 map.snapshot_child(&self.pin, snapshot);
@@ -682,6 +713,69 @@ impl MapView {
         self.imp().on_activated.replace(Some(Box::new(activated)));
     }
 
+    /// Draws `layer` over the names and under the marker, over the whole
+    /// map: it places what it draws with [`Self::view`], and is drawn
+    /// again whenever the view changes. It takes no pointer: a click on
+    /// it is the map's ([`Self::connect_clicked`]).
+    pub fn set_layer(&self, layer: Option<&impl IsA<gtk::Widget>>) {
+        let imp = self.imp();
+        if let Some(old) = imp.layer.take() {
+            old.unparent();
+        }
+        if let Some(layer) = layer {
+            layer.set_can_target(false);
+            // Before the marker: under it for the focus and the pointer.
+            layer.insert_before(self, Some(&imp.pin));
+            imp.layer.replace(Some(layer.clone().upcast()));
+        }
+        self.queue_allocate();
+    }
+
+    /// Whether a click drops the marker and the arrows move it, as in
+    /// "Set place…" (the default). Without, the arrows pan the map, and a
+    /// click is only told ([`Self::connect_clicked`]).
+    pub fn set_drops_marker(&self, drops: bool) {
+        self.imp().drops_marker.set(drops);
+    }
+
+    /// Calls `clicked` with the point of the widget where the map is
+    /// clicked: pressed and released without moving, off the marker.
+    pub fn connect_clicked(&self, clicked: impl Fn((f64, f64)) + 'static) {
+        self.imp().on_clicked.replace(Some(Box::new(clicked)));
+    }
+
+    /// Zooms in on the part of the map between two corners of the map
+    /// ([`map::project`]), as close as fits it with room around but at
+    /// least once closer, and no closer than the closest zoom, easing as
+    /// the wheel does ([`Self::ease_zoom`]), about the point that brings
+    /// the part's middle to the middle of the view. A zoom still easing
+    /// stops where it is first.
+    pub fn zoom_into(&self, (west, north): (f64, f64), (east, south): (f64, f64)) {
+        self.stop_easing();
+        let middle = ((west + east) / 2.0, (north + south) / 2.0);
+        let (width, height) = self.clear_size();
+        let fits = 0.7 * (width / (east - west)).min(height / (south - north));
+        let (latitude, _) = map::unproject(middle.0, middle.1);
+        let zoom = (fits / 256.0)
+            .log2()
+            .max(self.zoom() + 1.0)
+            .min(map::zoom_for(CLOSEST_METRES_PER_PIXEL, latitude));
+        let (from, to) = (self.view().to_pixels(middle), self.middle());
+        if zoom <= self.zoom() {
+            // As close as it goes already: the part comes to the middle.
+            self.pan_by(to.0 - from.0, to.1 - from.1);
+            return;
+        }
+        // Zoomed by `grows` about `about`, which stays where it is, the
+        // part's middle goes from `from` to `to`.
+        let grows = (zoom - self.zoom()).exp2();
+        let about = (
+            (grows * from.0 - to.0) / (grows - 1.0),
+            (grows * from.1 - to.1) / (grows - 1.0),
+        );
+        self.ease_zoom(zoom - self.zoom(), about);
+    }
+
     /// The zoom: the world is `256 × 2^zoom` pixels wide.
     pub fn zoom(&self) -> f64 {
         self.imp().zoom.get()
@@ -825,7 +919,8 @@ impl MapView {
         )
     }
 
-    fn view(&self) -> View {
+    /// The view: where the map's points are in the widget.
+    pub(crate) fn view(&self) -> View {
         let scale = map::world_pixels(self.zoom());
         let (x, y) = self.imp().centre.get();
         let (middle_x, middle_y) = self.middle();
@@ -973,9 +1068,15 @@ impl MapView {
             self,
             move |_, dx, dy| {
                 match map.imp().drag.take() {
-                    // A click drops the marker there.
+                    // A click drops the marker there, or is told.
                     Some(Drag::Pan(_)) if dx.hypot(dy) < CLICK_REACH => {
-                        map.move_marker(map.imp().pressed.get());
+                        let pressed = map.imp().pressed.get();
+                        if map.imp().drops_marker.get() {
+                            map.move_marker(pressed);
+                        }
+                        if let Some(clicked) = map.imp().on_clicked.borrow().as_ref() {
+                            clicked(pressed);
+                        }
                     }
                     Some(Drag::Marker(_)) => map.lift(false),
                     _ => {}
@@ -1089,6 +1190,11 @@ impl MapView {
             }
             _ => return glib::Propagation::Proceed,
         };
+        // Without the marker to move, the arrows pan the map.
+        if !self.imp().drops_marker.get() {
+            self.pan_by(-dx * PAN_PER_STEP, -dy * PAN_PER_STEP);
+            return glib::Propagation::Stop;
+        }
         // Without a marker, the first arrow drops it in the middle.
         let (x, y) = match self.marker_pixels() {
             Some((x, y)) => (x + dx, y + dy),

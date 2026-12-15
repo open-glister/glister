@@ -767,6 +767,13 @@ pub struct NearbyItems {
     pub items: Vec<ItemId>,
 }
 
+/// Where an item was taken: what the map of photos shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Located {
+    pub id: ItemId,
+    pub position: Position,
+}
+
 /// What the grid shows over an item's thumbnail when the user asks for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ItemLabels {
@@ -1773,6 +1780,11 @@ pub trait LibrarySource {
     /// was taken, hidden ones included, with the place it was taken in;
     /// nothing if it has no position.
     fn nearby(&self, item: ItemId, metres: u32) -> LocalFuture<Result<NearbyItems, String>>;
+
+    /// Every item out of the Trash that has a position, hidden ones
+    /// included, with it, in no particular order: what the map of photos
+    /// shows. One query, sized for the whole library.
+    fn located(&self) -> LocalFuture<Result<Vec<Located>, String>>;
 
     /// Deletes for good those of `items` that are in the Trash: their
     /// files, then the library's records of them. Completes with the items

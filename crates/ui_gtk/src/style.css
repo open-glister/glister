@@ -1205,7 +1205,8 @@ progressbar.size-bar > trough > progress {
 }
 
 /* The map's marker is the accent's; its edge is white, to read on land
-   and water alike. */
-mappin {
+   and water alike. So are the markers of the map of photos. */
+mappin,
+mapmarkers {
     color: @glister_accent_bg_color;
 }

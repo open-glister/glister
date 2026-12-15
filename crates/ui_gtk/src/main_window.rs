@@ -42,6 +42,9 @@
 //! those taken near it, the distance a slider at the header's right
 //! (`nearby` here).
 //!
+//! Map shows where the timeline's pictures were taken; a marker whose
+//! pictures no closer zoom separates opens them as a page (`map` here).
+//!
 //! "Hide" in the pictures' menu takes them off the timeline and the views
 //! made from it ([`crate::collection_page`]) into Hidden, where "Unhide"
 //! brings them back; search, albums and tags still show them.
@@ -87,6 +90,7 @@ use gtk::{gdk, gio, glib, prelude::*};
 mod changed;
 mod duplicates;
 mod heavy;
+mod map;
 mod missing;
 mod nearby;
 mod on_this_day;
@@ -118,6 +122,7 @@ use crate::{
     notifications::{Job, NOTE_RADIUS, Notifications, Report},
     people_pages::{FaceGrid, PeopleContext, PeoplePages},
     people_source::{GroupId, PeopleSource, PersonId},
+    photo_map::{PhotoMap, Spot},
     place_dialog, print,
     scrubber::YearScrubber,
     search_field::SearchField,
@@ -172,6 +177,11 @@ pub enum Page {
     Events,
     /// An event's photos.
     Event(EventId),
+    /// Where the pictures were taken.
+    Map,
+    /// The pictures of a marker of the map no closer zoom separates,
+    /// known by the first of them.
+    Spot(ItemId),
     Favourites,
     /// Every video, as the timeline.
     Videos,
@@ -212,6 +222,7 @@ impl Page {
         match self {
             Page::Photos => "photos",
             Page::Events => "events",
+            Page::Map => "map",
             Page::Event(_)
             | Page::Favourites
             | Page::Videos
@@ -227,7 +238,8 @@ impl Page {
             | Page::Tag(_)
             | Page::TagSuggestions(_)
             | Page::Search
-            | Page::Nearby(_) => "collection",
+            | Page::Nearby(_)
+            | Page::Spot(_) => "collection",
             Page::People => "people",
             Page::Person(_) => "person",
             Page::Group(_) => "group",
@@ -269,6 +281,7 @@ impl Page {
             Page::TagSuggestions(tag) => Some(Collection::TagSuggestions(tag)),
             Page::Search => Some(Collection::Search),
             Page::Nearby(item) => Some(Collection::Nearby(item)),
+            Page::Spot(item) => Some(Collection::Spot(item)),
             _ => None,
         }
     }
@@ -278,6 +291,7 @@ impl Page {
         match self {
             Page::Photos => Some(Destination::Photos),
             Page::Events | Page::Event(_) => Some(Destination::Events),
+            Page::Map | Page::Spot(_) => Some(Destination::Map),
             Page::Favourites => Some(Destination::Favourites),
             Page::Videos => Some(Destination::Videos),
             Page::OnThisDay => Some(Destination::OnThisDay),
@@ -350,6 +364,10 @@ struct Navigation {
     events_page: Rc<EventsPage>,
     /// Every event listed, as last read.
     events: RefCell<Vec<Event>>,
+    /// Where the pictures were taken.
+    photo_map: Rc<PhotoMap>,
+    /// The pictures of the marker last opened, for its page.
+    spot: RefCell<Spot>,
     /// Every album, by name, as last read.
     albums: RefCell<Vec<Album>>,
     /// Every tag, as a tree, as last read.
@@ -516,9 +534,11 @@ impl Navigation {
                 | Page::Tag(_)
                 | Page::TagSuggestions(_)
                 | Page::Search
-                | Page::Nearby(_),
+                | Page::Nearby(_)
+                | Page::Spot(_),
                 _,
             ) => self.collection_title(page),
+            (Page::Map, _) => "Map".to_owned(),
             (Page::Duplicates, _) => {
                 actions = self.duplicates.header_items();
                 "Duplicates".to_owned()
@@ -602,6 +622,7 @@ impl Navigation {
             Page::Search => "Search".to_owned(),
             // Named after its picture's place once read.
             Page::Nearby(_) => "Nearby".to_owned(),
+            Page::Spot(_) => self.spot_items().1,
             Page::HeavyPictures => "Heavy pictures".to_owned(),
             Page::HeavyVideos => "Heavy videos".to_owned(),
             Page::Missing => "Missing files".to_owned(),
@@ -753,6 +774,8 @@ impl Navigation {
             }
             Page::Search => self.show_found(started),
             Page::Nearby(item) => self.show_nearby(item, started),
+            Page::Map => self.show_map(started),
+            Page::Spot(_) => self.show_spot(started),
             _ => {}
         }
     }
@@ -3975,6 +3998,8 @@ pub fn build_with(
     stack.add_named(&collection_host, Some(Page::Favourites.name()));
     let events_page = EventsPage::new(source.clone(), top_inset);
     stack.add_named(&events_page.widget, Some(Page::Events.name()));
+    let photo_map = PhotoMap::new(HEADER_HEIGHT);
+    stack.add_named(&photo_map.widget, Some(Page::Map.name()));
     let pages = context.as_ref().map(|context| {
         PeoplePages::new(
             Rc::clone(context),
@@ -4022,6 +4047,8 @@ pub fn build_with(
         collection,
         events_page: Rc::clone(&events_page),
         events: RefCell::default(),
+        photo_map: Rc::clone(&photo_map),
+        spot: RefCell::default(),
         albums: RefCell::default(),
         tags: RefCell::default(),
         search_field: header.search.clone(),
@@ -4086,6 +4113,12 @@ pub fn build_with(
             && let Page::Nearby(_) = navigation.current.get()
         {
             navigation.refresh_collection();
+        }
+    });
+    let weak = Rc::downgrade(&navigation);
+    photo_map.connect_spot(move |spot| {
+        if let Some(navigation) = weak.upgrade() {
+            navigation.open_spot(spot);
         }
     });
     let weak = Rc::downgrade(&navigation);
@@ -4565,6 +4598,7 @@ pub fn build_with(
             match destination {
                 Destination::Photos => navigation.go_top(Page::Photos),
                 Destination::Events => navigation.go_top(Page::Events),
+                Destination::Map => navigation.go_top(Page::Map),
                 Destination::Favourites => navigation.go_top(Page::Favourites),
                 Destination::Videos => navigation.go_top(Page::Videos),
                 Destination::OnThisDay => navigation.go_top(Page::OnThisDay),

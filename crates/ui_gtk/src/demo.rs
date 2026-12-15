@@ -30,7 +30,7 @@ use crate::source::{
     EventId, EventsChanged, ExportProgress, ExportReport, ExportSettings, ExportSize,
     FolderProgress, FolderReport, FolderScan, FolderScanStep, FoundFiles, GridLabels, HeavyItem,
     ImportBatch, ImportFrom, ImportReport, ImportStep, ItemDetails, ItemId, ItemLabels,
-    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, MediaKind, NearbyItems,
+    LibraryChange, LibrarySource, LocalDateTime, LocalFuture, Located, MediaKind, NearbyItems,
     OrganiseProgress, OrganiseReport, PhotoEditor, PhotoRescaling, PlaceChoice, PlaceMap,
     PlacesChanged, Position, RemovedDuplicates, Rotated, SelectionPlaces, ShotwellSearch,
     ShrinkProgress, ShrinkReport, StoredDate, StoredEdits, StoredEye, StoredOrientation,
@@ -42,7 +42,7 @@ mod memory_search;
 mod memory_tags;
 
 pub(crate) use memory_events::MemoryEvents;
-pub(crate) use memory_search::{nearby, on_this_day, search};
+pub(crate) use memory_search::{located, nearby, on_this_day, search};
 pub(crate) use memory_tags::MemoryTags;
 
 /// How many items the demo library holds.
@@ -1568,6 +1568,14 @@ impl LibrarySource for DemoSource {
             .and_then(|(name, _)| name.split(',').next())
             .map(str::to_owned);
         Box::pin(std::future::ready(Ok(NearbyItems { place, items })))
+    }
+
+    fn located(&self) -> LocalFuture<Result<Vec<Located>, String>> {
+        let library = self.items.get().map(Vec::as_slice).unwrap_or_default();
+        let located = located(library, &self.trash, |id| {
+            demo_place(id).map(|(_, position)| position)
+        });
+        Box::pin(std::future::ready(Ok(located)))
     }
 
     fn delete_for_good(&self, items: Vec<ItemId>) -> LocalFuture<Result<Vec<ItemId>, String>> {
