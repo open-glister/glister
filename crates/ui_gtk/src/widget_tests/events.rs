@@ -8,14 +8,19 @@
 //! selected with Ctrl and Shift merge; pictures selected in an event move
 //! to a new one. Both are undone.
 
-use std::{rc::Rc, time::Duration};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gtk::{gdk, glib, prelude::*};
 
 use super::{
     CTRL, NONE, SHIFT, SmallLibrary, choose_in_sidebar, click, controller, descendants,
     header_button, header_title, ids_of, items_without_favourites, label_shown, menu_entries,
-    press_shortcut, run_for, search_for, shown_timeline, sidebar_count, small_window, tile_centre,
+    press_shortcut, run_for, search_for, shown_timeline, sidebar_count, small_window,
+    test_application, tile_centre,
 };
 use crate::{
     events_page::EventCover,
@@ -39,8 +44,13 @@ fn cards(root: &gtk::Widget) -> Vec<(gtk::Button, String)> {
             (button, title)
         })
         .collect();
-    // `descendants` lists siblings last first.
-    cards.reverse();
+    // Cards are recycled as they scroll: their order is where they show.
+    cards.sort_by_key(|(button, _)| {
+        let place = button
+            .compute_point(root, &gtk::graphene::Point::zero())
+            .expect("a card in the window");
+        (place.y() as i32, place.x() as i32)
+    });
     cards
 }
 
@@ -452,6 +462,332 @@ fn selected_pictures_move_to_a_new_event_and_back_undone() {
             .len(),
         1
     );
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// `count` events named "Event N", newest first, all of one year, each
+/// with its own cover.
+fn named_events(count: u64) -> Vec<crate::source::Event> {
+    (1..=count)
+        .map(|number| crate::source::Event {
+            id: EventId(number),
+            name: Some(format!("Event {number}")),
+            key: None,
+            cover: ItemId(number),
+            photos: 1,
+            videos: 0,
+            start: LocalDateTime::from_civil(CivilDateTime {
+                year: 2026,
+                month: 6,
+                day: 1,
+                hour: 12,
+                minute: 0,
+                second: 0,
+            }),
+        })
+        .collect()
+}
+
+/// The Events page alone in a window `width` wide, over `library`.
+fn events_window(
+    library: &Rc<SmallLibrary>,
+    width: i32,
+) -> (gtk::Window, Rc<crate::events_page::EventsPage>) {
+    crate::style::install();
+    let page = crate::events_page::EventsPage::new(Rc::clone(library) as _, 0.0);
+    let window = gtk::Window::builder()
+        .default_width(width)
+        .default_height(600)
+        .child(&page.widget)
+        .build();
+    window.present();
+    (window, page)
+}
+
+/// The scroller of the Events page.
+fn events_scroller(root: &gtk::Widget) -> gtk::ScrolledWindow {
+    let (button, _) = cards(root).into_iter().next().expect("a card");
+    button
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .and_downcast()
+        .expect("the scroller")
+}
+
+/// The row of cards at the top of the view.
+struct TopRow {
+    titles: Vec<String>,
+    /// The cards' widths.
+    widths: Vec<i32>,
+    /// The view's.
+    width: i32,
+}
+
+/// The cards of the row at the top of the view.
+fn top_row(root: &gtk::Widget) -> TopRow {
+    let scroller = events_scroller(root);
+    let shown: Vec<_> = cards(root)
+        .into_iter()
+        .filter_map(|(button, title)| {
+            let bounds = button.compute_bounds(&scroller)?;
+            (bounds.y() >= 0.0).then_some((title, bounds, scroller.width()))
+        })
+        .collect();
+    let top = shown.first().map(|(_, bounds, _)| bounds.y());
+    let width = shown.first().map_or(0, |(_, _, width)| *width);
+    let row: Vec<_> = shown
+        .into_iter()
+        .filter(|(_, bounds, _)| Some(bounds.y()) == top)
+        .collect();
+    TopRow {
+        titles: row.iter().map(|(title, _, _)| title.clone()).collect(),
+        widths: row
+            .iter()
+            .map(|(_, bounds, _)| bounds.width() as i32)
+            .collect(),
+        width,
+    }
+}
+
+/// Whether `widths`, a row of cards in a grid `width` wide, holds as many
+/// cards as fit, each as wide as the others and at least 190 pixels, 14
+/// apart, 24 from either side.
+fn fills_its_row(widths: &[i32], width: i32) -> bool {
+    let columns = widths.len() as i32;
+    let room = |columns: i32| 48 + columns * 190 + (columns - 1) * 14;
+    columns > 0
+        && room(columns) <= width
+        && room(columns + 1) > width
+        && widths.iter().all(|card| *card == widths[0] && *card >= 190)
+}
+
+/// The frame drawn at a new width already shows as many cards to a row
+/// as fit at that width, and the event at the top stays in view.
+#[gtk::test]
+fn the_first_frame_at_a_new_width_shows_its_rows() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(1)));
+    let (window, page) = events_window(&library, 900);
+    page.show(named_events(2000));
+    run_for(Duration::from_millis(300));
+    let root = window.clone().upcast::<gtk::Widget>();
+    let TopRow { widths, width, .. } = top_row(&root);
+    assert!(fills_its_row(&widths, width), "{widths:?} in {width}");
+    // Scrolled down, so that "Event 41" starts the row at the top.
+    let (button, _) = cards(&root).into_iter().next().expect("a card");
+    let scroller = events_scroller(&root);
+    let bounds = button.compute_bounds(&scroller).expect("a place");
+    let row_height = f64::from(bounds.height() + 14.0);
+    let rows_down = (40 / widths.len()) as f64;
+    // The first row also holds the year's heading, above its cards.
+    let heading = f64::from(bounds.y());
+    scroller
+        .vadjustment()
+        .set_value(heading + rows_down * row_height);
+    run_for(Duration::from_millis(300));
+    let TopRow { titles, .. } = top_row(&root);
+    let top = titles.first().cloned().expect("a row at the top");
+
+    let seen: Rc<std::cell::RefCell<Option<TopRow>>> = Rc::default();
+    let clock = window.frame_clock().expect("a frame clock");
+    let handler = clock.connect_after_paint({
+        let (seen, root, scroller) = (Rc::clone(&seen), root.clone(), scroller.clone());
+        move |_| {
+            if seen.borrow().is_none() && scroller.width() != width {
+                seen.replace(Some(top_row(&root)));
+            }
+        }
+    });
+    window.set_default_size(1400, 600);
+    run_for(Duration::from_millis(300));
+    clock.disconnect(handler);
+    let TopRow {
+        titles,
+        widths,
+        width: wider,
+    } = seen.take().expect("a frame drawn at the new width");
+    assert!(wider > width);
+    assert!(fills_its_row(&widths, wider), "{widths:?} in {wider}");
+    assert!(titles.contains(&top), "{top} in {titles:?}");
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// Resizing keeps the view where it stands, part way down a row: back at
+/// its width, it is where it was, to the pixel, whatever widths it went
+/// through.
+#[gtk::test]
+fn resizing_back_and_forth_keeps_the_view_where_it_stands() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(1)));
+    let (window, page) = events_window(&library, 900);
+    let root = window.clone().upcast::<gtk::Widget>();
+    page.show(named_events(2000));
+    run_for(Duration::from_millis(300));
+    let adjustment = events_scroller(&root).vadjustment();
+    adjustment.set_value(12_345.0);
+    run_for(Duration::from_millis(100));
+    for width in [1400, 1100, 901, 1600, 900] {
+        window.set_default_size(width, 600);
+        run_for(Duration::from_millis(100));
+    }
+    let value = adjustment.value();
+    assert!((value - 12_345.0).abs() < 1.0, "back at {value}");
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// The page makes cards, and asks for covers, only for the events in
+/// view and near it: neither thousands of events, a resize, nor a scroll
+/// through them makes more.
+#[gtk::test]
+fn only_the_events_in_view_have_cards_and_ask_for_covers() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(1)));
+    let (window, page) = events_window(&library, 900);
+    let root = window.clone().upcast::<gtk::Widget>();
+    let made = || {
+        descendants::<gtk::Button>(&root)
+            .iter()
+            .filter(|button| button.has_css_class("event-card"))
+            .count()
+    };
+    page.show(named_events(2000));
+    run_for(Duration::from_millis(300));
+    let shown = cards(&root).len();
+    // Four to a row, about five rows in and near the view.
+    assert!((8..=40).contains(&shown), "{shown} cards shown");
+    assert!(made() <= shown + 1, "{} cards made", made());
+    let asked = library.thumbnails_asked.get();
+    assert!(asked <= shown, "{asked} covers asked for");
+
+    window.set_default_size(1400, 600);
+    run_for(Duration::from_millis(300));
+    let wider = cards(&root).len();
+    assert!(wider > shown && wider <= 60, "{wider} cards shown");
+    let asked_wider = library.thumbnails_asked.get() - asked;
+    assert!(asked_wider <= wider, "{asked_wider} more covers asked for");
+
+    let scroller = events_scroller(&root);
+    for _ in 0..20 {
+        let adjustment = scroller.vadjustment();
+        adjustment.set_value(adjustment.value() + adjustment.page_size());
+        run_for(Duration::from_millis(20));
+    }
+    assert!(made() <= 2 * wider, "{} cards made", made());
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// The focused card keeps its event wherever it scrolls, as a list keeps
+/// its focused item: the cards recycled as they scroll never take the
+/// focus to another event.
+#[gtk::test]
+fn the_focused_card_keeps_its_event_wherever_it_scrolls() {
+    let library = Rc::new(SmallLibrary::new(items_without_favourites(1)));
+    let (window, page) = events_window(&library, 900);
+    let root = window.clone().upcast::<gtk::Widget>();
+    page.show(named_events(2000));
+    run_for(Duration::from_millis(300));
+    let (focused, title) = cards(&root).into_iter().nth(5).expect("a card");
+    focused.grab_focus();
+    let scroller = events_scroller(&root);
+    for value in [20_000.0, 40_000.0, 0.0] {
+        scroller.vadjustment().set_value(value);
+        run_for(Duration::from_millis(100));
+        assert!(focused.is_focus(), "the focus left at {value}");
+        let shows = cards(&root)
+            .into_iter()
+            .find(|(card, _)| *card == focused)
+            .map(|(_, shows)| shows);
+        assert_eq!(shows.as_ref(), Some(&title), "at {value}");
+    }
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// Frame times on the Events page, then Photos, then Events again, over
+/// the demo library (50,000 items, an event for each of its outings): the
+/// first frame after the switch to the page, then the window resized
+/// without a pause, as the pointer does dragging its edge (its width goes
+/// from 1,000 to 1,600 pixels in a second and back the next), then the
+/// page scrolled at 1,250 px/s. The `--profile` lines. Run alone, on an
+/// idle machine, in a headless GNOME Shell: `tools/isolated cargo test
+/// --release -p glister-ui-gtk -- --ignored --nocapture
+/// resizing_and_scrolling_frame_times`.
+#[gtk::test]
+#[ignore = "a measurement; run alone with --nocapture"]
+fn resizing_and_scrolling_frame_times() {
+    const RESIZING: Duration = Duration::from_secs(6);
+    const SCROLLING: Duration = Duration::from_secs(4);
+    const SPEED: f64 = 1250.0;
+    glister_profiler::enable();
+    crate::style::install();
+    let source = Rc::new(crate::demo::DemoSource::new());
+    let window = crate::main_window::build(&test_application(), source, None, None, None);
+    crate::frame_profile::install(&window);
+    window.set_default_size(1300, 900);
+    window.present();
+    run_for(Duration::from_secs(2));
+    let root = window.clone().upcast::<gtk::Widget>();
+    let clock = window.frame_clock().expect("a frame clock");
+    for page in ["Events", "Photos", "Events"] {
+        let switched = Instant::now();
+        let first = Rc::new(Cell::new(None::<Duration>));
+        let painted = clock.connect_after_paint({
+            let first = Rc::clone(&first);
+            move |_| {
+                if first.get().is_none() {
+                    first.set(Some(switched.elapsed()));
+                }
+            }
+        });
+        choose_in_sidebar(&root, page);
+        run_for(Duration::from_secs(2));
+        clock.disconnect(painted);
+        let first = first.get().expect("a frame after the switch");
+        eprintln!(
+            "{page}: first frame {:.1}ms after the switch",
+            first.as_secs_f64() * 1000.0
+        );
+
+        eprintln!("{page}, resizing from {} wide:", window.width());
+        let start = Cell::new(None::<i64>);
+        let resizing = window.add_tick_callback(move |window, clock| {
+            let now = clock.frame_time();
+            let started = start.get().unwrap_or(now);
+            start.set(Some(started));
+            let seconds = (now - started) as f64 / 1e6;
+            // Wider for a second, then narrower.
+            let phase = seconds % 2.0;
+            let wide = if phase < 1.0 { phase } else { 2.0 - phase };
+            window.set_default_size(1000 + (600.0 * wide) as i32, 900);
+            glib::ControlFlow::Continue
+        });
+        run_for(RESIZING);
+        resizing.remove();
+        eprintln!("ended {} wide", window.width());
+        window.set_default_size(1300, 900);
+        run_for(Duration::from_secs(1));
+
+        let adjustment = if page == "Photos" {
+            shown_timeline(&root)
+                .vadjustment()
+                .expect("the scroll position")
+        } else {
+            events_scroller(&root).vadjustment()
+        };
+        eprintln!("{page}, scrolling:");
+        let last = Cell::new(None::<i64>);
+        let scrolling = window.add_tick_callback(move |_, clock| {
+            let now = clock.frame_time();
+            if let Some(last) = last.replace(Some(now)) {
+                adjustment.set_value(adjustment.value() + SPEED * (now - last) as f64 / 1e6);
+            }
+            glib::ControlFlow::Continue
+        });
+        run_for(SCROLLING);
+        scrolling.remove();
+        eprintln!("{page}, at rest:");
+        run_for(Duration::from_secs(1));
+    }
     window.close();
     run_for(Duration::from_millis(50));
 }

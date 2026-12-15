@@ -759,23 +759,8 @@ faceavatar {
 }
 
 /* Events (events_page.rs): rows of cards under year headings, under the
-   header too, as a grid of faces. The rows are only a layout: no hover or
-   selection of their own. */
-.events-list {
-    padding: 64px 24px 24px 24px;
-}
-
-.events-list > row,
-.events-list > row:hover,
-.events-list > row:selected {
-    padding: 0;
-    background: none;
-}
-
-.event-row {
-    margin-bottom: 14px;
-}
-
+   header too, as a grid of faces. The page places the cards itself, with
+   its own space around them and between them. */
 .event-card {
     padding: 6px;
     border-radius: 12px;

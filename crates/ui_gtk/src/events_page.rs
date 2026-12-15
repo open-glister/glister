@@ -6,11 +6,16 @@
 //! date for an event never named (as Shotwell shows it), and how many
 //! photos and videos it holds; a click opens them ([`EventsPage::connect_open`]).
 //!
-//! A library holds thousands of events, so only the rows in view have
-//! widgets: the page is a list of rows of cards, made again when the width
-//! changes how many cards a row holds. A card asks the source for its
-//! cover's thumbnail when it shows, keeps the recent ones, and drops the
-//! request when it scrolls away.
+//! A library holds thousands of events, so only the cards in view have
+//! widgets. The page lays every row out at its width, as geometry alone
+//! ([`Grid`]): as many cards to a row as fit, each year's events from a
+//! row of their own under the year's heading. It places cards and headings
+//! for the rows in view only, plus a margin, and the focused card's row;
+//! a card scrolled out shows an event scrolled in. A width that changes
+//! how many cards a row holds lays the rows out again while the window is
+//! laid out, so the frame drawn at that width shows them. A card asks the
+//! source for its cover's thumbnail when it shows an event, keeps the
+//! recent ones, and drops the request when it scrolls away.
 //!
 //! Moving the pointer across a cover skims the event, as iPhoto did: its
 //! left edge shows the event's first picture, its right edge the last. The
@@ -27,9 +32,11 @@
 //! ([`EventsPage::header_items`]); the main window merges them.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, HashSet},
-    rc::{Rc, Weak},
+    ops::Range,
+    rc::Rc,
+    sync::OnceLock,
     time::Instant,
 };
 
@@ -47,8 +54,15 @@ use crate::{
 const CARD_MIN_WIDTH: i32 = 190;
 /// Space between two cards, and between two rows.
 const CARD_GAP: i32 = 14;
-/// Space at either side of the rows: the CSS's `.events-list` padding.
+/// Space at either side of the rows.
 const SIDE_PADDING: i32 = 24;
+/// Space under the last row, past its own gap.
+const BOTTOM_PADDING: i32 = 24;
+/// How far past the view cards are placed: their covers are asked for
+/// before they scroll in, and the keyboard reaches them.
+const OVERSCAN: i32 = 320;
+/// A layout taking at least this long is reported under --profile.
+const SLOW_LAYOUT_MS: f64 = 1.0;
 /// The page's action group: `events.select` selects a card, with the
 /// modifiers of its click.
 const ACTIONS: &str = "events";
@@ -101,13 +115,109 @@ fn columns_for(width: i32) -> usize {
     (room / (CARD_MIN_WIDTH + CARD_GAP)).max(1) as usize
 }
 
+/// How wide each card is, `columns` to a row `width` wide.
+fn card_width(width: i32, columns: usize) -> i32 {
+    let columns = columns.max(1) as i32;
+    ((width - 2 * SIDE_PADDING - (columns - 1) * CARD_GAP) / columns).max(1)
+}
+
 /// The thumbnail size the covers need, `columns` to a row `width` wide,
 /// at `scale` device pixels per pixel. The picture covers a 4:3 frame: a
 /// portrait picture's shorter edge spans its width.
 fn cover_edge(width: i32, columns: usize, scale: i32) -> u32 {
-    let columns = columns.max(1) as i32;
-    let card = (width - 2 * SIDE_PADDING - (columns - 1) * CARD_GAP) / columns;
-    thumbnails::edge_for(card.max(1) as f32 * COVER_RATIO * scale as f32)
+    thumbnails::edge_for(card_width(width, columns) as f32 * COVER_RATIO * scale as f32)
+}
+
+/// Where every row goes at a width, from the top of the page: the rows
+/// start under the header's inset, a year's first under its heading.
+struct Grid {
+    width: i32,
+    rows: Vec<Row>,
+    /// The top of each row, its heading's if it has one.
+    tops: Vec<i32>,
+    /// Every card's width and height.
+    card: (i32, i32),
+    /// A heading's height.
+    heading: i32,
+    height: i32,
+}
+
+impl Grid {
+    /// `events` as rows `width` wide under `top`, with cards as tall as
+    /// `card_height` says for their width and headings `heading` tall.
+    fn new(
+        events: &[Event],
+        width: i32,
+        top: i32,
+        card_height: impl FnOnce(i32) -> i32,
+        heading: i32,
+    ) -> Self {
+        let columns = columns_for(width);
+        let card_width = card_width(width, columns);
+        let card = (card_width, card_height(card_width));
+        let rows = rows(events, columns);
+        let mut tops = Vec::with_capacity(rows.len());
+        let mut y = top;
+        for row in &rows {
+            tops.push(y);
+            let heading = if row.heading.is_some() { heading } else { 0 };
+            y += heading + card.1 + CARD_GAP;
+        }
+        Self {
+            width,
+            rows,
+            tops,
+            card,
+            heading,
+            height: y + BOTTOM_PADDING,
+        }
+    }
+
+    /// The rows that show between `from` and `to` from the top of the
+    /// page: each reaches down to the next one's top.
+    fn rows_between(&self, from: i32, to: i32) -> Range<usize> {
+        let start = self
+            .tops
+            .get(1..)
+            .map_or(0, |nexts| nexts.partition_point(|&next| next <= from));
+        let end = self.tops.partition_point(|&top| top < to);
+        start..end.max(start)
+    }
+
+    /// How tall `row` is, down to the next one's top.
+    fn row_height(&self, row: usize) -> i32 {
+        let next = self.tops.get(row + 1).copied();
+        next.unwrap_or(self.height - BOTTOM_PADDING) - self.tops[row]
+    }
+
+    /// The row that holds the event at `index`.
+    fn row_of(&self, index: usize) -> Option<usize> {
+        let row = self
+            .rows
+            .partition_point(|row| row.first + row.len <= index);
+        (row < self.rows.len()).then_some(row)
+    }
+
+    /// Where the cards of `row` go: their left edges, and their top.
+    fn cards_of(&self, row: usize) -> (impl Iterator<Item = i32> + use<>, i32) {
+        let heading = if self.rows[row].heading.is_some() {
+            self.heading
+        } else {
+            0
+        };
+        let step = self.card.0 + CARD_GAP;
+        let lefts = (0..self.rows[row].len as i32).map(move |index| SIDE_PADDING + index * step);
+        (lefts, self.tops[row] + heading)
+    }
+}
+
+/// Where the view stands among the events: the first event of the row
+/// at its top, under the header, and how far down that row its top is,
+/// from 0 to 1. A layout at another width keeps it there.
+#[derive(Clone, Copy, Debug)]
+struct Anchor {
+    event: EventId,
+    into: f64,
 }
 
 /// The card's title: the event's name, or its date.
@@ -175,6 +285,125 @@ mod imp {
             self.picture.allocate(width, height, baseline, None);
         }
     }
+
+    /// The cards in view and their headings: see [`super::EventsGrid`].
+    #[derive(Default)]
+    pub struct EventsGrid {
+        pub(super) shared: OnceCell<Rc<Shared>>,
+        pub(super) top_inset: Cell<i32>,
+        /// Where the view stands, kept from one layout to the next until
+        /// the view scrolls: resizing back and forth never moves it.
+        pub(super) anchor: Cell<Option<Anchor>>,
+        pub(super) state: RefCell<GridState>,
+        pub(super) hadjustment: RefCell<Option<gtk::Adjustment>>,
+        pub(super) vadjustment: RefCell<Option<gtk::Adjustment>>,
+        pub(super) vadjustment_handler: RefCell<Option<glib::SignalHandlerId>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for EventsGrid {
+        const NAME: &'static str = "GlisterEventsGrid";
+        type Type = super::EventsGrid;
+        type ParentType = gtk::Widget;
+        type Interfaces = (gtk::Scrollable,);
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.set_css_name("events");
+            klass.set_accessible_role(gtk::AccessibleRole::List);
+        }
+    }
+
+    impl ObjectImpl for EventsGrid {
+        fn properties() -> &'static [glib::ParamSpec] {
+            static PROPERTIES: OnceLock<Vec<glib::ParamSpec>> = OnceLock::new();
+            PROPERTIES.get_or_init(|| {
+                [
+                    "hadjustment",
+                    "vadjustment",
+                    "hscroll-policy",
+                    "vscroll-policy",
+                ]
+                .into_iter()
+                .map(glib::ParamSpecOverride::for_interface::<gtk::Scrollable>)
+                .collect()
+            })
+        }
+
+        fn set_property(&self, _id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
+            match pspec.name() {
+                "hadjustment" => {
+                    self.hadjustment.replace(value.get().ok().flatten());
+                }
+                "vadjustment" => self.set_vadjustment(value.get().ok().flatten()),
+                // The grid sizes itself to its rows; the policies do not
+                // apply.
+                _ => {}
+            }
+        }
+
+        fn property(&self, _id: usize, pspec: &glib::ParamSpec) -> glib::Value {
+            match pspec.name() {
+                "hadjustment" => self.hadjustment.borrow().to_value(),
+                "vadjustment" => self.vadjustment.borrow().to_value(),
+                _ => gtk::ScrollablePolicy::Minimum.to_value(),
+            }
+        }
+
+        fn dispose(&self) {
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for EventsGrid {
+        /// As small as can be: the rows scroll.
+        fn measure(&self, _orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
+            (0, 0, -1, -1)
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
+            let grid = self.obj();
+            let value = grid.lay_out(width);
+            grid.update_adjustments(width, height, value);
+            grid.place_children(height);
+        }
+
+        /// A card given the focus scrolls into view, below the header.
+        fn set_focus_child(&self, child: Option<&gtk::Widget>) {
+            self.parent_set_focus_child(child);
+            if let Some(child) = child {
+                self.obj().scroll_to_child(child);
+            }
+        }
+    }
+
+    impl ScrollableImpl for EventsGrid {}
+
+    impl EventsGrid {
+        fn set_vadjustment(&self, adjustment: Option<gtk::Adjustment>) {
+            if let (Some(old), Some(handler)) = (
+                self.vadjustment.borrow().as_ref(),
+                self.vadjustment_handler.take(),
+            ) {
+                old.disconnect(handler);
+            }
+            if let Some(adjustment) = &adjustment {
+                let weak = self.obj().downgrade();
+                let handler = adjustment.connect_value_changed(move |_| {
+                    if let Some(grid) = weak.upgrade() {
+                        // Scrolled: the next layout keeps what is at the
+                        // top then.
+                        grid.imp().anchor.set(None);
+                        grid.queue_allocate();
+                    }
+                });
+                self.vadjustment_handler.replace(Some(handler));
+            }
+            self.vadjustment.replace(adjustment);
+            self.obj().queue_allocate();
+        }
+    }
 }
 
 glib::wrapper! {
@@ -195,19 +424,365 @@ impl EventCover {
     }
 }
 
+glib::wrapper! {
+    /// The events as rows of cards under their years' headings, with
+    /// widgets for the rows in view only: a [`gtk::Scrollable`] in a
+    /// [`gtk::ScrolledWindow`], which brings wheel, touchpad and kinetic
+    /// scrolling.
+    pub struct EventsGrid(ObjectSubclass<imp::EventsGrid>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Scrollable;
+}
+
+impl EventsGrid {
+    /// A grid of the events of `shared`, whose rows start `top_inset`
+    /// down: they scroll under the header.
+    fn new(shared: Rc<Shared>, top_inset: i32) -> Self {
+        let grid: Self = glib::Object::new();
+        let _ = grid.imp().shared.set(shared);
+        grid.imp().top_inset.set(top_inset);
+        grid.add_css_class("events-list");
+        grid.update_property(&[gtk::accessible::Property::Label("Events")]);
+        grid
+    }
+
+    fn shared(&self) -> Rc<Shared> {
+        Rc::clone(self.imp().shared.get().expect("set when made"))
+    }
+
+    /// The scroll offset, in whole pixels.
+    fn offset(&self) -> i32 {
+        self.imp()
+            .vadjustment
+            .borrow()
+            .as_ref()
+            .map_or(0, |adjustment| adjustment.value().round() as i32)
+    }
+
+    /// Where the view stands: as kept since it last scrolled, else as
+    /// last laid out.
+    fn anchor(&self) -> Option<Anchor> {
+        if let Some(anchor) = self.imp().anchor.get() {
+            return Some(anchor);
+        }
+        let state = self.imp().state.borrow();
+        let grid = state.layout.as_ref()?;
+        let top = self.offset() + self.imp().top_inset.get();
+        let row = grid.rows_between(top, i32::MAX).next()?;
+        let into = f64::from(top - grid.tops[row]) / f64::from(grid.row_height(row).max(1));
+        let event = self.shared().events.borrow().get(grid.rows[row].first)?.id;
+        Some(Anchor {
+            event,
+            into: into.clamp(0.0, 1.0),
+        })
+    }
+
+    /// The events are about to change: the rows are laid out again at
+    /// the next allocation, the view where it stands, and the cards in
+    /// view show their events again.
+    fn events_changing(&self) {
+        self.imp().anchor.set(self.anchor());
+        let mut state = self.imp().state.borrow_mut();
+        state.layout = None;
+        state.refresh = true;
+        drop(state);
+        self.queue_allocate();
+    }
+
+    /// The cards that show an event.
+    fn cards(&self) -> Vec<Rc<Card>> {
+        self.imp().state.borrow().cards.values().cloned().collect()
+    }
+
+    /// Lays the rows out again if the width or the events changed, with
+    /// the view kept where it stands: the scroll offset that keeps it.
+    fn lay_out(&self, width: i32) -> Option<f64> {
+        let imp = self.imp();
+        let shared = self.shared();
+        let columns = columns_for(width);
+        let edge = cover_edge(width, columns, self.scale_factor());
+        if shared.edge.replace(edge) != edge {
+            // The covers in view are asked for again, at their new size.
+            imp.state.borrow_mut().refresh = true;
+        }
+        let first = {
+            let state = imp.state.borrow();
+            match &state.layout {
+                Some(grid) if grid.width == width => return None,
+                layout => layout.is_none(),
+            }
+        };
+        let anchor = self.anchor();
+        imp.anchor.set(anchor);
+        let started = Instant::now();
+        let card = self.measured_card();
+        let heading = self.measured_heading();
+        let top = imp.top_inset.get();
+        let events = shared.events.borrow();
+        let grid = Grid::new(
+            &events,
+            width,
+            top,
+            |card_width| {
+                card.button
+                    .measure(gtk::Orientation::Vertical, card_width)
+                    .1
+            },
+            heading.row.measure(gtk::Orientation::Vertical, width).1,
+        );
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        if first || elapsed_ms >= SLOW_LAYOUT_MS {
+            glister_profiler::profile!(
+                "events: layout of {} rows at {width}px in {elapsed_ms:.2}ms",
+                grid.rows.len()
+            );
+        }
+        let value = anchor.and_then(|anchor| {
+            let index = events.iter().position(|event| event.id == anchor.event)?;
+            let row = grid.row_of(index)?;
+            let into = anchor.into * f64::from(grid.row_height(row));
+            Some(f64::from(grid.tops[row] - top) + into)
+        });
+        imp.state.borrow_mut().layout = Some(grid);
+        value
+    }
+
+    /// A card, to measure: one in view, else a spare, else a new spare.
+    fn measured_card(&self) -> Rc<Card> {
+        let mut state = self.imp().state.borrow_mut();
+        let known = state
+            .cards
+            .values()
+            .next()
+            .or(state.spare_cards.last())
+            .cloned();
+        known.unwrap_or_else(|| {
+            let card = Card::new(&self.shared());
+            card.button.set_parent(self);
+            card.button.set_child_visible(false);
+            state.spare_cards.push(Rc::clone(&card));
+            card
+        })
+    }
+
+    /// A heading, to measure, as [`Self::measured_card`].
+    fn measured_heading(&self) -> Rc<Heading> {
+        let mut state = self.imp().state.borrow_mut();
+        let known = state
+            .headings
+            .values()
+            .next()
+            .or(state.spare_headings.last())
+            .cloned();
+        known.unwrap_or_else(|| {
+            let heading = Rc::new(Heading::new());
+            heading.row.set_parent(self);
+            heading.row.set_child_visible(false);
+            state.spare_headings.push(Rc::clone(&heading));
+            heading
+        })
+    }
+
+    /// The scroll range for the rows, `value` the offset if given.
+    fn update_adjustments(&self, width: i32, height: i32, value: Option<f64>) {
+        let imp = self.imp();
+        let total = imp
+            .state
+            .borrow()
+            .layout
+            .as_ref()
+            .map_or(0, |grid| grid.height);
+        let page = f64::from(height);
+        if let Some(adjustment) = imp.vadjustment.borrow().clone() {
+            let upper = f64::from(total).max(page);
+            let value = value
+                .unwrap_or_else(|| adjustment.value())
+                .clamp(0.0, upper - page);
+            // The grid is being allocated: its own handler is not needed.
+            let handler = imp.vadjustment_handler.borrow();
+            if let Some(handler) = handler.as_ref() {
+                adjustment.block_signal(handler);
+            }
+            adjustment.configure(value, 0.0, upper, page * 0.1, page * 0.9, page);
+            if let Some(handler) = handler.as_ref() {
+                adjustment.unblock_signal(handler);
+            }
+        }
+        if let Some(adjustment) = imp.hadjustment.borrow().clone() {
+            let width = f64::from(width);
+            adjustment.configure(0.0, 0.0, width, width * 0.1, width * 0.9, width);
+        }
+    }
+
+    /// Places the cards and headings of the rows in view, plus a margin,
+    /// and the focused card. Those that scrolled out show the events
+    /// scrolled in, or become
+    /// spares. What goes where is settled first, the widgets changed
+    /// after: hiding the card under the pointer makes GTK tell it at once
+    /// that the pointer left.
+    fn place_children(&self, height: i32) {
+        let shared = self.shared();
+        let offset = self.offset();
+        let events = shared.events.borrow();
+        let mut guard = self.imp().state.borrow_mut();
+        let state = &mut *guard;
+        let Some(grid) = state.layout.as_ref() else {
+            return;
+        };
+        let refresh = std::mem::take(&mut state.refresh);
+        // The rows in view, and the focused card's: it keeps its event
+        // while it has the focus, wherever it scrolled, as a list keeps
+        // its focused item.
+        let in_view = grid.rows_between(offset - OVERSCAN, offset + height + OVERSCAN);
+        let focused = state
+            .cards
+            .iter()
+            .find(|(_, card)| card.button.is_focus())
+            .and_then(|(id, _)| events.iter().position(|event| event.id == *id))
+            .and_then(|index| grid.row_of(index))
+            .filter(|row| !in_view.contains(row));
+        let rows: Vec<usize> = in_view.chain(focused).collect();
+        let shown: HashSet<EventId> = rows
+            .iter()
+            .flat_map(|&row| {
+                let Row { first, len, .. } = grid.rows[row];
+                &events[first..first + len]
+            })
+            .map(|event| event.id)
+            .collect();
+        let mut free_cards = Vec::new();
+        state.cards.retain(|event, card| {
+            let keep = shown.contains(event);
+            if !keep {
+                free_cards.push(Rc::clone(card));
+            }
+            keep
+        });
+        let years: HashSet<i32> = rows
+            .iter()
+            .filter_map(|&row| grid.rows[row].heading.map(|(year, _)| year))
+            .collect();
+        let mut free_headings = Vec::new();
+        state.headings.retain(|year, heading| {
+            let keep = years.contains(year);
+            if !keep {
+                free_headings.push(Rc::clone(heading));
+            }
+            keep
+        });
+        // Each card and heading in view, where it goes, and what it shows
+        // if it shows it anew.
+        let mut cards = Vec::new();
+        let mut headings = Vec::new();
+        for row in rows {
+            let Row {
+                heading,
+                first,
+                len,
+            } = grid.rows[row];
+            if let Some((year, count)) = heading {
+                let rect = (
+                    SIDE_PADDING,
+                    grid.tops[row] - offset,
+                    grid.width - 2 * SIDE_PADDING,
+                    grid.heading,
+                );
+                let shown = state.headings.get(&year).cloned();
+                let shown = shown.map_or_else(
+                    || {
+                        let heading = free_headings
+                            .pop()
+                            .or_else(|| state.spare_headings.pop())
+                            .unwrap_or_else(|| {
+                                let heading = Rc::new(Heading::new());
+                                heading.row.set_parent(self);
+                                heading
+                            });
+                        state.headings.insert(year, Rc::clone(&heading));
+                        (heading, Some((year, count)))
+                    },
+                    |heading| (heading, refresh.then_some((year, count))),
+                );
+                headings.push((shown, rect));
+            }
+            let (lefts, top) = grid.cards_of(row);
+            for (index, left) in (first..first + len).zip(lefts) {
+                let id = events[index].id;
+                let rect = (left, top - offset, grid.card.0, grid.card.1);
+                let shown = state.cards.get(&id).cloned();
+                let shown = shown.map_or_else(
+                    || {
+                        let card = free_cards
+                            .pop()
+                            .or_else(|| state.spare_cards.pop())
+                            .unwrap_or_else(|| {
+                                let card = Card::new(&shared);
+                                card.button.set_parent(self);
+                                card
+                            });
+                        state.cards.insert(id, Rc::clone(&card));
+                        (card, Some(index))
+                    },
+                    |card| (card, refresh.then_some(index)),
+                );
+                cards.push((shown, rect));
+            }
+        }
+        state.spare_cards.extend(free_cards.iter().cloned());
+        state.spare_headings.extend(free_headings.iter().cloned());
+        drop(guard);
+        for card in free_cards {
+            card.release();
+            card.button.set_child_visible(false);
+        }
+        for heading in free_headings {
+            heading.row.set_child_visible(false);
+        }
+        for ((heading, show), (x, y, width, height)) in headings {
+            if let Some((year, count)) = show {
+                heading.show(year, count);
+            }
+            heading.row.set_child_visible(true);
+            heading
+                .row
+                .size_allocate(&gtk::Allocation::new(x, y, width, height), -1);
+        }
+        for ((card, show), (x, y, width, height)) in cards {
+            if let Some(index) = show {
+                card.show(&events[index], &shared);
+            }
+            card.button.set_child_visible(true);
+            card.button
+                .size_allocate(&gtk::Allocation::new(x, y, width, height), -1);
+        }
+    }
+
+    /// Scrolls `child` into view, below the header.
+    fn scroll_to_child(&self, child: &gtk::Widget) {
+        let (Some(bounds), Some(adjustment)) = (
+            child.compute_bounds(self),
+            self.imp().vadjustment.borrow().clone(),
+        ) else {
+            return;
+        };
+        let top = f64::from(bounds.y()) - f64::from(self.imp().top_inset.get());
+        let bottom = f64::from(bounds.y() + bounds.height()) - f64::from(self.height());
+        if top < 0.0 {
+            adjustment.set_value(adjustment.value() + top);
+        } else if bottom > 0.0 {
+            adjustment.set_value(adjustment.value() + bottom);
+        }
+    }
+}
+
 /// What the cards share: the source, the events shown, and the covers
 /// recently shown.
 struct Shared {
     source: Rc<dyn LibrarySource>,
     events: RefCell<Vec<Event>>,
-    columns: Cell<usize>,
-    /// The rows of `events` in the list.
-    rows_made: RefCell<Vec<Row>>,
     /// The covers' thumbnail size.
     edge: Cell<u32>,
     cache: RefCell<ThumbnailCache>,
-    /// The widgets of each row made, by its outer widget.
-    rows: RefCell<HashMap<gtk::Widget, Rc<RowWidgets>>>,
     open: RefCell<Option<OpenEvent>>,
     /// The events selected, and the last one Ctrl+clicked or clicked
     /// alone, where Shift+click ranges start.
@@ -244,10 +819,8 @@ impl Drop for Skim {
     }
 }
 
-/// A card: the cover, the title and the count, in a slot of its row that
-/// keeps its place while it shows no event.
+/// A card: the cover, the title and the count, as one button.
 struct Card {
-    slot: gtk::Box,
     button: gtk::Button,
     cover: EventCover,
     title: gtk::Label,
@@ -278,11 +851,7 @@ impl Card {
         button.add_css_class("flat");
         button.add_css_class("event-card");
         button.set_child(Some(&content));
-        let slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        slot.set_hexpand(true);
-        slot.append(&button);
         let card = Rc::new(Self {
-            slot,
             button,
             cover,
             title,
@@ -446,28 +1015,34 @@ impl Card {
         }
     }
 
-    /// Shows `event`, or nothing, keeping the card's place. A skim ends.
-    fn show(&self, event: Option<&Event>, shared: &Rc<Shared>) {
+    /// Shows `event`. A skim ends.
+    fn show(&self, event: &Event, shared: &Rc<Shared>) {
         self.skim.take();
-        self.button.set_visible(event.is_some());
-        let shown = event.map(|event| (event.id, event.cover));
-        let previous = self.event.replace(shown);
+        let previous = self.event.replace(Some((event.id, event.cover)));
         self.show_selected(shared);
-        if previous.map(|(id, _)| id) != shown.map(|(id, _)| id) {
+        if previous.map(|(id, _)| id) != Some(event.id) {
             // Another event's picture never stands for this one.
-            self.shown.set(None);
-            if let Some(request) = self.request.take() {
-                request.abort();
-            }
-            self.cover.set_texture(None);
+            self.forget_cover();
         }
-        let Some(event) = event else {
-            return;
-        };
         self.title.set_label(&event_title(event));
         self.subtitle
             .set_label(&format::photos_and_videos(event.photos, event.videos));
         self.show_cover(event.cover, shared.edge.get(), shared);
+    }
+
+    /// Scrolled away: shows no event, and drops its cover's request.
+    fn release(&self) {
+        self.skim.take();
+        self.event.set(None);
+        self.forget_cover();
+    }
+
+    fn forget_cover(&self) {
+        self.shown.set(None);
+        if let Some(request) = self.request.take() {
+            request.abort();
+        }
+        self.cover.set_texture(None);
     }
 
     /// Shows the thumbnail of `item`, one of the event's, `edge` large,
@@ -513,20 +1088,15 @@ impl Drop for Card {
     }
 }
 
-/// A row's widgets: the year's heading, shown on its first row, and the
-/// cards.
-struct RowWidgets {
-    heading: gtk::Box,
+/// A year's heading: the year, and how many events it has.
+struct Heading {
+    row: gtk::Box,
     year: gtk::Label,
     count: gtk::Label,
-    cards: gtk::Box,
-    slots: RefCell<Vec<Rc<Card>>>,
-    /// The row shown, while bound.
-    row: Cell<Option<Row>>,
 }
 
-impl RowWidgets {
-    fn new() -> (gtk::Box, Rc<Self>) {
+impl Heading {
+    fn new() -> Self {
         let year = gtk::Label::new(None);
         year.add_css_class("section-title");
         let count = gtk::Label::new(None);
@@ -535,68 +1105,34 @@ impl RowWidgets {
         count.set_xalign(1.0);
         year.set_valign(gtk::Align::Baseline);
         count.set_valign(gtk::Align::Baseline);
-        let heading = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        heading.add_css_class("section-header");
-        heading.append(&year);
-        heading.append(&count);
-        let cards = gtk::Box::new(gtk::Orientation::Horizontal, CARD_GAP);
-        cards.set_homogeneous(true);
-        let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        outer.add_css_class("event-row");
-        outer.append(&heading);
-        outer.append(&cards);
-        let widgets = Rc::new(Self {
-            heading,
-            year,
-            count,
-            cards,
-            slots: RefCell::default(),
-            row: Cell::default(),
-        });
-        (outer, widgets)
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        row.add_css_class("section-header");
+        row.append(&year);
+        row.append(&count);
+        Self { row, year, count }
     }
 
-    fn bind(&self, row: Row, shared: &Rc<Shared>) {
-        self.row.set(Some(row));
-        self.heading.set_visible(row.heading.is_some());
-        if let Some((year, count)) = row.heading {
-            self.year.set_label(&year.to_string());
-            self.count.set_label(&format!(
-                "{} {}",
-                crate::sidebar::thousands(count),
-                if count == 1 { "event" } else { "events" }
-            ));
-        }
-        // As many cards as a row holds, so the last of a year keep the
-        // width of the others.
-        let columns = shared.columns.get();
-        let mut slots = self.slots.borrow_mut();
-        while slots.len() > columns {
-            if let Some(card) = slots.pop() {
-                self.cards.remove(&card.slot);
-            }
-        }
-        while slots.len() < columns {
-            let card = Card::new(shared);
-            self.cards.append(&card.slot);
-            slots.push(card);
-        }
-        let events = shared.events.borrow();
-        for (index, card) in slots.iter().enumerate() {
-            let event = (index < row.len)
-                .then(|| events.get(row.first + index))
-                .flatten();
-            card.show(event, shared);
-        }
+    fn show(&self, year: i32, count: usize) {
+        self.year.set_label(&year.to_string());
+        self.count.set_label(&format!(
+            "{} {}",
+            crate::sidebar::thousands(count),
+            if count == 1 { "event" } else { "events" }
+        ));
     }
+}
 
-    /// Scrolled away: the cards drop their covers' requests.
-    fn unbind(&self, shared: &Rc<Shared>) {
-        self.row.set(None);
-        for card in self.slots.borrow().iter() {
-            card.show(None, shared);
-        }
-    }
+/// What [`EventsGrid`] places: the layout, and the cards and headings in
+/// view, by event and by year, with those free for the next ones.
+#[derive(Default)]
+struct GridState {
+    layout: Option<Grid>,
+    /// Whether the cards in view show their events again: they changed.
+    refresh: bool,
+    cards: HashMap<EventId, Rc<Card>>,
+    spare_cards: Vec<Rc<Card>>,
+    headings: HashMap<i32, Rc<Heading>>,
+    spare_headings: Vec<Rc<Heading>>,
 }
 
 pub struct EventsPage {
@@ -607,15 +1143,8 @@ pub struct EventsPage {
     count: gtk::Label,
     clear: gtk::Button,
     pub merge: gtk::Button,
-    list: gtk::ListView,
-    store: gio::ListStore,
+    grid: EventsGrid,
     shared: Rc<Shared>,
-    /// How far the header covers the list's top.
-    top_inset: f32,
-    /// The list's width as last laid out, and whether rows are to be made
-    /// again for it.
-    width: Cell<i32>,
-    relayout: Cell<bool>,
 }
 
 impl EventsPage {
@@ -624,70 +1153,18 @@ impl EventsPage {
         let shared = Rc::new(Shared {
             source,
             events: RefCell::default(),
-            columns: Cell::new(1),
-            rows_made: RefCell::default(),
             edge: Cell::new(thumbnails::edge_for(CARD_MIN_WIDTH as f32)),
             cache: RefCell::new(ThumbnailCache::with_budget(CACHE_BYTES)),
-            rows: RefCell::default(),
             open: RefCell::default(),
             selected: RefCell::default(),
             anchor: Cell::default(),
         });
-        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
-        let factory = gtk::SignalListItemFactory::new();
-        let weak = Rc::downgrade(&shared);
-        factory.connect_setup(move |_, item| {
-            let (Some(item), Some(shared)) = (item.downcast_ref::<gtk::ListItem>(), weak.upgrade())
-            else {
-                return;
-            };
-            item.set_activatable(false);
-            item.set_selectable(false);
-            item.set_focusable(false);
-            let (outer, widgets) = RowWidgets::new();
-            shared
-                .rows
-                .borrow_mut()
-                .insert(outer.clone().upcast(), widgets);
-            item.set_child(Some(&outer));
-        });
-        let weak = Rc::downgrade(&shared);
-        factory.connect_bind(move |_, item| {
-            let Some((shared, widgets, item)) = row_of(&weak, item) else {
-                return;
-            };
-            if let Some(row) = item.item().and_downcast::<glib::BoxedAnyObject>() {
-                widgets.bind(*row.borrow::<Row>(), &shared);
-            }
-        });
-        let weak = Rc::downgrade(&shared);
-        factory.connect_unbind(move |_, item| {
-            if let Some((shared, widgets, _)) = row_of(&weak, item) {
-                widgets.unbind(&shared);
-            }
-        });
-        let weak = Rc::downgrade(&shared);
-        factory.connect_teardown(move |_, item| {
-            let (Some(shared), Some(child)) = (
-                weak.upgrade(),
-                item.downcast_ref::<gtk::ListItem>()
-                    .and_then(gtk::ListItem::child),
-            ) else {
-                return;
-            };
-            shared.rows.borrow_mut().remove(&child);
-        });
-        let list = gtk::ListView::new(
-            Some(gtk::NoSelection::new(Some(store.clone()))),
-            Some(factory),
-        );
-        list.add_css_class("events-list");
-        list.update_property(&[gtk::accessible::Property::Label("Events")]);
+        let grid = EventsGrid::new(Rc::clone(&shared), top_inset as i32);
         let scroller = gtk::ScrolledWindow::new();
         scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
         scroller.vscrollbar().set_margin_top(top_inset as i32);
         scroller.set_vexpand(true);
-        scroller.set_child(Some(&list));
+        scroller.set_child(Some(&grid));
 
         let empty_title = gtk::Label::new(Some("No events yet"));
         empty_title.add_css_class("empty-title");
@@ -725,12 +1202,8 @@ impl EventsPage {
             count,
             clear,
             merge,
-            list,
-            store,
+            grid,
             shared,
-            top_inset,
-            width: Cell::new(0),
-            relayout: Cell::new(false),
         });
         page.selection_changed();
         let weak = Rc::downgrade(&page);
@@ -756,26 +1229,6 @@ impl EventsPage {
         });
         actions.add_action(&select);
         page.widget.insert_action_group(ACTIONS, Some(&actions));
-        // The list sets the across adjustment to its width as it lays out.
-        // The rows are made again after, not during, that layout.
-        let weak = Rc::downgrade(&page);
-        scroller
-            .hadjustment()
-            .connect_page_size_notify(move |adjustment| {
-                let Some(page) = weak.upgrade() else {
-                    return;
-                };
-                page.width.set(adjustment.page_size() as i32);
-                if !page.relayout.replace(true) {
-                    let weak = Rc::downgrade(&page);
-                    glib::idle_add_local_once(move || {
-                        if let Some(page) = weak.upgrade() {
-                            page.relayout.set(false);
-                            page.lay_out(false);
-                        }
-                    });
-                }
-            });
         page
     }
 
@@ -859,11 +1312,8 @@ impl EventsPage {
         self.count.set_visible(count > 0);
         self.clear.set_visible(count > 0);
         self.merge.set_visible(count >= 2);
-        let bound: Vec<_> = self.shared.rows.borrow().values().cloned().collect();
-        for widgets in bound {
-            for card in widgets.slots.borrow().iter() {
-                card.show_selected(&self.shared);
-            }
+        for card in self.grid.cards() {
+            card.show_selected(&self.shared);
         }
     }
 
@@ -883,86 +1333,13 @@ impl EventsPage {
         self.selection_changed();
         self.widget
             .set_visible_child_name(if events.is_empty() { "empty" } else { "events" });
+        self.grid.events_changing();
         self.shared.events.replace(events);
-        self.lay_out(true);
         glister_profiler::profile!(
             "events: {count} shown in {:.2}ms",
             started.elapsed().as_secs_f64() * 1000.0
         );
     }
-
-    /// Makes the rows again for the events and the width, if they changed
-    /// or `changed` says the events did. Rows that stay as they were show
-    /// their events again in place; otherwise the event at the top stays
-    /// in view.
-    fn lay_out(&self, changed: bool) {
-        let width = self.width.get();
-        let columns = columns_for(width);
-        let edge = cover_edge(width, columns, self.list.scale_factor());
-        if !changed && columns == self.shared.columns.get() && edge == self.shared.edge.get() {
-            return;
-        }
-        self.shared.columns.set(columns);
-        self.shared.edge.set(edge);
-        let rows = rows(&self.shared.events.borrow(), columns);
-        if *self.shared.rows_made.borrow() == rows {
-            let bound: Vec<_> = self.shared.rows.borrow().values().cloned().collect();
-            for widgets in bound {
-                if let Some(row) = widgets.row.get() {
-                    widgets.bind(row, &self.shared);
-                }
-            }
-            return;
-        }
-        let top = self.top_event();
-        let objects: Vec<glib::BoxedAnyObject> = rows
-            .iter()
-            .copied()
-            .map(glib::BoxedAnyObject::new)
-            .collect();
-        self.shared.rows_made.replace(rows.clone());
-        self.store.splice(0, self.store.n_items(), &objects);
-        let events = self.shared.events.borrow();
-        let index = top.and_then(|top| events.iter().position(|event| event.id == top));
-        let row = index.and_then(|index| {
-            rows.iter()
-                .position(|row| (row.first..row.first + row.len).contains(&index))
-        });
-        if let Some(row) = row {
-            self.list
-                .scroll_to(row as u32, gtk::ListScrollFlags::NONE, None);
-        }
-    }
-
-    /// The first event of the row at the top of the view, if any.
-    fn top_event(&self) -> Option<EventId> {
-        let picked = self.list.pick(
-            f64::from(self.list.width()) / 2.0,
-            f64::from(self.top_inset) + 1.0,
-            gtk::PickFlags::DEFAULT,
-        )?;
-        let rows = self.shared.rows.borrow();
-        let row = std::iter::successors(Some(picked), WidgetExt::parent)
-            .find_map(|widget| rows.get(&widget))?
-            .row
-            .get()?;
-        self.shared
-            .events
-            .borrow()
-            .get(row.first)
-            .map(|event| event.id)
-    }
-}
-
-/// The page's shared state, the row widgets and the list item of `item`.
-fn row_of(
-    shared: &Weak<Shared>,
-    item: &glib::Object,
-) -> Option<(Rc<Shared>, Rc<RowWidgets>, gtk::ListItem)> {
-    let shared = shared.upgrade()?;
-    let item = item.downcast_ref::<gtk::ListItem>()?.clone();
-    let widgets = shared.rows.borrow().get(&item.child()?).cloned()?;
-    Some((shared, widgets, item))
 }
 
 #[cfg(test)]
@@ -1026,6 +1403,41 @@ mod tests {
         // on a scaled display.
         assert_eq!(cover_edge(48 + 190, 1, 1), 256);
         assert_eq!(cover_edge(48 + 190, 1, 2), 512);
+    }
+
+    #[test]
+    fn rows_go_one_under_another_from_the_inset_their_headings_above() {
+        let events: Vec<Event> = [2026, 2026, 2026, 2026, 2026, 2024, 2023, 2023]
+            .into_iter()
+            .enumerate()
+            .map(|(index, year)| event(index as u64 + 1, year))
+            .collect();
+        // Three 190-pixel cards, each 40 pixels taller than its cover.
+        let width = 48 + 3 * 190 + 2 * 14;
+        let grid = Grid::new(&events, width, 64, |card| card * 3 / 4 + 40, 30);
+        assert_eq!(grid.card, (190, 182));
+        // A row with a heading takes 30 pixels more, each 14 apart.
+        assert_eq!(grid.tops, [64, 290, 486, 712]);
+        assert_eq!(grid.height, 712 + 30 + 182 + 14 + 24);
+        // A row reaches down to the next one; the last one, past the end.
+        assert_eq!(grid.rows_between(0, 64), 0..0);
+        assert_eq!(grid.rows_between(0, 65), 0..1);
+        assert_eq!(grid.rows_between(289, 290), 0..1);
+        assert_eq!(grid.rows_between(290, 500), 1..3);
+        assert_eq!(grid.rows_between(5000, 6000), 3..4);
+        assert_eq!(grid.row_height(0), 226);
+        assert_eq!(grid.row_height(1), 196);
+        assert_eq!(grid.row_height(3), 30 + 182 + 14);
+        assert_eq!(grid.row_of(4), Some(1));
+        assert_eq!(grid.row_of(5), Some(2));
+        assert_eq!(grid.row_of(8), None);
+        let (lefts, top) = grid.cards_of(0);
+        assert_eq!((lefts.collect::<Vec<_>>(), top), (vec![24, 228, 432], 94));
+        let (lefts, top) = grid.cards_of(1);
+        assert_eq!((lefts.collect::<Vec<_>>(), top), (vec![24, 228], 290));
+        let empty = Grid::new(&[], width, 64, |card| card, 30);
+        assert_eq!(empty.rows_between(0, 1000), 0..0);
+        assert_eq!(empty.height, 64 + 24);
     }
 
     #[test]

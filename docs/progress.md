@@ -2916,6 +2916,36 @@
   116–120 at 2.2 km and at 120 m a pixel. Reviewed by gpt-6.3-astra low: 1 fix (the map stayed
   where it was once the last located picture was hidden or deleted), 1 declined (the marker's
   page scans the timeline twice when it opens, about a millisecond).
+- 2026-12-15: resizing the window on the Events page is fluid. The page held its rows in a
+  `GtkListView` whose model it rebuilt whenever a row held one card more or fewer (each
+  204 px of width). GTK keeps up to 200 rows bound, not only those in view, so each change
+  rebuilt about 1,000 cards (8,000 widgets) in a 90–195 ms idle, whose CSS and layout took
+  another 100–180 ms the next frame, and asked for 1,000 covers; the first show did the
+  same. The page now places its cards itself (`EventsGrid`, a `gtk::Scrollable` as the
+  timeline is): the rows are geometry, computed for a width in under a millisecond (839
+  rows in 0.65 ms) during the window's own layout, so the frame at a new width shows them;
+  only the rows in view, and 320 px past it, have cards, recycled by event as they scroll.
+  The focused card keeps its event wherever it scrolls, and the view keeps where it
+  stands (the first event of its top row, and how far down that row) through any number
+  of widths, until it scrolls. Measured with the ignored test
+  `resizing_and_scrolling_frame_times` (demo library, 50,000 items and 4,146 events,
+  headless GNOME Shell at 1920x1200@120), parent and change interleaved twice, then the
+  final change once, power-saver on AC (so against the parent, not the budget), load
+  average 2.4–3.0: resizing between 1,000 and 1,600 px without a pause, Events 4–8 fps
+  (layout 90–200 ms a frame) → 54–83 fps (layout 1.1–2.9 ms, paint 1.8–3.7 ms on
+  average), as Photos (58–79 fps before, 53–79 after). An empty window resizes at
+  93–120 fps in the same shell (load 6–7), so the 60–80 fps is the main window's, on every
+  page. Scrolling at 1,250 px/s: Events 109–120 → 117–120 fps, Photos 113–120 →
+  116–120 fps (102–110 in the last run). First frame after switching to Events
+  12–26 ms → 9–24 ms, to Photos 16–111 ms → 10–14 ms; `events: N shown` 23–25 ms →
+  0.09–0.12 ms. New landmark `events: layout of N rows at Wpx`, the first time and
+  whenever it takes 1 ms or more. Tests: the frame at a new width shows full rows with the
+  top event still in view; only the events in view have cards and ask for covers, through
+  2,000 events, a resize and 20 pages of scrolling; the focused card keeps its event;
+  resizing back and forth comes back to the same pixel.
+  Reviewed by gpt-6.3-astra low: 1 fix (every width change aligned the top row with the
+  top of the view, and widths back and forth crept up the events, as the list did at
+  each change of the number of columns).
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not
