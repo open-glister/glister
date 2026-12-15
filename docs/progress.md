@@ -2952,6 +2952,8 @@
   again once plugged in again (a new device id), and after an import, to show what is
   left. Test: the device's row, chosen after Photos, shows the page at once without
   opening the device again.
+- 2026-12-15: `v0.1.0-beta.4` released with the above: the map of photos, the map's fluid
+  zoom, fluid resizing of the Events page, and a device read once while it stays plugged in.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not
