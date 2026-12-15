@@ -2954,6 +2954,14 @@
   opening the device again.
 - 2026-12-15: `v0.1.0-beta.4` released with the above: the map of photos, the map's fluid
   zoom, fluid resizing of the Events page, and a device read once while it stays plugged in.
+- 2026-12-15: faces of a HEIF, AVIF or JPEG XL photo rotated or edited in Glister follow
+  the picture as shown. Their boxes were not moved there (the reader gives these formats'
+  displayed size), so their crops were cut from the file's own orientation, a quarter turn
+  off, "Faces in this photo" left them out and refused a face drawn there. Measured: glycin
+  turns these formats by the file's own rotation even for the stored pixels the edits start
+  from, so their stored and displayed frames are one, as the reader already says. Crops of
+  edited photos are keyed anew, so the wrong ones are cut again. Test: a JPEG XL and an AVIF
+  turned by their file, rotated in Glister, have their face box on the square both ways.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

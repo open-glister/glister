@@ -6,7 +6,7 @@
 //! says in the edited picture.
 
 use super::*;
-use crate::metadata::{CaptureModes, PhotoMetadata};
+use crate::metadata::{CaptureModes, ImageFormat, PhotoMetadata};
 use crate::{decode_photo, synthetic};
 
 const ORIENTATIONS: [Orientation; 8] = [
@@ -156,6 +156,54 @@ fn face_boxes_follow_the_edits_both_ways() {
         height: 0.03,
     };
     assert_eq!(frames.to_edited(outside), None);
+}
+
+/// The picture of [`photo`], stored 240 × 160 and turned a quarter
+/// clockwise by the file's own rotation: a JPEG XL codestream's
+/// orientation, an AVIF container's `irot`.
+const TURNED_BY_THEIR_FILE: [(&str, &[u8]); 2] = [
+    ("turned.jxl", include_bytes!("turned.jxl")),
+    ("turned.avif", include_bytes!("turned.avif")),
+];
+
+#[test]
+fn face_boxes_follow_a_turn_of_a_photo_its_decoder_turns() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let cancellable = gio::Cancellable::new();
+    // Rotated a quarter left in Glister, from the file's upright picture.
+    let edited = Edited::turned(Orientation::Rotate270);
+    for (name, bytes) in TURNED_BY_THEIR_FILE {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).expect("write photo");
+        let frames = edited.face_frames(&path).expect(name);
+
+        // The face scanner's frame, upright by the file.
+        let face = Fractions {
+            x: 80.0 / 160.0,
+            y: 150.0 / 240.0,
+            width: 40.0 / 160.0,
+            height: 40.0 / 240.0,
+        };
+        let upright = decode_photo(&path, &cancellable).expect("decode");
+        assert_eq!((upright.width, upright.height), (160, 240), "{name}");
+        let (x, y) = middle(&upright, face);
+        assert!(is_green(&upright, x, y), "{name}");
+
+        // Shown as the library turned it, the box lands on the square.
+        let shown = frames.to_edited(face).expect("inside");
+        let picture = edited.render(&path, &cancellable, None).expect("render");
+        assert_eq!((picture.width, picture.height), (240, 160), "{name}");
+        let (x, y) = middle(&picture, shown);
+        assert!(is_green(&picture, x, y), "{name}: {shown:?}");
+
+        // Drawn there, it is stored around the square found.
+        let stored = frames.to_original(shown).expect("inside the photo");
+        let (x, y) = middle(&upright, stored);
+        assert!(
+            (x - 100.0).abs() < 1.0 && (y - 170.0).abs() < 1.0,
+            "{name}: {stored:?}"
+        );
+    }
 }
 
 #[test]

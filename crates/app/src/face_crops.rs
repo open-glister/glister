@@ -39,6 +39,11 @@ pub const FACE_EDGE: u32 = 256;
 /// some hair show.
 const FACE_MARGIN: f32 = 1.6;
 
+/// Part of the key of each crop of a photo shown edited or rotated: a new
+/// value cuts them all again, once. 2: those of HEIF, AVIF and JPEG XL
+/// photos were cut from the picture as their file shows it.
+const EDITED_CROPS: u32 = 2;
+
 /// The cache of face crops.
 pub fn face_cache() -> ThumbnailCache {
     ThumbnailCache::new(gtk::glib::user_cache_dir().join("glister").join("faces"))
@@ -127,7 +132,7 @@ impl FaceCrops {
             bounds.x, bounds.y, bounds.width, bounds.height
         );
         if let Some(edited) = &edited {
-            key.push_str(&format!("-{:x}", edited.digest()));
+            key.push_str(&format!("-{:x}-{EDITED_CROPS}", edited.digest()));
         }
         self.request(path, key, bounds, edited)
     }

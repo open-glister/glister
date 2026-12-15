@@ -32,7 +32,7 @@ use gio::prelude::CancellableExt;
 use glister_edits::{Edits, RgbImage};
 
 use crate::jpeg;
-use crate::metadata::{ImageFormat, Orientation, read_photo_metadata};
+use crate::metadata::{Orientation, read_photo_metadata};
 use crate::thumbnail::{self, Fit, Picture, PictureFormat, Thumbnail, ThumbnailError};
 
 /// A photo's edits, if any, with the orientation the library shows it
@@ -91,17 +91,12 @@ impl Edited {
     }
 
     /// The frames of the photo at `path`: its stored size and its file's
-    /// orientation, read from the file. `None` when they cannot be read,
-    /// or for formats whose stored size the reader does not give (HEIF,
-    /// AVIF, JPEG XL give the displayed one).
+    /// orientation, read from the file. `None` when they cannot be read.
+    /// HEIF, AVIF and JPEG XL pixels come out of their decoder turned by
+    /// the file's own rotation, stored ones too: the reader gives that
+    /// size, and no orientation.
     pub fn face_frames(&self, path: &Path) -> Option<FaceFrames> {
         let metadata = read_photo_metadata(path).ok()?;
-        if matches!(
-            metadata.format,
-            ImageFormat::Heif | ImageFormat::Avif | ImageFormat::Jxl
-        ) {
-            return None;
-        }
         Some(self.face_frames_of(metadata.width, metadata.height, metadata.orientation))
     }
 
