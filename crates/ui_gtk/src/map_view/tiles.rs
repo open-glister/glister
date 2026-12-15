@@ -6,17 +6,21 @@
 //! in view, so panning costs the same at every zoom, and the frosted
 //! panes blur pictures, not outlines.
 //!
-//! A tile is [`TILE`] pixels square at the zoom it was drawn for, in the
-//! screen's own pixels. The view asks for the tiles it shows, and those
-//! one tile around it, which it is about to show. While a tile is not
-//! drawn yet, the tiles of the zoom shown before stand in for it, larger
-//! or smaller; a thread skips the tiles of a zoom no longer shown.
+//! Tiles are drawn at each half zoom, a step ([`step_of`]), and the view
+//! shrinks those of the step at or above its zoom, by √2 at most: a zoom
+//! under way asks for new tiles only when it reaches another step, and
+//! the GPU scales them in between. A tile is [`TILE`] pixels square at its
+//! step, in the screen's own pixels. The view asks for the tiles it shows,
+//! and those one tile around it, which it is about to show. While a tile
+//! is not drawn yet, the tiles of the steps shown before stand in for it,
+//! larger or smaller; a thread skips the tiles of a step no longer shown.
 
 use std::{
+    cmp::Reverse,
     collections::HashMap,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicI32, Ordering},
     },
     time::Instant,
 };
@@ -32,12 +36,22 @@ pub(super) const TILE: f64 = 256.0;
 /// How many threads draw tiles.
 const THREADS: usize = 3;
 
-/// A tile: of a zoom, at a column and a row of the world drawn at that
-/// zoom, at a screen's scale, in a theme.
+/// The step no view shows: the threads skip every tile.
+const NO_STEP: i32 = i32::MIN;
+
+/// The step whose tiles show `zoom`: the half zoom at or above it, twice
+/// over, so that a tile is only ever shrunk, never enlarged. A zoom on a
+/// step, give or take the rounding of its sums, is that step.
+fn step_of(zoom: f64) -> i32 {
+    (zoom * 2.0 - 1e-6).ceil() as i32
+}
+
+/// A tile: of a step, at a column and a row of the world drawn at that
+/// step's zoom, at a screen's scale, in a theme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Key {
-    /// The zoom's bits: the zoom itself, compared exactly.
-    zoom: u64,
+    /// The half zoom it is drawn at, twice over ([`step_of`]).
+    step: i32,
     column: i32,
     row: i32,
     /// The scale's bits: how many of the screen's pixels a pixel is.
@@ -46,17 +60,18 @@ pub(super) struct Key {
 }
 
 impl Key {
+    /// The zoom it is drawn at.
     fn zoom(self) -> f64 {
-        f64::from_bits(self.zoom)
+        f64::from(self.step) / 2.0
     }
 
     fn scale(self) -> f64 {
         f64::from_bits(self.scale)
     }
 
-    /// The same tile drawn for another zoom, scale or theme.
+    /// Drawn at the same step, scale and theme as `other`.
     fn same_drawing(self, other: Self) -> bool {
-        (self.zoom, self.scale, self.dark) == (other.zoom, other.scale, other.dark)
+        (self.step, self.scale, self.dark) == (other.step, other.scale, other.dark)
     }
 }
 
@@ -78,9 +93,9 @@ pub(super) struct Drawn {
 /// The tiles of a map: those drawn, and those asked for.
 pub(super) struct Tiles {
     jobs: async_channel::Sender<Job>,
-    /// The zoom whose tiles the view shows, as bits: the threads skip
-    /// the tiles of any other.
-    wanted: Arc<AtomicU64>,
+    /// The step whose tiles the view shows: the threads skip the tiles
+    /// of any other.
+    wanted: Arc<AtomicI32>,
     /// Each tile drawn, or asked for and not drawn yet.
     tiles: HashMap<Key, Option<gdk::Texture>>,
     /// When the tiles of the view were asked for, until they are all
@@ -94,7 +109,7 @@ impl Tiles {
     pub(super) fn new(outlines: Arc<Outlines>) -> (Self, async_channel::Receiver<Drawn>) {
         let (jobs, asked) = async_channel::unbounded::<Job>();
         let (done, drawn) = async_channel::unbounded();
-        let wanted = Arc::new(AtomicU64::new(f64::NAN.to_bits()));
+        let wanted = Arc::new(AtomicI32::new(NO_STEP));
         for index in 0..THREADS {
             let (asked, done) = (asked.clone(), done.clone());
             let (outlines, wanted) = (Arc::clone(&outlines), Arc::clone(&wanted));
@@ -102,7 +117,7 @@ impl Tiles {
                 .name(format!("glister-map-{index}"))
                 .spawn(move || {
                     while let Ok(job) = asked.recv_blocking() {
-                        if job.key.zoom != wanted.load(Ordering::Relaxed) {
+                        if job.key.step != wanted.load(Ordering::Relaxed) {
                             continue;
                         }
                         if let Some(drawn) = draw(&outlines, job.key, job.palette)
@@ -143,9 +158,9 @@ impl Tiles {
         true
     }
 
-    /// Draws the tiles of a view: the map drawn `world` pixels wide with
-    /// its north-west corner at `origin`, over a widget `size` large, on
-    /// a screen of `scale`, in `palette`'s colours. Asks for those not
+    /// Draws the tiles of a view: the map at `zoom` with its north-west
+    /// corner at `origin`, over a widget `size` large, on a screen of
+    /// `scale`, in `palette`'s colours. Asks for those of its step not
     /// drawn yet and the ones around, and lets go of those far away.
     pub(super) fn snapshot(
         &mut self,
@@ -155,32 +170,47 @@ impl Tiles {
         scale: f64,
         palette: &'static Palette,
     ) {
-        // On whole pixels of the screen: tiles drawn at this zoom are
-        // copied pixel for pixel.
-        let origin = (
-            (origin.0 * scale).round() / scale,
-            (origin.1 * scale).round() / scale,
-        );
+        let step = step_of(zoom);
         let key = |column: i32, row: i32| Key {
-            zoom: zoom.to_bits(),
+            step,
             column,
             row,
             scale: scale.to_bits(),
             dark: std::ptr::eq(palette, &super::DARK),
         };
         let current = key(0, 0);
-        if self.wanted.swap(current.zoom, Ordering::Relaxed) != current.zoom {
-            // What was asked for another zoom will not be drawn.
+        if self.wanted.swap(step, Ordering::Relaxed) != step {
+            // What was asked for another step will not be drawn.
             self.tiles
                 .retain(|key, tile| tile.is_some() || key.same_drawing(current));
             self.asked = None;
         }
+        // Where a tile is in the widget: its edges on whole pixels of the
+        // screen, shared with its neighbours', so that tiles shrunk
+        // between two steps meet without a seam.
+        let on_screen = |at: f64| (at * scale).round() / scale;
+        let place = |key: &Key| {
+            let side = TILE * (zoom - key.zoom()).exp2();
+            let edges = |first: f64, index: i32| {
+                let low = on_screen(first + f64::from(index) * side);
+                (low, on_screen(first + f64::from(index + 1) * side) - low)
+            };
+            let ((x, width), (y, height)) = (edges(origin.0, key.column), edges(origin.1, key.row));
+            graphene::Rect::new(x as f32, y as f32, width as f32, height as f32)
+        };
+        let shows = |bounds: &graphene::Rect| {
+            bounds.x() < size.0 as f32
+                && bounds.y() < size.1 as f32
+                && bounds.x() + bounds.width() > 0.0
+                && bounds.y() + bounds.height() > 0.0
+        };
 
         // The columns and rows in view, from the first to the last.
-        let tiles_across = zoom.exp2();
+        let side = TILE * (zoom - current.zoom()).exp2();
+        let tiles_across = current.zoom().exp2();
         let span = |from: f64, length: f64, count: f64| {
-            let first = (-from / TILE).floor().max(0.0);
-            let last = ((length - from) / TILE).floor().min(count.ceil() - 1.0);
+            let first = (-from / side).floor().max(0.0);
+            let last = ((length - from) / side).floor().min(count.ceil() - 1.0);
             (first as i32, last as i32)
         };
         let columns = span(origin.0, size.0, tiles_across);
@@ -225,13 +255,14 @@ impl Tiles {
             _ => {}
         }
 
-        // The other zooms' tiles stand in for those missing, under them;
-        // once none is missing, they go, with the tiles far from the view.
+        // The other steps' tiles in view stand in for those missing, under
+        // them, the nearest steps on top; once none is missing, they go,
+        // with this step's tiles far from the view.
         self.tiles.retain(|key, tile| {
             if key.same_drawing(current) {
                 in_view(key, 2)
             } else {
-                missing > 0 && tile.is_some()
+                missing > 0 && tile.is_some() && shows(&place(key))
             }
         });
         let mut shown: Vec<(&Key, &gdk::Texture)> = self
@@ -239,20 +270,10 @@ impl Tiles {
             .iter()
             .filter_map(|(key, tile)| Some((key, tile.as_ref()?)))
             .collect();
-        shown.sort_by_key(|(key, _)| key.same_drawing(current));
+        shown.sort_by_key(|(key, _)| (key.same_drawing(current), Reverse(key.step.abs_diff(step))));
         for (key, texture) in shown {
-            let side = TILE * (zoom - key.zoom()).exp2();
-            let bounds = graphene::Rect::new(
-                (origin.0 + f64::from(key.column) * side) as f32,
-                (origin.1 + f64::from(key.row) * side) as f32,
-                side as f32,
-                side as f32,
-            );
-            if bounds.x() < size.0 as f32
-                && bounds.y() < size.1 as f32
-                && bounds.x() + bounds.width() > 0.0
-                && bounds.y() + bounds.height() > 0.0
-            {
+            let bounds = place(key);
+            if shows(&bounds) {
                 snapshot.append_texture(texture, &bounds);
             }
         }
@@ -262,7 +283,7 @@ impl Tiles {
 impl Drop for Tiles {
     /// The threads skip what is still asked for, then end.
     fn drop(&mut self) {
-        self.wanted.store(f64::NAN.to_bits(), Ordering::Relaxed);
+        self.wanted.store(NO_STEP, Ordering::Relaxed);
     }
 }
 

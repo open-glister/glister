@@ -196,7 +196,9 @@ the map names the town of the index nearest to the marker, which the items will 
 after, with the marker's latitude and longitude. One change, one Undo, as before.
 
 - Pointer: a click drops the marker, dragging the marker moves it, dragging the map pans,
-  the wheel or a pinch zooms about the pointer, from the whole world to 60 m a pixel.
+  the wheel or a pinch zooms about the pointer, from the whole world to 60 m a pixel. A
+  pinch and a touchpad zoom as the fingers move; a notch of the wheel, the zoom buttons
+  and `+` `-` ease to their zoom in 200 ms, and notches in a row add up.
 - Keyboard: Tab goes from the field to the list, the marker and the buttons. On the
   marker, the arrows move it 10 pixels (1 with Shift), `+` and `-` zoom on it, and the map
   follows it near an edge. Enter sets and Esc cancels, everywhere.
@@ -256,10 +258,14 @@ jumps while panning, and the index needs no new version.
 The widget (`crates/ui_gtk/src/map_view.rs`) is meant for the card's larger map (#133)
 and a Places map as well:
 
-- The outlines are drawn into tiles of 256 pixels at the exact zoom and the screen's scale,
-  with cairo, on three threads of their own (`map_view/tiles.rs`). A frame places the
-  tiles in view; those of the zoom shown before stand in, scaled, until the new ones are
-  drawn. A thread skips the tiles of a zoom no longer shown.
+- The outlines are drawn into tiles of 256 pixels at each half zoom (a step) and the
+  screen's scale, with cairo, on three threads of their own (`map_view/tiles.rs`). A
+  frame places the tiles of the step at or above its zoom, shrunk by the GPU by √2 at
+  most, their edges on whole pixels of the screen: a zoom under way asks for new tiles
+  only when it reaches another step. Until they are drawn, the tiles of the steps shown
+  before stand in, scaled, where they show. A thread skips the tiles of a step no longer
+  shown. Between two steps the outlines' lines are up to 30% thinner than on a step;
+  names and dots are not scaled.
 - Each name and each dot is drawn once into a picture at the screen's scale and kept for
   the views that follow: its letters and their halo would otherwise cost each frame
   several milliseconds, more under the frosted panels, which blur what is under them.
@@ -284,6 +290,21 @@ maintainer's desktop:
 Each second is counted on its own; the 0.3 s after the zoom changes to 120 m, while its
 tiles and names are drawn, ran at 81–84 fps. Under a load average of 4 to 5 the slowest
 second at 2.2 km fell to 83 fps.
+
+Zooming, with the ignored test `zooming_the_map_frame_times` between 2.2 km and 120 m a
+pixel about Lyon, the same way, before the tiles were drawn at steps and the wheel eased
+and after, interleaved, on battery, power-saver profile, load average 1.5 to 2.5 (4.5 over
+five minutes, another build had just ended):
+
+| | Exact zoom, no easing | Steps, easing |
+|---|---|---|
+| A pinch, two zooms a second | 13–50 fps, paint 8–47 ms on average | 84–105 fps, paint 3.1–4.4 ms, at most 12.5 |
+| The wheel, a notch each 250 ms | 8–10 fps: each notch a jump | 72–90 fps, easing; paint 3.2–4.0 ms |
+| The wheel spun, a notch each 30 ms | 45–50 fps | 61–70 fps; paint 4.5–6 ms |
+| The tiles in view drawn, once asked for | 19 ms on average, at most 120 | 23 ms on average, at most 64 |
+
+The notches each 250 ms leave 50 ms still after each easing, which the frame rate counts.
+Panning did not change (94–117 fps at every zoom, against 89–120 before, same run).
 
 `--profile` gives `place dialog: opened after`, `place map: a tile drawn in`, `place map:
 the tiles in view drawn … after they were asked for`, `map: outlines read in` and `map: N

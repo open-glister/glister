@@ -2883,6 +2883,18 @@
 - 2026-12-15: `v0.1.0-beta.3` released with the above: "Set place…" as a map with a
   marker placed exactly, from Natural Earth data installed with the package, and the status
   pill's progress bar beside its text.
+- 2026-12-15: zooming the map of "Set place…" is fluid. The tiles are drawn at each half
+  zoom and shrunk by the GPU in between (by √2 at most), so a zoom under way asks for new
+  tiles only at each step, and the tiles of other steps stand in only where they show; a
+  notch of the wheel, the zoom buttons and `+` `-` ease in 200 ms, notches adding up, while
+  a pinch and a touchpad stay direct. Measured with the ignored test
+  `zooming_the_map_frame_times`, old and new interleaved, on battery, power-saver, load
+  average 1.5–2.5: a pinch at two zooms a second 13–50 fps → 84–105 fps (paint 8–47 →
+  3–4 ms on average); the wheel, a notch each 250 ms, a jump each → 72–90 fps easing; a
+  wheel spun 45–50 → 61–70 fps; panning unchanged (94–117 fps). Between two steps the
+  outlines' lines are up to 30% thinner. Reviewed by gpt-6.3-astra low: 1 fix (notches
+  each frame restarted the easing at its start, so the zoom stood still while the wheel
+  turned).
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

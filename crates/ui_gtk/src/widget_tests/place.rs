@@ -9,7 +9,7 @@
 //! click or a drag puts it anywhere, the keyboard moves it, and the
 //! position set is the marker's own.
 
-use std::{rc::Rc, sync::Arc, time::Duration};
+use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 use glister_places::{
     Entry, Places, build_index,
@@ -500,13 +500,18 @@ fn the_marker_sets_an_exact_position_by_pointer_and_keyboard_and_undo_takes_it_b
     assert!(press_key(&map, gdk::Key::Left, SHIFT));
     let moved = map.marker().expect("a marker");
     assert!(same_point(map.pixels_of(moved), (x + 49.0, y - 17.0)));
-    // + and - zoom on the marker, no closer than 60 m a pixel.
-    assert!(press_key(&map, gdk::Key::plus, NONE));
+    // + and - zoom on the marker, easing there in a moment, no closer
+    // than 60 m a pixel.
+    let eased = |key| {
+        assert!(press_key(&map, key, NONE));
+        run_for(Duration::from_millis(300));
+    };
+    eased(gdk::Key::plus);
     assert!((map.metres_per_pixel() - 60.0).abs() < 0.5);
     assert!(same_point(map.pixels_of(moved), (x + 49.0, y - 17.0)));
-    assert!(press_key(&map, gdk::Key::plus, NONE));
+    eased(gdk::Key::plus);
     assert!((map.metres_per_pixel() - 60.0).abs() < 0.5);
-    assert!(press_key(&map, gdk::Key::minus, NONE));
+    eased(gdk::Key::minus);
     assert!((map.metres_per_pixel() - 120.0).abs() < 1.0);
     assert_eq!(map.marker(), Some(moved));
     assert!(label_shown(&dialog, &format::coordinates(moved)));
@@ -714,6 +719,101 @@ fn panning_the_map_frame_times() {
         });
         run_for(Duration::from_secs(4));
         panning.remove();
+    }
+    window.close();
+    run_for(Duration::from_millis(50));
+}
+
+/// Frame times while the map zooms between a country (2.2 km a pixel)
+/// and a town (120 m a pixel) about Lyon: for 8 s smoothly, two zooms a
+/// second in then out, as a pinch or a touchpad does; for 8 s by notches
+/// of the wheel, four a second; then for 4 s by a wheel spun, a notch each
+/// 30 ms. The `--profile` lines. Run alone,
+/// on an idle machine: `tools/isolated cargo test --release -p
+/// glister-ui-gtk -- --ignored --nocapture zooming_the_map`.
+#[gtk::test]
+#[ignore = "a measurement; needs `cargo xtask fetch-places` and `fetch-map`"]
+fn zooming_the_map_frame_times() {
+    const ZOOMS_PER_SECOND: f64 = 2.0;
+    const NOTCH: Duration = Duration::from_millis(250);
+    // A wheel spun: notches faster than the zoom eases.
+    const SPUN: Duration = Duration::from_millis(30);
+    glister_profiler::enable();
+    let items = generate_items(60, 7);
+    let library = Rc::new(SmallLibrary::new(items));
+    library.atlas.replace(installed_atlas());
+    let (window, root) = small_window(Rc::clone(&library));
+    click(&shown_timeline(&root), 0, NONE);
+    let dialog = open_dialog(&window);
+    let map = map_of(&dialog);
+    type_town(&dialog, "lyon");
+    let town = glister_places::map::zoom_for(120.0, 45.76);
+    let country = glister_places::map::zoom_for(2_200.0, 45.76);
+    map.zoom_by(country - map.zoom());
+    run_for(Duration::from_millis(800));
+
+    eprintln!("smoothly, {ZOOMS_PER_SECOND} zooms a second:");
+    // A pinch: its fingers spread apart, then closer, again and again.
+    let pinch = map
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .find_map(|controller| controller.downcast::<gtk::GestureZoom>().ok())
+        .expect("the map's pinch");
+    pinch.emit_by_name::<()>("begin", &[&None::<gdk::EventSequence>]);
+    let inwards = Rc::new(Cell::new(true));
+    let spread = Cell::new(0.0_f64);
+    let last = Cell::new(None::<i64>);
+    let turning = Rc::clone(&inwards);
+    let fingers = pinch.clone();
+    let zooming = map.add_tick_callback(move |map, clock| {
+        let now = clock.frame_time();
+        if let Some(last) = last.replace(Some(now)) {
+            let step = ZOOMS_PER_SECOND * (now - last) as f64 / 1e6;
+            if map.zoom() >= town {
+                turning.set(false);
+            } else if map.zoom() <= country {
+                turning.set(true);
+            }
+            spread.set(spread.get() + if turning.get() { step } else { -step });
+            fingers.emit_by_name::<()>("scale-changed", &[&spread.get().exp2()]);
+        }
+        glib::ControlFlow::Continue
+    });
+    run_for(Duration::from_secs(8));
+    zooming.remove();
+    pinch.emit_by_name::<()>("end", &[&None::<gdk::EventSequence>]);
+    run_for(Duration::from_millis(800));
+
+    let scroll = map
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .find_map(|controller| controller.downcast::<gtk::EventControllerScroll>().ok())
+        .expect("the map's scroll");
+    for (notch, lasting) in [(NOTCH, 8), (SPUN, 4)] {
+        eprintln!("by notches of the wheel, one each {notch:?}:");
+        inwards.set(true);
+        let weak = map.downgrade();
+        let scroll = scroll.clone();
+        let inwards = Rc::clone(&inwards);
+        let notches = glib::timeout_add_local(notch, move || {
+            let Some(map) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if map.zoom() >= town - 0.01 {
+                inwards.set(false);
+            } else if map.zoom() <= country + 0.01 {
+                inwards.set(true);
+            }
+            // A notch of the wheel: down zooms out.
+            let dy: f64 = if inwards.get() { -1.0 } else { 1.0 };
+            scroll.emit_by_name::<bool>("scroll", &[&0.0_f64, &dy]);
+            glib::ControlFlow::Continue
+        });
+        run_for(Duration::from_secs(lasting));
+        notches.remove();
+        run_for(Duration::from_millis(800));
     }
     window.close();
     run_for(Duration::from_millis(50));

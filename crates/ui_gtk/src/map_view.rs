@@ -13,7 +13,9 @@
 //! and a zoom. Dragging pans, the wheel or a pinch zooms about the
 //! pointer, a click drops the marker, and dragging the marker moves it.
 //! With the focus, the arrows move the marker, `+` and `-` zoom on it,
-//! and the map follows it near an edge.
+//! and the map follows it near an edge. A pinch and a touchpad zoom as
+//! the fingers move; a notch of the wheel, the zoom buttons and the keys
+//! ease to their zoom in a moment ([`ZOOM_EASING`]).
 //!
 //! The outlines are drawn ahead into tiles on threads of their own
 //! ([`tiles`]), at the level of detail of the zoom. The names and the
@@ -32,6 +34,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     sync::Arc,
+    time::Duration,
 };
 
 use glister_places::map::{self, HEIGHT, LabelKind, Names, Outlines, TownSize, level_at};
@@ -62,6 +65,21 @@ const WHEEL_ZOOM: f64 = 0.5;
 
 /// How much surface a touchpad scrolls to zoom by one, in pixels.
 const SCROLL_PER_ZOOM: f64 = 120.0;
+
+/// How long a notch of the wheel, a zoom button or a key takes to zoom.
+const ZOOM_EASING: Duration = Duration::from_millis(200);
+
+/// A zoom easing to its target ([`MapView::ease_zoom`]).
+#[derive(Clone, Copy, Debug)]
+struct Easing {
+    from: f64,
+    to: f64,
+    /// The frame time it started at: its first frame's, or the last
+    /// frame's when it goes on from another easing.
+    started: Option<i64>,
+    /// The point of the widget that stays still.
+    about: (f64, f64),
+}
 
 /// The colours of the map in one theme.
 struct Palette {
@@ -392,6 +410,10 @@ mod imp {
         pub(super) pointer: Cell<Option<(f64, f64)>>,
         /// The zoom a pinch started at.
         pub(super) pinch_from: Cell<f64>,
+        /// The zoom easing to its target, and the callback that moves it
+        /// each frame.
+        pub(super) easing: Cell<Option<Easing>>,
+        pub(super) easing_tick: RefCell<Option<gtk::TickCallbackId>>,
         /// The names written lately and the towns' dots, in the theme
         /// and at the scale they were made in.
         pub(super) written: RefCell<HashMap<(Lettering, u32, bool, u64), Written>>,
@@ -418,6 +440,8 @@ mod imp {
                 pressed: Cell::default(),
                 pointer: Cell::default(),
                 pinch_from: Cell::default(),
+                easing: Cell::default(),
+                easing_tick: RefCell::default(),
                 written: RefCell::default(),
                 dots: RefCell::default(),
                 frames: Cell::default(),
@@ -585,6 +609,7 @@ impl MapView {
 
     /// Brings the map to a place, at [`PLACE_METRES_PER_PIXEL`].
     pub fn show_place(&self, place: Position) {
+        self.stop_easing();
         let imp = self.imp();
         imp.fit.set(None);
         imp.zoom
@@ -678,7 +703,8 @@ impl MapView {
     }
 
     /// Zooms by `zooms` (one doubles every length) about the marker when
-    /// it is in view, else about the middle of the view.
+    /// it is in view, else about the middle of the view, easing to it
+    /// ([`Self::ease_zoom`]).
     pub fn zoom_by(&self, zooms: f64) {
         let about = self
             .marker_pixels()
@@ -689,7 +715,74 @@ impl MapView {
                     && y <= f64::from(self.height())
             })
             .unwrap_or_else(|| self.middle());
-        self.zoom_about(self.zoom() + zooms, about);
+        self.ease_zoom(zooms, about);
+    }
+
+    /// Zooms by `zooms` in [`ZOOM_EASING`], fast then slowing down, the
+    /// point of the widget at `about` staying still. A zoom still easing
+    /// goes on from where it is to its target and `zooms` more: notches of
+    /// the wheel add up. At once when the desktop wants no animation, or
+    /// while the map is not shown.
+    fn ease_zoom(&self, zooms: f64, about: (f64, f64)) {
+        let imp = self.imp();
+        let (widest, closest) = self.zoom_limits();
+        let target = imp.easing.get().map_or(self.zoom(), |easing| easing.to) + zooms;
+        let target = target.clamp(widest, closest);
+        if !self.settings().is_gtk_enable_animations() || !self.is_mapped() {
+            self.stop_easing();
+            self.zoom_about(target, about);
+            return;
+        }
+        // Going on from the last frame when easing already: the zoom does
+        // not stand still for a frame at each notch.
+        let started = imp
+            .easing
+            .get()
+            .and_then(|_| self.frame_clock())
+            .map(|clock| clock.frame_time());
+        imp.easing.set(Some(Easing {
+            from: self.zoom(),
+            to: target,
+            started,
+            about,
+        }));
+        if imp.easing_tick.borrow().is_none() {
+            let tick = self.add_tick_callback(|map, clock| map.ease_frame(clock.frame_time()));
+            imp.easing_tick.replace(Some(tick));
+        }
+    }
+
+    /// Moves the zoom easing to where it is at the frame time `now`.
+    fn ease_frame(&self, now: i64) -> glib::ControlFlow {
+        let imp = self.imp();
+        let Some(mut easing) = imp.easing.get() else {
+            imp.easing_tick.take();
+            return glib::ControlFlow::Break;
+        };
+        let started = *easing.started.get_or_insert(now);
+        let progress = ((now - started) as f64 / ZOOM_EASING.as_micros() as f64).min(1.0);
+        let eased = 1.0 - (1.0 - progress).powi(3);
+        self.zoom_about(
+            easing.from + (easing.to - easing.from) * eased,
+            easing.about,
+        );
+        if progress < 1.0 {
+            imp.easing.set(Some(easing));
+            return glib::ControlFlow::Continue;
+        }
+        imp.easing.set(None);
+        imp.easing_tick.take();
+        glib::ControlFlow::Break
+    }
+
+    /// Leaves the zoom easing where it is: the pointer, the fingers or
+    /// another view take over.
+    fn stop_easing(&self) {
+        let imp = self.imp();
+        imp.easing.set(None);
+        if let Some(tick) = imp.easing_tick.take() {
+            tick.remove();
+        }
     }
 
     /// Where a place is in the widget, in pixels.
@@ -750,6 +843,7 @@ impl MapView {
     }
 
     fn fit(&self, fit: Fit) {
+        self.stop_easing();
         let imp = self.imp();
         match fit {
             Fit::World => {
@@ -770,16 +864,21 @@ impl MapView {
         self.view_changed();
     }
 
+    /// The widest zoom and the closest, at the middle of the view.
+    fn zoom_limits(&self) -> (f64, f64) {
+        let (x, y) = self.imp().centre.get();
+        let (latitude, _) = map::unproject(x, y);
+        let closest = map::zoom_for(CLOSEST_METRES_PER_PIXEL, latitude);
+        (self.widest_zoom().min(closest), closest)
+    }
+
     /// Keeps the view on the map and within its zooms, then draws it.
     fn view_changed(&self) {
         let imp = self.imp();
         let (x, y) = imp.centre.get();
-        let centre = (x.clamp(0.0, 1.0), y.clamp(0.0, HEIGHT));
-        imp.centre.set(centre);
+        imp.centre.set((x.clamp(0.0, 1.0), y.clamp(0.0, HEIGHT)));
         if self.width() > 0 {
-            let (latitude, _) = map::unproject(centre.0, centre.1);
-            let closest = map::zoom_for(CLOSEST_METRES_PER_PIXEL, latitude);
-            let widest = self.widest_zoom().min(closest);
+            let (widest, closest) = self.zoom_limits();
             imp.zoom.set(imp.zoom.get().clamp(widest, closest));
         }
         self.queue_allocate();
@@ -837,6 +936,7 @@ impl MapView {
             self,
             move |_, x, y| {
                 map.grab_focus();
+                map.stop_easing();
                 let imp = map.imp();
                 imp.pressed.set((x, y));
                 let on_marker = map.marker_pixels().filter(|_| map.on_marker((x, y)));
@@ -904,13 +1004,13 @@ impl MapView {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |scroll, _, dy| {
-                let zooms = if scroll.unit() == gdk::ScrollUnit::Wheel {
-                    -dy * WHEEL_ZOOM
-                } else {
-                    -dy / SCROLL_PER_ZOOM
-                };
                 let about = map.imp().pointer.get().unwrap_or_else(|| map.middle());
-                map.zoom_about(map.zoom() + zooms, about);
+                if scroll.unit() == gdk::ScrollUnit::Wheel {
+                    map.ease_zoom(-dy * WHEEL_ZOOM, about);
+                } else {
+                    map.stop_easing();
+                    map.zoom_about(map.zoom() - dy / SCROLL_PER_ZOOM, about);
+                }
                 glib::Propagation::Stop
             }
         ));
@@ -920,7 +1020,10 @@ impl MapView {
         pinch.connect_begin(glib::clone!(
             #[weak(rename_to = map)]
             self,
-            move |_, _| map.imp().pinch_from.set(map.zoom())
+            move |_, _| {
+                map.stop_easing();
+                map.imp().pinch_from.set(map.zoom());
+            }
         ));
         pinch.connect_scale_changed(glib::clone!(
             #[weak(rename_to = map)]
