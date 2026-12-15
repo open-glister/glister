@@ -16,7 +16,7 @@ use gtk::{gdk, glib, prelude::*, subclass::prelude::*};
 
 use super::{
     SmallLibrary, choose_in_sidebar, click, controller, descendants, label_shown, press_shortcut,
-    run_for, shown_timeline, test_application, tile_centre,
+    run_for, settle, shown_timeline, test_application, tile_centre,
 };
 use crate::{
     demo::generate_items,
@@ -219,8 +219,10 @@ fn hover(view: &TimelineView, id: ItemId, nudge: f32) {
     move_to(view, (x + nudge, y));
 }
 
+/// The pointer rests for [`DWELL`], and the frames after.
 fn rest() {
-    run_for(DWELL + Duration::from_millis(150));
+    run_for(DWELL);
+    settle();
 }
 
 #[gtk::test]
@@ -273,7 +275,7 @@ fn a_video_plays_in_its_tile_once_the_pointer_rests_on_it() {
     assert!(!tile.has_video());
     assert_eq!(player.held(), 0);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -329,7 +331,7 @@ fn scrolling_stops_a_preview_and_starts_none() {
     );
     assert_eq!(player.held(), 0);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -361,7 +363,7 @@ fn one_video_plays_at_a_time_and_none_once_the_viewer_opens() {
     assert!(!second.has_video());
     assert_eq!(player.held(), 0);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -379,7 +381,7 @@ fn a_preview_stops_when_the_window_loses_the_focus() {
     // Another window takes the focus.
     let other = gtk::Window::new();
     other.present();
-    run_for(Duration::from_millis(200));
+    settle();
     assert!(!window.is_active());
     assert!(!tile.has_video());
     assert_eq!(player.held(), 0);
@@ -390,7 +392,7 @@ fn a_preview_stops_when_the_window_loses_the_focus() {
     assert_eq!(player.started(), 1);
     other.close();
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -430,7 +432,7 @@ fn no_preview_plays_for_a_missing_original_or_in_the_trash() {
     rest();
     assert_eq!(player.started(), 1);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -482,7 +484,7 @@ fn playing_videos_on_hover_is_a_setting_on_by_default() {
     assert_eq!(player.started(), 0);
     other.close();
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// Frame times while scrolling 50,000 items at 1,250 px/s, the pointer
@@ -606,5 +608,5 @@ fn preview_time_to_first_frame() {
         run_for(Duration::from_millis(300));
     }
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }

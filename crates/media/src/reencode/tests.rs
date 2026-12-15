@@ -465,7 +465,11 @@ fn the_decode_gate_fails_a_green_or_grey_frame() {
         &["-map", "0", "-c", "copy", "-frames:v", "59"],
         &output,
     );
-    assert!(check_decode(&judge, &checked, &output, &video, 60, None).is_err());
+    let short = check_decode(&judge, &checked, &output, &video, 60, None);
+    assert!(
+        matches!(&short, Err(Kept::Failed(why)) if why.contains("decodes to 59 frames")),
+        "{short:?}"
+    );
 }
 
 #[test]

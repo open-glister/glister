@@ -16,7 +16,7 @@ use gtk::{gdk, glib, prelude::*};
 
 use super::{
     SmallLibrary, button_labelled, descendants, generate_items, header_button, open_people,
-    run_for, test_application,
+    run_for, settle, test_application, wait_until,
 };
 use crate::{
     people_source::{
@@ -203,7 +203,7 @@ fn window_of(
         None,
     );
     window.present();
-    run_for(Duration::from_millis(200));
+    settle();
     let root = window.clone().upcast::<gtk::Widget>();
     (window, root)
 }
@@ -301,13 +301,17 @@ fn confirming_again_while_the_machine_recomputes() {
     assert_eq!(confirmed(161), Some((PERSON, true)));
 
     // Once the machine is done, everything is where the user left it.
-    run_for(Duration::from_millis(2_200));
-    assert_eq!(people.recomputing.get(), 0);
+    // Read again once the pause after the last read is over.
+    wait_until("the recomputes", Duration::from_secs(5), || {
+        people.recomputing.get() == 0
+    });
+    run_for(crate::main_window::PEOPLE_READ_PAUSE);
+    settle();
     assert_eq!(model.selection().size(), 6);
     assert_eq!(model.item(0).as_ref(), Some(&untouched));
     assert_eq!(place.value(), halfway);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The longest the main loop went without running a 2 ms timer, while
@@ -363,7 +367,7 @@ fn main_loop_while_confirming_at_scale() {
         shown.join(", ")
     );
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The first person named shows as a card under a "People" heading, laid
@@ -419,5 +423,5 @@ fn the_first_person_named_gets_a_card_laid_out() {
         .expect("the name");
     assert!(!title.layout().is_ellipsized());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }

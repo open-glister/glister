@@ -15,8 +15,8 @@ use gtk::prelude::*;
 use super::{
     CTRL, NONE, SHRUNK_FILES, SmallLibrary, button_labelled, choose_in_sidebar, click,
     click_button, descendants, generate_items, header_button, header_title, ids_of, label_shown,
-    open_settings, pill_button, pill_says, press_shortcut, run_for, shown_timeline, sidebar_count,
-    size_bar, small_window, window_card,
+    open_settings, pill_button, pill_says, press_shortcut, run_for, settle, shown_timeline,
+    sidebar_count, size_bar, small_window, window_card,
 };
 use crate::settings_window::Tab;
 use crate::source::{
@@ -104,7 +104,7 @@ fn heavy_pictures_is_in_the_sidebar_only_while_it_holds_any() {
     assert!(!sidebar_row_shown(&root, "Heavy pictures"));
     assert!(sidebar_row_shown(&root, "Photos"));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 
     let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
     three_heavy(&library);
@@ -113,7 +113,7 @@ fn heavy_pictures_is_in_the_sidebar_only_while_it_holds_any() {
     assert!(sidebar_row_shown(&root, "Heavy pictures"));
     assert_eq!(sidebar_count(&root, "Heavy pictures"), "3");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -230,7 +230,7 @@ fn heavy_pictures_shrinks_only_those_selected_once_confirmed() {
         Some(&LibraryChange::PutBack(files))
     );
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -257,7 +257,7 @@ fn stopped_shrinking_keeps_the_photos_and_says_so() {
     assert_eq!(ids_of(&shown_timeline(&root)), heavy);
     assert_eq!(*library.shrinks.borrow(), [vec![heavy[2]]]);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -312,7 +312,7 @@ fn rescaling_settings_are_stored_and_shown() {
     );
     assert!(!scale.is_sensitive());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// 20 items, of which three, out of the timeline's order, are videos.
@@ -353,7 +353,7 @@ fn heavy_videos_is_in_the_sidebar_only_while_it_holds_any() {
     run_for(Duration::from_millis(100));
     assert!(!sidebar_row_shown(&root, "Heavy videos"));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 
     let library = Rc::new(SmallLibrary::new(items));
     heavy_videos(&library, &videos);
@@ -366,7 +366,7 @@ fn heavy_videos_is_in_the_sidebar_only_while_it_holds_any() {
     assert_eq!(header_title(&root), "Heavy videos");
     assert_eq!(ids_of(&shown_timeline(&root)), videos, "largest first");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -459,7 +459,7 @@ fn heavy_videos_shrinks_only_those_selected_one_job_at_a_time() {
         ]))
     );
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -514,7 +514,7 @@ fn video_rescaling_settings_are_stored_and_shown() {
         }
     );
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -551,5 +551,5 @@ fn the_card_takes_the_size_of_what_it_shows_each_time() {
     let (again, _) = heights(&ask_to_shrink(&window, &root));
     assert_eq!(again, shrink);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }

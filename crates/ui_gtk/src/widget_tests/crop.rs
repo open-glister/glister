@@ -15,7 +15,7 @@ use gtk::{glib, prelude::*};
 use super::{
     AUTO_CROP, CTRL, EDITED_SIZE, NONE, SHIFT, SmallLibrary, button_labelled, click, descendants,
     generate_items, header_button, label_shown, open_first_photo, press_escape, press_shortcut,
-    run_for, shown_timeline, small_window, viewer_shown,
+    run_for, settle, shown_timeline, small_window, viewer_shown,
 };
 use crate::{
     crop_mode::straighten_by_notches,
@@ -86,7 +86,7 @@ fn the_viewers_crop_button_opens_the_mode_and_apply_is_one_step() {
     assert!(press_shortcut(&window, "<Control>z"));
     assert!(label_shown(&root, "Undid: cropped a photo."));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -126,7 +126,7 @@ fn esc_and_an_unchanged_apply_store_nothing_and_the_card_comes_back() {
     press_escape(&window);
     assert!(!viewer_shown(&root));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -151,7 +151,7 @@ fn the_timelines_crop_button_crops_the_one_photo_selected() {
     assert!(label_shown(&root, TITLE));
     assert_eq!(*library.editors.borrow(), [photo]);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -172,7 +172,7 @@ fn undoing_a_rotation_under_the_mode_closes_it_storing_nothing() {
     assert!(viewer_shown(&root));
     assert!(library.crops_stored.borrow().is_empty());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -211,7 +211,7 @@ fn auto_shows_its_proposal_and_apply_stores_it() {
         assert!((got - wanted).abs() < 1e-6);
     }
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -287,7 +287,7 @@ fn shift_and_the_wheel_straighten_by_the_sliders_step() {
     assert!(press_shortcut(&window, "<Control>z"));
     assert!(label_shown(&root, "Undid: cropped a photo."));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -354,5 +354,5 @@ fn the_auto_key_stores_what_auto_proposes_and_runs_auto_in_the_mode() {
     assert!(!press_shortcut(&window, KEY));
     assert!(!label_shown(&root, TITLE));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }

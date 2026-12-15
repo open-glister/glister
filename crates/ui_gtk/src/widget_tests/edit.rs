@@ -15,7 +15,7 @@ use gtk::prelude::*;
 use super::{
     AUTO_COLOURS, CTRL, NONE, SmallLibrary, button_labelled, click, descendants, generate_items,
     header_button, label_shown, open_first_photo, own_shortcuts, press_escape, press_own_shortcut,
-    press_shortcut, run_for, shown_timeline, small_window, viewer_shown,
+    press_shortcut, run_for, settle, shown_timeline, small_window, viewer_shown, wait_until,
 };
 use crate::source::{Colours, MediaKind};
 
@@ -78,7 +78,7 @@ fn a_drag_is_one_step_stored_once_the_slider_rests() {
     press_escape(&window);
     assert!(!viewer_shown(&root));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -111,7 +111,7 @@ fn auto_is_a_step_and_an_undo_stores_the_change_still_moving_first() {
     run_for(Duration::from_millis(600));
     assert_eq!(library.edits_stored.borrow().len(), 2);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -139,7 +139,7 @@ fn the_card_follows_to_the_next_photo() {
     assert_eq!(slider(&root, "Contrast").value(), 0.0);
     assert!(button_labelled(&root, "Done").is_some());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The viewer's frame, which takes its keys.
@@ -219,13 +219,15 @@ fn the_card_shows_nothing_of_the_photo_before_while_the_next_one_opens() {
                 ..AUTO_COLOURS
             }
         };
-        run_for(Duration::from_millis(600));
+        wait_until("the edit stored", Duration::from_secs(2), || {
+            library.edits_stored.borrow().len() == moved + 2
+        });
         let last = *library.edits_stored.borrow().last().expect("an edit");
         assert_eq!(last, (shown, Some(expected)), "{key}");
         assert_eq!(library.edits_stored.borrow().len(), moved + 2, "{key}");
     }
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -285,5 +287,5 @@ fn ctrl_e_edits_the_photo_shown_or_the_one_selected() {
     press_escape(&window);
     assert!(!viewer_shown(&root));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }

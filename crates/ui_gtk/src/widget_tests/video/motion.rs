@@ -27,7 +27,7 @@ use crate::{
     source::{EmbeddedVideo, ItemId, MediaKind},
     video_player,
     widget_tests::{
-        SmallLibrary, descendants, press_in_viewer, run_for, small_window, viewer_widget,
+        SmallLibrary, descendants, press_in_viewer, run_for, settle, small_window, viewer_widget,
     },
 };
 
@@ -224,7 +224,7 @@ fn a_motion_photo_plays_its_clip_in_the_photos_place_then_shows_the_photo_again(
     assert_torn_down(pipeline);
     assert_eq!(std::fs::read(&photo).expect("the photo"), original);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -271,7 +271,7 @@ fn a_broken_or_cut_clip_leaves_the_photo_and_says_so_quietly() {
         }
         assert_torn_down(pipeline_after(before));
         window.close();
-        run_for(Duration::from_millis(50));
+        settle();
     }
 }
 
@@ -298,7 +298,7 @@ fn a_missing_original_offers_no_clip() {
     run_for(Duration::from_millis(200));
     assert_eq!(video_player::pipelines().len(), before, "nothing played");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -315,7 +315,7 @@ fn drawing_faces_turns_the_clip_off() {
     let app = crate::widget_tests::test_application();
     let window = crate::main_window::build(&app, library, Some(people), None, None);
     window.present();
-    run_for(Duration::from_millis(200));
+    settle();
     let root = window.clone().upcast::<gtk::Widget>();
 
     open(&root, id);
@@ -337,5 +337,5 @@ fn drawing_faces_turns_the_clip_off() {
     wake(&root, 120.0);
     assert!(badge.is_visible());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }

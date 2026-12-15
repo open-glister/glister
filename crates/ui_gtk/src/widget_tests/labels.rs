@@ -12,7 +12,7 @@ use gtk::prelude::*;
 
 use super::{
     NONE, SmallLibrary, answer_popover, button_labelled, click, descendants, details_for,
-    generate_items, photos, press_shortcut, run_for, shown_timeline, small_window,
+    generate_items, photos, press_shortcut, run_for, settle, shown_timeline, small_window,
 };
 use crate::{
     source::{GridLabels, ItemId, TimelineItem},
@@ -147,7 +147,7 @@ fn tags_and_places_show_over_the_pictures_once_asked_for_read_a_screenful_at_onc
     );
     assert_eq!(library.grid_labels.get(), GridLabels::default());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -196,7 +196,7 @@ fn the_options_open_as_last_chosen_and_the_tags_follow_a_new_tag() {
             .all(|(_, _, tags)| tags.is_none())
     );
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -239,5 +239,5 @@ fn the_smallest_thumbnails_show_no_label() {
     run_for(Duration::from_millis(100));
     assert!(places(&view) > 0);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }

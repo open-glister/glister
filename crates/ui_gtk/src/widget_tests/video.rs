@@ -13,8 +13,8 @@ use gtk::{glib, prelude::*};
 
 use super::{
     NONE, SmallLibrary, click, controller, descendants, dialog_button, press_escape,
-    press_in_viewer, press_shortcut, run_for, shown_timeline, small_window, tile_centre,
-    viewer_shown,
+    press_in_viewer, press_shortcut, run_for, settle, shown_timeline, small_window, tile_centre,
+    viewer_shown, wait_until,
 };
 use crate::{
     demo::generate_items,
@@ -92,17 +92,6 @@ fn encode(path: &Path, (width, height): (u32, u32), seconds: u32, encoder: &str,
 
 const X264: &str = "x264enc speed-preset=ultrafast key-int-max=30 ! \
                     video/x-h264,profile=high ! h264parse";
-
-/// Runs the main loop until `done`, failing after `timeout`.
-fn wait_until(what: &str, timeout: Duration, done: impl Fn() -> bool) {
-    let context = glib::MainContext::default();
-    let deadline = Instant::now() + timeout;
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        context.iteration(false);
-        std::thread::sleep(Duration::from_millis(2));
-    }
-}
 
 /// Six photos and a video, `seconds` long and `aspect` wide over high,
 /// the second item.
@@ -267,7 +256,7 @@ fn a_video_plays_pauses_seeks_and_stops_once_left() {
     press_escape(&window);
     assert_torn_down(pipeline);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -310,7 +299,7 @@ fn ctrl_e_opens_the_trim_row_under_the_video_selected() {
     assert!(press_shortcut(&window, "<Control>e"));
     assert!(trim());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -428,7 +417,7 @@ fn edit_trims_a_video_from_where_it_shows_once_agreed() {
     );
     drop(edits);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -464,7 +453,7 @@ fn a_video_turned_a_quarter_plays_upright() {
     press_escape(&window);
     assert_torn_down(pipeline);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -531,7 +520,7 @@ fn a_video_plays_in_its_tile_without_sound_and_loops() {
     assert!(!tile.has_video());
     assert_torn_down(pipeline);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// Time to the first frame of 1080p H.264 and HEVC clips, opened twice
@@ -584,6 +573,6 @@ fn video_time_to_first_frame() {
             assert_torn_down(pipeline);
         }
         window.close();
-        run_for(Duration::from_millis(50));
+        settle();
     }
 }

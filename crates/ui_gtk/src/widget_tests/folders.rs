@@ -14,7 +14,7 @@ use gtk::{gdk, glib, prelude::*};
 use super::{
     SmallLibrary, descendants, dialog_button, drop_on_sidebar_row, header_button, header_title,
     imported_item, items_without_favourites, label_shown, label_starting, pill_button, pill_says,
-    press_own_shortcut, press_shortcut, run_for, sidebar_tags, small_window,
+    press_own_shortcut, press_shortcut, run_for, settle, sidebar_tags, small_window,
 };
 use crate::source::{FolderScan, ItemId, LibraryChange, LocalDateTime, MediaKind, ScannedFile};
 
@@ -325,7 +325,7 @@ fn albums_and_tags_move_from_their_menus_and_an_album_folder_is_renamed_or_ungro
     choose(&row, "row.move-top", None);
     assert_eq!(sidebar_tags(&root)[0], ("Other".to_owned(), 0));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -458,7 +458,7 @@ fn albums_go_in_a_folder_by_drag_and_drop_and_out_again() {
     );
     let _ = zoo;
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -610,7 +610,7 @@ fn tags_go_in_a_folder_by_drag_and_drop_and_a_folder_left_empty_goes() {
     assert_eq!(sidebar_tags(&root).len(), 3);
     assert_eq!(library.tags.items(paris), tagged);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -700,7 +700,7 @@ fn a_new_folder_keeps_its_name_at_esc_and_the_name_typed_when_the_focus_leaves()
     escape_name(&root);
     assert_eq!(sidebar_tags(&root)[1], ("New folder 2".to_owned(), 0));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -733,7 +733,7 @@ fn delete_in_the_sidebar_is_about_the_album_not_the_pictures_selected() {
         [LibraryChange::DeleteAlbum(trip)]
     );
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// One new photo to import, and none the library holds.

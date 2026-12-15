@@ -15,8 +15,8 @@ use gtk::prelude::*;
 use super::{
     PAST_INTERVAL, SmallLibrary, choose_in_sidebar, descendants, dialog_button, generate_items,
     header_button, header_title, ids_of, label_shown, press_escape, press_in_viewer,
-    press_shortcut, run_for, shown_timeline, sidebar_count, small_window, title_of, viewer_shown,
-    viewer_title, viewer_widget,
+    press_shortcut, run_for, settle, shown_timeline, sidebar_count, small_window, title_of,
+    viewer_shown, viewer_title, viewer_widget,
 };
 use crate::{
     layout::TileStyle,
@@ -96,7 +96,7 @@ fn missing_originals_show_on_their_tiles_until_put_back() {
     assert!(!tile_of(&root, later).expect("a tile").is_missing());
     assert!(tile_of(&root, gone).is_some_and(|tile| tile.is_missing()));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// Three photos in a row whose titles differ, from the start of `items`.
@@ -163,7 +163,7 @@ fn the_viewer_says_where_the_original_was_and_a_slideshow_skips_it() {
     assert!(!viewer_shown(&root));
     assert_eq!(message_shown(&root), None);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -199,7 +199,7 @@ fn a_missing_video_shows_the_message_without_its_controls() {
     assert!(!failure_shown);
     press_escape(&window);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -222,7 +222,7 @@ fn a_slideshow_opened_on_a_missing_original_moves_on_at_once() {
     assert_eq!(message_shown(&root), None);
     press_escape(&window);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -303,5 +303,5 @@ fn missing_files_lists_them_and_removes_from_the_library_only_those_still_missin
     assert_eq!(photos.len(), 18);
     assert!(photos.contains(&lost[1]));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }

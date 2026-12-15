@@ -14,7 +14,7 @@ use gtk::{gdk, glib, graphene, prelude::*};
 
 use super::{
     SmallLibrary, button_labelled, descendants, generate_items, header_button, label_shown,
-    open_first_photo, press_escape, press_shortcut, run_for, small_window,
+    open_first_photo, press_escape, press_shortcut, run_for, settle, small_window,
 };
 use crate::{
     picture_view::PictureView,
@@ -121,7 +121,7 @@ fn a_click_fixes_an_eye_and_apply_is_one_step() {
     assert!(press_shortcut(&window, "<Control>z"));
     assert!(label_shown(&root, "Undid: fixed a photo's red eyes."));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -149,7 +149,7 @@ fn a_mark_clicked_again_esc_and_nothing_changed_store_nothing() {
     assert!(!label_shown(&root, TITLE));
     assert!(button_labelled(&root, "Done").is_some());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -177,7 +177,7 @@ fn clear_takes_back_the_photos_own_fixes() {
     run_for(Duration::from_millis(100));
     assert_eq!(*library.eyes_stored.borrow(), [(photo, Vec::new())]);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -209,5 +209,5 @@ fn the_scroll_wheel_sizes_the_circle_within_its_range() {
     notches(-100.0);
     assert_eq!(size.value(), 80.0, "up to the largest");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }

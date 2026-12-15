@@ -15,7 +15,7 @@ use super::{
     FakePeople, NONE, SmallLibrary, add_from_header, bounds_in, button_labelled, click,
     descendants, header_actions, header_button, menu_entry, open_menu_under, open_people,
     people_window, people_window_of, people_window_with, photos, press_shortcut, run_for,
-    select_adas_second_face, shown_timeline, toggle_labelled,
+    select_adas_second_face, settle, shown_timeline, toggle_labelled,
 };
 use crate::{
     demo::generate_items,
@@ -109,7 +109,7 @@ fn the_add_menu_offers_an_album_or_a_tag_from_one_button() {
     assert_eq!(open_popover_anchor(&root), add);
     close_popovers(&root);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 
     // Folded into "More actions", its menu opens from there.
     let (window, root) = people_window_of(Rc::new(FakePeople::new(&items)), Some(1000));
@@ -131,7 +131,7 @@ fn the_add_menu_offers_an_album_or_a_tag_from_one_button() {
     assert_eq!(open_popover_anchor(&root), more, "the chooser too");
     close_popovers(&root);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The linked group holding the header's button labelled `text`, and the
@@ -217,7 +217,7 @@ fn face_actions_take_the_accent_and_link_as_the_person_ones_do() {
     run_for(Duration::from_millis(50));
     assert_eq!(linked_group(&root, "Ignore"), ["Not a face", "Ignore"]);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// Lays `actions` out `width` wide, then lists which of `widgets` show.
@@ -255,7 +255,7 @@ fn a_separator_stands_only_between_items_and_groups_fold_whole() {
     let window = gtk::Window::new();
     window.set_child(Some(&actions));
     window.present();
-    run_for(Duration::from_millis(100));
+    settle();
     let width = |widget: &gtk::Widget| widget.measure(gtk::Orientation::Horizontal, -1).1;
     let more: gtk::Widget = actions.more().upcast();
     let (bc, de) = (b.parent().expect("BC"), d.parent().expect("DE"));
@@ -306,7 +306,7 @@ fn a_separator_stands_only_between_items_and_groups_fold_whole() {
     }
     assert!(!shown_at(&actions, all, &widgets)[3], "nothing before it");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -328,7 +328,7 @@ fn a_short_label_shows_before_its_group_folds() {
     let window = gtk::Window::new();
     window.set_child(Some(&actions));
     window.present();
-    run_for(Duration::from_millis(100));
+    settle();
     let labels = descendants::<gtk::Label>(suggest.upcast_ref());
     let shown = |text: &str| {
         labels
@@ -402,7 +402,7 @@ fn a_short_label_shows_before_its_group_folds() {
     );
     assert!(shown("Find suggestions") && !shown("Suggestions"));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The widths of the faces drawn in the grid shown.
@@ -454,7 +454,7 @@ fn the_thumbnail_slider_sizes_the_faces_of_every_grid() {
     run_for(Duration::from_millis(100));
     assert_eq!(face_widths(&root), [64, 64]);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -508,7 +508,7 @@ fn ctrl_and_the_wheel_size_the_thumbnails_as_the_slider_does() {
     notches(-0.5);
     assert_eq!(scale.value(), 140.0);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// Whether the toggle labelled `text` is drawn.
@@ -560,7 +560,7 @@ fn a_persons_page_opens_on_the_view_last_chosen() {
     open_person(&root, "Ada");
     assert_eq!(switch_state(&root), (true, false));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 
     // The next run opens on the view stored.
     library.person_page_faces.set(true);
@@ -568,7 +568,7 @@ fn a_persons_page_opens_on_the_view_last_chosen() {
     open_person(&root, "Ada");
     assert_eq!(switch_state(&root), (false, true));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -638,5 +638,5 @@ fn face_actions_follow_the_selection_and_the_automatic_main_face_stays_in_the_me
         })
     );
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }

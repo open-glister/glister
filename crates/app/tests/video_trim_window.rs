@@ -12,8 +12,11 @@ use std::{
 };
 
 use glister_app::source::StoreSource;
+use glister_library_store::LibraryStore;
 use glister_media::{
     ThumbnailCache,
+    metadata::Orientation,
+    read_video_metadata,
     synthetic::{Clip, video_clip},
 };
 use glister_ui_gtk::source::LibrarySource;
@@ -221,4 +224,17 @@ fn a_video_rotated_then_trimmed_in_the_viewer_is_both() {
         shown_label(&root, "No video was")
     );
     window.close();
+
+    // The library's video is the stretch kept, turned: both edits, one
+    // made on the other's result.
+    let store = LibraryStore::open(dir.path().join("library.db")).expect("library");
+    let videos = store.timeline().expect("the timeline");
+    assert_eq!(videos.len(), 1);
+    let video = read_video_metadata(&videos[0].path.resolve(&pictures)).expect("the video");
+    assert_eq!(video.orientation, Orientation::Rotate90);
+    // Copied from the keyframe at or before the start to the one at or
+    // after the end: the 2 s chosen, and at most a second more at each
+    // end (the video plays on while the test picks them), of 5.
+    let seconds = video.duration.expect("its duration").as_secs_f64();
+    assert!((1.95..4.05).contains(&seconds), "{seconds} s");
 }

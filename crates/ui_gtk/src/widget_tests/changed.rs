@@ -11,7 +11,7 @@ use gtk::{gdk, prelude::*};
 
 use super::{
     CTRL, NONE, SmallLibrary, click, controller, generate_items, header_button, label_shown,
-    menu_entries, run_for, shown_timeline, small_window, tile_centre,
+    menu_entries, run_for, settle, shown_timeline, small_window, tile_centre,
 };
 
 #[gtk::test]
@@ -22,12 +22,14 @@ fn the_files_changed_outside_glister_are_counted_once_the_library_opens() {
         .changed_files
         .replace(vec![items[0].id, items[1].id]);
 
-    let (_window, root) = small_window(Rc::clone(&library));
+    let (window, root) = small_window(Rc::clone(&library));
 
     assert!(label_shown(
         &root,
         "2 files changed outside Glister: their details and thumbnails were read again."
     ));
+    window.close();
+    settle();
 }
 
 #[gtk::test]
@@ -52,6 +54,8 @@ fn rebuild_thumbnails_is_in_the_menu_and_the_timeline_asks_for_them_again() {
 
     assert_eq!(*library.rebuilt.borrow(), vec![selected]);
     assert!(library.thumbnails_asked.get() > asked, "asked again");
+    window.close();
+    settle();
 }
 
 #[gtk::test]
@@ -78,6 +82,8 @@ fn rebuilding_keeps_the_thumbnail_of_a_missing_original() {
     run_for(Duration::from_millis(200));
 
     assert_eq!(*library.rebuilt.borrow(), vec![vec![there]]);
+    window.close();
+    settle();
 }
 
 #[gtk::test]
@@ -85,7 +91,7 @@ fn a_timeline_shows_thumbnails_made_again_without_being_set_again() {
     // As a person's photos, or a timeline under another page, when a photo
     // turned or thumbnails were rebuilt elsewhere (#78).
     let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
-    let (_window, root) = small_window(Rc::clone(&library));
+    let (window, root) = small_window(Rc::clone(&library));
     let view = shown_timeline(&root);
     run_for(Duration::from_millis(100));
     let asked = library.thumbnails_asked.get();
@@ -95,4 +101,6 @@ fn a_timeline_shows_thumbnails_made_again_without_being_set_again() {
     run_for(Duration::from_millis(100));
 
     assert!(library.thumbnails_asked.get() > asked, "asked again");
+    window.close();
+    settle();
 }

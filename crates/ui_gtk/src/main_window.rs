@@ -155,7 +155,7 @@ const DEFAULT_HEIGHT: i32 = 900;
 
 /// After People changed, how long before it is read again: a scan's
 /// batches then cost one read each.
-const PEOPLE_READ_PAUSE: Duration = Duration::from_millis(500);
+pub(crate) const PEOPLE_READ_PAUSE: Duration = Duration::from_millis(500);
 
 /// What the window shows.
 /// An edit of a photo the Edit card asks for.

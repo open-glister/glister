@@ -21,7 +21,7 @@ use gtk::{gdk, gio, glib, prelude::*};
 use super::{
     CTRL, NONE, SmallLibrary, choose_in_sidebar, click, controller, descendants, generate_items,
     header_button, label_shown, menu_entry, open_first_photo, photos, press_shortcut, run_for,
-    selected, shown_timeline, switch_setting, test_application, tile_centre, viewer_widget,
+    selected, settle, shown_timeline, switch_setting, test_application, tile_centre, viewer_widget,
 };
 use crate::{
     share::{COPY_QUALITY, Desktop, Sharing},
@@ -122,7 +122,7 @@ pub(super) fn share_window(
     );
     window.set_default_size(1000, 700);
     window.present();
-    run_for(Duration::from_millis(200));
+    settle();
     let root = window.clone().upcast::<gtk::Widget>();
     (window, root, desktop)
 }
@@ -264,7 +264,7 @@ fn a_drag_from_a_selected_picture_offers_the_selection_and_keeps_it() {
     assert_eq!(selected(&view), [5]);
     assert!(drag_from(&view, 5).is_none());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// Releases the press of `gesture` on the item at `index` of `view`.
@@ -306,7 +306,7 @@ fn a_slow_click_on_a_selected_picture_still_narrows_the_selection() {
     release(&view, &gesture, 1);
     assert!(selected(&view).is_empty());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -347,7 +347,7 @@ fn ctrl_c_copies_the_selected_files_or_the_one_viewed() {
         .expect("a drag of the picture");
     assert_eq!(uris(&content), [uri(first)]);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The visible Share menu under `root`, once `button` opened it.
@@ -511,7 +511,7 @@ fn the_share_actions_ask_the_desktop_for_what_they_suit() {
     assert_eq!(asked_now[1].0, "email");
     assert_copy_of(&library, &asked_now[1].1[0], &items[photo]);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -538,7 +538,7 @@ fn copies_the_desktop_refuses_are_removed_at_once() {
     );
     assert!(label_shown(&root, "Cannot write an email: refused"));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -608,7 +608,7 @@ fn nothing_missing_or_in_the_trash_is_shared() {
     assert!(!press_shortcut(&window, "<Control>c"));
     assert!(desktop.asked.borrow().is_empty());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -672,5 +672,5 @@ fn an_edited_photo_leaves_as_it_is_shown() {
     assert_eq!(asked_now[0].0, "wallpaper");
     assert_copy_of(&library, &asked_now[0].1[0], &items[edited]);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }

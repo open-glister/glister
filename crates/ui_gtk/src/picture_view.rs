@@ -980,6 +980,12 @@ impl PictureView {
         });
     }
 
+    /// Whether the picture is opening or closing.
+    #[cfg(test)]
+    pub(crate) fn is_moving(&self) -> bool {
+        self.imp().transition.borrow().is_some()
+    }
+
     fn start_transition(&self, mut transition: Transition) {
         // Without animations, it ends on its first frame.
         if !self.animates() {
@@ -1329,20 +1335,25 @@ mod tests {
 
     use super::*;
 
-    /// Turns the desktop's animations off until dropped.
-    struct NoAnimations(gtk::Settings);
+    /// Turns the desktop's animations on or off until dropped, then puts
+    /// them back as they were.
+    struct Animations {
+        settings: gtk::Settings,
+        were: bool,
+    }
 
-    impl NoAnimations {
-        fn new() -> Self {
+    impl Animations {
+        fn set(on: bool) -> Self {
             let settings = gtk::Settings::default().expect("GTK's settings");
-            settings.set_gtk_enable_animations(false);
-            Self(settings)
+            let were = settings.is_gtk_enable_animations();
+            settings.set_gtk_enable_animations(on);
+            Self { settings, were }
         }
     }
 
-    impl Drop for NoAnimations {
+    impl Drop for Animations {
         fn drop(&mut self) {
-            self.0.set_gtk_enable_animations(true);
+            self.settings.set_gtk_enable_animations(self.were);
         }
     }
 
@@ -1403,6 +1414,7 @@ mod tests {
 
         // Animated: a cross-fade leaves the picture it fades from, and the
         // first frame of a close is its start.
+        let on = Animations::set(true);
         view.show(2.0, Some(texture()), None);
         view.cross_fade_to(2.0, Some(texture()), None);
         assert!(view.imp().outgoing.borrow().is_some());
@@ -1412,8 +1424,10 @@ mod tests {
         view.advance(i64::MAX / 2);
         assert!(closed.get());
 
+        drop(on);
+
         // Without animations: no fade, and the first frame ends the close.
-        let _off = NoAnimations::new();
+        let _off = Animations::set(false);
         view.show(2.0, Some(texture()), None);
         view.cross_fade_to(2.0, Some(texture()), None);
         assert!(view.imp().outgoing.borrow().is_none());

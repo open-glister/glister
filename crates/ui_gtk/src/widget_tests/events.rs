@@ -19,7 +19,7 @@ use gtk::{gdk, glib, prelude::*};
 use super::{
     CTRL, NONE, SHIFT, SmallLibrary, choose_in_sidebar, click, controller, descendants,
     header_button, header_title, ids_of, items_without_favourites, label_shown, menu_entries,
-    press_shortcut, run_for, search_for, shown_timeline, sidebar_count, small_window,
+    press_shortcut, run_for, search_for, settle, shown_timeline, sidebar_count, small_window,
     test_application, tile_centre,
 };
 use crate::{
@@ -207,7 +207,7 @@ fn events_list_open_rename_and_take_a_cover() {
     assert_eq!(found.len(), newer_ids.len());
     assert!(found.iter().all(|id| newer_ids.contains(id)));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -217,10 +217,12 @@ fn the_cover_is_offered_only_inside_an_event() {
     library
         .events
         .create(Some("Beach"), items.iter().map(|item| item.id).collect());
-    let (_window, root) = small_window(Rc::clone(&library));
+    let (window, root) = small_window(Rc::clone(&library));
     let view = shown_timeline(&root);
     click(&view, 0, NONE);
     assert!(!menu_on(&root, &view, 0).contains(&"Set as event cover".to_owned()));
+    window.close();
+    settle();
 }
 
 #[gtk::test]
@@ -313,7 +315,7 @@ fn the_pointer_across_a_cover_skims_the_events_pictures() {
     run_for(Duration::from_millis(20));
     assert_eq!(showing(), Some(event_cover));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -401,7 +403,7 @@ fn cards_selected_with_ctrl_and_shift_merge_into_the_earliest_and_come_back_undo
     run_for(Duration::from_millis(20));
     assert!(selected_titles(&root).is_empty());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -463,7 +465,7 @@ fn selected_pictures_move_to_a_new_event_and_back_undone() {
         1
     );
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// `count` events named "Event N", newest first, all of one year, each
@@ -609,7 +611,7 @@ fn the_first_frame_at_a_new_width_shows_its_rows() {
     assert!(fills_its_row(&widths, wider), "{widths:?} in {wider}");
     assert!(titles.contains(&top), "{top} in {titles:?}");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// Resizing keeps the view where it stands, part way down a row: back at
@@ -632,7 +634,7 @@ fn resizing_back_and_forth_keeps_the_view_where_it_stands() {
     let value = adjustment.value();
     assert!((value - 12_345.0).abs() < 1.0, "back at {value}");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The page makes cards, and asks for covers, only for the events in
@@ -673,7 +675,7 @@ fn only_the_events_in_view_have_cards_and_ask_for_covers() {
     }
     assert!(made() <= 2 * wider, "{} cards made", made());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The focused card keeps its event wherever it scrolls, as a list keeps
@@ -700,7 +702,7 @@ fn the_focused_card_keeps_its_event_wherever_it_scrolls() {
         assert_eq!(shows.as_ref(), Some(&title), "at {value}");
     }
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// Frame times on the Events page, then Photos, then Events again, over
@@ -789,5 +791,5 @@ fn resizing_and_scrolling_frame_times() {
         run_for(Duration::from_secs(1));
     }
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }

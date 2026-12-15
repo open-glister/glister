@@ -13,7 +13,7 @@ use gtk::prelude::*;
 
 use super::{
     SmallLibrary, choose_in_sidebar, descendants, dialog_button, generate_items, header_button,
-    header_title, label_shown, press_shortcut, run_for, sidebar_count, small_window,
+    header_title, label_shown, press_shortcut, run_for, settle, sidebar_count, small_window,
 };
 use crate::source::{DuplicateGroup, DuplicateItem, DuplicateRemoval, ItemId, MediaKind};
 
@@ -157,7 +157,7 @@ fn duplicates_shows_each_group_and_forgets_one_that_is_not() {
     assert!(label_shown(&root, "No duplicates"));
     assert!(trashed(&library).is_empty());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -246,7 +246,7 @@ fn the_move_takes_exactly_the_copies_shown_marked_and_undo_brings_them_back() {
     ));
     assert!(!label_shown(&root, "1 more group found"));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -288,5 +288,5 @@ fn a_copy_holding_what_the_merge_leaves_is_not_marked_by_itself() {
         HashSet::from([groups[0][1], named, groups[1][1]])
     );
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }

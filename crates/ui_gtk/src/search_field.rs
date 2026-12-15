@@ -25,7 +25,7 @@ const SPACING: i32 = 6;
 
 /// How long typing pauses before the search runs: enough to skip the
 /// letters typed in a row, short enough to feel live.
-const SEARCH_DELAY_MS: u32 = 150;
+pub(crate) const SEARCH_DELAY_MS: u32 = 150;
 
 mod imp {
     use super::*;

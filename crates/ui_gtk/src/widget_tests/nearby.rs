@@ -13,8 +13,8 @@ use gtk::{gdk, prelude::*};
 
 use super::{
     SmallLibrary, assert_at_the_right, controller, descendants, generate_items, header_title,
-    ids_of, label_shown, menu_entries, place, press_escape, run_for, shown_timeline, small_window,
-    tile_centre, view_controls,
+    ids_of, label_shown, menu_entries, place, press_escape, run_for, settle, shown_timeline,
+    small_window, tile_centre, view_controls,
 };
 use crate::source::{ItemId, Position};
 
@@ -112,5 +112,5 @@ fn a_located_pictures_menu_shows_the_pictures_taken_near_it() {
     assert_eq!(shown_timeline(&root), photos);
     assert!(distance_slider(&root).is_none());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }

@@ -370,7 +370,12 @@ mod tests {
     /// A library at `version` in `dir`, as Glister leaves it (in WAL
     /// mode, which is persistent), with one album.
     fn library_at(dir: &Path, version: u32) -> std::path::PathBuf {
-        let file = dir.join("library.db");
+        library_named(dir, "library.db".as_ref(), version)
+    }
+
+    /// [`library_at`], in a file named `name`.
+    fn library_named(dir: &Path, name: &std::ffi::OsStr, version: u32) -> std::path::PathBuf {
+        let file = dir.join(name);
         let mut connection = Connection::open(&file).expect("open");
         connection
             .execute_batch("PRAGMA journal_mode = WAL;")
@@ -467,6 +472,65 @@ mod tests {
         // Up to date, it is opened as it is.
         crate::LibraryStore::open(&file).expect("open again");
         assert_eq!(copies(dir.path()), kept);
+    }
+
+    #[test]
+    fn a_library_that_cannot_be_copied_is_not_upgraded() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().expect("dir");
+        // Its copy cannot be named after it: its name is not UTF-8.
+        let name = std::ffi::OsStr::from_bytes(b"library\xff.db");
+        let file = library_named(dir.path(), name, 1);
+
+        let error = crate::LibraryStore::open(&file).err();
+
+        assert!(
+            matches!(error, Some(StoreError::BackupFailed(_))),
+            "{error:?}"
+        );
+        assert_eq!(version_and_albums(&file), (1, 1), "left as it was");
+    }
+
+    #[test]
+    fn the_three_newest_copies_stay() {
+        let dir = tempfile::tempdir().expect("dir");
+        // Newest by the time they were kept, then by version: versions
+        // started again at 1 once.
+        let copies = [
+            "library.db.before-v9-100-1-0",
+            "library.db.before-v10-200-1-0",
+            "library.db.before-v2-300-1-0",
+            "library.db.before-v3-300-1-0",
+            "library.db.before-v4-400-1-0",
+        ];
+        let others = [
+            "library.db",
+            "other.db.before-v1-500-1-0",
+            "library.db.before-vX-600-1-0",
+        ];
+        for name in copies.iter().chain(&others) {
+            std::fs::write(dir.path().join(name), "").expect("file");
+        }
+
+        prune_backups(&dir.path().join("library.db"), "library.db.before-v");
+
+        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+            .expect("list")
+            .flatten()
+            .map(|entry| entry.file_name().into_string().expect("UTF-8"))
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "library.db",
+                "library.db.before-v2-300-1-0",
+                "library.db.before-v3-300-1-0",
+                "library.db.before-v4-400-1-0",
+                "library.db.before-vX-600-1-0",
+                "other.db.before-v1-500-1-0",
+            ]
+        );
     }
 
     /// The copies kept beside `dir`'s library, by name.

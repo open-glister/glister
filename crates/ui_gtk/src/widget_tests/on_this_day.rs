@@ -12,8 +12,8 @@ use gtk::prelude::*;
 
 use super::{
     NONE, SmallLibrary, choose_in_sidebar, click, descendants, generate_items, header_title,
-    ids_of, label_shown, press_shortcut, run_for, section_titles, shown_timeline, sidebar_count,
-    small_window,
+    ids_of, label_shown, press_shortcut, run_for, section_titles, settle, shown_timeline,
+    sidebar_count, small_window,
 };
 use crate::{
     days,
@@ -105,7 +105,7 @@ fn on_this_day_shows_earlier_years_newest_first_without_the_trash() {
     assert_eq!(ids_of(&view), [morning, older, oldest]);
     assert_eq!(sidebar_count(&root, "On this day"), "3");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -139,5 +139,5 @@ fn on_this_day_shows_only_while_the_timeline_has_some() {
     assert!(label_shown(&root, "Nothing from this day"));
     assert!(!row_shown(&root, "On this day"));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }

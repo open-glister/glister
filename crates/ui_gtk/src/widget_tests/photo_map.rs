@@ -14,7 +14,8 @@ use gtk::{gdk, glib, prelude::*};
 
 use super::{
     NONE, SmallLibrary, choose_in_sidebar, descendants, generate_items, header_title, ids_of,
-    label_shown, place, press_escape, run_for, shown_timeline, small_window, test_application,
+    label_shown, place, press_escape, run_for, settle, shown_timeline, small_window,
+    test_application,
 };
 use crate::{
     format,
@@ -71,8 +72,9 @@ fn click_map(map: &MapView, at: (f64, f64)) {
         .expect("the map's drag");
     drag.emit_by_name::<()>("drag-begin", &[&at.0, &at.1]);
     drag.emit_by_name::<()>("drag-end", &[&0.0_f64, &0.0_f64]);
-    // Long enough for a zoom that eases in.
-    run_for(Duration::from_millis(800));
+    // Past a zoom that eases in, and the frames that end it.
+    run_for(crate::map_view::ZOOM_EASING);
+    settle();
 }
 
 /// Twelve items: four taken in Lyon and a fifth there, hidden; three in
@@ -148,7 +150,7 @@ fn close_pictures_share_a_marker_that_a_closer_zoom_splits_and_a_pan_never_moves
     assert!((x - moved - 64.0).abs() < 1e-6, "{x} → {moved}");
     assert!(map.marker().is_none());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -172,7 +174,7 @@ fn a_click_on_a_marker_zooms_in_until_its_pictures_part() {
     assert_eq!(header_title(&root), "Map");
     assert!(map.marker().is_none());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -223,7 +225,7 @@ fn pictures_no_zoom_parts_open_as_a_page_which_back_leaves_for_the_map_as_it_was
     press_escape(&window);
     assert_eq!(header_title(&root), "Map");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -238,7 +240,7 @@ fn without_a_picture_with_a_place_the_map_shows_the_world_and_says_so() {
     map.show_world();
     assert_eq!(map.zoom(), world);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// Numbers from 0 to 1 that look random, the same every run.
@@ -377,7 +379,7 @@ fn panning_the_map_of_photos_frame_times() {
         panning.remove();
     }
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The window, as drawn, into `name`-light.png and `name`-dark.png.

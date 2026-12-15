@@ -7,6 +7,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use glister_domain::{CaptureFacts, MediaItem, MediaKind, Orientation, PixelSize, RelativePath};
 use glister_face_scanner::{Outcome, ScanConfig, ScanError, ScanState, Scanner, WORKER_NAME, scan};
@@ -77,6 +78,35 @@ fn fake_worker(folder: &Path, crash: &str) -> PathBuf {
     path
 }
 
+/// [`fake_worker`] answering each photo `delay` (a shell `sleep`) after
+/// it is asked, and adding a line to `answered` once it has answered.
+fn slow_worker(folder: &Path, delay: &str, answered: &Path) -> PathBuf {
+    let worker = fake_worker(folder, "");
+    let answer = r#"printf '{"faces":{"id":%s,"faces":[]}}\n' "$id" ;;"#;
+    let script = std::fs::read_to_string(&worker).expect("script");
+    assert!(script.contains(answer), "the answer to slow down");
+    let slow = format!(
+        r#"sleep {delay}; printf '{{"faces":{{"id":%s,"faces":[]}}}}\n' "$id"; echo >> '{}' ;;"#,
+        answered.display()
+    );
+    std::fs::write(&worker, script.replace(answer, &slow)).expect("script");
+    worker
+}
+
+/// Waits until the file at `path` holds `lines` lines, which a fake
+/// worker writes as it goes; panics after ten seconds.
+fn wait_for_lines(path: &Path, lines: usize) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::fs::read_to_string(path).map_or(0, |text| text.lines().count()) < lines {
+        assert!(
+            Instant::now() < deadline,
+            "{} holds fewer than {lines} lines",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn config(database: PathBuf, worker: PathBuf) -> ScanConfig {
     ScanConfig {
         database,
@@ -127,15 +157,30 @@ fn every_photo_is_scanned_and_recorded() {
 fn nothing_is_analysed_on_battery() {
     let folder = tempfile::tempdir().expect("folder");
     let database = library(folder.path(), folder.path(), &FILES, true);
-    let worker = fake_worker(folder.path(), "");
+    let answered = folder.path().join("answered");
+    let worker = slow_worker(folder.path(), "0", &answered);
     let config = ScanConfig {
         on_battery: || true,
         ..config(database.clone(), worker)
     };
 
-    let scanner = Scanner::start(config, |_| {});
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    // Paused before anything is asked of the worker.
+    let (sender, paused) = std::sync::mpsc::channel();
+    let scanner = Scanner::start(config, move |state| {
+        if let ScanState::Scanning(progress) = state
+            && progress.paused
+        {
+            let _ = sender.send(progress.total);
+        }
+    });
+    assert_eq!(
+        paused.recv_timeout(Duration::from_secs(10)),
+        Ok(5),
+        "paused"
+    );
     drop(scanner);
+    // The worker answers every request it was sent before it exits.
+    assert!(!answered.exists(), "nothing asked of the worker");
 
     let store = LibraryStore::open(&database).expect("store");
     assert_eq!(
@@ -170,7 +215,8 @@ fn the_worker_follows_the_background_setting_while_it_scans() {
         let config = config(database.clone(), worker);
         std::thread::spawn(move || scan(&config, |_| {}).expect("scan"))
     };
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    // Changed once the worker started, while it scans.
+    wait_for_lines(&log, 1);
     LibraryStore::open(&database)
         .and_then(|mut store| store.set_background_usage(BackgroundUsage::Aggressive))
         .expect("setting");
@@ -433,10 +479,10 @@ fn dropping_the_scanner_stops_the_worker_and_keeps_what_it_found() {
     let files: Vec<&str> = files.iter().map(String::as_str).collect();
     let database = library(folder.path(), folder.path(), &files, true);
     let exited = folder.path().join("worker-exited");
+    let answered = folder.path().join("answered");
     // A slow worker that notes when its input closes.
-    let worker = fake_worker(folder.path(), "");
-    let script = std::fs::read_to_string(&worker).expect("script");
-    let script = script.replace("printf '{\"faces\"", "sleep 0.05; printf '{\"faces\"")
+    let worker = slow_worker(folder.path(), "0.05", &answered);
+    let script = std::fs::read_to_string(&worker).expect("script")
         + &format!("touch '{}'\n", exited.display());
     std::fs::write(&worker, script).expect("script");
     let (sender, scanned) = std::sync::mpsc::channel();
@@ -451,7 +497,7 @@ fn dropping_the_scanner_stops_the_worker_and_keeps_what_it_found() {
         Ok(0),
         "started"
     );
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    wait_for_lines(&answered, 3);
     let stopping = std::time::Instant::now();
     drop(scanner);
 
@@ -469,12 +515,10 @@ fn dropping_the_scanner_stops_the_worker_and_keeps_what_it_found() {
 fn stopping_waits_at_most_the_time_given_then_finishes_on_its_own() {
     let folder = tempfile::tempdir().expect("folder");
     let database = library(folder.path(), folder.path(), &FILES, true);
-    let worker = fake_worker(folder.path(), "");
     // Each answer takes half a second, so the photos in progress take
     // longer to finish than the first stop waits.
-    let script = std::fs::read_to_string(&worker).expect("script");
-    let script = script.replace("printf '{\"faces\"", "sleep 0.5; printf '{\"faces\"");
-    std::fs::write(&worker, script).expect("script");
+    let answered = folder.path().join("answered");
+    let worker = slow_worker(folder.path(), "0.5", &answered);
     let (sender, started) = std::sync::mpsc::channel();
     let scanner = Scanner::start(config(database.clone(), worker), move |state| {
         let _ = sender.send(state);
@@ -486,8 +530,9 @@ fn stopping_waits_at_most_the_time_given_then_finishes_on_its_own() {
         ),
         "started"
     );
-    // The first answer is in.
-    std::thread::sleep(std::time::Duration::from_millis(800));
+    // The first answer is in, and the scanner had half a second to take
+    // it (a thread reads the worker's answers).
+    wait_for_lines(&answered, 2);
 
     let stopping = std::time::Instant::now();
     assert!(
@@ -512,10 +557,8 @@ fn the_scanner_stops_even_if_its_last_answers_cannot_be_stored() {
     let files: Vec<String> = (0..40).map(|i| format!("{i}.jpg")).collect();
     let files: Vec<&str> = files.iter().map(String::as_str).collect();
     let database = library(folder.path(), folder.path(), &files, true);
-    let worker = fake_worker(folder.path(), "");
-    let script = std::fs::read_to_string(&worker).expect("script");
-    let script = script.replace("printf '{\"faces\"", "sleep 0.05; printf '{\"faces\"");
-    std::fs::write(&worker, script).expect("script");
+    let answered = folder.path().join("answered");
+    let worker = slow_worker(folder.path(), "0.05", &answered);
     let (sender, started) = std::sync::mpsc::channel();
     let scanner = Scanner::start(config(database.clone(), worker), move |state| {
         let _ = sender.send(state);
@@ -527,7 +570,8 @@ fn the_scanner_stops_even_if_its_last_answers_cannot_be_stored() {
         ),
         "started"
     );
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // Answers are in, to be stored when the scanner stops.
+    wait_for_lines(&answered, 3);
     // From now on, storing a scan fails.
     rusqlite::Connection::open(&database)
         .expect("connection")

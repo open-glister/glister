@@ -18,7 +18,7 @@ use gtk::{
 use super::{
     CTRL, FakePeople, NONE, SmallLibrary, button_labelled, choose_in_sidebar, click, descendants,
     generate_items, open_first_photo, open_people, people_window_with, press_escape, run_for,
-    shown_timeline,
+    settle, shown_timeline,
 };
 use crate::{
     glass::GlassFrame,
@@ -194,14 +194,14 @@ fn every_icon_only_button_has_a_name() {
     person.push("Back");
     assert_named(&root, "a person's page", &person);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 
     // Narrow, the actions that do not fit fold into "More actions".
     let (window, root) = people_window_with(people, library(), Some(700));
     select_two(&root);
     assert_named(&root, "narrow Photos", &["More actions"]);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -281,5 +281,5 @@ fn the_keyboard_reaches_the_viewers_header_after_it_hides() {
     run_for(Duration::from_millis(1300));
     assert!(!header.is_visible(), "hidden once the focus left it");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }

@@ -19,7 +19,7 @@ use gtk::{gdk, glib, glib::translate::IntoGlib, prelude::*};
 
 use super::{
     NONE, SHIFT, SmallLibrary, button_labelled, click, click_button, descendants, generate_items,
-    label_shown, open_first_photo, press_shortcut, run_for, shown_timeline, small_window,
+    label_shown, open_first_photo, press_shortcut, run_for, settle, shown_timeline, small_window,
     undo_button,
 };
 use crate::{
@@ -244,7 +244,7 @@ fn ctrl_shift_p_sets_the_place_of_the_items_without_one_and_undo_takes_it_back()
     assert!(press_shortcut(&window, "<Shift><Control>z"));
     assert_eq!(library.positions.borrow()[&without[0]], texas);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -307,7 +307,7 @@ fn items_that_all_have_a_place_get_the_one_clicked_and_the_same_place_changes_no
     assert!(place_dialog(&window).is_none());
     assert_eq!(library.places_set.borrow().len(), 2);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -351,7 +351,7 @@ fn the_viewer_sets_the_place_of_its_picture_and_a_closed_dialog_is_freed() {
         [(vec![photo], town(TOWNS[0]).position)]
     );
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The dialog's map.
@@ -545,7 +545,7 @@ fn the_marker_sets_an_exact_position_by_pointer_and_keyboard_and_undo_takes_it_b
     assert_eq!(restored, [(items[0].id, None)]);
     assert!(library.positions.borrow().is_empty());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -610,7 +610,7 @@ fn the_map_opens_on_the_places_the_selection_has_or_where_one_was_last_set() {
     assert!(!button_labelled(&dialog, "Set").expect("Set").is_sensitive());
     click_button(&dialog, "Cancel");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -665,7 +665,7 @@ fn tab_reaches_the_marker_between_the_list_and_the_buttons_and_the_map_follows_i
     assert!((km - 48.0).abs() < 0.2, "{km}");
     click_button(&dialog, "Cancel");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// What the map draws, from the files `cargo xtask fetch-places` and
@@ -725,7 +725,7 @@ fn panning_the_map_frame_times() {
         panning.remove();
     }
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// Frame times while the map zooms between a country (2.2 km a pixel)
@@ -820,5 +820,5 @@ fn zooming_the_map_frame_times() {
         run_for(Duration::from_millis(800));
     }
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }

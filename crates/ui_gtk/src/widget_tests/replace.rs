@@ -11,8 +11,8 @@ use gtk::{gdk, prelude::*};
 
 use super::{
     CTRL, NONE, REPLACED_FILE, SmallLibrary, choose_in_sidebar, click, controller, dialog_button,
-    generate_items, header_button, label_shown, menu_entries, photos, run_for, share::share_window,
-    shown_timeline, tile_centre, undo_button,
+    generate_items, header_button, label_shown, menu_entries, photos, run_for, settle,
+    share::share_window, shown_timeline, tile_centre, undo_button,
 };
 use crate::source::{LibraryChange, MediaKind};
 
@@ -107,5 +107,5 @@ fn replace_with_is_in_a_single_photos_menu_and_its_note_undoes_it() {
     assert!(label_shown(&root, "Put back the photo's original file."));
     assert!(undo_button(&root).is_some());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }

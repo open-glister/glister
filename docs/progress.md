@@ -2964,6 +2964,23 @@
   turned by their file, rotated in Glister, have their face box on the square both ways.
 - 2026-12-15: `v0.1.0-beta.5` released with the above: faces of HEIF, AVIF and JPEG XL
   photos rotated in Glister.
+- 2026-12-15: the test suite audited (gpt-6.3-astra, medium) and its findings acted on.
+  The GTK widget tests take 259 s instead of 393 s (one test at a time, debug build,
+  `power-saver` on AC, load average 2.4 to 4.5): `settle()` waits until each window has
+  drawn instead of a fixed 50 or 200 ms after it opens or closes, Esc waits until the
+  picture has closed, search, map clicks and the People recompute wait for what they
+  wait for, and the stylesheet is installed once per display, not once per window.
+  Stronger tests where user files are at stake: a video rotated then trimmed in the
+  viewer is checked in its file (turned, and within the trim's keyframe bounds); the
+  re-encode gate's short-video case must be refused for its frame count; a library
+  whose backup cannot be made is not upgraded, and pruning keeps the three newest
+  backups and leaves other files alone. The face scanner tests wait for the worker's
+  answers instead of sleeping, and the reduced-animation test restores the setting it
+  found. Review (gpt-6.3-astra, medium, one round), three fixed: the People recompute
+  test now waits out the pause before People is read again, the battery test checks
+  that the worker was asked nothing (it answers every request before it exits), and
+  the stop test waits for a second answer so the scanner has taken the first. Weak
+  screen-only checks and the slideshow and hover timers: #166.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

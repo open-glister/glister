@@ -13,7 +13,7 @@ use gtk::prelude::*;
 use super::{
     CTRL, NONE, SmallLibrary, button_labelled, choose_in_sidebar, click, ids_of,
     items_without_favourites, label_shown, on_this_day::row_shown, press_shortcut, run_for,
-    search_for, shown_timeline, sidebar_count, small_window,
+    search_for, settle, shown_timeline, sidebar_count, small_window,
 };
 use crate::source::{ItemId, LibraryChange, MediaKind};
 
@@ -106,5 +106,5 @@ fn hidden_photos_leave_the_timeline_for_hidden_and_come_back() {
     assert!(!row_shown(&root, "Hidden"));
     assert_eq!(sidebar_count(&root, "Photos"), photo_count.to_string());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }

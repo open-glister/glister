@@ -1765,6 +1765,27 @@ fn run_for(duration: Duration) {
     }
 }
 
+/// Runs the main loop until each window shown has drawn two frames: what
+/// a change does at once, and at the next layout, is done then. For a
+/// change that takes time of its own, wait for what it does.
+fn settle() {
+    run_for(Duration::ZERO);
+}
+
+/// Runs the main loop until `done`, failing after `timeout`.
+fn wait_until(what: &str, timeout: Duration, done: impl Fn() -> bool) {
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + timeout;
+    while !done() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 fn descendants<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Vec<T> {
     let mut found = Vec::new();
     let mut stack = vec![root.clone()];
@@ -1831,7 +1852,7 @@ fn the_window_shows_a_recycled_window_of_tiles_in_every_style() {
     }
     assert!(descendants::<Tile>(&root).len() <= made * 2);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -1848,7 +1869,7 @@ fn replacing_items_cancels_pending_details_and_dismisses_the_card() {
         .build();
     view.set_items(items.clone());
     window.present();
-    run_for(Duration::from_millis(100));
+    settle();
 
     let tile = descendants::<Tile>(view.upcast_ref()).pop().expect("tile");
     let bounds = tile.compute_bounds(&view).expect("tile bounds");
@@ -2086,7 +2107,7 @@ fn people_window_with(
         window.set_default_size(width, 700);
     }
     window.present();
-    run_for(Duration::from_millis(200));
+    settle();
     let root = window.clone().upcast::<gtk::Widget>();
     (window, root)
 }
@@ -2236,7 +2257,7 @@ fn people_shows_everyone_and_opens_a_person_and_a_group() {
     run_for(Duration::from_millis(150));
     assert!(label_shown(&root, "Is this Grace?"));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -2314,7 +2335,7 @@ fn a_groups_question_is_answered_from_its_card_too() {
             .all(|menu| !menu.is_visible())
     );
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -2360,7 +2381,7 @@ fn a_change_waiting_for_the_database_leaves_the_window_usable() {
     assert!(note.is_visible());
     assert!(label_shown(&root, "These 2 faces are Grace."));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -2419,7 +2440,7 @@ fn a_click_on_empty_space_or_on_the_only_face_selected_deselects() {
     click_at((f64::from(grid.width()) - 4.0, row));
     assert_eq!(selection.selection().size(), 0);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -2460,7 +2481,7 @@ fn a_main_face_chosen_on_a_persons_page_shows_on_their_card() {
     run_for(Duration::from_millis(150));
     assert_eq!(card_face(&root), Some(FaceId(2)));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The shown grid of faces, and the window's frosted header.
@@ -2528,7 +2549,7 @@ fn a_grid_of_faces_fills_its_page_under_the_header() {
     run_for(Duration::from_millis(150));
     assert_faces_under_the_header(&root, "a group's faces");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// Ctrl+A selects every face of a person's Faces page, as it selects
@@ -2557,7 +2578,7 @@ fn ctrl_a_selects_every_face_shown() {
         "Esc cleared the selection, not the page"
     );
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The bounds of `widget` in `root`'s coordinates.
@@ -2693,7 +2714,7 @@ fn actions_sit_in_the_header_as_tall_as_the_toggle_groups() {
 
     assert!(people.changes.borrow().is_empty());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The toggle labelled `text` or with the tooltip `text`, shown.
@@ -2784,7 +2805,7 @@ fn view_controls_sit_at_the_right_and_only_actions_are_centred() {
         "the faces toggle centred"
     );
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -2847,7 +2868,7 @@ fn a_narrow_window_folds_the_last_actions_into_a_menu() {
         }]
     );
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// Presses Esc where nothing else takes it: the window's own shortcut.
@@ -2877,8 +2898,13 @@ fn activate_escape(widget: &gtk::Widget) {
 
 fn press_escape(window: &gtk::ApplicationWindow) {
     activate_escape(window.upcast_ref());
-    // Past the viewer's closing transition.
-    run_for(Duration::from_millis(300));
+    // Past the viewer's closing transition, if Esc started one.
+    wait_until("the viewer's transition", Duration::from_secs(5), || {
+        !descendants::<crate::picture_view::PictureView>(window.upcast_ref())
+            .iter()
+            .any(crate::picture_view::PictureView::is_moving)
+    });
+    settle();
 }
 
 fn viewer_shown(root: &gtk::Widget) -> bool {
@@ -2973,7 +2999,7 @@ fn esc_goes_back_one_level_at_a_time() {
     assert!(settings_shown(&window).is_none());
     assert!(label_shown(&root, "Ada"));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -2983,7 +3009,7 @@ fn the_blurred_fill_is_a_setting_on_by_default_even_without_people() {
     let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
     let window = crate::main_window::build(&app, library.clone(), None, None, None);
     window.present();
-    run_for(Duration::from_millis(200));
+    settle();
     let root = open_settings(&window, Tab::Recognition);
     assert!(!label_shown(&root, "Recognise people"), "no People here");
     let root = open_settings(&window, Tab::Browsing);
@@ -3003,7 +3029,7 @@ fn the_blurred_fill_is_a_setting_on_by_default_even_without_people() {
     assert!(!library.blurred_fill.get(), "stored");
     assert!(!switch.state());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The list of Settings → Browsing that chooses the map of a place.
@@ -3026,7 +3052,7 @@ fn the_map_of_a_place_is_a_setting_the_whole_world_by_default() {
     let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
     let window = crate::main_window::build(&app, library.clone(), None, None, None);
     window.present();
-    run_for(Duration::from_millis(200));
+    settle();
     let choices = place_map_choices(&open_settings(&window, Tab::Browsing));
     assert!(choices.is_sensitive());
     assert_eq!(choices.selected(), 0);
@@ -3054,19 +3080,19 @@ fn the_map_of_a_place_is_a_setting_the_whole_world_by_default() {
     run_for(Duration::from_millis(100));
     assert_eq!(library.place_map.get(), PlaceMap::Across1000, "stored");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 
     // The next window opens on the choice.
     let window = crate::main_window::build(&app, library.clone(), None, None, None);
     window.present();
-    run_for(Duration::from_millis(200));
+    settle();
     let choices = place_map_choices(&open_settings(&window, Tab::Browsing));
     assert_eq!(choices.selected(), 3);
     choices.set_selected(0);
     run_for(Duration::from_millis(100));
     assert_eq!(library.place_map.get(), PlaceMap::World);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -3076,7 +3102,7 @@ fn tags_in_exported_copies_are_a_setting_off_by_default() {
     let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
     let window = crate::main_window::build(&app, library.clone(), None, None, None);
     window.present();
-    run_for(Duration::from_millis(200));
+    settle();
     let root = open_settings(&window, Tab::Export);
     let switch = descendants::<gtk::Switch>(&root)
         .into_iter()
@@ -3094,7 +3120,7 @@ fn tags_in_exported_copies_are_a_setting_off_by_default() {
     assert!(library.export_tags.get(), "stored");
     assert!(switch.state());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 fn check_labelled(root: &gtk::Widget, text: &str) -> gtk::CheckButton {
@@ -3111,7 +3137,7 @@ fn the_library_keeps_its_files_organised_only_once_confirmed() {
     let library = Rc::new(SmallLibrary::new(generate_items(20, 7)));
     let window = crate::main_window::build(&app, library.clone(), None, None, None);
     window.present();
-    run_for(Duration::from_millis(200));
+    settle();
     // The moves an interrupted run left are finished at once.
     assert_eq!(*library.organised.borrow(), [false]);
     let root = open_settings(&window, Tab::Library);
@@ -3191,7 +3217,7 @@ fn the_library_keeps_its_files_organised_only_once_confirmed() {
     assert!(!library.keep_organised.get());
     assert!(leave.is_active() && !organise.is_active());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -3229,7 +3255,7 @@ fn a_box_drawn_before_the_shape_is_known_stays_on_its_face() {
     assert!(left < face.0 && face.0 < left + drawn.width * picture.width());
     assert!(top < face.1 && face.1 < top + drawn.height * picture.height());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The main window over a small library without People, shown.
@@ -3238,7 +3264,7 @@ fn small_window(library: Rc<SmallLibrary>) -> (gtk::ApplicationWindow, gtk::Widg
     let window = crate::main_window::build(&test_application(), library, None, None, None);
     window.set_default_size(1000, 700);
     window.present();
-    run_for(Duration::from_millis(200));
+    settle();
     let root = window.clone().upcast::<gtk::Widget>();
     (window, root)
 }
@@ -3280,7 +3306,7 @@ fn the_viewer_keeps_the_focus_and_gives_it_back() {
         Some(view.clone().upcast::<gtk::Widget>())
     );
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The Settings window over `parent`, while shown.
@@ -3302,7 +3328,7 @@ fn settings_shown(parent: &gtk::ApplicationWindow) -> Option<gtk::Window> {
 /// Opens Settings from `window`'s action, on `tab`: its window.
 fn open_settings(window: &gtk::ApplicationWindow, tab: Tab) -> gtk::Widget {
     WidgetExt::activate_action(window, "win.settings", None).expect("settings");
-    run_for(Duration::from_millis(100));
+    settle();
     let settings = settings_shown(window).expect("the Settings window");
     descendants::<gtk::ToggleButton>(settings.upcast_ref())
         .into_iter()
@@ -3311,14 +3337,14 @@ fn open_settings(window: &gtk::ApplicationWindow, tab: Tab) -> gtk::Widget {
         })
         .expect("the tab")
         .set_active(true);
-    run_for(Duration::from_millis(100));
+    settle();
     settings.upcast()
 }
 
 /// Presses Esc in the Settings window `settings`.
 fn press_escape_in_settings(settings: &gtk::Widget) {
     activate_escape(settings);
-    run_for(Duration::from_millis(100));
+    settle();
 }
 
 /// Turns off the Settings switch whose row is titled `title`, on `tab`,
@@ -3358,7 +3384,7 @@ fn a_tag_says_that_suggestions_are_off_instead_of_offering_them() {
     assert!(label_shown(&root, crate::collection_page::SUGGESTIONS_OFF));
     assert!(label_shown(&root, "Cars"), "still on the tag");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -3383,7 +3409,7 @@ fn turning_suggestions_off_over_a_tag_closes_its_suggestions() {
     assert!(header_button(&root, "Suggestions are off").is_some());
     assert!(label_shown(&root, "Cars"), "back on the tag");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -3415,7 +3441,7 @@ fn the_viewer_says_that_people_is_off_instead_of_offering_faces() {
     assert!(label_shown(&root, PEOPLE_OFF));
     assert!(viewer_shown(&root));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -3445,7 +3471,7 @@ fn turning_people_off_in_settings_leaves_a_way_back() {
     press_escape_in_settings(&settings);
     assert!(settings_shown(&window).is_none());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -3493,7 +3519,7 @@ fn settings_keep_one_width_whichever_tab_shows() {
     ));
     press_escape_in_settings(&settings);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -3537,7 +3563,7 @@ fn the_inspector_never_shows_the_previous_photos_facts() {
         [crate::format::long_date(second.captured_at.civil())]
     );
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The centre of the tile of the item at `index`, in `view`.
@@ -3718,7 +3744,7 @@ fn shift_with_the_keys_that_move_extends_the_selection_from_its_anchor() {
     assert!(extend("<Shift>Left"));
     assert_eq!(selected(&view), range(8..=9));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -3781,7 +3807,7 @@ fn clicks_select_one_toggle_with_ctrl_and_extend_with_shift() {
     press_escape(&window);
     assert_eq!(selected(&view), [5]);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -3834,7 +3860,7 @@ fn a_months_header_selects_the_month_and_ctrl_adds_it() {
     assert!(press_own_shortcut(view.upcast_ref(), "<Shift>Right"));
     assert_eq!(selected(&view), *month);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -3887,7 +3913,7 @@ fn a_rubber_band_selects_what_it_covers_and_scrolls_at_the_edge() {
     view.end_band();
     assert!(selected(&view).contains(&1));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -3934,7 +3960,7 @@ fn ctrl_a_selects_all_and_esc_clears_the_selection_before_going_back() {
     press_escape(&window);
     assert_eq!(header_title(&root), "People", "back to everyone");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -3964,7 +3990,7 @@ fn the_card_shows_only_over_a_selected_picture() {
     click(&view, 3, CTRL);
     assert!(!card.is_visible());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// Whether a label under `root` names a place of the demo's.
@@ -4051,7 +4077,7 @@ fn the_card_and_the_inspector_name_the_place_when_there_is_one() {
     assert!(!place_named(&root));
     assert!(map_shown(&root).is_none());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -4124,7 +4150,7 @@ fn a_closer_map_has_the_place_in_its_middle_in_the_card_and_the_inspector() {
     assert_eq!(library.place_map.get(), PlaceMap::Across3000);
     assert!(in_the_middle(dot(&root)));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -4177,7 +4203,7 @@ fn the_header_counts_the_selection_and_offers_its_actions() {
     assert!(!shown("2 selected") && !shown("0 selected"));
     assert!(label_shown(view_controls(&root).upcast_ref(), "Mosaic"));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The labels of the context menu's entries shown.
@@ -4304,7 +4330,7 @@ fn the_context_menu_keeps_or_replaces_the_selection_and_lists_its_actions() {
     assert!(label_shown(&root, FACES_HINT));
     assert_eq!(selected(&view), [third], "opening keeps the selection");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -4357,7 +4383,7 @@ fn the_selection_survives_relayouts_and_reloads() {
     assert_eq!(view.selection_count(), 2);
     assert_eq!(tiles_shown_selected(&view), [3, 6]);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The text of the shown label that starts with `start`.
@@ -4888,7 +4914,7 @@ fn ctrl_shift_d_sets_the_year_of_a_selection_which_moves_and_stays_selected() {
     assert!(view.vadjustment().expect("scrolls").value() < 1.0);
     assert!(label_shown(&root, "Changed the date of 3 photos."));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -4939,7 +4965,7 @@ fn an_empty_or_invalid_field_changes_nothing() {
     .expect("one date set");
     assert_eq!((set.year, set.hour), (1990, 7));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -4985,7 +5011,7 @@ fn typing_a_year_keeps_a_leap_day() {
         [(vec![items[0].id], DateChange::Set(leap_day(2024)))]
     );
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -5013,7 +5039,7 @@ fn a_closed_date_dialog_is_freed() {
     }
     assert_eq!(library.date_changes.borrow().len(), 1);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -5056,7 +5082,7 @@ fn the_viewers_add_menu_adds_its_picture_to_an_album_or_a_tag() {
     assert_eq!(library.tags.items(TagId(1)), [photo]);
     assert!(viewer_shown(&root));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -5133,7 +5159,7 @@ fn the_viewer_sets_the_date_and_time_of_its_picture() {
     assert_eq!(date_field(&dialog, "Year").value() as i32, 1990);
     click_button(&dialog, "Cancel");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// `count` items of which none is a favourite yet.
@@ -5161,7 +5187,7 @@ fn choose_in_sidebar(root: &gtk::Widget, text: &str) {
         })
         .expect("the row");
     list.emit_by_name::<()>("row-activated", &[&row]);
-    run_for(Duration::from_millis(100));
+    settle();
 }
 
 /// The labels of the sidebar's album rows, in order.
@@ -5272,7 +5298,7 @@ fn the_heart_and_ctrl_d_mark_favourites_on_the_tiles_and_in_the_viewer() {
     assert_eq!(hearts_shown(&view), [ids[0]]);
     assert_eq!(library.changes.borrow().len(), 3);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -5295,7 +5321,7 @@ fn videos_lists_the_timeline_s_videos() {
     let shown: Vec<_> = videos.items().iter().map(|item| item.id).collect();
     assert_eq!(shown, expected);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -5331,7 +5357,7 @@ fn favourites_lists_the_favourites_and_lets_go_of_the_others() {
     run_for(Duration::from_millis(50));
     assert_eq!(shown(&favourites), [ids[1]]);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The toplevel dialog asking `message`, and its button labelled `answer`.
@@ -5448,7 +5474,7 @@ fn an_album_is_made_filled_renamed_and_deleted_without_its_pictures() {
     assert_eq!(shown_timeline(&root), view, "back to Photos");
     assert_eq!(view.item_count(), 20);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The count the sidebar shows on its row labelled `name`.
@@ -5552,7 +5578,7 @@ fn delete_moves_the_selection_to_the_trash_and_out_of_every_view() {
     run_for(Duration::from_millis(50));
     assert_eq!(sidebar_count(&root, "Trash"), "2");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -5634,7 +5660,7 @@ fn deleting_for_good_asks_with_a_count_and_keeps_what_it_cannot_delete() {
     assert_eq!(sidebar_count(&root, "Trash"), "");
     assert!(header_button(&root, "Empty Trash…").is_some_and(|button| !button.is_sensitive()));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -5668,7 +5694,7 @@ fn delete_in_the_viewer_moves_on_to_the_next_picture() {
     assert_eq!(view.item_count(), 16);
 
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -5705,7 +5731,7 @@ fn delete_in_the_viewer_of_the_trash_deletes_for_good_once_confirmed() {
     assert!(label_shown(&root, "The Trash is empty"));
     assert!(library.changes.borrow().is_empty(), "nothing moved");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -5742,7 +5768,7 @@ fn undoing_a_move_to_the_trash_takes_it_out_of_the_trash_viewer() {
     );
     assert!([first, second].contains(&shown));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -5762,7 +5788,7 @@ fn a_person_loses_the_photos_moved_to_the_trash() {
 
     assert_eq!(theirs.item_count(), 1);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// Three imports a day apart, newest first.
@@ -5843,7 +5869,7 @@ fn recently_imported_shows_each_import_newest_first_and_a_header_selects_it() {
     let second: Vec<ItemId> = view.selected_items().iter().map(|item| item.id).collect();
     assert_eq!(second, expected[10..20]);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -5894,7 +5920,7 @@ fn no_date_lists_the_undated_by_import_until_they_are_dated() {
         });
     assert!(!row_shown);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -5909,7 +5935,7 @@ fn no_date_leaves_out_the_trash() {
 
     assert_eq!(ids_of(&view), [6, 10, 13].map(|index| items[index].id));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The note's Undo button, if it shows one.
@@ -5966,7 +5992,7 @@ fn ctrl_z_undoes_a_move_to_the_trash_and_ctrl_shift_z_redoes_it() {
     assert_eq!(view.item_count(), 18);
     assert_eq!(sidebar_count(&root, "Trash"), "2");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -6010,7 +6036,7 @@ fn ctrl_z_while_a_move_is_stored_undoes_that_move() {
     assert_eq!(view.item_count(), 20);
     assert_eq!(hearts_shown(&view).len(), 1);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -6054,7 +6080,7 @@ fn ctrl_z_takes_the_undo_button_away_at_once() {
     );
     assert_eq!(hearts_shown(&view).len(), 1);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -6113,7 +6139,7 @@ fn the_notes_undo_button_undoes_what_it_reports() {
         "Undid: added 1 photo to the favourites."
     ));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -6153,7 +6179,7 @@ fn a_deleted_album_comes_back_with_its_pictures() {
     assert!(press_shortcut(&window, "<Shift><Control>z"));
     assert!(sidebar_albums(&root).is_empty());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -6208,7 +6234,7 @@ fn a_date_change_is_undone_exactly_and_redone() {
     assert_eq!(moved(&view), 3);
     assert_eq!(library.restored_dates.borrow().len(), 2);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -6250,7 +6276,7 @@ fn a_date_already_set_records_nothing_and_keeps_redo() {
     assert_eq!(moved(&view), 1);
     assert!(label_shown(&root, "Redid: changed the date of 1 photo."));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -6326,7 +6352,7 @@ fn items_deleted_for_good_leave_the_undo_history() {
     );
     assert_eq!(library.albums.items(trip), [second]);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -6357,7 +6383,7 @@ fn undoing_a_date_puts_the_undated_back_into_no_date() {
     assert_eq!(sidebar_count(&root, "No date"), "4");
     drop(restored);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -6377,7 +6403,7 @@ fn an_undone_move_to_the_trash_comes_back_to_recently_imported() {
     assert_eq!(ids_of(&view), before);
     assert_eq!(sidebar_count(&root, "Trash"), "");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The window's card, of "Export…" or "Shrink…", while `window` shows
@@ -6615,7 +6641,7 @@ fn ctrl_shift_e_exports_a_selection_with_its_progress_cancel_and_report() {
     assert!(window_card(&window).is_none());
     assert_eq!(library.exports.borrow().len(), 1);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -6724,7 +6750,7 @@ fn the_viewer_exports_its_picture_and_videos_are_exported_too() {
     assert!(window_card(&window).is_none());
     assert_eq!(library.exports.borrow().len(), 3);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -6752,7 +6778,7 @@ fn a_closed_export_panels_form_is_freed() {
     }
     assert_eq!(library.exports.borrow().len(), 1);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The triggers `shortcuts`, sorted.
@@ -6874,7 +6900,7 @@ fn the_shortcuts_listed_are_exactly_the_ones_registered() {
         assert_eq!(controller.propagation_phase(), phase);
     }
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The "Keyboard Shortcuts" window shown over `parent`.
@@ -6920,7 +6946,7 @@ fn ctrl_question_lists_every_shortcut_and_esc_closes_the_list() {
     run_for(Duration::from_millis(50));
     shortcuts_window(&window).expect("the list").close();
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -6945,7 +6971,7 @@ fn about_credits_the_licence_and_the_place_names() {
     }
     about.close();
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -7044,7 +7070,7 @@ fn the_viewers_keys_move_through_the_pictures() {
     run_for(Duration::from_millis(50));
     assert_eq!(viewer_title(&root), first);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The viewer's title for `item`.
@@ -7125,7 +7151,7 @@ fn f5_plays_the_selection_full_screen_until_esc() {
     chosen.sort_unstable();
     assert_eq!(selected(&view), chosen);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -7145,7 +7171,7 @@ fn a_lone_slideshow_item_whose_picture_fails_is_not_asked_for_again_and_again() 
     );
     press_escape(&window);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -7227,7 +7253,7 @@ fn an_albums_slideshow_plays_in_its_order_and_the_trash_never_plays() {
     assert!(!press_shortcut(&window, "F5"));
     assert_eq!(crate::slideshow::keeping_awake(), 0);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -7276,7 +7302,7 @@ fn a_slideshow_waiting_for_a_picture_that_leaves_waits_for_the_next_one() {
     assert_eq!(viewer_title(&root), titles[2]);
     press_escape(&window);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -7297,7 +7323,7 @@ fn the_viewers_slideshow_button_gives_the_picture_the_keys() {
     press_escape(&window);
     press_escape(&window);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The sidebar's tag rows, in order: each name with its indentation.
@@ -7456,7 +7482,7 @@ fn a_tag_is_given_listed_renamed_and_deleted_without_its_pictures() {
     assert_eq!(sidebar_tags(&root), [("Holiday".to_owned(), 0)]);
     assert_eq!(library.tags.items(trip), ids[1..]);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -7508,7 +7534,7 @@ fn a_tags_suggestions_show_most_alike_first_and_join_it_undoably() {
     assert!(label_shown(&root, "Cars"));
     assert!(header_button(&root, "Find suggestions").is_some());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -7573,7 +7599,7 @@ fn tags_show_as_a_tree_and_the_inspector_lists_a_pictures_tags() {
     run_for(Duration::from_millis(100));
     assert!(label_shown(&root, "Beach, Family, Paris"));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 mod video;
@@ -7587,10 +7613,12 @@ fn search_field(root: &gtk::Widget) -> gtk::SearchEntry {
 }
 
 /// Types `text` into the search field, as one change, and waits past the
-/// pause it leaves for the next key.
+/// pause it leaves for the next key, and the search it then runs.
 fn search_for(root: &gtk::Widget, text: &str) {
     search_field(root).set_text(text);
-    run_for(Duration::from_millis(400));
+    run_for(Duration::from_millis(
+        u64::from(crate::search_field::SEARCH_DELAY_MS) + 50,
+    ));
 }
 
 /// Presses Esc in `entry`, through GTK's own key binding for it.
@@ -7613,7 +7641,7 @@ fn press_escape_in(entry: &gtk::SearchEntry) -> bool {
         .and_then(|shortcut| shortcut.action())
         .expect("the field's Esc")
         .activate(gtk::ShortcutActionFlags::empty(), entry, None);
-    run_for(Duration::from_millis(300));
+    settle();
     taken
 }
 
@@ -7693,7 +7721,7 @@ fn typing_a_search_shows_what_it_finds_and_emptying_it_goes_back() {
         Some("paris")
     );
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -7732,7 +7760,7 @@ fn esc_in_the_search_field_empties_it_then_goes_back_as_elsewhere() {
         Some(shown_timeline(&root).upcast::<gtk::Widget>())
     );
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -7768,7 +7796,7 @@ fn ctrl_f_puts_the_keys_in_the_search_field() {
     assert!(!press_shortcut(&window, "<Control>f"));
     press_escape(&window);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The search field's slot in the header, and its search button.
@@ -7827,7 +7855,7 @@ fn a_query_left_in_a_closed_popover_comes_back_with_the_button() {
     assert!(!field.is_drawable() && !button.is_active());
     assert_eq!(field.text(), "");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -7907,7 +7935,7 @@ fn a_narrow_header_opens_the_search_field_under_its_button_or_shows_nothing() {
     assert!(field.is_drawable() && button.is_drawable());
     assert!(field.ancestor(gtk::Popover::static_type()).is_none());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -7948,7 +7976,7 @@ fn background_work_takes_three_stops_and_says_what_each_means() {
         "Uses 1 of 16 processors, only while they have nothing else to do."
     ));
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]

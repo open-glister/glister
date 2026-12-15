@@ -36,13 +36,16 @@ pub fn install() {
     let Some(display) = gdk::Display::default() else {
         return;
     };
-    // Once per process: tests install the style for each window.
-    static RESOURCES: std::sync::Once = std::sync::Once::new();
-    RESOURCES.call_once(|| {
-        gio::resources_register_include!("glister.gresource")
-            .expect("the bundled resources are valid");
-        gtk::IconTheme::for_display(&display).add_resource_path(ICONS_PATH);
-    });
+    // Once per process: tests install the style for each window, and a
+    // provider added stays on the display, which would then resolve every
+    // style through each copy.
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| install_on(&display));
+}
+
+fn install_on(display: &gdk::Display) {
+    gio::resources_register_include!("glister.gresource").expect("the bundled resources are valid");
+    gtk::IconTheme::for_display(display).add_resource_path(ICONS_PATH);
     let accent = gtk::CssProvider::new();
     let settings = accent_settings();
     accent.load_from_string(&accent_css(
@@ -51,14 +54,14 @@ pub fn install() {
             .map(|settings| settings.string(ACCENT_COLOR_KEY)),
     ));
     gtk::style_context_add_provider_for_display(
-        &display,
+        display,
         &accent,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
     let stylesheet = gtk::CssProvider::new();
     stylesheet.load_from_string(include_str!("style.css"));
     gtk::style_context_add_provider_for_display(
-        &display,
+        display,
         &stylesheet,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );

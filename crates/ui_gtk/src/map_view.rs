@@ -76,7 +76,7 @@ const WHEEL_ZOOM: f64 = 0.5;
 const SCROLL_PER_ZOOM: f64 = 120.0;
 
 /// How long a notch of the wheel, a zoom button or a key takes to zoom.
-const ZOOM_EASING: Duration = Duration::from_millis(200);
+pub(crate) const ZOOM_EASING: Duration = Duration::from_millis(200);
 
 /// A zoom easing to its target ([`MapView::ease_zoom`]).
 #[derive(Clone, Copy, Debug)]

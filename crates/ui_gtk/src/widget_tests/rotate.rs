@@ -16,8 +16,8 @@ use gtk::{gdk, glib, prelude::*};
 use super::{
     CTRL, FakePeople, NONE, SHRUNK_FILES, SmallLibrary, button_labelled, click, descendants,
     dialog_button, generate_items, label_shown, open_first_photo, open_people, people_window_with,
-    press_escape, press_shortcut, run_for, select_adas_second_face, shown_timeline, small_window,
-    viewer_shown,
+    press_escape, press_shortcut, run_for, select_adas_second_face, settle, shown_timeline,
+    small_window, viewer_shown,
 };
 use crate::{
     people_source::FaceId,
@@ -178,7 +178,7 @@ fn the_header_rotates_the_selected_photos_and_undo_turns_them_back() {
         )]))
     );
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -214,7 +214,7 @@ fn the_viewer_rotates_the_photo_it_shows_and_stays_open() {
     let (left, _) = rotate_buttons(&root);
     assert!(left.is_drawable());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -253,7 +253,7 @@ fn the_viewer_rotates_the_video_it_shows_once_agreed() {
     );
     assert!(library.rotations.borrow().is_empty());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -289,7 +289,7 @@ fn a_persons_faces_are_cut_again_once_one_of_their_photos_was_rotated() {
     let asked = people.crops.borrow().clone();
     assert!(asked.contains(&FaceId(2)), "the face of the photo turned");
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 #[gtk::test]
@@ -403,7 +403,7 @@ fn the_keys_turn_in_the_grid_the_viewer_and_the_edit_card_and_the_wheel_in_the_c
     assert_eq!(count(), 8);
     assert!(button_labelled(&root, "Apply").is_some());
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
 
 /// The controller of type `T` on `picture`.
@@ -514,5 +514,5 @@ fn two_fingers_turning_on_the_picture_turn_it_by_quarter_turns() {
     turned(60.0);
     assert_eq!(turns().len(), 6);
     window.close();
-    run_for(Duration::from_millis(50));
+    settle();
 }
