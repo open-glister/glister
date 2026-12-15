@@ -2946,6 +2946,12 @@
   Reviewed by gpt-6.3-astra low: 1 fix (every width change aligned the top row with the
   top of the view, and widths back and forth crept up the events, as the list did at
   each change of the number of columns).
+- 2026-12-15: a device read and not imported yet shows again as it was when its row is
+  chosen after another page: the row listed the phone and compared it with the library
+  again, which takes minutes, whenever the page was not reading or importing. It is read
+  again once plugged in again (a new device id), and after an import, to show what is
+  left. Test: the device's row, chosen after Photos, shows the page at once without
+  opening the device again.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not

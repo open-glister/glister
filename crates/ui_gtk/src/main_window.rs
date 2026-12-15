@@ -3612,9 +3612,14 @@ impl Navigation {
     }
 
     /// Imports from `device`, from its sidebar row, as [`Self::import`]
-    /// imports a folder.
+    /// imports a folder. Read already and not imported yet, the device
+    /// shows again as it was: comparing a phone with the library takes
+    /// minutes. Plugged in again, it is listed under a new id, and read
+    /// again.
     fn import_device(self: &Rc<Self>, device: DeviceId) {
-        if self.folder_import.busy() {
+        let shown =
+            self.folder_import_as.get() == Page::DeviceImport(device) && self.folder_import.ready();
+        if self.folder_import.busy() || shown {
             self.go_top(self.folder_import_as.get());
             return;
         }

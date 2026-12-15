@@ -544,6 +544,12 @@ impl FolderImportPage {
         self.state.get() == State::Importing
     }
 
+    /// Whether what a folder or a device holds is shown, read and not
+    /// imported yet.
+    pub fn ready(&self) -> bool {
+        self.state.get() == State::Ready
+    }
+
     /// Whether a folder is being read or imported.
     pub fn busy(&self) -> bool {
         matches!(self.state.get(), State::Scanning | State::Importing)

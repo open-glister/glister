@@ -9,7 +9,7 @@
 //! leave the device.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant},
@@ -167,6 +167,7 @@ fn files(folder: &Path) -> Vec<String> {
 struct FakeDevices {
     connected: RefCell<Vec<(Device, PathBuf)>>,
     changed: RefCell<Vec<Box<dyn Fn()>>>,
+    opened: Cell<usize>,
     ejected: RefCell<Vec<DeviceId>>,
 }
 
@@ -193,6 +194,7 @@ impl DeviceSource for FakeDevices {
     }
 
     fn open(&self, device: DeviceId) -> LocalFuture<Result<String, String>> {
+        self.opened.set(self.opened.get() + 1);
         let folder = self
             .connected
             .borrow()
@@ -288,6 +290,22 @@ fn a_device_row_imports_its_dcim_and_deletes_only_what_was_verified() {
     assert_eq!(title(&root), "Pixel 9 Pro (3 photos and videos)");
     let row = sidebar_row(&root, "Pixel 9 Pro").expect("the row");
     assert!(row.is_selected());
+    assert_eq!(devices.opened.get(), 1);
+
+    // Left and chosen again, it shows as it was, not read again.
+    choose(&root, "Photos");
+    run_until(Duration::from_secs(5), "the photos", || !row.is_selected());
+    choose(&root, "Pixel 9 Pro");
+    assert!(row.is_selected());
+    assert_eq!(title(&root), "Pixel 9 Pro (3 photos and videos)");
+    run_until(Duration::from_secs(5), "the page shown", || {
+        import_all(&root).is_some()
+    });
+    let settle = Instant::now() + Duration::from_millis(200);
+    run_until(Duration::from_secs(5), "a while", || {
+        Instant::now() > settle
+    });
+    assert_eq!(devices.opened.get(), 1, "the phone was read again");
     let delete = descendants::<gtk::CheckButton>(&root)
         .into_iter()
         .find(|check| check.is_drawable())
