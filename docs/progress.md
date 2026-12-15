@@ -2962,6 +2962,8 @@
   from, so their stored and displayed frames are one, as the reader already says. Crops of
   edited photos are keyed anew, so the wrong ones are cut again. Test: a JPEG XL and an AVIF
   turned by their file, rotated in Glister, have their face box on the square both ways.
+- 2026-12-15: `v0.1.0-beta.5` released with the above: faces of HEIF, AVIF and JPEG XL
+  photos rotated in Glister.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not
