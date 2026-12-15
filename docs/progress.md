@@ -2880,6 +2880,9 @@
   paths each frame: 700 ms to open, 5–50 fps. Reviewed by gpt-6.3-astra low: 1 fix (a
   name typed after the marker was put by hand left that spot to Enter while the search
   ran), 1 declined (a click on the map within a search's few milliseconds).
+- 2026-12-15: `v0.1.0-beta.3` released with the above: "Set place…" as a map with a
+  marker placed exactly, from Natural Earth data installed with the package, and the status
+  pill's progress bar beside its text.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not
