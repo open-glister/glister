@@ -2997,6 +2997,8 @@
   licence in that repository's README (YuNet's MIT licence beside it). The hashes are the
   ones pinned before. Checked in a clean copy: every task downloads from there, and
   `places.bin`, `map.bin` and the committed land outlines come out byte for byte the same.
+- 2026-12-16: `v0.1.0-beta.7` released with the above: what beta.6 held, built from the
+  mirrored files.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not
