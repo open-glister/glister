@@ -18,14 +18,15 @@ use serde_json::Value;
 use crate::fetch_models::{Asset, fetch};
 use crate::workspace_root;
 
-/// Natural Earth 5.1.2, from its repository at that release's commit: each
+/// Natural Earth 5.1.2, its repository's files at that release's commit,
+/// kept unchanged in release `2` of `open-glister/glister-models`: each
 /// land file with the outline made from it.
 const LANDS: [(Asset, &str); 2] = [
     (
         Asset {
             directory: "places",
             file: "ne_110m_land.geojson",
-            url: "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/f1890d9f152c896d250a77557a5751a93d494776/geojson/ne_110m_land.geojson",
+            url: "https://github.com/open-glister/glister-models/releases/download/2/ne_110m_land.geojson",
             sha256: "9e0729ee253ca7d7a5c4ae9395fb1902264c5377c52e224d13dd85010e2835d9",
         },
         "crates/places/data/land-110m.bin",
@@ -34,7 +35,7 @@ const LANDS: [(Asset, &str); 2] = [
         Asset {
             directory: "places",
             file: "ne_50m_land.geojson",
-            url: "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/f1890d9f152c896d250a77557a5751a93d494776/geojson/ne_50m_land.geojson",
+            url: "https://github.com/open-glister/glister-models/releases/download/2/ne_50m_land.geojson",
             sha256: "e874b27a51d146452be360cafb3cc50c86001074a67d534113e6534682f9826b",
         },
         "crates/places/data/land-50m.bin",

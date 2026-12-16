@@ -27,9 +27,13 @@ export of 2026-11-10 (`countryInfo.txt`: 2026-11-07, unchanged until at least 20
 - `https://web.archive.org/web/20261110091031id_/https://download.geonames.org/export/dump/admin1CodesASCII.txt`
 - `https://web.archive.org/web/20261107045531id_/https://download.geonames.org/export/dump/countryInfo.txt`
 
+`cargo xtask fetch-places` downloads them from their unchanged copies in release `2` of
+[open-glister/glister-models](https://github.com/open-glister/glister-models/releases/tag/2), so that a build depends on GitHub alone.
+
 To update, pick newer captures of all three from the Archive's index
 (`https://web.archive.org/cdx/search/cdx?url=download.geonames.org/export/dump/cities5000.zip`),
-then update the URLs and hashes in `xtask/src/fetch_places.rs` and this table.
+publish them in a new release of `glister-models`, then update the URLs and hashes in
+`xtask/src/fetch_places.rs` and this table.
 
 What the index keeps:
 
@@ -214,7 +218,7 @@ downloads the pinned files into `places/`, checks each SHA-256, and packs them i
 bytes: 10,098,907 bytes, SHA-256
 `8d00684f944b8d3d5e16792b4e8d2f95663b075dfd3d6d7dbb2442600ec0c093`. All from Natural Earth
 5.1.2, at the commit the world's outline uses (below), `geojson/<file>`, in the public
-domain:
+domain, downloaded from their unchanged copies in release `2` of `glister-models`:
 
 | File | Size | What it gives |
 |---|---|---|
@@ -418,7 +422,8 @@ make it again. The same file gives the same bytes.
 | `ne_110m_land.geojson` | 138,160 B | `9e0729ee253ca7d7a5c4ae9395fb1902264c5377c52e224d13dd85010e2835d9` |
 
 From `https://github.com/nvkelso/natural-earth-vector` at the commit of its tag `v5.1.2`
-(`f1890d9f152c896d250a77557a5751a93d494776`), `geojson/ne_110m_land.geojson`.
+(`f1890d9f152c896d250a77557a5751a93d494776`), `geojson/ne_110m_land.geojson`, downloaded
+from its unchanged copy in release `2` of `glister-models`.
 
 Two parts, so that a larger map (#145) can use them without the facts' card:
 

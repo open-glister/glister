@@ -25,15 +25,16 @@ use serde_json::Value;
 use crate::fetch_models::{Asset, fetch};
 use crate::workspace_root;
 
-/// Natural Earth 5.1.2, from its repository at that release's commit, as
-/// `fetch_outline` pins it.
+/// Natural Earth 5.1.2, as `fetch_outline` pins it: its repository's
+/// files at that release's commit, kept unchanged in release `2` of
+/// `open-glister/glister-models`.
 macro_rules! natural_earth {
     ($file:literal, $sha256:literal) => {
         Asset {
             directory: "places",
             file: concat!($file, ".geojson"),
             url: concat!(
-                "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/f1890d9f152c896d250a77557a5751a93d494776/geojson/",
+                "https://github.com/open-glister/glister-models/releases/download/2/",
                 $file,
                 ".geojson"
             ),

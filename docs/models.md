@@ -3,7 +3,9 @@
 People (issue #37, design in `docs/research/faces.md`) uses two ONNX models, and tag
 suggestions a third (below).
 Neither the models nor the test photos are committed. `cargo xtask fetch-models`
-downloads them from the pinned URLs below and checks each SHA-256. The two embedders are
+downloads them from the releases of
+[open-glister/glister-models](https://github.com/open-glister/glister-models), so that a
+build depends on GitHub alone, and checks each SHA-256; the URLs below are their sources. The two embedders are
 kept with their weights stored as 16-bit floats, half their size (below, "Smaller
 files"):
 
@@ -21,8 +23,10 @@ anything: how the models reach users is a packaging decision (below).
 | Embedder, SFace (MobileFaceNet, 16-bit stored weights) | `face_recognition_sface_2021dec_f16.onnx` | 19,446,897 B | `88f6a59e8eadfe4694091be9c72bf6d5fd1a2d29c1a9c0b96916316b4cd4db25` | Apache-2.0 |
 
 Source: [OpenCV Zoo](https://github.com/opencv/opencv_zoo) at commit
-`48b10fa505aeb51fbd127fc60a5c660040e823b7`, files served by Git LFS. The detector is
-downloaded from there; the embedder is made from the file there (38,696,353 B, SHA-256
+`48b10fa505aeb51fbd127fc60a5c660040e823b7`, files served by Git LFS. The detector is the
+file there, downloaded from its unchanged copy in release `2` of
+`glister-models`; the embedder is made from the file there
+(38,696,353 B, SHA-256
 `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79`):
 
 - `https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/face_detection_yunet_2026may.onnx`
@@ -138,9 +142,9 @@ executable. `glister --people-scan --models models` scans a development library.
 | `expedition65-crew.jpg` | [File:Expedition 65 inflight crew portrait (1).jpg](https://commons.wikimedia.org/wiki/File:Expedition_65_inflight_crew_portrait_(1).jpg) | `09ad403329ccd39dc080c9b2c12b6b46e9212538e4122cfb63f8a156825f90b2` | NASA |
 | `nasa-2017-class.jpg` | [File:2017 class of NASA astronauts in January 2020.jpg](https://commons.wikimedia.org/wiki/File:2017_class_of_NASA_astronauts_in_January_2020.jpg) | `40352dadcd64c861cef750f8d4983c57f7160076cb6ae8bd158c88ef8e775f24` | NASA / James Blair, jsc2020e000650 |
 
-All six are marked public domain on Commons. The originals are downloaded from
-`upload.wikimedia.org`; if a file is re-uploaded on Commons, its hash changes and the
-task stops with an error rather than using a different picture.
+All six are marked public domain on Commons. The task downloads unchanged copies of the
+originals from release `2` of `glister-models`, so a file re-uploaded on Commons changes
+nothing here.
 
 Two of them show the same crew (STS-135) and two show the same person (Neil Armstrong),
 so recognition can be tested across photos.

@@ -5,9 +5,11 @@
 //! `places/`, checks their SHA-256, and builds the place index
 //! `places/places.bin` that `glister-places` loads.
 //!
-//! GeoNames regenerates its dumps every day, so the pinned files come from
-//! one Internet Archive capture of 2026-11-10. Sources, licence and the
-//! required attribution: `docs/places.md`. Needs `curl` and `unzip`.
+//! GeoNames regenerates its dumps every day, so the pinned files are
+//! Internet Archive captures of 2026-11-10 (`countryInfo.txt`: 2026-11-07),
+//! kept unchanged in release `2` of `open-glister/glister-models`. Sources,
+//! licence and the required attribution: `docs/places.md`. Needs `curl`
+//! and `unzip`.
 
 use std::collections::HashMap;
 use std::fs;
@@ -25,19 +27,19 @@ const INDEX: &str = "places.bin";
 const CITIES: Asset = Asset {
     directory: DIRECTORY,
     file: "cities5000.zip",
-    url: "https://web.archive.org/web/20261110091023id_/https://download.geonames.org/export/dump/cities5000.zip",
+    url: "https://github.com/open-glister/glister-models/releases/download/2/cities5000.zip",
     sha256: "8fa2f61e0fbe6ab023181a7b7dd19ad7994a895aed94a9ef4d301d95ea18fcf5",
 };
 const REGIONS: Asset = Asset {
     directory: DIRECTORY,
     file: "admin1CodesASCII.txt",
-    url: "https://web.archive.org/web/20261110091031id_/https://download.geonames.org/export/dump/admin1CodesASCII.txt",
+    url: "https://github.com/open-glister/glister-models/releases/download/2/admin1CodesASCII.txt",
     sha256: "2e4867f5397acb056ea26377601b57af37cb4c81399770225018e9e439e91ad3",
 };
 const COUNTRIES: Asset = Asset {
     directory: DIRECTORY,
     file: "countryInfo.txt",
-    url: "https://web.archive.org/web/20261107045531id_/https://download.geonames.org/export/dump/countryInfo.txt",
+    url: "https://github.com/open-glister/glister-models/releases/download/2/countryInfo.txt",
     sha256: "79f8f59ea01cbb40438bf1856dd6c2ff201f03f8fc72d0530b2646aaf603ef04",
 };
 

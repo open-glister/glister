@@ -2986,8 +2986,17 @@
   safety net that shipped by mistake, and refused to upgrade when it could not be
   made. Connections of one process still upgrade in turn. Copies left by earlier
   builds stay where they are until removed by hand.
-- 2026-12-16: `v0.1.0-beta.6` released with the above: no copy of the library database
-  before an upgrade, and a faster, stronger test suite.
+- 2026-12-16: `v0.1.0-beta.6` tagged with the above: no copy of the library database
+  before an upgrade, and a faster, stronger test suite. Its amd64 package was never built:
+  the GeoNames download from the Internet Archive failed twice (cannot connect, then a
+  timeout), so it has no release.
+- 2026-12-16: a build depends on GitHub alone. Every pinned file the `fetch-*` tasks
+  downloaded from another host (the GeoNames captures on the Internet Archive, Natural
+  Earth's files, YuNet from OpenCV Zoo's Git LFS, the NASA test photos on Wikimedia) is
+  kept unchanged in release `2` of `open-glister/glister-models`, with its source and
+  licence in that repository's README (YuNet's MIT licence beside it). The hashes are the
+  ones pinned before. Checked in a clean copy: every task downloads from there, and
+  `places.bin`, `map.bin` and the committed land outlines come out byte for byte the same.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not
