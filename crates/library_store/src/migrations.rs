@@ -11,8 +11,6 @@
 //! tests of an upgrade from each version, are in the history before that
 //! commit.
 
-use std::path::Path;
-
 use rusqlite::{Connection, Transaction};
 
 use crate::{
@@ -147,95 +145,6 @@ const _: () = {
     }
 };
 
-/// How many copies [`back_up_before_migrating`] keeps.
-const KEPT_BACKUPS: usize = 3;
-
-/// Before a migration upgrades the library in `file`, keeps a copy of it
-/// as it is beside it: `library.db.before-v17-<time>-<writer>` when this
-/// build brings it to version 17. The newest [`KEPT_BACKUPS`] copies stay.
-/// Nothing to do for a new or an up-to-date library.
-///
-/// The copy is written under a name no one else uses, then renamed to
-/// its own, which no one else uses either. It is kept only if it holds the
-/// version read here: another process may have migrated the library
-/// meanwhile, after making its own copy (connections of one process take
-/// turns, see `LibraryStore::from_connection`). If no copy can be made,
-/// the library is not upgraded.
-pub(crate) fn back_up_before_migrating(connection: &Connection, file: &Path) -> StoreResult<()> {
-    let current = user_version(connection)?;
-    if current == 0 || current >= CURRENT_SCHEMA_VERSION {
-        return Ok(());
-    }
-    let failed = |detail: String| StoreError::BackupFailed(detail);
-    let name = file
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| failed(format!("{} has no usable name", file.display())))?;
-    // Unique to this connection: two may open the library at once.
-    static CONNECTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let writer = format!(
-        "{}-{}",
-        std::process::id(),
-        CONNECTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    );
-    let partial = file.with_file_name(format!("{name}.partial-copy-{writer}"));
-    let target = partial
-        .to_str()
-        .ok_or_else(|| failed(format!("{} is not UTF-8", partial.display())))?;
-    let _ = std::fs::remove_file(&partial);
-    let made = connection
-        .execute("VACUUM INTO ?1", [target])
-        .and_then(|_| {
-            Connection::open_with_flags(&partial, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        })
-        .and_then(|copy| copy.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0)))
-        .map_err(|error| failed(error.to_string()));
-    let kept = match made {
-        Ok(version) if version == current => {
-            let time = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| since.as_secs());
-            let copy = file.with_file_name(format!(
-                "{name}.before-v{CURRENT_SCHEMA_VERSION}-{time}-{writer}"
-            ));
-            std::fs::rename(&partial, &copy).map_err(|error| failed(error.to_string()))
-        }
-        // Migrated meanwhile by a connection that kept its own copy.
-        Ok(_) => Ok(()),
-        Err(error) => Err(error),
-    };
-    let _ = std::fs::remove_file(&partial);
-    kept?;
-    prune_backups(file, &format!("{name}.before-v"));
-    Ok(())
-}
-
-/// Removes all but the newest [`KEPT_BACKUPS`] copies of `file`, by the
-/// time they were kept, then by the version they were kept for (versions
-/// started again at 1 once). A copy that cannot be removed stays.
-fn prune_backups(file: &Path, prefix: &str) {
-    let Some(folder) = file.parent() else {
-        return;
-    };
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return;
-    };
-    let mut copies: Vec<((u64, u32), std::path::PathBuf)> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let mut parts = name.to_str()?.strip_prefix(prefix)?.split('-');
-            let version = parts.next()?.parse().ok()?;
-            let time = parts.next()?.parse().ok()?;
-            Some(((time, version), entry.path()))
-        })
-        .collect();
-    copies.sort_unstable_by_key(|(order, _)| std::cmp::Reverse(*order));
-    for (_, old) in copies.into_iter().skip(KEPT_BACKUPS) {
-        let _ = std::fs::remove_file(old);
-    }
-}
-
 pub(crate) fn apply_pending(connection: &mut Connection) -> StoreResult<()> {
     apply_through(connection, CURRENT_SCHEMA_VERSION)
 }
@@ -367,34 +276,6 @@ mod tests {
         assert_eq!(user_version(&connection), Ok(CURRENT_SCHEMA_VERSION));
     }
 
-    /// A library at `version` in `dir`, as Glister leaves it (in WAL
-    /// mode, which is persistent), with one album.
-    fn library_at(dir: &Path, version: u32) -> std::path::PathBuf {
-        library_named(dir, "library.db".as_ref(), version)
-    }
-
-    /// [`library_at`], in a file named `name`.
-    fn library_named(dir: &Path, name: &std::ffi::OsStr, version: u32) -> std::path::PathBuf {
-        let file = dir.join(name);
-        let mut connection = Connection::open(&file).expect("open");
-        connection
-            .execute_batch("PRAGMA journal_mode = WAL;")
-            .expect("WAL");
-        apply_through(&mut connection, version).expect("older version");
-        connection
-            .execute("INSERT INTO albums (name) VALUES ('kept')", [])
-            .expect("album");
-        file
-    }
-
-    fn version_and_albums(file: &Path) -> (u32, i64) {
-        let connection = Connection::open(file).expect("open the copy");
-        let albums = connection
-            .query_row("SELECT COUNT(*) FROM albums", [], |row| row.get(0))
-            .expect("albums");
-        (user_version(&connection).expect("version"), albums)
-    }
-
     #[test]
     fn a_library_imported_from_shotwell_upgrades_keeping_nothing_of_it() {
         let mut connection = Connection::open_in_memory().expect("open");
@@ -417,7 +298,7 @@ mod tests {
             )
             .expect("insert");
 
-        let store = crate::LibraryStore::from_connection(connection, None).expect("upgrade");
+        let store = crate::LibraryStore::from_connection(connection).expect("upgrade");
 
         assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
         assert!(
@@ -450,113 +331,10 @@ mod tests {
     }
 
     #[test]
-    fn upgrading_a_library_keeps_a_copy_of_it_as_it_was() {
-        let dir = tempfile::tempdir().expect("dir");
-        let file = library_at(dir.path(), 1);
-
-        crate::LibraryStore::open(&file).expect("upgrade");
-
-        let kept = copies(dir.path());
-        assert_eq!(kept.len(), 1, "{kept:?}");
-        assert!(
-            kept[0].starts_with(&format!("library.db.before-v{CURRENT_SCHEMA_VERSION}-")),
-            "{kept:?}"
-        );
-        assert_eq!(version_and_albums(&dir.path().join(&kept[0])), (1, 1));
-        assert_eq!(
-            version_and_albums(&file),
-            (CURRENT_SCHEMA_VERSION, 1),
-            "upgraded"
-        );
-
-        // Up to date, it is opened as it is.
-        crate::LibraryStore::open(&file).expect("open again");
-        assert_eq!(copies(dir.path()), kept);
-    }
-
-    #[test]
-    fn a_library_that_cannot_be_copied_is_not_upgraded() {
-        use std::os::unix::ffi::OsStrExt;
-        let dir = tempfile::tempdir().expect("dir");
-        // Its copy cannot be named after it: its name is not UTF-8.
-        let name = std::ffi::OsStr::from_bytes(b"library\xff.db");
-        let file = library_named(dir.path(), name, 1);
-
-        let error = crate::LibraryStore::open(&file).err();
-
-        assert!(
-            matches!(error, Some(StoreError::BackupFailed(_))),
-            "{error:?}"
-        );
-        assert_eq!(version_and_albums(&file), (1, 1), "left as it was");
-    }
-
-    #[test]
-    fn the_three_newest_copies_stay() {
-        let dir = tempfile::tempdir().expect("dir");
-        // Newest by the time they were kept, then by version: versions
-        // started again at 1 once.
-        let copies = [
-            "library.db.before-v9-100-1-0",
-            "library.db.before-v10-200-1-0",
-            "library.db.before-v2-300-1-0",
-            "library.db.before-v3-300-1-0",
-            "library.db.before-v4-400-1-0",
-        ];
-        let others = [
-            "library.db",
-            "other.db.before-v1-500-1-0",
-            "library.db.before-vX-600-1-0",
-        ];
-        for name in copies.iter().chain(&others) {
-            std::fs::write(dir.path().join(name), "").expect("file");
-        }
-
-        prune_backups(&dir.path().join("library.db"), "library.db.before-v");
-
-        let mut left: Vec<String> = std::fs::read_dir(dir.path())
-            .expect("list")
-            .flatten()
-            .map(|entry| entry.file_name().into_string().expect("UTF-8"))
-            .collect();
-        left.sort();
-        assert_eq!(
-            left,
-            [
-                "library.db",
-                "library.db.before-v2-300-1-0",
-                "library.db.before-v3-300-1-0",
-                "library.db.before-v4-400-1-0",
-                "library.db.before-vX-600-1-0",
-                "other.db.before-v1-500-1-0",
-            ]
-        );
-    }
-
-    /// The copies kept beside `dir`'s library, by name.
-    fn copies(dir: &Path) -> Vec<String> {
-        let mut names: Vec<_> = std::fs::read_dir(dir)
-            .expect("list")
-            .flatten()
-            .map(|entry| entry.file_name().into_string().expect("UTF-8"))
-            .filter(|name| name.contains(".before-") || name.contains(".partial-"))
-            .collect();
-        names.sort();
-        names
-    }
-
-    #[test]
-    fn a_new_library_needs_no_copy() {
-        let dir = tempfile::tempdir().expect("dir");
-        crate::LibraryStore::open(dir.path().join("library.db")).expect("create");
-        assert!(copies(dir.path()).is_empty());
-    }
-
-    #[test]
     fn a_version_2_library_upgrades_with_tag_suggestions_off() {
         let mut connection = Connection::open_in_memory().expect("open");
         apply_through(&mut connection, 2).expect("version 2");
-        let mut store = crate::LibraryStore::from_connection(connection, None).expect("upgrade");
+        let mut store = crate::LibraryStore::from_connection(connection).expect("upgrade");
 
         assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
         assert_eq!(store.tag_suggestions_enabled(), Ok(false));
@@ -568,7 +346,7 @@ mod tests {
     fn a_version_7_library_upgrades_with_a_bare_grid() {
         let mut connection = Connection::open_in_memory().expect("open");
         apply_through(&mut connection, 7).expect("version 7");
-        let mut store = crate::LibraryStore::from_connection(connection, None).expect("upgrade");
+        let mut store = crate::LibraryStore::from_connection(connection).expect("upgrade");
 
         assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
         assert_eq!(store.grid_labels(), Ok((false, false)));
@@ -583,7 +361,7 @@ mod tests {
         connection
             .execute("UPDATE preferences SET grid_places = 1", [])
             .expect("a choice made before");
-        let mut store = crate::LibraryStore::from_connection(connection, None).expect("upgrade");
+        let mut store = crate::LibraryStore::from_connection(connection).expect("upgrade");
 
         assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
         assert_eq!(store.grid_labels(), Ok((false, true)));
@@ -599,7 +377,7 @@ mod tests {
         connection
             .execute("UPDATE preferences SET photo_encoding = 0", [])
             .expect("a choice made before");
-        let mut store = crate::LibraryStore::from_connection(connection, None).expect("upgrade");
+        let mut store = crate::LibraryStore::from_connection(connection).expect("upgrade");
 
         assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
         let jpeg = glister_domain::PhotoRescaling {
@@ -625,7 +403,7 @@ mod tests {
                  INSERT INTO albums (name, search_query) VALUES ('smart', 'sea');",
             )
             .expect("albums");
-        let mut store = crate::LibraryStore::from_connection(connection, None).expect("upgrade");
+        let mut store = crate::LibraryStore::from_connection(connection).expect("upgrade");
 
         assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
         let albums = store.albums().expect("albums");
@@ -660,7 +438,7 @@ mod tests {
                          5);",
             )
             .expect("an item");
-        let mut store = crate::LibraryStore::from_connection(connection, None).expect("upgrade");
+        let mut store = crate::LibraryStore::from_connection(connection).expect("upgrade");
 
         assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
         assert_eq!(store.sidecars_due(), Ok(Vec::new()));
@@ -706,7 +484,7 @@ mod tests {
             )
             .expect("insert a theme");
 
-        let store = crate::LibraryStore::from_connection(connection, None).expect("upgrade");
+        let store = crate::LibraryStore::from_connection(connection).expect("upgrade");
 
         assert_eq!(store.schema_version(), Ok(CURRENT_SCHEMA_VERSION));
         assert!(!tables(&store.connection).contains(&"photo_themes".to_owned()));

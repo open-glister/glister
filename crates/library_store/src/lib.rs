@@ -96,9 +96,6 @@ pub enum StoreError {
         description: &'static str,
         detail: String,
     },
-    /// The copy kept before a migration could not be made: the library
-    /// was left as it was.
-    BackupFailed(String),
     LibraryRootNotAbsolute(PathBuf),
     /// The library already has another root: its items' paths are
     /// relative to that one.
@@ -162,10 +159,6 @@ impl std::fmt::Display for StoreError {
                 description,
                 detail,
             } => write!(f, "migration {version} ({description}) failed: {detail}"),
-            Self::BackupFailed(detail) => write!(
-                f,
-                "the library was not upgraded: a copy of it could not be kept first: {detail}"
-            ),
             Self::LibraryRootNotAbsolute(root) => {
                 write!(f, "the library root {} is not absolute", root.display())
             }
@@ -235,17 +228,15 @@ impl LibraryStore {
             std::fs::create_dir_all(parent)
                 .map_err(|error| StoreError::Database(error.to_string()))?;
         }
-        Self::from_connection(Connection::open(path)?, Some(path))
+        Self::from_connection(Connection::open(path)?)
     }
 
     /// A library that lives in memory, for tests.
     pub fn open_in_memory() -> StoreResult<Self> {
-        Self::from_connection(Connection::open_in_memory()?, None)
+        Self::from_connection(Connection::open_in_memory()?)
     }
 
-    /// The library over `connection`, of the database `file` unless it is
-    /// in memory.
-    fn from_connection(mut connection: Connection, file: Option<&Path>) -> StoreResult<Self> {
+    fn from_connection(mut connection: Connection) -> StoreResult<Self> {
         // SQLite keeps `:memory:` databases out of WAL silently, so tests
         // need no special case. `foreign_keys` is per connection and must
         // be set outside a transaction. `secure_delete` zeroes deleted rows,
@@ -264,16 +255,13 @@ impl LibraryStore {
         // connection committed in between: take the write lock up front,
         // waiting for it (rusqlite's busy timeout, 5 s).
         connection.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
-        // One connection of this process at a time copies and upgrades
-        // the library: the others then find it up to date, and make no
-        // copy of their own.
+        // One connection of this process at a time upgrades the library:
+        // the others wait for it however long it takes, not only the write
+        // lock's 5 s, then find it up to date.
         static UPGRADING: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let upgrading = UPGRADING
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(file) = file {
-            migrations::back_up_before_migrating(&connection, file)?;
-        }
         migrations::apply_pending(&mut connection)?;
         drop(upgrading);
         Ok(Self {

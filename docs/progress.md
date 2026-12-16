@@ -2981,6 +2981,11 @@
   that the worker was asked nothing (it answers every request before it exits), and
   the stop test waits for a second answer so the scanner has taken the first. Weak
   screen-only checks and the slideshow and hover timers: #166.
+- 2026-12-16: Glister no longer copies the library database before upgrading it. The
+  copy (`library.db.before-vN-…`, three kept beside the database) was a development
+  safety net that shipped by mistake, and refused to upgrade when it could not be
+  made. Connections of one process still upgrade in turn. Copies left by earlier
+  builds stay where they are until removed by hand.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not
