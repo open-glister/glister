@@ -2986,6 +2986,8 @@
   safety net that shipped by mistake, and refused to upgrade when it could not be
   made. Connections of one process still upgrade in turn. Copies left by earlier
   builds stay where they are until removed by hand.
+- 2026-12-16: `v0.1.0-beta.6` released with the above: no copy of the library database
+  before an upgrade, and a faster, stronger test suite.
 
 ## Next (M0)
 1. Scrolling: the maintainer checks it on his session (#53); the full matrix was not
