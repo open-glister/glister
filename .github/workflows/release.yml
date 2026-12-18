@@ -188,7 +188,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir release-files
-          find artifacts -type f -name '*.deb' -exec cp -v {} release-files/ \;
+          # Each file keeps the same name from one release to the next, so
+          # that `releases/latest/download/<name>` always fetches the newest:
+          # the website's download buttons and the README link these names.
+          # Each artifact is a directory named as its .deb.
+          cp -v artifacts/*/glister_*_amd64.deb release-files/glister_amd64.deb
+          cp -v artifacts/*/glister_*_arm64.deb release-files/glister_arm64.deb
 
       - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
         with:

@@ -11,6 +11,12 @@ artifact built by [the website workflow](../.github/workflows/pages.yml).
 Changes under `website/` on `main` trigger a build and deployment. The same
 workflow can also be started manually.
 
+The download buttons link
+`https://github.com/open-glister/glister/releases/latest/download/<name>`,
+which GitHub redirects to that file in the newest release; the release
+workflow keeps the file names the same in every release
+([packaging](../docs/packaging.md#releases)).
+
 ## Screenshots
 
 1. Use the approved Artsy demo copies and the public-domain photos in the

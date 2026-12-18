@@ -41,7 +41,10 @@ upload (no `debian/` directory, vendored crates, models built elsewhere).
 The [release workflow](../.github/workflows/release.yml) builds the package for amd64 and
 arm64 in Debian testing, on GitHub's runner of each architecture. Debian stable (trixie) cannot
 build it: it has neither ONNX runtime 1.23 nor glycin 2. The workflow then installs each package
-in Debian testing and Ubuntu 26.04, and attaches both to the tag's GitHub release. Every
+in Debian testing and Ubuntu 26.04, and attaches both to the tag's GitHub release as
+`glister_amd64.deb` and `glister_arm64.deb`. These names leave out the version so that
+`https://github.com/open-glister/glister/releases/latest/download/<name>` always fetches the
+newest: the website's download buttons and the README link them, so keep the names. Every
 release, an alpha or a beta too, is published as the latest (not a pre-release), so that the
 repository's Releases card offers it: GitHub never shows a pre-release there. The workflow then
 deletes every other release: GitHub lists one version, the latest. Each earlier one stays a tag,

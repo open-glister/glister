@@ -48,7 +48,7 @@
           <li>Native</li>
         </ul>
         <div class="actions">
-          <a class="button button-primary" href="#install">Install on Debian / Ubuntu</a>
+          <a class="button button-primary" href="#install">Download for Debian / Ubuntu</a>
           <a class="button button-secondary" href="https://github.com/open-glister/glister">Read the source on GitHub</a>
         </div>
       </div>
@@ -165,14 +165,22 @@
     <section class="shell install-section" id="install" aria-labelledby="install-title">
       <div class="install-panel">
         <h2 id="install-title">Install</h2>
-        <p>Each <a href="https://github.com/open-glister/glister/releases">GitHub release</a> has a Debian package for amd64 and arm64. Glister is in beta: it never writes into your originals, but keep a backup of your library, as with any new software.</p>
-        <h3>Debian / Ubuntu<span class="muted">, native .deb (amd64 or arm64)</span></h3>
+        <p>Each button downloads the latest <a href="https://github.com/open-glister/glister/releases">release</a>. Glister is in beta: it never writes into your originals, but keep a backup of your library, as with any new software.</p>
+        <h3>Debian / Ubuntu<span class="muted">, native .deb</span></h3>
         <p>Installs on <strong>Debian testing (forky)</strong>, <strong>Debian unstable (sid)</strong> and <strong>Ubuntu 26.04</strong>. Debian 13 (trixie) and Ubuntu 24.04 are too old: they lack the ONNX runtime and image loaders Glister needs. There is no Flatpak yet.</p>
-        <pre><code>sudo apt install ./glister_&lt;version&gt;_&lt;arch&gt;.deb</code></pre>
+        <div class="actions">
+          <a class="button button-primary button-download" href="https://github.com/open-glister/glister/releases/latest/download/glister_amd64.deb">
+            Download the .deb <small>Intel or AMD processor (amd64)</small>
+          </a>
+          <a class="button button-secondary button-download" href="https://github.com/open-glister/glister/releases/latest/download/glister_arm64.deb">
+            Download the .deb <small>ARM processor (arm64)</small>
+          </a>
+        </div>
+        <p>Then install it from the folder you saved it in (<code>glister_arm64.deb</code> on ARM):</p>
+        <pre><code>sudo apt install ./glister_amd64.deb</code></pre>
         <p>The package is about 70 MB, and almost all of that is the models that recognise faces and suggest tags. They come with Glister so that nothing is downloaded after you install it and your photos never leave your computer. Without them, Glister would be about 12 MB.</p>
         <p>The models were twice that size. We halved them by storing their numbers at half precision, and we measured what it costs: about one suggestion in a thousand changes, always one that was on the borderline.</p>
         <div class="actions">
-          <a class="button button-primary" href="https://github.com/open-glister/glister/releases">Download</a>
           <a class="button button-secondary" href="https://github.com/open-glister/glister/blob/main/docs/packaging.md">Build from source</a>
           <a class="button button-secondary" href="https://github.com/open-glister/glister/issues">Report an issue</a>
         </div>
